@@ -9,12 +9,14 @@
 		".": {
 			"source": "./src/index.ts",
 			"types": "./dist/index.d.ts",
-			"import": "./dist/index.js"
+			"import": "./dist/index.js",
+			"default": "./dist/index.js"
 		},
 		"./formats": {
 			"source": "./src/formats/index.ts",
 			"types": "./dist/formats/index.d.ts",
-			"import": "./dist/formats/index.js"
+			"import": "./dist/formats/index.js",
+			"default": "./dist/formats/index.js"
 		}
 	},
 	"sideEffects": false,

@@ -36,7 +36,7 @@ describe("no-tui-loaded (#67 / T299)", () => {
   it("loads zero @lykos/tui and zero modes/interactive modules across engine import, session creation, and custom tool renderer extension", () => {
     const result = runIsolatedProbe(`
 import { registerHooks } from "node:module";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -59,6 +59,15 @@ const {
 const workDir = mkdtempSync(join(tmpdir(), "lykos-no-tui-session-"));
 try {
   const settingsManager = SettingsManager.inMemory();
+  const extensionPath = join(workDir, "headless-extension.ts");
+  writeFileSync(extensionPath, [
+    "import { CONFIG_DIR_NAME } from '@lykos/coding-agent';",
+    "export default function (api) {",
+    "  api.registerTool({ name: 'headless_' + CONFIG_DIR_NAME.slice(1), label: 'Headless',",
+    "    description: 'Headless SDK import', parameters: { type: 'object', properties: {} },",
+    "    async execute() { return { content: [] }; } });",
+    "}",
+  ].join("\\n"));
   const customRendererExt = (api) => {
     api.registerTool({
       name: "probe_custom_render",
@@ -86,6 +95,7 @@ try {
     noPromptTemplates: true,
     noThemes: true,
     extensionFactories: [customRendererExt],
+    additionalExtensionPaths: [extensionPath],
   });
   await resourceLoader.reload();
 
@@ -97,7 +107,8 @@ try {
     resourceLoader,
   });
 
-  const registered = session.getAllTools().some((t) => t.name === "probe_custom_render");
+  const toolNames = session.getAllTools().map((tool) => tool.name);
+  const registered = toolNames.includes("probe_custom_render") && toolNames.includes("headless_lykos");
   session.dispose();
 
   const all = [...loaded];

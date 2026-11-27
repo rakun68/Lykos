@@ -13,51 +13,63 @@
 	"exports": {
 		".": {
 			"types": "./dist/index.d.ts",
-			"import": "./dist/index.js"
+			"import": "./dist/index.js",
+			"default": "./dist/index.js"
 		},
 		"./models": {
 			"types": "./dist/models.d.ts",
-			"import": "./dist/models.js"
+			"import": "./dist/models.js",
+			"default": "./dist/models.js"
 		},
 		"./session-resources": {
 			"types": "./dist/session-resources.d.ts",
-			"import": "./dist/session-resources.js"
+			"import": "./dist/session-resources.js",
+			"default": "./dist/session-resources.js"
 		},
 		"./compat": {
 			"types": "./dist/compat.d.ts",
-			"import": "./dist/compat.js"
+			"import": "./dist/compat.js",
+			"default": "./dist/compat.js"
 		},
 		"./providers/*": {
 			"types": "./dist/providers/*.d.ts",
-			"import": "./dist/providers/*.js"
+			"import": "./dist/providers/*.js",
+			"default": "./dist/providers/*.js"
 		},
 		"./api/*": {
 			"types": "./dist/api/*.d.ts",
-			"import": "./dist/api/*.js"
+			"import": "./dist/api/*.js",
+			"default": "./dist/api/*.js"
 		},
 		"./utils/*": {
 			"types": "./dist/utils/*.d.ts",
-			"import": "./dist/utils/*.js"
+			"import": "./dist/utils/*.js",
+			"default": "./dist/utils/*.js"
 		},
 		"./oauth": {
 			"types": "./dist/oauth.d.ts",
-			"import": "./dist/oauth.js"
+			"import": "./dist/oauth.js",
+			"default": "./dist/oauth.js"
 		},
 		"./bedrock-provider": {
 			"types": "./dist/bedrock-provider.d.ts",
-			"import": "./dist/bedrock-provider.js"
+			"import": "./dist/bedrock-provider.js",
+			"default": "./dist/bedrock-provider.js"
 		},
 		"./bun-oauth": {
 			"types": "./dist/bun-oauth.d.ts",
-			"import": "./dist/bun-oauth.js"
+			"import": "./dist/bun-oauth.js",
+			"default": "./dist/bun-oauth.js"
 		},
 		"./lazy-bedrock-provider": {
 			"types": "./dist/lazy-bedrock-provider.d.ts",
-			"import": "./dist/lazy-bedrock-provider.js"
+			"import": "./dist/lazy-bedrock-provider.js",
+			"default": "./dist/lazy-bedrock-provider.js"
 		},
 		"./lazy-oauth": {
 			"types": "./dist/lazy-oauth.d.ts",
-			"import": "./dist/lazy-oauth.js"
+			"import": "./dist/lazy-oauth.js",
+			"default": "./dist/lazy-oauth.js"
 		}
 	},
 	"files": [

@@ -112,6 +112,16 @@ export function registerExtensionImportAliasProvider(provider: ExtensionImportAl
 	}
 }
 
+async function unbundledExtensionResolution() {
+	const alias = getAliases();
+	const root = alias["@lykos/coding-agent"];
+	const { codingAgentExtensionView } = await import("./coding-agent-extension-view.ts");
+	const virtualModules = Object.fromEntries(
+		Object.entries(alias).filter(([, target]) => target === root).map(([specifier]) => [specifier, codingAgentExtensionView]),
+	);
+	return { alias, virtualModules };
+}
+
 function getAliases(): Record<string, string> {
 	if (_aliases) return _aliases;
 
@@ -645,14 +655,13 @@ async function loadExtensionModule(extensionPath: string, cacheToken?: Extension
 	}
 
 	const createJitiImpl = await getCreateJiti();
-	// Compiled binaries and the bundled Node distribution use embedded modules.
-	// Source TypeScript reuses host modules and root tsconfig paths. Unbundled
-	// Node builds use dist aliases and do not need the bundled virtual modules.
+	// Unbundled Node keeps the headless SDK and its legacy aliases on the same
+	// module object. Interactive properties are loaded only when accessed.
 	const resolutionOptions = usesEmbeddedModules
 		? { virtualModules: await getVirtualModules(), tryNative: false }
 		: isTypeScriptSourceRuntime
 			? { virtualModules: await getVirtualModules(), tsconfigPaths: true }
-			: { alias: getAliases() };
+			: await unbundledExtensionResolution();
 	const jiti = createJitiImpl(import.meta.url, {
 		moduleCache: false,
 		...resolutionOptions,

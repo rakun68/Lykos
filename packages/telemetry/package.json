@@ -9,17 +9,20 @@
 		".": {
 			"source": "./src/index.ts",
 			"types": "./dist/index.d.ts",
-			"import": "./dist/index.js"
+			"import": "./dist/index.js",
+			"default": "./dist/index.js"
 		},
 		"./render": {
 			"source": "./src/render.ts",
 			"types": "./dist/render.d.ts",
-			"import": "./dist/render.js"
+			"import": "./dist/render.js",
+			"default": "./dist/render.js"
 		},
 		"./testing": {
 			"source": "./src/testing/index.ts",
 			"types": "./dist/testing/index.d.ts",
-			"import": "./dist/testing/index.js"
+			"import": "./dist/testing/index.js",
+			"default": "./dist/testing/index.js"
 		}
 	},
 	"files": [

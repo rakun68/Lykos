@@ -9,17 +9,20 @@
 		".": {
 			"source": "./src/index.ts",
 			"types": "./dist/index.d.ts",
-			"import": "./dist/index.js"
+			"import": "./dist/index.js",
+			"default": "./dist/index.js"
 		},
 		"./oauth": {
 			"source": "./src/oauth/index.ts",
 			"types": "./dist/oauth/index.d.ts",
-			"import": "./dist/oauth/index.js"
+			"import": "./dist/oauth/index.js",
+			"default": "./dist/oauth/index.js"
 		},
 		"./testing": {
 			"source": "./src/testing/index.ts",
 			"types": "./dist/testing/index.d.ts",
-			"import": "./dist/testing/index.js"
+			"import": "./dist/testing/index.js",
+			"default": "./dist/testing/index.js"
 		}
 	},
 	"sideEffects": false,

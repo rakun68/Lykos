@@ -120,7 +120,7 @@ describe("Pi community extension compatibility (#65)", () => {
         await session.prompt("Call community_ping with hello.");
         const result = session.messages.find((m) => m.role === "toolResult" && m.toolName === "community_ping");
         assert.ok(result?.role === "toolResult");
-        assert.equal(result.isError, false);
+        assert.equal(result.isError, false, JSON.stringify(result.content));
         assert.deepEqual(result.content, [
           { type: "text", text: "pong:hello:.lykos:function,function,function,function,function" },
         ]);
