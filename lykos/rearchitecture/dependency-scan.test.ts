@@ -122,4 +122,11 @@ describe("P0.5 dependency scan against the target map", () => {
       violations.length > 0 ? `doc Pi violations:\n${violations.map(formatViolation).join("\n")}` : undefined,
     );
   });
+
+  it("the root package manifest stays clean of Pi references (#65)", () => {
+    const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+    const manifest = readFileSync(join(repoRoot, "package.json"), "utf8");
+    const violations = violationsForRule(scanFile("package.json", manifest), "no-engine-outside-compat");
+    assert.deepEqual(violations.map(formatViolation), []);
+  });
 });

@@ -1,7 +1,7 @@
 {
   "name": "lykos",
   "version": "0.0.1",
-  "description": "A strong, customizable coding agent built on the Pi runtime.",
+  "description": "A customizable coding agent with standalone and MCP worker modes.",
   "license": "MIT",
   "private": true,
   "type": "module",
