@@ -52,7 +52,7 @@ import {
   parseAskAnswer,
   TerminalAsk,
 } from "../tools.js";
-import { registerPiCommands } from "./engine-commands.js";
+import { registerEngineCommands } from "./engine-commands.js";
 import { setExtensionCommands, setOutputStyleNames, setSpecialistNames, setSkillCommands } from "./commands.js";
 import { createOutputStyleSwitcher, outputStyleNamesFor } from "../config/output-styles.js";
 import { createCredentialCommands, showRotationNotices } from "./credential-commands.js";
@@ -326,7 +326,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
   setExtensionCommands(booted.extensionHost.commands());
   // T163: and the commands Engine extensions registered, so every slash command
   // that runs when typed is also offered by Tab. A shadowed one is named.
-  for (const line of registerPiCommands(booted)) stderrWrite(`lykos: ${line}\n`);
+  for (const line of registerEngineCommands(booted)) stderrWrite(`lykos: ${line}\n`);
 
   const { session } = booted;
   const { state, unsubscribe } = subscribeStandaloneUsage(booted);

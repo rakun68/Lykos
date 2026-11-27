@@ -7,10 +7,10 @@
 // boot, the same moment the skill and Lykos-extension rosters are set.
 
 import { basename, dirname } from "node:path";
-import { commandConflicts, setPiExtensionCommands, type PiCommandSpec } from "./commands.js";
+import { commandConflicts, setEngineExtensionCommands, type EngineCommandSpec } from "./commands.js";
 
 /** The part of a booted session this reads: Engine's extension runner, if it has one. */
-export interface PiCommandSource {
+export interface EngineCommandSource {
   session: {
     extensionRunner?: {
       getRegisteredCommands(): ReadonlyArray<{
@@ -31,7 +31,7 @@ export function piExtensionName(sourceInfo: { path?: string; source?: string } |
   return file === "index" ? basename(dirname(path)) : file;
 }
 
-export function piCommandsOf(booted: PiCommandSource): PiCommandSpec[] {
+export function engineCommandsOf(booted: EngineCommandSource): EngineCommandSpec[] {
   const commands = booted.session.extensionRunner?.getRegisteredCommands() ?? [];
   return commands.map((c) => ({
     name: c.invocationName ?? c.name,
@@ -41,7 +41,7 @@ export function piCommandsOf(booted: PiCommandSource): PiCommandSpec[] {
 }
 
 /** Registers this session's engine-extension commands and returns every conflict to report, one line each. */
-export function registerPiCommands(booted: PiCommandSource): string[] {
-  setPiExtensionCommands(piCommandsOf(booted));
+export function registerEngineCommands(booted: EngineCommandSource): string[] {
+  setEngineExtensionCommands(engineCommandsOf(booted));
   return commandConflicts();
 }

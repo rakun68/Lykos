@@ -124,7 +124,7 @@ export function validateProviders(providers: ProvidersConfig): ProviderValidatio
   return { errors, warnings };
 }
 
-interface PiModelJson {
+interface EngineModelJson {
   id: string;
   name?: string;
   api?: string;
@@ -135,28 +135,28 @@ interface PiModelJson {
   maxTokens?: number;
 }
 
-interface PiProviderJson {
+interface EngineProviderJson {
   baseUrl?: string;
   api?: string;
   apiKey?: string;
   authHeader?: boolean;
   headers?: Record<string, string>;
-  models?: PiModelJson[];
+  models?: EngineModelJson[];
 }
 
 /**
  * A declared model's reasoning in Engine's terms. `efforts` wins; a model the person declared with neither it nor
  * `reasoning` offers the default efforts (`model-efforts.ts`). A built-in's table entry keeps what it says.
  */
-function reasoningOf(m: ProviderModelDecl, declared: boolean): Pick<PiModelJson, "reasoning" | "thinkingLevelMap"> {
+function reasoningOf(m: ProviderModelDecl, declared: boolean): Pick<EngineModelJson, "reasoning" | "thinkingLevelMap"> {
   const efforts = m.efforts !== undefined ? m.efforts.filter(isModelEffort) : declared && m.reasoning === undefined ? [...DEFAULT_MODEL_EFFORTS] : undefined;
   if (efforts === undefined) return m.reasoning !== undefined ? { reasoning: m.reasoning } : {};
   if (efforts.length === 0) return { reasoning: false };
   return { reasoning: true, thinkingLevelMap: thinkingLevelMapOf(efforts) };
 }
 
-function toPiProvider(decl: ProviderDecl, declared: boolean): PiProviderJson | null {
-  const out: PiProviderJson = {};
+function toEngineProvider(decl: ProviderDecl, declared: boolean): EngineProviderJson | null {
+  const out: EngineProviderJson = {};
   if (decl.source !== undefined) out.apiKey = decl.source;
   if (decl.baseUrl !== undefined) out.baseUrl = decl.baseUrl;
   if (decl.api !== undefined) out.api = decl.api;
@@ -164,7 +164,7 @@ function toPiProvider(decl: ProviderDecl, declared: boolean): PiProviderJson | n
   if (decl.headers !== undefined) out.headers = decl.headers;
   if (decl.models !== undefined && decl.models.length > 0) {
     out.models = decl.models.map((m) => {
-      const model: PiModelJson = { id: m.id };
+      const model: EngineModelJson = { id: m.id };
       if (m.name !== undefined) model.name = m.name;
       if (m.api !== undefined) model.api = m.api;
       if (m.baseUrl !== undefined) model.baseUrl = m.baseUrl;
@@ -269,19 +269,19 @@ export function generateProviderConfig(input: GenerateProviderConfigInput): Gene
     return { written: false, targetPath: input.targetPath, providers: [], errors };
   }
 
-  const piProviders: Record<string, PiProviderJson> = {};
+  const engineProviders: Record<string, EngineProviderJson> = {};
   for (const [name, decl] of Object.entries(effectiveProviders)) {
-    const translated = toPiProvider(decl, Object.hasOwn(input.providers, name));
-    if (translated) piProviders[name] = translated;
+    const translated = toEngineProvider(decl, Object.hasOwn(input.providers, name));
+    if (translated) engineProviders[name] = translated;
   }
 
-  const names = Object.keys(piProviders);
+  const names = Object.keys(engineProviders);
   if (names.length === 0) {
     return { written: false, targetPath: input.targetPath, providers: [], errors: [] };
   }
 
   mkdirSync(dirname(input.targetPath), { recursive: true });
-  writeFileSync(input.targetPath, `${JSON.stringify({ providers: piProviders }, null, 2)}\n`, "utf8");
+  writeFileSync(input.targetPath, `${JSON.stringify({ providers: engineProviders }, null, 2)}\n`, "utf8");
   return { written: true, targetPath: input.targetPath, providers: names, errors: [] };
 }
 

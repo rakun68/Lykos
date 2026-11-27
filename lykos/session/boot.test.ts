@@ -456,7 +456,7 @@ describe("buildAppendSystemPromptOverride (T33.3 host injection site)", () => {
 // `this`, which is exactly the shape the real session is not.
 describe("startLiveCapture (2026-09-03 boot regression)", () => {
   it("calls a prototype-method subscribe with its session as the receiver", () => {
-    class PiLikeSession {
+    class EngineLikeSession {
       readonly sessionId = "sess-bind-1";
       private readonly _eventListeners: Array<(ev: unknown) => void> = [];
       subscribe(listener: (ev: unknown) => void): () => void {
@@ -472,7 +472,7 @@ describe("startLiveCapture (2026-09-03 boot regression)", () => {
       }
     }
 
-    const session = new PiLikeSession();
+    const session = new EngineLikeSession();
     const ledgerPath = join(mkdtempSync(join(tmpdir(), "lykos-live-bind-")), "ledger.db");
     const booted = {
       bootArtifacts: FROZEN,

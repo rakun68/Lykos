@@ -238,18 +238,18 @@ export function setExtensionCommands(specs: readonly ExtensionCommandSpec[]): vo
  * same word. Handled by Engine: a typed one is sent to the session as text, and
  * Engine's prompt path runs the command before any model call.
  */
-export interface PiCommandSpec {
+export interface EngineCommandSpec {
   name: string;
   description: string;
   /** The Engine extension that registered it: its package or file name. */
   extension: string;
 }
 
-let piCommands: readonly PiCommandSpec[] = [];
+let engineCommands: readonly EngineCommandSpec[] = [];
 
 /** T163: replace the engine-extension command roster. Called once per session from the boot path. */
-export function setPiExtensionCommands(specs: readonly PiCommandSpec[]): void {
-  piCommands = specs
+export function setEngineExtensionCommands(specs: readonly EngineCommandSpec[]): void {
+  engineCommands = specs
     .filter((c) => typeof c.name === "string" && c.name.length > 0)
     .map((c) => ({ ...c, name: c.name.replace(/^\//, "").toLowerCase() }));
 }
@@ -257,18 +257,18 @@ export function setPiExtensionCommands(specs: readonly PiCommandSpec[]): void {
 /**
  * T163: the engine-extension commands dispatch actually reaches. Dispatch tries a
  * skill, then a Lykos extension command, then a built-in, and only then hands
- * the text to Engine — so a Engine command whose word one of those owns can be typed
+ * the text to Engine — so an Engine command whose word one of those owns can be typed
  * and never run. It is left out here and named by `commandConflicts()`.
  */
-function reachablePiCommands(): readonly PiCommandSpec[] {
-  return piCommands.filter(
+function reachableEngineCommands(): readonly EngineCommandSpec[] {
+  return engineCommands.filter(
     (c) => !BUILTIN_WORDS.has(c.name) && resolveSkillName(c.name) === undefined && resolveExtensionCommandName(c.name) === undefined,
   );
 }
 
 /** T163: engine-extension commands as command specs, under the names Tab should offer. */
 export function piExtensionCommandSpecs(): readonly CommandSpec[] {
-  return reachablePiCommands().map((c) => ({
+  return reachableEngineCommands().map((c) => ({
     name: `/${c.name}`,
     // As for a Lykos extension's command: nothing says whether it sends a
     // message, so it is never presented as free.
@@ -279,10 +279,10 @@ export function piExtensionCommandSpecs(): readonly CommandSpec[] {
   }));
 }
 
-/** T163: resolve a typed word to a engine-extension command dispatch reaches, or undefined. */
+/** T163: resolve a typed word to an engine-extension command dispatch reaches, or undefined. */
 export function resolvePiCommandName(word: string): string | undefined {
   const lower = word.replace(/^\//, "").toLowerCase();
-  return reachablePiCommands().find((c) => c.name === lower)?.name;
+  return reachableEngineCommands().find((c) => c.name === lower)?.name;
 }
 
 /**
@@ -305,7 +305,7 @@ export function commandConflicts(): string[] {
       out.push(`/${c.name} from the Lykos extension ${c.extension} is shadowed by the skill ${c.name}; typing it runs the skill`);
     }
   }
-  for (const c of piCommands) {
+  for (const c of engineCommands) {
     const winner = owner(c.name);
     if (winner !== undefined) {
       out.push(`/${c.name} from the Engine extension ${c.extension} is shadowed by ${winner} /${c.name}; typing it runs ${winner}`);

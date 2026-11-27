@@ -179,7 +179,7 @@ describe("slashCandidates(query)", () => {
 
 describe("T163: every registered command is completable, or its conflict is reported", () => {
   it("holds across all four sources, including collisions between them", async () => {
-    const { commandConflicts, setExtensionCommands, setPiExtensionCommands, slashCandidates, isOwnedName } = await import(
+    const { commandConflicts, setExtensionCommands, setEngineExtensionCommands, slashCandidates, isOwnedName } = await import(
       "./commands.js"
     );
     const { parseInteractiveInput } = await import("./s0.js");
@@ -200,7 +200,7 @@ describe("T163: every registered command is completable, or its conflict is repo
     ];
     setSkillCommands(skills);
     setExtensionCommands(lykos);
-    setPiExtensionCommands(engine);
+    setEngineExtensionCommands(engine);
     try {
       const offered = new Set(slashCandidates().map((c) => c.name));
       const conflicts = commandConflicts().join("\n");
@@ -225,7 +225,7 @@ describe("T163: every registered command is completable, or its conflict is repo
       assert.match(conflicts, /\/shared from the Lykos extension demo-lykos is shadowed by the skill shared/);
     } finally {
       setExtensionCommands([]);
-      setPiExtensionCommands([]);
+      setEngineExtensionCommands([]);
     }
   });
 });

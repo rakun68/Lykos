@@ -25,7 +25,7 @@
 // an extension rather than the eleventh entry in a tool allowlist.
 //
 
-import type { InlineExtension, ToolResultEvent as PiToolResultEvent } from "@lykos/coding-agent";
+import type { InlineExtension, ToolResultEvent as EngineToolResultEvent } from "@lykos/coding-agent";
 import { ToolResultDiet, type ToolResultEvent } from "./prompt-diet.js";
 import {
   budgetNotice,
@@ -539,7 +539,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
         // next. It lands in the tail, never the head — T17 is not suspended.
         const content = note === undefined ? applied.content : appendNote(applied.content, note);
         return {
-          content: content as PiToolResultEvent["content"],
+          content: content as EngineToolResultEvent["content"],
           ...(applied.details !== undefined ? { details: applied.details } : {}),
         };
       });
