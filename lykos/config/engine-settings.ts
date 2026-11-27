@@ -108,6 +108,10 @@ export function configYamlToEngineSettings(raw: Record<string, unknown>): Settin
     if (isRecord(engine.thinking_budgets)) out.thinkingBudgets = { ...engine.thinking_budgets };
     if (asString(engine.transport)) out.transport = engine.transport;
     if (Array.isArray(engine.enabled_models)) out.enabledModels = [...engine.enabled_models];
+    if (Array.isArray(engine.packages)) out.packages = [...engine.packages];
+    if (Array.isArray(engine.npm_command) && engine.npm_command.every((s) => typeof s === "string")) {
+      out.npmCommand = [...engine.npm_command];
+    }
     if (asString(engine.shell_path)) out.shellPath = engine.shell_path;
     if (typeof engine.shell_command_prefix === "string") out.shellCommandPrefix = engine.shell_command_prefix;
     if (asString(engine.steering_mode)) out.steeringMode = engine.steering_mode;
@@ -268,6 +272,8 @@ export function applyEngineSettingsToConfigYaml(
     ["thinkingBudgets", "thinking_budgets"],
     ["transport", "transport"],
     ["enabledModels", "enabled_models"],
+    ["packages", "packages"],
+    ["npmCommand", "npm_command"],
     ["shellPath", "shell_path"],
     ["shellCommandPrefix", "shell_command_prefix"],
     ["steeringMode", "steering_mode"],
@@ -471,6 +477,8 @@ function collectYamlDiffOps(prev: Settings, next: Settings): YamlPatchOp[] {
     ["thinkingBudgets", "thinking_budgets"],
     ["transport", "transport"],
     ["enabledModels", "enabled_models"],
+    ["packages", "packages"],
+    ["npmCommand", "npm_command"],
     ["shellPath", "shell_path"],
     ["shellCommandPrefix", "shell_command_prefix"],
     ["steeringMode", "steering_mode"],

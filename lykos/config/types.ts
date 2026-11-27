@@ -628,6 +628,8 @@ export interface EngineSettingsConfig {
   };
   transport?: "sse" | "websocket" | "auto";
   enabled_models?: string[];
+  packages?: Array<string | { source: string; [key: string]: unknown }>;
+  npm_command?: string[];
   shell_path?: string;
   shell_command_prefix?: string;
   steering_mode?: "all" | "one-at-a-time";

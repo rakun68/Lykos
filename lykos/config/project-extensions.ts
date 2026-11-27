@@ -6,8 +6,9 @@
 // `--trust-workspace`) passes the trust gate and trusts nothing else. Default extensions (they ship inside
 // Lykos) and extensions the user's own config declares are not the project's, and are never touched.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
+import { readYamlObjectFile } from "./yaml-file.js";
 import { CONTAINMENT_LEVELS, DELEGATED_DEFAULT_LEVEL } from "../containment/request.js";
 import type { ContainmentLevel } from "../containment/containment.js";
 import { defaultExtensionPath } from "../extensions/defaults/index.js";
@@ -129,15 +130,38 @@ export function withoutUntrustedProjectExtensions(input: ProjectExtensionsInput)
 }
 
 /**
- * The packages a project's own `.lykos/settings.json` lists, as written. Engine installs a listed package on the host, so
- * for an untrusted project they are named as skipped (the session hides the file from Engine, see `piProjectTrusted`).
+ * The packages a project's own `.lykos/config.yaml` (`engine.packages`) lists.
+ * Engine installs a listed package on the host, so for an untrusted project
+ * they are named as skipped (and the session's `ConfigYamlSettingsStorage`
+ * withholds the project layer from the engine). Never reads `settings.json`.
  */
-/**
- * ADR-0065 decision 8 (#66): `config.yaml` is the only settings file, so no
- * project `settings.json` is ever read. Kept as a no-op export for callers.
- */
-export function projectEnginePackages(_cwd: string): SkippedItem[] {
-  return [];
+export function projectEnginePackages(cwd: string): SkippedItem[] {
+  const path = join(cwd, ".lykos", "config.yaml");
+  if (!existsSync(path)) return [];
+  try {
+    const raw = readYamlObjectFile(path);
+    const engine = raw.engine;
+    if (typeof engine !== "object" || engine === null || Array.isArray(engine)) return [];
+    const packages = (engine as Record<string, unknown>).packages;
+    if (!Array.isArray(packages)) return [];
+    const out: SkippedItem[] = [];
+    for (const entry of packages) {
+      if (typeof entry === "string" && entry.length > 0) {
+        out.push({ kind: "engine-package", source: entry });
+      } else if (
+        typeof entry === "object" &&
+        entry !== null &&
+        typeof (entry as { source?: unknown }).source === "string" &&
+        (entry as { source: string }).source.length > 0
+      ) {
+        out.push({ kind: "engine-package", source: (entry as { source: string }).source });
+      }
+    }
+    return out;
+  } catch {
+    // Malformed config.yaml is reported by config loading; treat as no declared packages here.
+    return [];
+  }
 }
 
 /**

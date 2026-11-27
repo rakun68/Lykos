@@ -1013,7 +1013,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
   // the same value for the process so an extension's `getAgentDir()` agrees.
   const agentDir = opts.globalDir ?? lykosHomeDir();
   const settingsManager = createEngineSettingsManager({
-    cwd,
+    cwd: opts.stateRoot ?? cwd,
     globalDir: agentDir,
     projectTrusted: opts.piProjectTrusted !== false,
   });

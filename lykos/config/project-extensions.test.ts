@@ -76,13 +76,34 @@ describe("how skipped extensions are named (T183)", () => {
     assert.match(skippedLabel({ kind: "engine-package", source: "npm:x" }), /^engine package npm:x \(install withheld/);
   });
 
-  it("reads the packages a project's .lykos/settings.json lists, strings and objects, and nothing from a missing or broken file", () => {
+  it("reads the packages a project's .lykos/config.yaml lists under engine.packages, ignoring .pi/settings.json and .lykos/settings.json", () => {
     const { cwd } = setup("");
     assert.deepEqual(projectEnginePackages(cwd), []);
-    mkdirSync(join(cwd, ".lykos"));
-    writeFileSync(join(cwd, ".lykos", "settings.json"), JSON.stringify({ packages: ["npm:foo@1.0.0", { source: "git:github.com/x/y" }, 3, {}] }));
-    assert.deepEqual(projectEnginePackages(cwd), [{ kind: "engine-package", source: "npm:foo@1.0.0" }, { kind: "engine-package", source: "git:github.com/x/y" }]);
-    writeFileSync(join(cwd, ".lykos", "settings.json"), "{ not json");
+
+    // Legacy settings.json files under both .pi/ and .lykos/ are ignored (#66).
+    mkdirSync(join(cwd, ".pi"), { recursive: true });
+    writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ packages: ["npm:ignored-pi@1.0.0"] }));
+    writeFileSync(join(cwd, ".lykos", "settings.json"), JSON.stringify({ packages: ["npm:ignored-lykos@1.0.0"] }));
+    assert.deepEqual(projectEnginePackages(cwd), []);
+
+    writeFileSync(
+      join(cwd, ".lykos", "config.yaml"),
+      [
+        "engine:",
+        "  packages:",
+        "    - npm:foo@1.0.0",
+        "    - { source: git:github.com/x/y }",
+        "    - 3",
+        "    - {}",
+        "",
+      ].join("\n"),
+    );
+    assert.deepEqual(projectEnginePackages(cwd), [
+      { kind: "engine-package", source: "npm:foo@1.0.0" },
+      { kind: "engine-package", source: "git:github.com/x/y" },
+    ]);
+
+    writeFileSync(join(cwd, ".lykos", "config.yaml"), "{ not yaml: [");
     assert.deepEqual(projectEnginePackages(cwd), []);
   });
 });

@@ -735,13 +735,13 @@ export default function (engine) {
       const world = await scriptedWorld({
         files: {
           "a.txt": BODY,
-          // The project's own Engine settings list an npm package and name the command that installs it. Engine runs that
-          // command on the host for a listed package that is not installed; the fake one leaves a marker instead.
-          ".lykos/settings.json": JSON.stringify({ npmCommand: [process.execPath, fakeNpm], packages: ["npm:lykos-t183-package@1.0.0"] }),
         },
         config:
           "feedback:\n  enabled: false\ngate:\n  enabled: false\ndelegation:\n  spec_check: false\nextensions:\n  - { name: lykos-prune }\n" +
           "  - { name: demo-user-ext, version: 1.0.0 }\n  - { name: demo-project-ext, version: 1.0.0 }\n" +
+          // The project's own engine config lists an npm package and names the command that installs it. Engine runs that
+          // command on the host for a listed package that is not installed; the fake one leaves a marker instead.
+          `engine:\n  npm_command: ${JSON.stringify([process.execPath, fakeNpm])}\n  packages:\n    - npm:lykos-t183-package@1.0.0\n` +
           // A project credential that is a command: Engine would run it on the host when it resolves the key.
           'providers:\n  deepseek:\n    auth: api_key\n    source: "!echo project-command"\n',
         script: [
