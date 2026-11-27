@@ -36,7 +36,7 @@ const CHECKS = [
 	{ name: "@earendil-works", re: /@earendil-works/i },
 	{ name: "@mariozechner", re: /@mariozechner/i },
 	{ name: "pi\\.dev", re: /pi\.dev/i },
-	{ name: "\\bpi\\b", re: /\bpi\b/i },
+	{ name: "(?:\\b|\\\\[nrt])pi\\b", re: /(?:\b|\\[nrt])pi\b/i },
 	{ name: "π", re: /π/ },
 ];
 

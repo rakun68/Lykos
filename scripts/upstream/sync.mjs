@@ -237,7 +237,10 @@ const REPLACEMENTS = [
 	[/\bgetPiDocsClassification\b/g, "getLykosDocsClassification"],
 	[/\bpiSettings\b/g, "lykosSettings"],
 
-	// Word-boundary standalone Pi / pi / PI (Math.PI and LaTeX `\pi` are protected per-file)
+	// Word-boundary standalone Pi / pi / PI (including after JS string escapes like `\nPi`)
+	[/\\nPi\b/g, "\\nLykos"],
+	[/\\nPI\b/g, "\\nLYKOS"],
+	[/\\npi\b/g, "\\nlykos"],
 	[/\bPi\b/g, "Lykos"],
 	[/\bPI\b/g, "LYKOS"],
 	[/\bpi\b/g, "lykos"],
