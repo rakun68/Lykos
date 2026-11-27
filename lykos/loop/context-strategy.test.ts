@@ -33,6 +33,10 @@ describe("resolveContextStrategy (T150)", () => {
     assert.deepEqual(resolveContextStrategy("engine", []), { declared: "engine", active: "engine" });
   });
 
+  it("keeps legacy config selecting the engine without a fallback warning", () => {
+    assert.deepEqual(resolveContextStrategy("pi", []), { declared: "pi", active: "engine" });
+  });
+
   it("an unknown value falls back to engine and names the allowed values", () => {
     const r = resolveContextStrategy("summarize", BOTH);
     assert.equal(r.active, "engine");

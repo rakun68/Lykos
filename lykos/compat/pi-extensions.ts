@@ -21,6 +21,8 @@ export const UPSTREAM_PI_DIR = ".pi";
 export const UPSTREAM_PI_USER_AGENT_DIR = "~/.pi/agent";
 /** OpenAI Codex OAuth allowlisted client originator. */
 export const UPSTREAM_CODEX_ORIGINATOR = "pi";
+/** Existing configuration can still request the engine compaction strategy by its old name. */
+export const LEGACY_CONTEXT_STRATEGY = "pi";
 /** Stored ledger values kept under their original Pi spellings so existing ledgers stay comparable (no backfill). */
 export const LEGACY_COMPACTION_TRIGGER_THRESHOLD = "pi-threshold" as const;
 export const LEGACY_COMPACTION_TRIGGER_OVERFLOW = "pi-overflow" as const;

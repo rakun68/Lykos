@@ -20,6 +20,8 @@
 // longer falls back to `engine` for being unbuilt; it still does below the
 // smallest tier (boot decides that, from the model's window).
 
+import { LEGACY_CONTEXT_STRATEGY } from "../compat/pi-extensions.js";
+
 export type ContextStrategy = "self-compact" | "continue" | "engine";
 
 export const CONTEXT_STRATEGIES: readonly ContextStrategy[] = ["self-compact", "continue", "engine"];
@@ -38,7 +40,7 @@ export interface ResolvedContextStrategy {
   declared: string;
   /** What actually runs in this session. Exactly one. */
   active: ContextStrategy;
-  /** Set whenever `active` differs from `declared`: the one line the session prints. */
+  /** The line the session prints when the declared strategy is invalid or unavailable. */
   note?: string;
 }
 
@@ -57,6 +59,7 @@ export function resolveContextStrategy(
   loadedExtensions: readonly string[],
 ): ResolvedContextStrategy {
   const value = declared ?? DEFAULT_CONTEXT_STRATEGY;
+  if (value === LEGACY_CONTEXT_STRATEGY) return { declared: value, active: "engine" };
   if (!isContextStrategy(value)) {
     return {
       declared: value,
