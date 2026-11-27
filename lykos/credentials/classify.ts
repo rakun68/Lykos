@@ -323,7 +323,7 @@ export function isDefinitiveOAuthFailure(errorMessage: string): boolean {
   return OAUTH_HTTP_AUTH_PATTERN.test(errorMessage) && !OAUTH_TRANSIENT_FAILURE_PATTERN.test(errorMessage);
 }
 
-/** Engine's `ModelsError` text when `oauth.refresh` throws (`lykos-ai/dist/auth/resolve.js`). */
+/** Engine's `ModelsError` text when `oauth.refresh` throws (`@lykos/ai/dist/auth/resolve.js`). */
 const OAUTH_REFRESH_FAILED_RE = /^OAuth refresh failed for /;
 
 // ---------------------------------------------------------------------------

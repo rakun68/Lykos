@@ -101,14 +101,14 @@ export function withLiveCacheKey<T>(payload: T, key: LiveCacheKey | undefined, m
 
 /**
  * The `@lykos/coding-agent` version `affinityHeaders` was copied from; a test
- * fails when the installed one differs. Engine runs the lykos-ai copy bundled inside that package
+ * fails when the installed one differs. Engine runs the `@lykos/ai` copy paired with that package
  * (`dist/bundle`), so its version, which package.json pins exactly, is the one that counts.
  */
 export const AFFINITY_HEADERS_READ_FROM_PI = "1.6.1";
 
 /**
  * The routing headers Engine writes from the session id for a model that sends session-affinity
- * headers, with the live turn's id. **Copied from lykos-coding-agent 1.6.1's lykos-ai**
+ * headers, with the live turn's id. **Copied from `@lykos/coding-agent` 1.6.1's `@lykos/ai`**
  * (`api/openai-completions.js` `createClient` and `getCompat`, `api/anthropic-messages.js`
  * `createClient` and `getAnthropicCompat`), because Engine exposes no function for it. A model on
  * OpenRouter sends them unless its compat says otherwise; any other model only when

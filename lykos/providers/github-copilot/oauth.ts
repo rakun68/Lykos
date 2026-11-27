@@ -2,7 +2,7 @@
 //
 // Every wire value (client id, device-flow headers, URLs, the
 // `copilot_internal/v2/token` exchange, `availableModelIds`) is Engine 0.84.3's
-// (`lykos-ai/dist/auth/oauth/github-copilot.js`), the flow that produced every
+// (`@lykos/ai/dist/auth/oauth/github-copilot.js`), the flow that produced every
 // Copilot row stored today. Engine's `toAuth` stays in charge and reads the Copilot
 // token's `proxy-ep` for the base URL (plans D1 and D2). The enterprise-domain
 // prompt comes first, then the domain-dependent device flow and polling.

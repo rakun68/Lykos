@@ -10,6 +10,7 @@ import {
   resolveImportPath,
   scanFile,
   scanProductionRoot,
+  scanRepoDocsRoot,
   scanSources,
   violationsForRule,
 } from "./dependency-scan.js";
@@ -110,5 +111,15 @@ describe("P0.5 dependency scan against the target map", () => {
       assert.equal(rule.status, "green", `${rule.id} is green after ticket 07`);
       assert.equal(rule.greenTicket, undefined);
     }
+  });
+
+  it("repository reference docs, README.md, and GLOSSARY.md stay clean of Pi references (#65)", () => {
+    const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+    const violations = scanRepoDocsRoot(repoRoot);
+    assert.deepEqual(
+      violations,
+      [],
+      violations.length > 0 ? `doc Pi violations:\n${violations.map(formatViolation).join("\n")}` : undefined,
+    );
   });
 });

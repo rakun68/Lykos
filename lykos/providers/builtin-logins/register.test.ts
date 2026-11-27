@@ -4,7 +4,7 @@
 // and github-copilot is a wrapper whose prototype is Engine's own provider: everything but
 // `auth.oauth.login` / `auth.oauth.refresh` is the builtin's, `toAuth` included.
 // D2 / D5.2: rows shaped exactly as Engine 0.84.3's flows write them (field names read from
-// lykos-ai dist/auth/oauth/{anthropic,openai-codex,github-copilot}.js) resolve through the
+// `@lykos/ai` dist/auth/oauth/{anthropic,openai-codex,github-copilot}.js) resolve through the
 // runtime's `getAuth` with Engine's `toAuth`, and refresh through Lykos's refresh against a
 // fake server, updating the same pool row. D5.4: Anthropic streaming still runs Engine's own
 // provider and reaches the fake Anthropic-wire server with the pooled OAuth token.

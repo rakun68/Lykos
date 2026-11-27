@@ -1,7 +1,7 @@
 // Dependency-rule scan against the target module map. Each rule is encoded
 // with a pending state naming the work that turns it green.
 
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 export type RuleId =
@@ -284,6 +284,56 @@ export function scanProductionRoot(lykosRoot: string): Violation[] {
   for (const rel of walkProductionTs(lykosRoot)) {
     const source = readFileSync(join(lykosRoot, rel), "utf8");
     violations.push(...scanFile(rel, source));
+  }
+  return violations;
+}
+
+function walkMarkdown(root: string, prefix = ""): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(root)) {
+    const full = join(root, entry);
+    const rel = prefix ? `${prefix}/${entry}` : entry;
+    if (statSync(full).isDirectory()) {
+      out.push(...walkMarkdown(full, rel));
+      continue;
+    }
+    if (entry.endsWith(".md")) out.push(rel);
+  }
+  return out;
+}
+
+/**
+ * Scan repository reference docs (`docs/reference/`, `README.md`, `GLOSSARY.md`)
+ * for banned Pi references (#65). Historical ADRs (`docs/adr/`) and the single
+ * fork-attribution sentence in `README.md` are the named exceptions.
+ */
+export function scanRepoDocsRoot(repoRoot: string): Violation[] {
+  const files: string[] = [];
+  for (const top of ["README.md", "GLOSSARY.md"]) {
+    if (existsSync(join(repoRoot, top))) files.push(top);
+  }
+  const refDir = join(repoRoot, "docs", "reference");
+  if (existsSync(refDir)) {
+    files.push(...walkMarkdown(refDir, "docs/reference"));
+  }
+  const violations: Violation[] = [];
+  for (const rel of files) {
+    const lines = readFileSync(join(repoRoot, rel), "utf8").split("\n");
+    lines.forEach((rawLine, index) => {
+      // Named exception: the one fork-attribution line in README.md (AGENTS.md).
+      if (rel === "README.md" && /Lykos is a fork of Pi\b/.test(rawLine)) return;
+      for (const { name, re } of BANNED_PI_PATTERNS) {
+        if (re.test(rawLine)) {
+          violations.push({
+            file: rel,
+            line: index + 1,
+            rule: "no-engine-outside-compat",
+            detail: `${rel} matches ${name} outside historical ADRs and README fork line`,
+          });
+          break;
+        }
+      }
+    });
   }
   return violations;
 }

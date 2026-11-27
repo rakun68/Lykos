@@ -13,7 +13,7 @@
 // `installMissingHostExtensions`. Only this file is new, because Engine's loader
 // hands a module Engine's API and a Lykos extension wants Lykos's.
 //
-// **Entry resolution mirrors Engine's, read at source** (`lykos-coding-agent`
+// **Entry resolution mirrors Engine's, read at source** (`@lykos/coding-agent`
 // `dist/core/extensions/loader.js` `resolveExtensionEntries`): a
 // `package.json` manifest listing entry files, else `index.ts`, else
 // `index.js`. Engine's manifest key is `engine`; ours is `lykos`, so one package can

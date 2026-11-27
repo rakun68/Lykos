@@ -159,8 +159,6 @@ Configuration is layered: shipped defaults, then `~/.lykos/config.yaml`, then th
 ## Coming next
 
 - **Rust where it counts.** Rewriting hot-path modules in Rust for startup time and speed.
-- **Detaching from Pi.** Lykos becomes its own fork of Pi rather than depending on it. It runs
-  alongside an existing Pi install and no longer needs a `.pi/` directory.
 - **Lykos orchestrating Lykos.** Running a task, then a whole phase of tickets, through review
   cycles from the CLI.
 - **A rebuilt terminal UI** with a command palette, model picker and inline diffs, then a desktop

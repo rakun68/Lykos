@@ -43,7 +43,7 @@ const ARCHIVE_COMMANDS: ReadonlyArray<{ command: string; expect: "explore" | "ot
   },
   {
     command:
-      'grep -rn "mode" "C:\\Workspace\\Projects\\Lykos\\node_modules\\@earendil-works\\lykos-coding-agent\\README.md" | head -20; echo ---; grep -rln "mode" "C:\\Workspace\\Projects\\Lykos\\node_modules\\@earendil-works\\lykos-coding-agent\\docs" 2>/dev/null | head',
+      'grep -rn "mode" "C:\\Workspace\\Projects\\Lykos\\packages\\coding-agent\\README.md" | head -20; echo ---; grep -rln "mode" "C:\\Workspace\\Projects\\Lykos\\packages\\coding-agent\\docs" 2>/dev/null | head',
     expect: "explore",
     why: "backslashes inside a quoted Windows path must not break tokenization",
   },

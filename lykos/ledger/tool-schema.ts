@@ -63,7 +63,7 @@ export function estimateTokensChars4(text: string): number {
 }
 
 /**
- * OpenAI-compatible function-calling payload (DeepSeek's path through lykos-ai).
+ * OpenAI-compatible function-calling payload (DeepSeek's path through `@lykos/ai`).
  * Field order is fixed so the hash is stable across process runs.
  */
 export function toolToWireFunction(tool: CatalogTool): {

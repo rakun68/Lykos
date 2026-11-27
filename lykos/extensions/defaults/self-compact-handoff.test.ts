@@ -51,7 +51,7 @@ describe("the live session's routing headers", () => {
     const flagged = { api: "openai-completions", provider: "fireworks", compat: { sendSessionAffinityHeaders: true } };
     assert.deepEqual(affinityHeaders(flagged, undefined), {});
   });
-  it("were copied from the lykos-coding-agent that is installed", () => {
+  it("were copied from the @lykos/coding-agent that is installed", () => {
     let dir = dirname(fileURLToPath(import.meta.resolve("@lykos/coding-agent")));
     let version: string | undefined;
     for (;;) {
@@ -71,7 +71,7 @@ describe("the live session's routing headers", () => {
     assert.equal(
       version,
       AFFINITY_HEADERS_READ_FROM_PI,
-      `affinityHeaders copies the session-affinity header logic of the lykos-ai bundled in lykos-coding-agent ${AFFINITY_HEADERS_READ_FROM_PI} (openai-completions.js and anthropic-messages.js createClient); lykos-coding-agent is now ${version}. Re-read those two functions, update affinityHeaders, then bump AFFINITY_HEADERS_READ_FROM_PI.`,
+      `affinityHeaders copies the session-affinity header logic of @lykos/ai paired with @lykos/coding-agent ${AFFINITY_HEADERS_READ_FROM_PI} (openai-completions.js and anthropic-messages.js createClient); @lykos/coding-agent is now ${version}. Re-read those two functions, update affinityHeaders, then bump AFFINITY_HEADERS_READ_FROM_PI.`,
     );
   });
   it("are x-session-affinity alone for anthropic-messages, and nothing without the flag", () => {

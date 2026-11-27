@@ -75,7 +75,7 @@ export const REWIND_RESTORES: ReadonlyArray<{ restore: RewindRestore; label: str
 /** T265: what a picker asks once summarize is chosen; an empty answer is no note. */
 export const SUMMARIZE_NOTE_PROMPT = "add context for the summary (optional)";
 
-/** The slice of Engine's `Usage` (lykos-ai, a dependency of Engine's, not of Lykos's) a summarizer call reports. */
+/** The slice of Engine's `Usage` (`@lykos/ai`) a summarizer call reports. */
 export interface SummarizerUsage {
   input?: number;
   output?: number;

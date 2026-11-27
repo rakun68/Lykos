@@ -117,7 +117,7 @@ export async function createLykosModelRuntime(opts: LykosModelRuntimeOptions = {
     });
   // Ticket 08 (ADR-0027): Engine defaults an omitted modelsPath to
   // getAgentDir()/models.json and keeps models-store.json beside it
-  // (lykos-coding-agent dist/core/model-runtime.js create()). Name the lykos-home
+  // (`@lykos/coding-agent` dist/core/model-runtime.js create()). Name the lykos-home
   // here so no caller depends on LYKOS_CODING_AGENT_DIR having been set.
   const runtime = await ModelRuntime.create({
     modelsPath: opts.modelsPath ?? join(lykosHomeDir(), "models.json"),

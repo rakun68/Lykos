@@ -6,7 +6,7 @@
 //
 // Deliberate choices:
 // - The listener binds 127.0.0.1 only, as Engine 0.84.3's own flows do (`CALLBACK_HOST` in
-//   lykos-ai dist/auth/oauth/anthropic.js).
+//   `@lykos/ai` dist/auth/oauth/anthropic.js).
 // - No `/launch` route and no native-scheme receiver: neither provider here uses one.
 // - A failed token request names its status only: the body may carry a token. No thrown message here carries a token.
 // - The interaction is Engine's native one (`prompt` / `notify`), which `runLoginFlow` supplies.

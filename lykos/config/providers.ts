@@ -193,7 +193,7 @@ export interface GenerateProviderConfigResult {
 }
 
 /**
- * Engine's streamable APIs (KnownApi in lykos-ai types.d.ts line 15).
+ * Engine's streamable APIs (KnownApi in `@lykos/ai` `dist/types.d.ts`).
  */
 export const KNOWN_STREAMABLE_APIS: ReadonlySet<string> = new Set([
   "openai-completions",

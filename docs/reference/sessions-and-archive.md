@@ -243,7 +243,7 @@ interactive session, with the same ledger row and archive; only its approvals, q
 output travel over the server's protocol. A server that exits closes its idle sessions, and each
 is resumable like any other.
 
-Lykos runs in-process on Node using Engine's `@earendil-works/lykos-coding-agent` SDK directly via
+Lykos runs in-process on Node using its `@lykos/coding-agent` SDK directly via
 `createAgentSession()`.
 
 ### 3.1 Zero Patches to Engine

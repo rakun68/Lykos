@@ -3,7 +3,7 @@
 // `wrapStreamWithRotation` replaces one `ModelRuntime` instance's
 // `streamSimple` with an own property that calls the original bound method.
 // Engine's agent `streamFn` calls `modelRuntime.streamSimple` for every session,
-// subagent and extension stream (`lykos-coding-agent/dist/core/sdk.js`), so this
+// subagent and extension stream (`@lykos/coding-agent/dist/core/sdk.js`), so this
 // one seam covers them all without patching Engine (AGENTS.md rule 7).
 //
 // Each call runs attempts. An attempt runs Engine's original `streamSimple` inside
@@ -149,7 +149,7 @@ function isContentEvent(event: AssistantMessageEvent): boolean {
   );
 }
 
-/** An error message shaped as Engine's own setup failures are (`lykos-ai/dist/api/lazy.js`). */
+/** An error message shaped as Engine's own setup failures are (`@lykos/ai/dist/api/lazy.js`). */
 function errorMessage(model: EngineModel, text: string): AssistantMessage {
   return {
     role: "assistant",

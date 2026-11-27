@@ -14,7 +14,7 @@ const INSTRUCTIONS =
   "This is an aside, not part of the task: answer the question below briefly, in markdown, from the conversation " +
   "and what you already know. Use no tools and change nothing.";
 
-/** lykos-ai is Engine's own dependency, not Lykos's: its message type is read off the runtime that returns it. */
+/** `@lykos/ai` is Engine's own package: its message type is read off the runtime that returns it. */
 export type AssistantMessage = Awaited<ReturnType<AgentSession["modelRuntime"]["completeSimple"]>>;
 
 export interface AsideAnswer {

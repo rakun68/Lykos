@@ -1,6 +1,6 @@
 // Per-call latency and TTFT, computed from Engine's own event stream.
 //
-// Event boundaries confirmed from lykos-coding-agent's own docs/sdk.md (fetched
+// Event boundaries confirmed from `@lykos/coding-agent`'s own docs/sdk.md (fetched
 // 2026-08-31 against @lykos/coding-agent@0.84.4, the pinned
 // version): "message_start" fires once per model call, before "message_end".
 // "message_update" fires on every streamed chunk in between. TTFT is defined

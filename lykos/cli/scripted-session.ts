@@ -60,7 +60,7 @@ import { runShow } from "./show.js";
 // The faux provider, reached where Engine installs it
 // ---------------------------------------------------------------------------
 
-/** The slice of Engine's faux module this seam uses (lykos-ai `dist/providers/faux.d.ts`). */
+/** The slice of Engine's faux module this seam uses (`@lykos/ai` `dist/providers/faux.d.ts`). */
 interface FauxContent {
   type: string;
   [k: string]: unknown;
@@ -104,7 +104,7 @@ let fauxModule: Promise<FauxModule> | undefined;
 
 /**
  * `@lykos/ai` is Engine's dependency, not Lykos's: npm installs it
- * under `lykos-coding-agent/node_modules` (Engine ships a shrinkwrap). Try the hoisted
+ * under `@lykos/coding-agent/node_modules` (if nested). Try the hoisted
  * name first in case a future install flattens it, then the nested path
  * beside the resolved coding-agent entry.
  */
