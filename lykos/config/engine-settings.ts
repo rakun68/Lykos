@@ -8,7 +8,8 @@
 // Where Lykos already owns a key (`models.default`, `compaction.*`, `retry.*`),
 // Lykos's key is the only one and maps bidirectionally to the engine setting.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   SettingsManager,
@@ -18,9 +19,8 @@ import {
   type SettingsStorage,
 } from "@lykos/coding-agent";
 import { lockSync } from "proper-lockfile";
-import { parseDocument } from "yaml";
-import { stderrWrite } from "../io-mode.js";
-import { readYamlObjectFile, setSectionScalarInConfig } from "./yaml-file.js";
+import { isMap, isScalar, parseDocument, stringify } from "yaml";
+import { parseYaml, setSectionScalarInConfig } from "./yaml-file.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -551,26 +551,30 @@ function collectYamlDiffOps(prev: Settings, next: Settings): YamlPatchOp[] {
 
 /**
  * Apply runtime `Settings` changes onto raw `config.yaml` text while preserving
- * comments and untouched lines. Simple 2-level scalar edits use the shared
- * line-preserving `setSectionScalarInConfig` helper; nested/complex edits and
- * deletions go through `yaml.parseDocument()` AST manipulation.
+ * comments and untouched lines. YAML source ranges identify scalars in both
+ * block and flow mappings. Collection changes and deletions use the YAML AST.
  */
 export function applyEngineSettingsToConfigYamlText(rawText: string, prev: Settings, next: Settings): string {
   const ops = collectYamlDiffOps(prev, next);
   if (ops.length === 0) return rawText;
   let text = rawText;
+  const lineEnding = rawText.includes("\r\n") ? "\r\n" : "\n";
   for (const op of ops) {
-    if (op.value !== undefined && op.path.length === 2 && isSimpleInlineScalar(op.value)) {
-      text = setSectionScalarInConfig(text, op.path[0]!, op.path[1]!, String(op.value));
-    } else {
-      const doc = parseDocument(text);
-      if (op.value === undefined) {
-        doc.deleteIn(op.path);
-      } else {
-        doc.setIn(op.path, op.value);
-      }
-      text = doc.toString();
+    const doc = parseDocument(text);
+    if (doc.errors.length > 0) throw doc.errors[0];
+    const scalar = isSimpleInlineScalar(op.value) ? stringify(op.value).trimEnd() : undefined;
+    const node = doc.getIn(op.path, true);
+    if (scalar !== undefined && isScalar(node) && node.range && !text.slice(node.range[0], node.range[1]).includes("\n")) {
+      text = text.slice(0, node.range[0]) + scalar + text.slice(node.range[1]);
+      continue;
     }
+    if (scalar !== undefined && op.path.length === 2 && !doc.has(op.path[0]) && (doc.contents === null || (isMap(doc.contents) && !doc.contents.flow))) {
+      text = setSectionScalarInConfig(text, op.path[0]!, op.path[1]!, scalar).replace(/\r?\n/g, lineEnding);
+      continue;
+    }
+    if (op.value === undefined) doc.deleteIn(op.path);
+    else doc.setIn(op.path, op.value);
+    text = doc.toString().replace(/\n/g, lineEnding);
   }
   return text;
 }
@@ -604,27 +608,38 @@ export class ConfigYamlSettingsStorage implements SettingsStorage {
     const filePath = scope === "global" ? this.globalConfigPath : this.projectConfigPath;
     const dir = dirname(filePath);
     let release: (() => void) | undefined;
+    let lockError: unknown;
     if (existsSync(dir)) {
       try {
         release = lockSync(dir, { realpath: false });
-      } catch (err) {
-        // Proceed unlocked rather than dropping a settings read/write (e.g. read-only dir
-        // or stale lock contention), but report the failure so it is never silent.
-        stderrWrite(`lykos: could not lock ${dir} for config.yaml: ${err instanceof Error ? err.message : String(err)}\n`);
+      } catch (error) {
+        // Atomic replacement keeps reads safe during contention. A writer must hold the lock.
+        lockError = error;
       }
     }
     try {
       const hasFile = existsSync(filePath);
       const rawText = hasFile ? readFileSync(filePath, "utf8") : "";
-      const raw = hasFile ? readYamlObjectFile(filePath) : {};
-      const prevSettings = configYamlToEngineSettings(raw);
+      const raw = parseYaml(rawText);
+      if (raw != null && !isRecord(raw)) throw new Error(`lykos: ${filePath} did not parse to an object`);
+      const prevSettings = configYamlToEngineSettings(raw ?? {});
       const current = Object.keys(prevSettings).length > 0 ? JSON.stringify(prevSettings) : undefined;
       const next = fn(current);
-      if (next !== undefined && next !== current) {
-        const nextSettings = JSON.parse(next) as Settings;
-        const updatedText = applyEngineSettingsToConfigYamlText(rawText, prevSettings, nextSettings);
+      if (next === undefined || next === current) return;
+      if (lockError !== undefined) throw lockError;
+      if (release === undefined) {
         mkdirSync(dir, { recursive: true });
-        writeFileSync(filePath, updatedText, "utf8");
+        release = lockSync(dir, { realpath: false });
+        if (existsSync(filePath)) throw new Error(`lykos: ${filePath} was created during the settings save, retry the change`);
+      }
+      const updatedText = applyEngineSettingsToConfigYamlText(rawText, prevSettings, JSON.parse(next) as Settings);
+      const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
+      const mode = hasFile ? statSync(filePath).mode & 0o777 : 0o600;
+      try {
+        writeFileSync(temporaryPath, updatedText, { encoding: "utf8", flag: "wx", mode });
+        renameSync(temporaryPath, filePath);
+      } finally {
+        rmSync(temporaryPath, { force: true });
       }
     } finally {
       release?.();

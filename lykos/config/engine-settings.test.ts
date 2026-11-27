@@ -19,7 +19,9 @@ import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { createAgentSession, ModelRuntime } from "@lykos/coding-agent";
 import type { AgentSession, CreateAgentSessionOptions, CreateAgentSessionResult } from "@lykos/coding-agent";
-import { createEngineSettingsManager } from "./engine-settings.js";
+import { lockSync } from "proper-lockfile";
+import { applyEngineSettingsToConfigYamlText, ConfigYamlSettingsStorage, createEngineSettingsManager } from "./engine-settings.js";
+import { parseYaml } from "./yaml-file.js";
 import { SHIPPED_DEFAULTS } from "./defaults.js";
 import { loadConfig } from "./load.js";
 import { AutoApproveGate } from "../gate/approval.js";
@@ -226,6 +228,34 @@ describe("config.yaml feeds every engine setting group (#66)", () => {
       assert.equal(existsSync(join(cwd, ".lykos", "settings.json")), false, "must never write project settings.json");
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves flow mappings, numeric-looking strings, and CRLF when saving", () => {
+    const original = "# keep line endings\r\nengine: { transport: sse, shell_command_prefix: command } # keep\r\n";
+    const saved = applyEngineSettingsToConfigYamlText(
+      original,
+      { transport: "sse", shellCommandPrefix: "command" },
+      { transport: "websocket", shellCommandPrefix: "001" },
+    );
+    assert.deepEqual(parseYaml(saved), { engine: { transport: "websocket", shell_command_prefix: "001" } });
+    assert.match(saved, /# keep line endings\r\n/);
+    assert.match(saved, /# keep\r\n$/);
+  });
+
+  it("refuses to overwrite YAML held by another writer", () => {
+    const globalDir = mkdtempSync(join(tmpdir(), "lykos-settings-lock-"));
+    const configPath = join(globalDir, "config.yaml");
+    const original = "engine:\n  thinking_level: low\n";
+    writeFileSync(configPath, original);
+    const release = lockSync(globalDir, { realpath: false });
+    try {
+      const storage = new ConfigYamlSettingsStorage({ cwd: globalDir, globalDir });
+      assert.throws(() => storage.withLock("global", () => '{"defaultThinkingLevel":"high"}'), { code: "ELOCKED" });
+      assert.equal(readFileSync(configPath, "utf8"), original);
+    } finally {
+      release();
+      rmSync(globalDir, { recursive: true, force: true });
     }
   });
 
