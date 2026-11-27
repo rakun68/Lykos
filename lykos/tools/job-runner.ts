@@ -38,8 +38,8 @@
 //
 // **Output streams to a file (D5).** `.lykos/jobs/<job-id>.log`, opened on
 // start and written from both stdout and stderr as they arrive, so `logs` can
-// read a running job. Runtime state lives in `.lykos/`, never `.lykos/`
-// (AGENTS.md rule 8). A hard byte cap kills the tree and the job's reason says
+// read a running job. Runtime state lives in `.lykos/` (AGENTS.md rule 8).
+// A hard byte cap kills the tree and the job's reason says
 // the cap is why it died — a truncated log and a mystery is the outcome that
 // costs a debugging session.
 //
@@ -183,7 +183,7 @@ export async function killExecChild(child: ExecChild, signal: NodeJS.Signals = "
 // The registry (D2)
 // ---------------------------------------------------------------------------
 
-/** Where a job's output goes. `.lykos/`, never `.lykos/` (AGENTS.md rule 8). */
+/** Where a job's output goes: `.lykos/jobs` (AGENTS.md rule 8). */
 export function jobsDirectory(cwd: string): string {
   return join(cwd, ".lykos", "jobs");
 }
