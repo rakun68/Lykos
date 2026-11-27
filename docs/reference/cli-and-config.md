@@ -712,8 +712,9 @@ other reporter reruns nothing.
    `node --test` or `tsx --test` invocation** (optionally `npx tsx --test`). The runner and every flag,
    with its value (`--import tsx`, `--test-concurrency=4`, `--test-reporter spec`), are kept in order;
    every other argument (the script's file globs and directories) is dropped; the failed files are
-   appended. `tsx` runs as `npx --no-install tsx`. This repository's `tsx --test "lykos/**/*.test.ts"`
-   becomes `npx --no-install tsx --test lykos/tools/lsp.test.ts`. Refused: `&&`, `;`, pipes, redirects,
+   appended. `tsx` runs as `npx --no-install tsx`. This repository's
+   `tsx --test --test-timeout=600000 --test-force-exit "lykos/**/*.test.ts"` becomes
+   `npx --no-install tsx --test --test-timeout=600000 --test-force-exit lykos/tools/lsp.test.ts`. Refused: `&&`, `;`, pipes, redirects,
    an environment prefix, `--watch`, `--eval`, a runner other than node and tsx, and a script with no
    `--test`.
 3. Neither: no rerun.

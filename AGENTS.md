@@ -72,6 +72,13 @@ before features and looks; every change is measured, never estimated, and nothin
 ships without the maintainer's yes ([ADR-0063](docs/adr/0063-the-tui-and-desktop-app-are-new-rust-clients-built-to-be-the-fastest.md),
 [ADR-0064](docs/adr/0064-the-p5-tui-copies-opencode-on-a-local-engine-server-and-speed-gates-it.md)).
 
+**11. Every test run has a time limit, and a stalled run is stopped, never left.** `npm test` times out
+each test. A full run goes through `npm run test:full` (or `npx tsx scripts/test-run.ts <files>`), which
+also kills the whole run at its cap (`LYKOS_TEST_CAP_MIN`) and names the files still running. Any other
+test command gets a timeout of its own. Before a full run, check that no other test run is alive; one
+full run at a time. A run that hits its limit is a failure to report with the test that hung, never
+one to wait out.
+
 ---
 
 ## Code quality
