@@ -1,8 +1,9 @@
 // OpenAI Codex (ChatGPT Plus/Pro) login and refresh: the browser flow and the device-code
 // flow, both stored under provider id `openai-codex`.
 //
-// The `originator` authorize parameter: Lykos sends `engine`, the value Engine 0.84.3 sends (`createAuthorizationFlow(originator = "engine")` in lykos-ai
-// dist/auth/oauth/openai-codex.js), so the vendor sees the same client it saw before.
+// The `originator` authorize parameter: Lykos sends the allowlisted upstream
+// client originator (`UPSTREAM_CODEX_ORIGINATOR` in `compat/pi-extensions.ts`),
+// so the vendor sees the same client it saw before.
 //
 // The login-method `select` prompt (ids `browser` / `device_code` and their labels) is Engine
 // 0.84.3's `openaiCodexOAuth.login`, so `lykos login openai-codex` asks the same question.

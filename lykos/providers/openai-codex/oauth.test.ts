@@ -11,6 +11,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { UPSTREAM_CODEX_ORIGINATOR } from "../../compat/pi-extensions.js";
 import { openCredentialDb } from "../../credentials/db.js";
 import { type LoginSurface, runLoginFlow, sanctionWarning } from "../../credentials/login-flow.js";
 import { listEnabledWithData } from "../../credentials/pool.js";
@@ -120,7 +121,7 @@ describe("Codex browser login (ticket 15, D3)", () => {
       assert.equal(url.searchParams.get("client_id"), "app_EMoamEEZ73f0CkXaXp7hrann");
       assert.equal(url.searchParams.get("redirect_uri"), "http://localhost:1455/auth/callback");
       assert.notEqual(port, 1455, "the test bound an injected port, never 1455");
-      assert.equal(url.searchParams.get("originator"), "engine");
+      assert.equal(url.searchParams.get("originator"), UPSTREAM_CODEX_ORIGINATOR);
       assert.equal(url.searchParams.get("scope"), "openid profile email offline_access api.connectors.read api.connectors.invoke");
       assert.equal(url.searchParams.get("id_token_add_organizations"), "true");
       assert.equal(url.searchParams.get("codex_cli_simplified_flow"), "true");
