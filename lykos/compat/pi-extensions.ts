@@ -20,6 +20,10 @@ export const UPSTREAM_CACHE_OPTIMIZER_PACKAGE = "pi-cache-optimizer";
 export const UPSTREAM_HASHLINE_EDIT_PACKAGE = "pi-hashline-edit";
 /** OpenAI Codex OAuth allowlisted client originator. */
 export const UPSTREAM_CODEX_ORIGINATOR = "pi";
+/** Stored ledger values kept under their original Pi spellings so existing ledgers stay comparable (no backfill). */
+export const LEGACY_COMPACTION_TRIGGER_THRESHOLD = "pi-threshold" as const;
+export const LEGACY_COMPACTION_TRIGGER_OVERFLOW = "pi-overflow" as const;
+export const LEGACY_PREFIX_FINGERPRINT_SOURCE = "pi_delegate_mcp_worker_host_state" as const;
 
 let installed = false;
 

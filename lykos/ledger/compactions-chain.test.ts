@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import Database from "better-sqlite3";
+import { LEGACY_COMPACTION_TRIGGER_THRESHOLD } from "../compat/pi-extensions.js";
 import { NO_MODEL_CALL } from "../loop/self-compact.js";
 import { Ledger, type CompactionRow } from "./ledger.js";
 
@@ -82,6 +83,44 @@ describe("Ledger: compactions chain columns (T190)", () => {
         ["c1", null, null],
         ["c2", "summary", 5],
       ],
+    );
+    reopened.close();
+  });
+
+  it("keeps pre-fork legacy threshold rows readable and throws on invalid trigger values instead of silently dropping", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "lykos-compactions-legacy-")), "ledger.db");
+    const first = Ledger.open(path);
+    const sessionId = first.startSession({ harnessCommit: "main-baseline" });
+    first.close();
+
+    // Insert a row directly with main's stored legacy trigger spelling.
+    const raw = new Database(path);
+    raw.prepare(
+      `INSERT INTO compactions (id, session_id, ts_utc, strategy, trigger, attempt, result)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run("legacy-1", sessionId, "2026-10-10T00:00:00.000Z", "self-compact", LEGACY_COMPACTION_TRIGGER_THRESHOLD, 1, "ok");
+    raw.close();
+
+    const reopened = Ledger.open(path);
+    reopened.recordCompactions(sessionId, [{ ...ROW, id: "new-1", trigger: "engine-threshold" }]);
+    const rows = reopened.compactions(sessionId);
+    assert.deepEqual(
+      rows.map((r) => [r.id, r.trigger]),
+      [
+        ["legacy-1", LEGACY_COMPACTION_TRIGGER_THRESHOLD],
+        ["new-1", LEGACY_COMPACTION_TRIGGER_THRESHOLD],
+      ],
+    );
+
+    // Duplicate id is still ignored (resumed session re-ingest), while a CHECK violation throws loudly.
+    reopened.recordCompactions(sessionId, [{ ...ROW, id: "new-1", trigger: "engine-threshold" }]);
+    assert.equal(reopened.compactions(sessionId).length, 2);
+    assert.throws(
+      () =>
+        reopened.recordCompactions(sessionId, [
+          { ...ROW, id: "bad-trigger", trigger: "bogus-trigger" as CompactionRow["trigger"] },
+        ]),
+      /CHECK constraint failed/i,
     );
     reopened.close();
   });

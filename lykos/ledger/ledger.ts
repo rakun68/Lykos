@@ -9,6 +9,11 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
+import {
+  LEGACY_COMPACTION_TRIGGER_OVERFLOW,
+  LEGACY_COMPACTION_TRIGGER_THRESHOLD,
+  LEGACY_PREFIX_FINGERPRINT_SOURCE,
+} from "../compat/pi-extensions.js";
 import { CACHE_AVOIDED_BASIS, cacheAvoidedUsd, currentPriceTable, priceCall, type PriceCallTokens } from "./prices.js";
 import { redactSecrets } from "./redact.js";
 import { measureToolset, type ToolSchemaMeasurement } from "./tool-schema.js";
@@ -386,7 +391,7 @@ export interface RecordCallInput {
    * — never guess one from the catalog.
    */
   prefixFingerprint?: string;
-  /** Defaults to 'engine_delegate_mcp_worker_host_state' — the only source today. */
+  /** Defaults to the legacy worker host-state source — the only source today. */
   prefixFingerprintSource?: string;
   /** T25.1: defaults to 'api_key' for callers that skip ingest. Ingest
    *  (T36.1) always passes the value from resolveCallAccounting() — never
@@ -1656,7 +1661,7 @@ function prefixFingerprintFields(
   const prev = previousPrefixFingerprint(db, input.sessionId);
   return {
     fingerprint: input.prefixFingerprint,
-    source: input.prefixFingerprintSource ?? "engine_delegate_mcp_worker_host_state",
+    source: input.prefixFingerprintSource ?? LEGACY_PREFIX_FINGERPRINT_SOURCE,
     changed: prev === null ? 0 : prev === input.prefixFingerprint ? 0 : 1,
   };
 }
@@ -2538,8 +2543,9 @@ export class Ledger {
    * doubled when a session is ingested again (a resumed one).
    */
   recordCompactions(sessionId: string, rows: ReadonlyArray<CompactionRow>): void {
+    const exists = this.db.prepare(`SELECT 1 FROM compactions WHERE id = ? LIMIT 1`);
     const insert = this.db.prepare(
-      `INSERT OR IGNORE INTO compactions
+      `INSERT INTO compactions
          (id, session_id, ts_utc, strategy, trigger, handoff_id, attempt, model, tier, context_window,
           tokens_before, tokens_after, result, error,
           method, fell_through, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens)
@@ -2547,14 +2553,22 @@ export class Ledger {
           @tokens_before, @tokens_after, @result, @error,
           @method, @fell_through, @input_tokens, @output_tokens, @cache_read_tokens, @cache_write_tokens, @cache_write_1h_tokens)`,
     );
+    const toStoredTrigger = (trigger: CompactionRow["trigger"]): string => {
+      if (trigger === "engine-threshold") return LEGACY_COMPACTION_TRIGGER_THRESHOLD;
+      if (trigger === "engine-overflow") return LEGACY_COMPACTION_TRIGGER_OVERFLOW;
+      return trigger;
+    };
     this.db.transaction(() => {
       for (const r of rows) {
+        // Check id explicitly instead of INSERT OR IGNORE so CHECK / NOT NULL / FK
+        // constraint violations throw loudly instead of silently dropping rows.
+        if (exists.get(r.id) !== undefined) continue;
         insert.run({
           id: r.id,
           session_id: sessionId,
           ts_utc: r.ts,
           strategy: r.strategy,
-          trigger: r.trigger,
+          trigger: toStoredTrigger(r.trigger),
           handoff_id: r.handoff_id ?? null,
           attempt: r.attempt,
           model: r.model,

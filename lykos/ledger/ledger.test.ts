@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import Database from "better-sqlite3";
 import { Ledger } from "./ledger.js";
 import { currentPriceTable, priceCall } from "./prices.js";
+import { LEGACY_PREFIX_FINGERPRINT_SOURCE } from "../compat/pi-extensions.js";
 import { ENGINE_DEFAULT_TOOLS, SCHEMA_TOKENS_BASIS, measureToolset } from "./tool-schema.js";
 import { DenialLog } from "../gate/approval.js";
 
@@ -738,7 +739,7 @@ describe("Ledger: T16.2 real prefix fingerprint", () => {
       prefix_fingerprint_changed: number;
     };
     assert.equal(row.prefix_fingerprint, "abc123");
-    assert.equal(row.prefix_fingerprint_source, "engine_delegate_mcp_worker_host_state");
+    assert.equal(row.prefix_fingerprint_source, LEGACY_PREFIX_FINGERPRINT_SOURCE);
     assert.equal(row.prefix_fingerprint_changed, 0);
     db.close();
   });

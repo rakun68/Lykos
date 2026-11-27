@@ -14,6 +14,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { LEGACY_COMPACTION_TRIGGER_THRESHOLD } from "../compat/pi-extensions.js";
 import { SELF_COMPACT_HANDOFF_PROMPT } from "../loop/self-compact-template.js";
 import { SHAKE_NOTICE } from "../loop/shake.js";
 import {
@@ -128,7 +129,7 @@ describe("the compaction method chain (T190)", () => {
     const [row] = rows as [Row];
     assert.equal(row.method, "handoff");
     assert.deepEqual(fell(row), [{ method: "note", reason: "the agent left no note" }]);
-    assert.equal(row.trigger, "engine-threshold");
+    assert.equal(row.trigger, LEGACY_COMPACTION_TRIGGER_THRESHOLD);
     assert.equal(row.result, "ok");
     assert.ok((row.tokens_before ?? 0) > 111_000, `tokens_before ${row.tokens_before}`);
     // Engine compacts with the last tool result (~25 000 tokens) still kept whole, so the bound is relative.
