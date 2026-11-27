@@ -65,7 +65,7 @@ function workspace(): { cwd: string; cleanup: () => void } {
 }
 
 describe("P10.6 D4: manage_skill writes into .lykos/skills and nowhere else", () => {
-  it("creates a skill Pi's own loader then discovers, under the one location", async () => {
+  it("creates a skill Engine's own loader then discovers, under the one location", async () => {
     const { cwd, cleanup } = workspace();
     try {
       const gate = new RecordingGate();
@@ -84,7 +84,7 @@ describe("P10.6 D4: manage_skill writes into .lykos/skills and nowhere else", ()
       assert.equal(existsSync(path), true);
       assert.equal(path.startsWith(lykosSkillsDir(cwd)), true, "there is one skills location and this is it");
 
-      // Pi's loader, not a second derivation: the roster is what the prompt
+      // Engine's loader, not a second derivation: the roster is what the prompt
       // would be built from.
       const discovered = discoverSkills(cwd);
       assert.deepEqual(

@@ -4,7 +4,7 @@
 // install a declared-but-missing extension and had no CLI caller, so every
 // "DECLARED BUT NOT INSTALLED" notice left a person to assemble the npm
 // command themselves. This is its caller, for both lists at once:
-// `extensions:` (Pi extensions) and `lykos_extensions:` (Lykos ones), which
+// `extensions:` (Engine extensions) and `lykos_extensions:` (Lykos ones), which
 // resolve to the same per-machine install tree.
 //
 // **A default extension is never installed.** It ships inside Lykos's package
@@ -26,7 +26,7 @@ import {
   type ResolvedExtension,
 } from "../config/extensions.js";
 import { loadConfig } from "../config/load.js";
-import { piHostDir } from "../config/pi-host.js";
+import { lykosHomeDir } from "../config/home.js";
 import { defaultExtensionPath, type DefaultExtensionKind } from "../extensions/defaults/index.js";
 import {
   installMissingHostExtensions,
@@ -43,7 +43,7 @@ export const EXTENSIONS_INSTALL_COMMAND = "lykos extensions install";
 export type ExtensionList = "extensions" | typeof LYKOS_EXTENSIONS_KEY;
 
 const KIND_OF: Record<ExtensionList, DefaultExtensionKind> = {
-  extensions: "pi",
+  extensions: "engine",
   [LYKOS_EXTENSIONS_KEY]: "lykos",
 };
 
@@ -68,12 +68,12 @@ export interface DeclaredExtensions {
 }
 
 export function declaredExtensions(raw: { extensions?: unknown; lykos_extensions?: unknown }): DeclaredExtensions {
-  const pi = resolveExtensions(raw.extensions);
+  const engine = resolveExtensions(raw.extensions);
   const lykos = resolveExtensions(raw.lykos_extensions, LYKOS_EXTENSIONS_KEY);
-  return { extensions: pi.extensions, lykosExtensions: lykos.extensions, errors: [...pi.errors, ...lykos.errors] };
+  return { extensions: engine.extensions, lykosExtensions: lykos.extensions, errors: [...lykos.errors, ...lykos.errors] };
 }
 
-/** Every declared extension, in declaration order, Pi list first. Pure but for `exists`. */
+/** Every declared extension, in declaration order, Engine list first. Pure but for `exists`. */
 export function extensionRows(
   declared: DeclaredExtensions,
   agentDir: string,
@@ -141,7 +141,7 @@ export interface ExtensionsCliDeps {
 export function runExtensionsCli(cwd: string, sub: string | undefined, deps: ExtensionsCliDeps = {}): number {
   const env = deps.env ?? process.env;
   const exists = deps.exists ?? existsSync;
-  const agentDir = piHostDir(env);
+  const agentDir = lykosHomeDir(env);
   const { resolved } = loadConfig({ cwd, env, ...(deps.globalDir !== undefined ? { globalDir: deps.globalDir } : {}) });
   const declared = declaredExtensions(resolved);
 
@@ -152,7 +152,7 @@ export function runExtensionsCli(cwd: string, sub: string | undefined, deps: Ext
 
   if (sub === "install") {
     for (const e of declared.errors) process.stderr.write(`lykos extensions: declaration rejected, not installed: ${e}\n`);
-    // Both lists, Pi list first, each in declaration order (load order). A
+    // Both lists, Engine list first, each in declaration order (load order). A
     // default at Lykos's own version is left out: it resolves inside this package.
     const missing: HostExtension[] = [];
     const seen = new Set<string>();

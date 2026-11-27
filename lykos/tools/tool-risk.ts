@@ -115,7 +115,7 @@ export function isRiskTier(value: string): value is RiskTier {
  * which is the same enforcement an import would have bought.
  *
  * `write`, `edit` and `bash` are absent here deliberately: Lykos registers
- * gated shadows of them (`approval.ts`), but they are Pi's tools and the
+ * gated shadows of them (`approval.ts`), but they are Engine's tools and the
  * registry is their one home. Two declarations would be two answers.
  */
 export const LYKOS_TOOL_RISKS: Readonly<Record<string, ToolRisk>> = Object.fromEntries(

@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
 import { TOOL_CATALOG } from "./tool-catalog.js";
 import {
-  PI_DEFAULT_PLUS_SUBAGENTS,
-  PI_DEFAULT_TOOLS,
+  ENGINE_DEFAULT_PLUS_SUBAGENTS,
+  ENGINE_DEFAULT_TOOLS,
   SCHEMA_TOKENS_BASIS,
   canonicalizeToolset,
   estimateTokensChars4,
@@ -19,7 +19,7 @@ import {
 } from "./tool-schema.js";
 
 describe("estimateTokensChars4", () => {
-  it("matches Pi 0.84.3: ceil(chars / 4)", () => {
+  it("matches Engine 0.84.3: ceil(chars / 4)", () => {
     assert.equal(estimateTokensChars4(""), 0);
     assert.equal(estimateTokensChars4("abcd"), 1);
     assert.equal(estimateTokensChars4("abcde"), 2);
@@ -48,7 +48,7 @@ describe("measureToolset", () => {
     assert.equal(m.count, 2);
   });
 
-  it("looks up a Pi builtin by name", () => {
+  it("looks up a Engine builtin by name", () => {
     const read = lookupCatalogTool("read");
     assert.ok(read);
     assert.equal(read.source, "lykos");
@@ -70,8 +70,8 @@ describe("measureToolset", () => {
   });
 
   it("hash changes when a tool is added", () => {
-    const four = measureToolset([...PI_DEFAULT_TOOLS]);
-    const five = measureToolset([...PI_DEFAULT_TOOLS, "grep"]);
+    const four = measureToolset([...ENGINE_DEFAULT_TOOLS]);
+    const five = measureToolset([...ENGINE_DEFAULT_TOOLS, "grep"]);
     assert.ok(four.complete && five.complete);
     assert.notEqual(four.hash, five.hash);
     assert.ok((five.tokens as number) > (four.tokens as number));
@@ -86,25 +86,25 @@ describe("measureToolset", () => {
   });
 });
 
-describe("T4.1 baselines: with vs without pi-subagents", () => {
-  it("pi-default is the four built-ins and is complete", () => {
-    assert.deepEqual([...PI_DEFAULT_TOOLS], ["read", "bash", "edit", "write"]);
+describe("T4.1 baselines: with vs without engine-subagents", () => {
+  it("engine-default is the four built-ins and is complete", () => {
+    assert.deepEqual([...ENGINE_DEFAULT_TOOLS], ["read", "bash", "edit", "write"]);
     const m = piDefaultBaseline();
     assert.equal(m.count, 4);
     assert.ok(m.tokens > 0);
     assert.equal(m.basis, SCHEMA_TOKENS_BASIS);
   });
 
-  it("pi-default+subagents is complete and strictly larger", () => {
+  it("engine-default+subagents is complete and strictly larger", () => {
     const without = piDefaultBaseline();
     const withExt = piDefaultPlusSubagentsBaseline();
-    assert.deepEqual([...PI_DEFAULT_PLUS_SUBAGENTS].slice(0, 4), [...PI_DEFAULT_TOOLS]);
+    assert.deepEqual([...ENGINE_DEFAULT_PLUS_SUBAGENTS].slice(0, 4), [...ENGINE_DEFAULT_TOOLS]);
     assert.equal(withExt.count, 8);
     assert.ok(withExt.tokens > without.tokens);
     assert.notEqual(withExt.hash, without.hash);
   });
 
-  it("the delta is the four pi-subagents tools, not a rounding error", () => {
+  it("the delta is the four engine-subagents tools, not a rounding error", () => {
     const without = piDefaultBaseline();
     const withExt = piDefaultPlusSubagentsBaseline();
     const delta = withExt.tokens - without.tokens;
@@ -136,11 +136,11 @@ describe("T4.1 baselines: with vs without pi-subagents", () => {
       assert.ok(tool.description.length > 0, `${key} missing description`);
       assert.equal(typeof tool.parameters, "object");
       // Every source the CatalogTool union declares. T24 added
-      // "pi-hashline-edit" and T98 added "lykos" for the Lykos-owned `todo`
+      // "engine-hashline-edit" and T98 added "lykos" for the Lykos-owned `todo`
       // customTool; the assertion is that a tool names a source at all, not
-      // that Pi is the only thing allowed to register one.
+      // that Engine is the only thing allowed to register one.
       assert.ok(
-        ["pi-builtin", "pi-subagents", "pi-hashline-edit", "lykos"].includes(tool.source),
+        ["engine-builtin", "engine-subagents", "engine-hashline-edit", "lykos"].includes(tool.source),
         `${key} has an unknown source ${tool.source}`,
       );
     }

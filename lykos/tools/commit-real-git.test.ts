@@ -48,21 +48,21 @@ async function commitIn(cwd: string, params: Record<string, unknown>, gate = new
 }
 
 describe("commit: what 'every change' covers (T179, real git)", () => {
-  it("never stages .lykos or .pi, in a repository with no .gitignore", async () => {
+  it("never stages .lykos or .lykos, in a repository with no .gitignore", async () => {
     const { root, sh } = realRepo();
     mkdirSync(join(root, ".lykos", "session", "s1"), { recursive: true });
     writeFileSync(join(root, ".lykos", "session", "s1", "transcript.jsonl"), "{}\n");
     writeFileSync(join(root, ".lykos", "ledger.db-wal"), "wal");
     writeFileSync(join(root, ".lykos", "ledger.db-shm"), "shm");
-    mkdirSync(join(root, ".pi", "agents"), { recursive: true });
-    writeFileSync(join(root, ".pi", "agents", "a.md"), "generated");
+    mkdirSync(join(root, ".lykos", "agents"), { recursive: true });
+    writeFileSync(join(root, ".lykos", "agents", "a.md"), "generated");
     writeFileSync(join(root, "sub", "kept.txt"), "two\n");
     const out = await commitIn(root, { message: "Only real work" });
     assert.equal(out.isError, false, out.text);
     assert.equal(sh("show", "--name-only", "--format=", "HEAD"), "sub/kept.txt");
     const left = sh("status", "--porcelain", "--untracked-files=all");
     assert.match(left, /\.lykos\/session\/s1\/transcript\.jsonl/, "left alone, not committed");
-    assert.match(left, /\.pi\/agents\/a\.md/);
+    assert.match(left, /\.lykos\/agents\/a\.md/);
   });
 
   it("is not stopped by a .gitignore that ignores .lykos (git 2.30 rejects an exclude of an ignored path)", async () => {
@@ -92,7 +92,7 @@ describe("commit: what 'every change' covers (T179, real git)", () => {
     assert.match(sh("status", "--porcelain"), /M \.lykos\/config\.yaml/, "still a local modification");
   });
 
-  it("refuses a named path inside .lykos or .pi before it asks", async () => {
+  it("refuses a named path inside .lykos or .lykos before it asks", async () => {
     const { root } = realRepo();
     mkdirSync(join(root, ".lykos"), { recursive: true });
     writeFileSync(join(root, ".lykos", "config.yaml"), "x: 1\n");

@@ -1,4 +1,4 @@
-// T83 — observe the transient-provider-failure retry that Pi already does.
+// T83 — observe the transient-provider-failure retry that Engine already does.
 // (`docs/25-phase15-sharpening-tasks.md` T83.)
 //
 // THE TASK'S PREMISE WAS WRONG AND IS CORRECTED HERE. The Phase 15 plan
@@ -10,7 +10,7 @@
 //   SettingsManager.getRetrySettings() -> { enabled: true, maxRetries: 3,
 //                                           baseDelayMs: 2000 }
 //
-// verified empirically against @earendil-works/pi-coding-agent, not inferred
+// verified empirically against @lykos/coding-agent, not inferred
 // from the bundle. `retryAssistantCall()` does exponential backoff
 // (baseDelayMs * 2^(attempt-1)), sleeps abortably, and classifies with two
 // regex batteries — RETRYABLE_PROVIDER_ERROR_PATTERN covers 429, 5xx,
@@ -19,7 +19,7 @@
 // billing exhaustion so a dead key is not retried three times.
 //
 // So Lykos inherits a better retry than the one T83 proposed to build, and
-// AGENTS.md rule 2 (adopt, don't rebuild) and rule 3 (use the tools Pi
+// AGENTS.md rule 2 (adopt, don't rebuild) and rule 3 (use the tools Engine
 // ships) both say to leave it alone. What Lykos does NOT have is any record
 // that it happened: `subscribeStandaloneUsage()` ignores `auto_retry_start`
 // and `auto_retry_end`, so a session that survived three rate limits is
@@ -31,14 +31,14 @@
 // WHAT THIS MODULE DELIBERATELY DOES NOT DO: change the policy.
 // `session.setAutoRetryEnabled()` delegates to
 // `SettingsManager.setRetryEnabled()`, which calls `this.save()` and writes
-// the user's GLOBAL `~/.pi/agent` settings. Lykos writing another product's
+// the user's GLOBAL `~/.lykos` settings. Lykos writing another product's
 // config file is exactly the boundary violation AGENTS.md rule 6 and
 // `problems/13` exist to prevent, so the policy is read and reported, never
 // set. Owning the policy from `.lykos/config.yaml` needs a Lykos-owned
 // SettingsManager instance and is left for a task that can be measured.
 
-/** Pi's effective defaults when no `retry` block is configured. Verified, not assumed. */
-export const PI_DEFAULT_RETRY = {
+/** Engine's effective defaults when no `retry` block is configured. Verified, not assumed. */
+export const ENGINE_DEFAULT_RETRY = {
   enabled: true,
   maxRetries: 3,
   baseDelayMs: 2000,
@@ -49,13 +49,13 @@ export interface RetryPolicyView {
   maxRetries: number;
   baseDelayMs: number;
   /** Where the numbers came from, so a report can never imply Lykos chose them. */
-  source: "pi_settings" | "pi_default";
+  source: "engine_settings" | "engine_default";
 }
 
 /**
- * A settings-manager-shaped object, loose enough to accept Pi's real one and
+ * A settings-manager-shaped object, loose enough to accept Engine's real one and
  * a fake in tests. Read-only by construction: no setter is named here, so
- * this module cannot write the user's global Pi settings even by mistake.
+ * this module cannot write the user's global Engine settings even by mistake.
  */
 export interface RetrySettingsReader {
   getRetrySettings?: () => { enabled?: unknown; maxRetries?: unknown; baseDelayMs?: unknown };
@@ -68,7 +68,7 @@ function positiveInt(value: unknown, fallback: number): number {
 
 /**
  * Read the retry policy actually in force. Never throws: a settings manager
- * that cannot answer yields Pi's documented defaults, marked as such, rather
+ * that cannot answer yields Engine's documented defaults, marked as such, rather
  * than a guess presented as a reading.
  */
 export function readRetryPolicy(settings: RetrySettingsReader | undefined): RetryPolicyView {
@@ -80,26 +80,26 @@ export function readRetryPolicy(settings: RetrySettingsReader | undefined): Retr
     }
   })();
   if (!raw || typeof raw !== "object") {
-    return { ...PI_DEFAULT_RETRY, source: "pi_default" };
+    return { ...ENGINE_DEFAULT_RETRY, source: "engine_default" };
   }
   return {
     enabled: raw.enabled !== false,
-    maxRetries: positiveInt(raw.maxRetries, PI_DEFAULT_RETRY.maxRetries),
-    baseDelayMs: positiveInt(raw.baseDelayMs, PI_DEFAULT_RETRY.baseDelayMs),
-    source: "pi_settings",
+    maxRetries: positiveInt(raw.maxRetries, ENGINE_DEFAULT_RETRY.maxRetries),
+    baseDelayMs: positiveInt(raw.baseDelayMs, ENGINE_DEFAULT_RETRY.baseDelayMs),
+    source: "engine_settings",
   };
 }
 
 /** One line for `lykos doctor` / `lykos prompt --show`. Names the owner, because Lykos is not it. */
 export function describeRetryPolicy(view: RetryPolicyView): string {
   const state = view.enabled ? "on" : "OFF";
-  const origin = view.source === "pi_settings" ? "pi settings" : "pi built-in default";
+  const origin = view.source === "engine_settings" ? "engine settings" : "engine built-in default";
   return `transient-failure retry ${state}: ${view.maxRetries} attempts, ${view.baseDelayMs}ms base backoff (owned by ${origin}, not by .lykos/config.yaml)`;
 }
 
 /** What a session observed. Every field is a count of something that actually happened. */
 export interface RetryObservation {
-  /** `auto_retry_start` events: a transient failure that Pi decided to retry. */
+  /** `auto_retry_start` events: a transient failure that Engine decided to retry. */
   retryStarts: number;
   /** Distinct retry episodes that ended with `success: true`. */
   retriesRecovered: number;
@@ -107,7 +107,7 @@ export interface RetryObservation {
   retriesExhausted: number;
   /** Highest attempt number reached in any episode. 0 when nothing retried. */
   maxAttempt: number;
-  /** The last error text Pi retried on, redacted downstream like every other stored string. */
+  /** The last error text Engine retried on, redacted downstream like every other stored string. */
   lastError: string | undefined;
 }
 
@@ -136,7 +136,7 @@ export function observeRetryEvent(obs: RetryObservation, ev: RetryEventLike): vo
   }
   if (ev.type === "auto_retry_end") {
     const e = ev as { success?: boolean; attempt?: number; finalError?: string };
-    // An episode that never started cannot end. Pi emits `auto_retry_end`
+    // An episode that never started cannot end. Engine emits `auto_retry_end`
     // only after at least one `auto_retry_start`, but guard anyway rather
     // than record an episode this session did not observe the start of.
     if (obs.retryStarts === 0) return;

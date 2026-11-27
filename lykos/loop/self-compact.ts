@@ -5,12 +5,12 @@
 // thresholds, the level a token count sits at, the boundary (one env var)
 // between the session that resolves configuration and the extension that reads
 // it, and the shape of what the extension records about each handoff and each
-// compaction. Nothing here touches Pi, a session or the ledger.
+// compaction. Nothing here touches Engine, a session or the ledger.
 //
 // **The tier table** (spec, "The tier table"). A model's window maps to the
 // LARGEST tier at or below it (story 48), so a 131 072-token model is a 128k
 // model and a 180k one is a 128k one too. Below the smallest tier self-compact
-// is off (story 51) and Pi's own compaction is in charge. Every shipped value
+// is off (story 51) and Engine's own compaction is in charge. Every shipped value
 // is a starting setting and is unmeasured.
 //
 // **Token counts are decimal.** `64k` is 64 000 and `1M` is 1 000 000, because
@@ -29,7 +29,7 @@
 // replaces a tier's thresholds; it never switches self-compact on below the
 // smallest tier.
 
-import type { SettingsManager } from "@earendil-works/pi-coding-agent";
+import type { SettingsManager } from "@lykos/coding-agent";
 import { parseMethodOrder, type CompactionMethod, type CompactionUsage, type FellThrough } from "./compaction-chain.js";
 
 export type { CompactionUsage } from "./compaction-chain.js";
@@ -83,7 +83,7 @@ export const SELF_COMPACT_TOOL_NAME = "self_compact";
 /** T189: the note's sections as the prompts below name them; the template file owns the list. */
 const NOTE_SHAPE = `under the \`##\` headings ${SELF_COMPACT_SECTION_LIST}`;
 
-/** T152: the Pi command that asks the agent to self-compact now (story 57): `/self-compact`. */
+/** T152: the Engine command that asks the agent to self-compact now (story 57): `/self-compact`. */
 export const SELF_COMPACT_COMMAND = "self-compact";
 
 /** The resolved policy, as JSON, for the extension to read at load. */
@@ -108,8 +108,8 @@ export class SelfCompactConfigError extends Error {
  * `64k`, `1.5M` or `128000`. Returns undefined for anything else.
  */
 /**
- * T157: `self_compact.keep_recent_tokens`' default — Pi's own
- * (`compaction.keepRecentTokens`, 20000 in the installed Pi).
+ * T157: `self_compact.keep_recent_tokens`' default — Engine's own
+ * (`compaction.keepRecentTokens`, 20000 in the installed Engine).
  * A starting setting, unmeasured.
  */
 export const DEFAULT_KEEP_RECENT_TOKENS = 20_000;
@@ -357,9 +357,9 @@ export interface SelfCompactPolicy {
    */
   methodOrder?: CompactionMethod[];
   /**
-   * The Pi settings the live agent was built with that the handoff side call
+   * The Engine settings the live agent was built with that the handoff side call
    * repeats (`thinkingBudgets`, `transport`): an extension has no handle on
-   * Pi's settings manager, so the session carries them across with the rest.
+   * Engine's settings manager, so the session carries them across with the rest.
    */
   thinkingBudgets?: NonNullable<ReturnType<SettingsManager["getThinkingBudgets"]>>;
   transport?: ReturnType<SettingsManager["getTransport"]>;
@@ -389,7 +389,7 @@ function decodeLiveRequestSettings(p: Record<string, unknown>): Pick<SelfCompact
   return out;
 }
 
-/** Null on anything malformed — the extension then does nothing, which is Pi in charge. */
+/** Null on anything malformed — the extension then does nothing, which is Engine in charge. */
 export function decodeSelfCompactPolicyEnv(raw: string | undefined): SelfCompactPolicy | null {
   if (raw === undefined || raw === "") return null;
   try {
@@ -449,14 +449,14 @@ export interface HandoffRecord {
   ts: string;
   /**
    * On `delivered`: after this session's own compaction; on resuming a
-   * session whose context was rebuilt from disk; or `uncompacted` when Pi
+   * session whose context was rebuilt from disk; or `uncompacted` when Engine
    * declined to compact (nothing to cut) and the note was returned anyway.
    */
   via?: "compaction" | "resume" | "uncompacted";
 }
 
-/** Why a compaction ran: a handoff's (`agent`/`command`), or Pi's own underneath (`manual`, `pi-threshold`, `pi-overflow`). */
-export type CompactionTrigger = "agent" | "command" | "manual" | "pi-threshold" | "pi-overflow";
+/** Why a compaction ran: a handoff's (`agent`/`command`), or Engine's own underneath (`manual`, `engine-threshold`, `engine-overflow`). */
+export type CompactionTrigger = "agent" | "command" | "manual" | "engine-threshold" | "engine-overflow";
 
 /** One compaction attempt, as the ledger's `compactions` table stores it (story 54). */
 export interface CompactionRecord extends CompactionUsage {
@@ -472,13 +472,13 @@ export interface CompactionRecord extends CompactionUsage {
   /** The self-compact tier, e.g. `128k`; null when none applied. */
   tier: string | null;
   context_window: number | null;
-  /** The context the gauge measured when the attempt started (Pi's own figure for Pi's compactions); null when unknown. */
+  /** The context the gauge measured when the attempt started (Engine's own figure for Engine's compactions); null when unknown. */
   tokens_before: number | null;
-  /** Pi's estimate of the context after a successful compaction; null otherwise. */
+  /** Engine's estimate of the context after a successful compaction; null otherwise. */
   tokens_after: number | null;
   result: "ok" | "failed" | "cancelled";
   error?: string;
-  /** 1 for a handoff's first attempt; Pi's own compactions are always 1. */
+  /** 1 for a handoff's first attempt; Engine's own compactions are always 1. */
   attempt: number;
   ts: string;
   /** T190: the chain method that ran (or, for a failed row, was running). Absent on a record written before the chain. */
@@ -531,7 +531,7 @@ export function asSelfCompactRecord(value: unknown): SelfCompactRecord | undefin
   return undefined;
 }
 
-/** Every record in a Pi session's entries, in order. */
+/** Every record in a Engine session's entries, in order. */
 export function selfCompactRecordsFromEntries(
   entries: ReadonlyArray<{ type: string; customType?: string; data?: unknown }>,
 ): SelfCompactRecord[] {

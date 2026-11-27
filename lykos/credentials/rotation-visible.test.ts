@@ -1,7 +1,7 @@
 // P14.6 ticket 06, plan D8 cases 6-8: rotation made visible.
 //
 // A fake Anthropic Messages server on 127.0.0.1:0 (`fake-anthropic-server.ts`)
-// is scripted per API key. Every credential db, Pi agent dir, home and ledger
+// is scripted per API key. Every credential db, Engine agent dir, home and ledger
 // is a tmp path; nothing here reaches the real home, the real ledger or the
 // network. Each case asserts what a user, an extension or the ledger can
 // observe.
@@ -14,7 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, beforeEach, describe, it } from "node:test";
 import Database from "better-sqlite3";
-import { ModelRegistry, type ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { ModelRegistry, type ModelRuntime } from "@lykos/coding-agent";
 import { SHIPPED_DEFAULTS } from "../config/defaults.js";
 import { createLykosModelRuntime, RotationRelay } from "../session/model-runtime.js";
 import { createCredentialCommands, showRotationNotices } from "../surface/credential-commands.js";
@@ -33,8 +33,8 @@ function tmp(): string {
   dirs.push(d);
   return d;
 }
-// Nothing here may read the real home: Pi's agent dir and the default db path point at tmp.
-process.env.PI_CODING_AGENT_DIR = tmp();
+// Nothing here may read the real home: Engine's agent dir and the default db path point at tmp.
+process.env.LYKOS_CODING_AGENT_DIR = tmp();
 process.env.LYKOS_CREDENTIALS_DB = join(tmp(), "absent.db");
 
 const PROVIDER = "fakeprov";
@@ -176,7 +176,7 @@ describe("an extension reaches only the active credential (D7, D8.7)", () => {
     const { pool, ids } = newPool([secretA, secretB]);
     const sid = sessionStartingAt(0, 2, "reach");
     const runtime = await runtimeFor(pool, { sessionId: sid });
-    // What Pi hands an extension as `ctx.modelRegistry`.
+    // What Engine hands an extension as `ctx.modelRegistry`.
     const registry = new ModelRegistry(runtime);
     const model = registry.find(PROVIDER, "m1")!;
 
@@ -244,7 +244,7 @@ describe("a real interactive session makes rotation visible end to end (D8.8)", 
       ...process.env,
       HOME: home,
       USERPROFILE: home,
-      PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
+      LYKOS_CODING_AGENT_DIR: join(home, ".lykos", "agent"),
       LYKOS_CREDENTIALS_DB: dbPath,
     };
     const child = spawn(

@@ -29,7 +29,7 @@
 // call.
 
 import { Type } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import { MODE_INFO, type InteractionMode } from "../gate/modes.js";
 
 export const EXIT_PLAN_TOOL_NAME = "exit_plan";

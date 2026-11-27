@@ -6,7 +6,7 @@
 //     runner is a stand-in (as claim-result-t234.test.ts): an implementer that commits on its `lykos/<id>` branch and writes
 //     its ledger row, and a reviewer that records findings through `recordFinding`, the writer the `finding` tool uses. The
 //     checks then run for real, in temporary worktrees of the repository, with `node --test`.
-//   - One review through the real session child on Pi's scripted model: the reviewer calls the `finding` tool, and the
+//   - One review through the real session child on Engine's scripted model: the reviewer calls the `finding` tool, and the
 //     harness checks what it recorded.
 //   - `runReview` the command (`lykos/cli/delegation.ts`): its usage and its refusals.
 //
@@ -616,7 +616,7 @@ describe("T235: the MCP tool is the same review (spec decision 23)", () => {
 // One review through the real session child
 
 describe("T235 ACCEPTANCE: a review through the real session child and a scripted model", () => {
-  /** A runner that plays each request in the real child on Pi's scripted model. */
+  /** A runner that plays each request in the real child on Engine's scripted model. */
   function childRunner(ws: string, provider: unknown, seen: SessionRequest[]): SessionRunner {
     return async ({ request }) => {
       const req = { ...(request as SessionRequest), model: SCRIPTED_MODEL };

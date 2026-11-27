@@ -1,6 +1,6 @@
-// Test support: a local fake authorization server on 127.0.0.1:0, a scripted Pi
+// Test support: a local fake authorization server on 127.0.0.1:0, a scripted Engine
 // login interaction, and unsigned JWTs. Every response a test scripts here is
-// WRITTEN from the providers' request/response shapes and Pi 0.84.3's dist, NOT
+// WRITTEN from the providers' request/response shapes and Engine 0.84.3's dist, NOT
 // RECORDED against a live vendor. Imported by tests only.
 
 import { createServer, type IncomingMessage, type Server } from "node:http";
@@ -76,7 +76,7 @@ export interface ScriptedInteraction {
 }
 
 /**
- * A Pi login interaction. `answer` returns a prompt's answer, or undefined to leave it
+ * A Engine login interaction. `answer` returns a prompt's answer, or undefined to leave it
  * pending until its signal aborts (the manual-paste prompt while the browser completes).
  */
 export function scriptedInteraction(

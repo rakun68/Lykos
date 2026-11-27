@@ -1,5 +1,5 @@
 // `lykos prompt --show` — T28.1/T28.2 (`docs/10-phase2-tasks.md`,
-// `docs/05-cli-and-config.md` §4). Host-side only: no Pi tool, nothing here
+// `docs/05-cli-and-config.md` §4). Host-side only: no Engine tool, nothing here
 // is visible to the model, and nothing this command does enters the head
 // (T28.4). It renders `session/head-view.ts`, which in turn calls the same
 // assembly functions a session calls — so this file is a renderer and
@@ -10,7 +10,7 @@
 // of the head is the abstraction this project has decided not to have.
 //
 // The fingerprint section is deliberately two lines rather than one. The
-// ledger's `calls.prefix_fingerprint` covers Pi's full assembled prompt,
+// ledger's `calls.prefix_fingerprint` covers Engine's full assembled prompt,
 // which the host cannot read; printing it beside the boot-block hash with
 // the scopes named is honest, and claiming they should match would not be.
 
@@ -116,12 +116,12 @@ export function renderHeadView(
   out.push(RULE);
   out.push(`environment   cwd ${env.cwd} · ${env.platform} · project ${env.project}`);
   out.push(`              git_head ${env.gitHead}`);
-  out.push(`              pi agent dir ${env.agentDir}`);
+  out.push(`              engine agent dir ${env.agentDir}`);
   out.push("");
 
   out.push("blocks, in assembly order");
   out.push(
-    `  ${pad("(pi base)", headingWidth)} ${padLeft("?", 6)} tok ${padLeft("?", 9)}   ${pad("—", 4)} Pi's own prompt: assembled in-process, not readable from the host`,
+    `  ${pad("(engine base)", headingWidth)} ${padLeft("?", 6)} tok ${padLeft("?", 9)}   ${pad("—", 4)} Engine's own prompt: assembled in-process, not readable from the host`,
   );
   for (const b of view.blocks) out.push(blockLine(b, { heading: headingWidth }));
   out.push("");

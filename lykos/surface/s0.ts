@@ -141,7 +141,7 @@ export type ParsedInput =
  */
 
 
-/** Pi's own reasoning-effort ladder — re-exported from `surface/effort.ts`, which owns it along with the ramp that colours it. */
+/** Engine's own reasoning-effort ladder — re-exported from `surface/effort.ts`, which owns it along with the ramp that colours it. */
 export { EFFORT_LEVELS } from "./effort.js";
 
 export function parseInteractiveInput(line: string): ParsedInput {
@@ -177,8 +177,8 @@ export function parseInteractiveInput(line: string): ParsedInput {
   if (extensionCommand !== undefined) {
     return { kind: "extension-command", command: extensionCommand, args: arg };
   }
-  // T163: a Pi extension's command is Pi's to run — sent as text, as before
-  // it was completable, so Pi's prompt path dispatches it.
+  // T163: a Engine extension's command is Engine's to run — sent as text, as before
+  // it was completable, so Engine's prompt path dispatches it.
   if (resolvePiCommandName(name) !== undefined) return { kind: "prompt", text: trimmed };
   if (!isOwnedName(name)) return { kind: "prompt", text: trimmed };
   if (name === "help" || name === "hotkeys") return { kind: "help" };
@@ -284,10 +284,10 @@ export function runFromSessionState(opts: {
  * What a *live* `AgentSession` knows that no ledger row does — 2026-09-02
  * UI feedback item 6.
  *
- * Both values are read straight off Pi (`AgentSession.getContextUsage()`
+ * Both values are read straight off Engine (`AgentSession.getContextUsage()`
  * and `.thinkingLevel`) and passed through untouched. That is deliberate
  * and is the difference between this and a derived number: `07-ui-and-hud.md`
- * §1.2 forbids the UI computing its own, and Pi already computes context
+ * §1.2 forbids the UI computing its own, and Engine already computes context
  * occupancy correctly for the model actually in use. The previous
  * behaviour — a gauge fed only by a compaction event's before/after
  * tokens — is why a standalone session showed `ctx ?` for its whole life
@@ -301,9 +301,9 @@ export interface LiveSessionFacts {
 }
 
 /**
- * D28: Pi's `getContextUsage().percent` is on a 0-100 scale
+ * D28: Engine's `getContextUsage().percent` is on a 0-100 scale
  * (`(tokens / contextWindow) * 100`), and every Lykos gauge takes a 0-1
- * fraction. Passing Pi's number straight through showed 11.1k of a 1M window
+ * fraction. Passing Engine's number straight through showed 11.1k of a 1M window
  * as 111%.
  */
 export function piContextFraction(percent: number | null): number | null {
@@ -322,8 +322,8 @@ export function deriveHud(opts: {
   const run = runFromSessionState({ sessionId: opts.sessionId, startedUtc: opts.startedUtc, state: opts.state });
   const last = run.lastCall;
   const live = opts.live;
-  // Pi's own figure wins over the priced-model lookup: it is the window of
-  // the model actually running, and it is what Pi compacts against.
+  // Engine's own figure wins over the priced-model lookup: it is the window of
+  // the model actually running, and it is what Engine compacts against.
   const delegateContextTokens = live?.contextUsage?.contextWindow ?? (last ? contextTokens(last.provider, last.model) : undefined);
   const withLiveContext =
     live?.contextUsage && live.contextUsage.tokens !== null && run.lastCall

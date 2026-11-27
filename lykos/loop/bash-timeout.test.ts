@@ -15,7 +15,7 @@ describe("bashTimeoutFromEnv", () => {
     assert.equal(bashTimeoutFromEnv({} as NodeJS.ProcessEnv), DEFAULT_BASH_TIMEOUT_SECONDS);
   });
 
-  it("lets an operator restore Pi's unbounded behaviour explicitly", () => {
+  it("lets an operator restore Engine's unbounded behaviour explicitly", () => {
     assert.equal(bashTimeoutFromEnv({ LYKOS_BASH_TIMEOUT: "0" } as NodeJS.ProcessEnv), undefined);
   });
 
@@ -45,7 +45,7 @@ describe("resolveBashTimeout", () => {
 });
 
 describe("isTimeoutError", () => {
-  it("recognises Pi's own timeout throw and nothing else", () => {
+  it("recognises Engine's own timeout throw and nothing else", () => {
     assert.equal(isTimeoutError(new Error("timeout:300")), true);
     assert.equal(isTimeoutError(new Error("aborted")), false);
     assert.equal(isTimeoutError(new Error("command not found: the timeout: thing")), false);

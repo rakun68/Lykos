@@ -15,7 +15,7 @@
 // server the function that delivers one. Stop uses the existing `signal`.
 // The last describe drives the real process runner against a real
 // `lykos session-child` and a held model reply, proving a steer frame reaches
-// Pi's AgentSession.steer in a running child.
+// Engine's AgentSession.steer in a running child.
 //
 // Rulings these tests hold the implementation to (t223-rulings.txt):
 // - lykos_start {specialist, brief, constraints?, budget?, containment?, session_id?,
@@ -601,7 +601,7 @@ describe("T223 ACCEPTANCE: one write_in_place session per tree", () => {
 });
 
 // ---------------------------------------------------------------------------
-// The real child: a steer frame on stdin reaches Pi's AgentSession.steer.
+// The real child: a steer frame on stdin reaches Engine's AgentSession.steer.
 
 const PROVIDER = "fakeprov";
 
@@ -675,7 +675,7 @@ describe("T223 ACCEPTANCE: steering a real session-child", () => {
     } finally {
       db.close();
     }
-    const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, ".pi", "agent"), LYKOS_CREDENTIALS_DB: dbPath, LYKOS_SESSION_PROGRESS_MS: "50" };
+    const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, LYKOS_CODING_AGENT_DIR: join(home, ".lykos", "agent"), LYKOS_CREDENTIALS_DB: dbPath, LYKOS_SESSION_PROGRESS_MS: "50" };
 
     const runner = createProcessRunner({ env, exitGraceMs: 2000 });
     const controller = new AbortController();

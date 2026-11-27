@@ -69,6 +69,27 @@ function getVirtualModules(): Promise<Record<string, unknown>> {
  */
 let _aliases: Record<string, string> | null = null;
 
+export interface ExtensionAliasTargets {
+	codingAgent: string;
+	agentCore: string;
+	tui: string;
+	aiCompat: string;
+	aiModels: string;
+	aiOauth: string;
+	aiProviders: string;
+}
+
+type ExtensionImportAliasProvider = (targets: ExtensionAliasTargets) => Record<string, string>;
+const extraAliasProviders: ExtensionImportAliasProvider[] = [];
+
+/** Register additional module import aliases for extension loading (e.g. legacy compatibility). */
+export function registerExtensionImportAliasProvider(provider: ExtensionImportAliasProvider): void {
+	if (!extraAliasProviders.includes(provider)) {
+		extraAliasProviders.push(provider);
+		_aliases = null;
+	}
+}
+
 function getAliases(): Record<string, string> {
 	if (_aliases) return _aliases;
 
@@ -103,7 +124,22 @@ function getAliases(): Record<string, string> {
 		"@lykos/ai/providers/all",
 	);
 
+	const targets: ExtensionAliasTargets = {
+		codingAgent: piCodingAgentEntry,
+		agentCore: piAgentCoreEntry,
+		tui: piTuiEntry,
+		aiCompat: piAiCompatEntry,
+		aiModels: piAiModelsEntry,
+		aiOauth: piAiOauthEntry,
+		aiProviders: piAiProvidersEntry,
+	};
+	const extraAliases: Record<string, string> = {};
+	for (const provider of extraAliasProviders) {
+		Object.assign(extraAliases, provider(targets));
+	}
+
 	_aliases = {
+		...extraAliases,
 		"@lykos/coding-agent": piCodingAgentEntry,
 		"@lykos/agent-core": piAgentCoreEntry,
 		"@lykos/tui": piTuiEntry,

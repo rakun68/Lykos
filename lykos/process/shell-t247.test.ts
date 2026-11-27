@@ -1,4 +1,4 @@
-// T247: one shell, guarded. Pi's bash tool on Lykos's own guarded backend, the guard recorded before the command
+// T247: one shell, guarded. Engine's bash tool on Lykos's own guarded backend, the guard recorded before the command
 // runs, harness shell lines in the resolved bash (never cmd.exe), `lykos doctor` naming it, and no `powershell`
 // tool in a delegated session unless config turns it on.
 
@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { createBashToolDefinition, type BashOperations } from "@earendil-works/pi-coding-agent";
+import { createBashToolDefinition, type BashOperations } from "@lykos/coding-agent";
 import { checkHostBash } from "../cli/doctor.js";
 import { call, reply, runScriptedSession, say } from "../cli/scripted-session.js";
 import { openLedgerSync } from "../ledger/use.js";
@@ -50,7 +50,7 @@ describe("T247: the guarded bash backend", () => {
     assert.equal(ran.exitCode, 3);
   });
 
-  it("Pi's bash tool runs on it", async () => {
+  it("Engine's bash tool runs on it", async () => {
     const dir = tmp();
     const tool = createBashToolDefinition(dir, { operations: guardedBash() });
     const result = await tool.execute("call-1", { command: "echo via-tool" }, undefined, undefined, undefined as never);
@@ -136,7 +136,7 @@ describe("T247: one shell for harness commands", () => {
     useConfiguredShellPath(missing);
     try {
       const resolved = resolveHostBash();
-      assert.equal(resolved.ok, false, "the configured path is tried, not Pi's search order");
+      assert.equal(resolved.ok, false, "the configured path is tried, not Engine's search order");
       assert.match((resolved as { message: string }).message, /no-such-bash/);
       assert.equal(bashCommandLine("true"), undefined);
     } finally {

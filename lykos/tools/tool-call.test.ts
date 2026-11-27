@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Type } from "typebox";
-import { defineTool } from "@earendil-works/pi-coding-agent";
+import { defineTool } from "@lykos/coding-agent";
 import { TOOL_CATALOG } from "../ledger/tool-catalog.js";
 import { measureToolset } from "../ledger/tool-schema.js";
 import { DenialLog, AutoApproveGate } from "../gate/approval.js";

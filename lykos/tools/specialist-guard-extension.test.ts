@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach } from "node:test";
-import type { ToolCallEvent } from "@earendil-works/pi-coding-agent";
+import type { ToolCallEvent } from "@lykos/coding-agent";
 import { DenialLog } from "../gate/approval.js";
 import {
   SPECIALIST_NAME_ENV,
@@ -174,9 +174,9 @@ describe("specialist guard handler (D1, D2, D8)", () => {
   });
 });
 
-describe("the denial log crosses Pi's module boundary (D7)", () => {
-  // Pi loads this extension through jiti with `moduleCache: false`
-  // (`dist/core/extensions/loader.js`), so the instance Pi evaluates is a
+describe("the denial log crosses Engine's module boundary (D7)", () => {
+  // Engine loads this extension through jiti with `moduleCache: false`
+  // (`dist/core/extensions/loader.js`), so the instance Engine evaluates is a
   // different module object from the one boot.ts imports. A cache-busting
   // query gives Node the same separation, which is the only way to catch the
   // failure this test exists for: a module-level denial log that every

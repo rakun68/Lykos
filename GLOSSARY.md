@@ -1,6 +1,6 @@
 # Lykos
 
-A coding agent, a fork of Pi. It runs standalone, as a worker under another agent, and under a
+A coding agent, a fork of Engine. It runs standalone, as a worker under another agent, and under a
 desktop supervisor.
 
 ## Language
@@ -63,12 +63,12 @@ rewritten tool argument is re-classified by the gate before it runs.
 _Avoid_: callback, middleware, interceptor, plugin
 
 **Lykos extension**:
-An extension written against Lykos's own API, which covers moments Pi has no concept of. Distinct
-from a Pi extension, which Lykos loads unchanged through its declaration surface.
+An extension written against Lykos's own API, which covers moments Engine has no concept of. Distinct
+from a Engine extension, which Lykos loads unchanged through its declaration surface.
 _Avoid_: plugin, addon
 
 **Default extension**:
-An extension, Pi or Lykos, that ships inside Lykos and uses only an API a third party could use. Its
+An extension, Engine or Lykos, that ships inside Lykos and uses only an API a third party could use. Its
 entry in the extension list is its only switch: most ship listed (on), and one may ship unlisted
 (off until a project lists it, ADR-0028). Its name carries the `lykos-` prefix. The gate is never one.
 _Avoid_: built-in, core feature, bundled plugin
@@ -175,7 +175,7 @@ _Avoid_: engine, pipeline, harness
 
 **Context strategy**:
 The one setting that decides what a session does as its context window fills: self-compact,
-continuation, or Pi's own compaction. Exactly one runs; Pi's compaction stays underneath as the last resort.
+continuation, or Engine's own compaction. Exactly one runs; Engine's compaction stays underneath as the last resort.
 _Avoid_: compaction mode, overflow policy
 
 **Self-compact**:
@@ -191,8 +191,8 @@ _Avoid_: snip, trim, truncate (the byte cap on a fresh result is a different thi
 
 **Compaction method**:
 One of the ways a compaction can be done, tried in a configured order until one works: the agent's own
-note, a handoff written by a side call, a shake, or Pi's summary. A method that fails falls through to
-the next; Pi's summary is always last.
+note, a handoff written by a side call, a shake, or Engine's summary. A method that fails falls through to
+the next; Engine's summary is always last.
 _Avoid_: compaction mode, compaction strategy (that is the context strategy)
 
 **Shake**:
@@ -467,7 +467,7 @@ The ledger row that makes one write-in-place session the only writer on a tree, 
 _Avoid_: write lock, workspace lock
 
 **Resolved bash**:
-The one shell every host shell Lykos runs for delegation uses: the bash Pi resolves (`delegation.shell_path`,
+The one shell every host shell Lykos runs for delegation uses: the bash Engine resolves (`delegation.shell_path`,
 else Git Bash, else bash on PATH). Verification, red checks and hooks run their lines in it, never cmd.exe.
 _Avoid_: system shell, default shell
 
@@ -663,14 +663,14 @@ _Avoid_: light theme, dark mode (that is one half of the pair)
 ### The fork
 
 **Fork point**:
-The Pi release Lykos's engine was last imported from: tag `v1.6.1` (ADR-0065). Every engine change after
+The Engine release Lykos's engine was last imported from: tag `v1.6.1` (ADR-0065). Every engine change after
 it is a Lykos change, made through the upstream import or the patch series.
-_Avoid_: base version, Pi version
+_Avoid_: base version, Engine version
 
 **Upstream import**:
-One run of `scripts/upstream/` on a Pi tag: the tag lands unmodified on the `upstream` branch, is
+One run of `scripts/upstream/` on a Engine tag: the tag lands unmodified on the `upstream` branch, is
 dropped, renamed and patched into Lykos source, and merged. It runs only on the maintainer's word.
-_Avoid_: sync, rebase, update from Pi
+_Avoid_: sync, rebase, update from Engine
 
 **Patch series**:
 The ordered Lykos changes to engine code that the upstream import applies after the rename, kept in

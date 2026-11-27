@@ -11,7 +11,7 @@
 // `spec_checked` (T259, ADR-0061) is a writable session's first step: it records the points it could not decide alone,
 // asks each of the coordinator, and keeps the answers as rulings. Until it has, the harness refuses every edit.
 
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import { Type } from "typebox";
 import { CLAIM_CHECK_KINDS, CLAIM_CHECK_SHAPES, parseClaimCheck, type ClaimCheck } from "../delegate/claims.js";
 import { SEVERITIES, parseFinding, type FindingInput } from "../delegate/findings.js";

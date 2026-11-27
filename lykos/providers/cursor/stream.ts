@@ -1,7 +1,7 @@
 // The Cursor Agent `streamSimple` for api `cursor-agent`.
 //
-// Pi 0.84.3 has no implementation of this protocol; Lykos registers this one
-// through `ModelRuntime.registerProvider` and never patches Pi (rule 7).
+// Engine 0.84.3 has no implementation of this protocol; Lykos registers this one
+// through `ModelRuntime.registerProvider` and never patches Engine (rule 7).
 //
 // The transport is one HTTP/2 POST to `/agent.v1.AgentService/Run` carrying
 // Connect frames (a flag byte, a big-endian length, a protobuf body). The client
@@ -9,19 +9,19 @@
 // server asks (blob reads and writes, exec requests, interaction queries); the
 // server streams interaction updates until `turnEnded` and a clean HTTP/2 end.
 //
-// Kept: text and thinking deltas, MCP tool calls (surfaced to Pi as tool calls),
+// Kept: text and thinking deltas, MCP tool calls (surfaced to Engine as tool calls),
 // output-token usage, Connect end-stream and gRPC-trailer errors, HTTP/2 errors,
 // the conversation checkpoint cache and the blob store, heartbeats, the request
 // context handshake, and the conversation history (root prompt JSON blobs and turn
-// structures) rebuilt from Pi's context on every call.
+// structures) rebuilt from Engine's context on every call.
 //
 // Plan D4, every tool goes through Lykos's gate: no exec handler exists here.
 // Each native exec request (read, ls, grep, write, delete, shell, diagnostics,
-// fetch, the Pi-shaped frames, ...) gets the frame's rejected or error result
-// with reason "Tool not available". No tool-call block is synthesized for a native exec frame, because Pi's agent loop would
+// fetch, the Engine-shaped frames, ...) gets the frame's rejected or error result
+// with reason "Tool not available". No tool-call block is synthesized for a native exec frame, because Engine's agent loop would
 // execute any tool-call block it is given. MCP calls are the one kind surfaced:
 // the exec `mcpArgs` frame is answered with the external handoff text and
-// Pi's agent loop runs the call through Lykos's gate, sending the result back in
+// Engine's agent loop runs the call through Lykos's gate, sending the result back in
 // the next request's history. Hosted tools gated by an interaction query (web
 // search, web fetch, Exa) are rejected for the same reason. Nothing in this module executes a tool, touches the filesystem
 // or spawns a process.
@@ -36,7 +36,7 @@
 //   rotation decides what a usage failure means.
 // - Kimi-K3 thinking replay (needs the taxonomy); thinking is never replayed.
 // - Todo, connect-SCM, web-fetch and edit tool-call blocks: they are server-side
-//   or exec-owned calls, and a block would make Pi run a tool of that name.
+//   or exec-owned calls, and a block would make Engine run a tool of that name.
 // - Partial-JSON repair of streamed MCP arguments: the buffer is parsed with
 //   `JSON.parse` when the call completes, merged with the completion frame's
 //   decoded arguments as `mergeCursorMcpToolCallArgs` does.
@@ -53,19 +53,19 @@
 // `permission_denied` 403, the Connect protocol's own code-to-HTTP mapping. That
 // mapping has not been observed from Cursor.
 
-import type { JsonObject } from "@earendil-works/pi-ai";
+import type { JsonObject } from "@lykos/ai";
 import { createHash, randomUUID } from "node:crypto";
 import http2 from "node:http2";
 import { create, decodeJsonValue, encodeJsonValue, fromBinary, type JsonValue, toBinary } from "../protobuf/codec.js";
 import { CcaEventStream } from "../google-cca/stream.js";
 import type {
   AssistantMessage,
-  PiContext,
-  PiEventStream,
-  PiMessage,
-  PiModel,
-  PiSimpleStreamOptions,
-  PiTool,
+  EngineContext,
+  EngineEventStream,
+  EngineMessage,
+  EngineModel,
+  EngineSimpleStreamOptions,
+  EngineTool,
   StreamSimpleFn,
   TextContent,
   ThinkingContent,
@@ -269,11 +269,11 @@ const CURSOR_RESERVED_HEADERS = new Set([
 const CONNECT_AUTH_CODE_STATUS: Record<string, number> = { unauthenticated: 401, permission_denied: 403 };
 
 // ---------------------------------------------------------------------------
-// Pi types not re-exported by google-cca/types.ts
+// Engine types not re-exported by google-cca/types.ts
 // ---------------------------------------------------------------------------
 
-type UserMessage = Extract<PiMessage, { role: "user" }>;
-type ToolResultMessage = Extract<PiMessage, { role: "toolResult" }>;
+type UserMessage = Extract<EngineMessage, { role: "user" }>;
+type ToolResultMessage = Extract<EngineMessage, { role: "toolResult" }>;
 type UserContent = UserMessage["content"];
 type ImageContent = Extract<Exclude<UserContent, string>[number], { type: "image" }>;
 
@@ -346,7 +346,7 @@ export function formatConnectEndStreamError(error: unknown): string {
   return parts.join(" ");
 }
 
-/** An end-stream error: the text Pi shows, plus the Connect code. */
+/** An end-stream error: the text Engine shows, plus the Connect code. */
 export class ConnectEndStreamError extends Error {
   constructor(
     message: string,
@@ -470,7 +470,7 @@ function isJsonValue(value: unknown): value is JsonValue {
   return true;
 }
 
-function plainSchema(tool: PiTool): unknown {
+function plainSchema(tool: EngineTool): unknown {
   try {
     return JSON.parse(JSON.stringify(tool.parameters ?? { type: "object", properties: {} })) as unknown;
   } catch {
@@ -478,7 +478,7 @@ function plainSchema(tool: PiTool): unknown {
   }
 }
 
-export function buildMcpToolDefinitions(tools: readonly PiTool[] | undefined): McpToolDefinition[] {
+export function buildMcpToolDefinitions(tools: readonly EngineTool[] | undefined): McpToolDefinition[] {
   if (!tools || tools.length === 0) return [];
   return tools.map((tool) => {
     const jsonSchema = plainSchema(tool);
@@ -489,14 +489,14 @@ export function buildMcpToolDefinitions(tools: readonly PiTool[] | undefined): M
     return create(McpToolDefinitionSchema, {
       name: tool.name,
       description: tool.description || "",
-      providerIdentifier: "pi-agent",
+      providerIdentifier: "engine-agent",
       toolName: tool.name,
       inputSchema: encodeJsonValue(schemaValue),
     });
   });
 }
 
-function extractUserMessageText(msg: PiMessage): string {
+function extractUserMessageText(msg: EngineMessage): string {
   if (msg.role !== "user") return "";
   const content = msg.content;
   if (typeof content === "string") return content.trim();
@@ -507,7 +507,7 @@ function extractUserMessageText(msg: PiMessage): string {
     .trim();
 }
 
-function hasUserMessageImages(msg: PiMessage): boolean {
+function hasUserMessageImages(msg: EngineMessage): boolean {
   return msg.role === "user" && Array.isArray(msg.content) && msg.content.some((item) => item.type === "image");
 }
 
@@ -567,7 +567,7 @@ function buildCursorAssistantContent(msg: AssistantMessage): CursorRootPromptAss
   return content;
 }
 
-function findLastUserMessageIndex(messages: readonly PiMessage[]): number {
+function findLastUserMessageIndex(messages: readonly EngineMessage[]): number {
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i]!.role === "user") return i;
   }
@@ -582,7 +582,7 @@ export function buildCursorSystemPromptJsons(systemPrompt: string | undefined): 
   return systemPrompts.map((content) => JSON.stringify({ role: "system", content }));
 }
 
-function collectCursorToolHistory(messages: readonly PiMessage[], historyEnd: number) {
+function collectCursorToolHistory(messages: readonly EngineMessage[], historyEnd: number) {
   const toolResults = new Map<string, ToolResultMessage>();
   const pairedToolCallIds = new Set<string>();
   for (let index = 0; index < historyEnd; index++) {
@@ -609,7 +609,7 @@ function cursorOrphanToolResultText(result: ToolResultMessage): string {
 
 /** System prompt blobs, then history as Vercel-AI-SDK-shaped JSON blobs. */
 function buildRootPromptMessagesJson(
-  messages: readonly PiMessage[],
+  messages: readonly EngineMessage[],
   systemPromptIds: Uint8Array[],
   blobStore: Map<string, Uint8Array>,
   activeUserMessageIndex: number,
@@ -732,7 +732,7 @@ function createCursorToolCallStep(toolCall: ToolCall, result: ToolResultMessage 
       name: toolCall.name,
       args: encodeCursorMcpArguments(toolCall),
       toolCallId,
-      providerIdentifier: "pi-agent",
+      providerIdentifier: "engine-agent",
       toolName: toolCall.name,
     }),
     ...(result ? { result: createCursorMcpResult(result) } : {}),
@@ -768,7 +768,7 @@ function createCursorUserMessage(content: UserContent, text: string, messageId: 
 
 /** Turn-structure blob ids for the history before the active user message. */
 function buildConversationTurns(
-  messages: readonly PiMessage[],
+  messages: readonly EngineMessage[],
   blobStore: Map<string, Uint8Array>,
   activeUserMessageIndex: number,
 ): Uint8Array[] {
@@ -857,9 +857,9 @@ export interface CursorRunRequest {
 
 /** The `runRequest` frame body. */
 export async function buildCursorRunRequest(
-  model: PiModel,
-  context: PiContext,
-  options: PiSimpleStreamOptions | undefined,
+  model: EngineModel,
+  context: EngineContext,
+  options: EngineSimpleStreamOptions | undefined,
   state: { conversationId: string; blobStore: Map<string, Uint8Array>; conversationState?: ConversationStateStructure | undefined },
 ): Promise<CursorRunRequest> {
   const blobStore = state.blobStore;
@@ -1290,7 +1290,7 @@ export function processInteractionUpdate(update: AgentServerMessage["message"] &
       const mcp = mcpCallOf(message.value.toolCall);
       if (!mcp) {
         // A server-side or exec-owned call (todo, connect-SCM, web fetch, edit,
-        // a native exec announcement). No block: Pi would run a tool of that
+        // a native exec announcement). No block: Engine would run a tool of that
         // name. The fallback slot is cleared so its completion cannot settle an
         // unrelated MCP block.
         state.current = null;
@@ -1416,7 +1416,7 @@ export function handleInteractionQuery(query: InteractionQuery, writer: FrameWri
 
 /**
  * Answers every exec frame with no exec handler installed (plan D4): each frame
- * gets its rejected or error result. Only `mcpArgs` reaches Pi.
+ * gets its rejected or error result. Only `mcpArgs` reaches Engine.
  */
 export function handleExecServerMessage(
   execMsg: ExecServerMessage,
@@ -1543,7 +1543,7 @@ export function handleExecServerMessage(
         }));
         return;
       }
-      // Surface the call to Pi if the interaction stream has not already.
+      // Surface the call to Engine if the interaction stream has not already.
       const id = args.toolCallId;
       if (id && !state.output.content.some((b) => b.type === "toolCall" && b.id === id)) {
         const open = openMcpBlock(state, id, args.toolName || args.name, decodeMcpArgsMap(args.args) ?? {}, undefined);
@@ -1708,9 +1708,9 @@ function emptyUsage(): AssistantMessage["usage"] {
 
 async function run(
   stream: CcaEventStream,
-  model: PiModel,
-  context: PiContext,
-  options: PiSimpleStreamOptions | undefined,
+  model: EngineModel,
+  context: EngineContext,
+  options: EngineSimpleStreamOptions | undefined,
   deps: CursorStreamDeps,
 ): Promise<void> {
   const output: AssistantMessage = {
@@ -1886,7 +1886,7 @@ async function run(
     endCurrentTextBlock(state);
     endCurrentThinkingBlock(state);
     flushOpenToolCalls(state);
-    // Pi's agent loop runs every tool-call block; `toolUse` says so to the caller.
+    // Engine's agent loop runs every tool-call block; `toolUse` says so to the caller.
     if (output.content.some((b) => b.type === "toolCall")) output.stopReason = "toolUse";
     ensureStarted(state);
     stream.push({ type: "done", reason: output.stopReason as "stop" | "length" | "toolUse", message: output });
@@ -1907,11 +1907,11 @@ async function run(
   }
 }
 
-/** The `cursor-agent` `streamSimple`: returns Pi's event stream at once and runs the turn behind it. */
+/** The `cursor-agent` `streamSimple`: returns Engine's event stream at once and runs the turn behind it. */
 export function createCursorStreamSimple(deps: CursorStreamDeps = {}): StreamSimpleFn {
   return (model, context, options) => {
     const stream = new CcaEventStream();
     void run(stream, model, flattenTranscript(context), options, deps);
-    return stream as unknown as PiEventStream;
+    return stream as unknown as EngineEventStream;
   };
 }

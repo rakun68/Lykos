@@ -17,7 +17,7 @@
 //
 // T34 (docs/15-phase3-tasks.md) added the approval gate: every write, edit,
 // and bash command from a session booted here goes through
-// `tools/`'s `buildGatedTools()`, never Pi's raw local
+// `tools/`'s `buildGatedTools()`, never Engine's raw local
 // implementations. `boot()`/`subscribeStandaloneUsage()`/
 // `buildStandaloneSnapshot()` are the shared boot-and-accounting
 // pieces `runStandaloneTask` (one-shot) and `session/interactive.ts`
@@ -41,7 +41,7 @@ import { sessionRoleModel } from "../config/roles.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { computeHitQuality, type HitQualityToolCall } from "./hit-quality.js";
-import { type AgentSession, type ModelRuntime, type AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { type AgentSession, type ModelRuntime, type AgentSessionEvent } from "@lykos/coding-agent";
 import { createLykosModelRuntime, forwardRotationsToSink, RotationRelay, type Provider } from "./model-runtime.js";
 import { formatAuthenticationFailure } from "../credentials/auth-failure.js";
 import { servedCredentialFor } from "../credentials/rotate.js";
@@ -71,7 +71,7 @@ import { resolveContainmentRequest, type ContainmentFloor } from "../containment
 import type { ContainerRuntimeDriver } from "../containment/runtime.js";
 import { loadConfig } from "../config/load.js";
 import {
-  projectPiPackages,
+  projectEnginePackages,
   skippedLabel,
   withoutUntrustedProjectCommands,
   withoutUntrustedProjectContainmentLowering,
@@ -156,7 +156,7 @@ export {
 } from "../session.js";
 
 /**
- * T268: an image attached to the prompt (`@shot.png` in `lykos run`): Pi's `ImageContent` fields plus the file it was
+ * T268: an image attached to the prompt (`@shot.png` in `lykos run`): Engine's `ImageContent` fields plus the file it was
  * read from, so a refusal can name it.
  */
 export interface ImageAttachment {
@@ -258,7 +258,7 @@ export interface RunStandaloneTaskInput {
   /**
    * Native providers registered on this run's model runtime — tests only. The
    * scripted-model session (P4 T142, `cli/scripted-session.ts`) passes
-   * Pi's own faux provider here so a real session runs at no model cost.
+   * Engine's own faux provider here so a real session runs at no model cost.
    */
   nativeProviders?: readonly Provider[];
   /**
@@ -284,7 +284,7 @@ export interface RunStandaloneTaskInput {
   sessionId?: string;
   /**
    * T256: the id this session's process records are filed under: the `owners` row it runs for, which a continuation
-   * keeps while its Pi session id changes. Quiescence and `lykos recover` read the records by it. Defaults to the
+   * keeps while its Engine session id changes. Quiescence and `lykos recover` read the records by it. Defaults to the
    * session's own id once it exists.
    */
   processOwnerId?: string;
@@ -329,7 +329,7 @@ export type RunStandaloneTaskResult =
   | { status: "error"; message: string; sessionId?: string; containment?: ContainmentRecord; skippedExtensions?: string[]; denied?: DeniedAction[] };
 
 /**
- * Waits until Pi is idle and no run's `agent_settled` handlers are still running. Pi's `waitForIdle` can
+ * Waits until Engine is idle and no run's `agent_settled` handlers are still running. Engine's `waitForIdle` can
  * resolve while they run (a compaction they start ends with an idle check), and a run an extension command
  * starts is not awaited by `prompt`; disposing the session then leaves the handler a stale ctx. Subscribe
  * before the prompt, so the run's `agent_start` is seen.
@@ -548,7 +548,7 @@ export interface StandaloneSessionState {
   /** T115: one browser-open fan-out measurement, when the human used it. */
   browserFanout?: { elapsedMs: number; projectsScanned: number; rowsReturned: number };
   /**
-   * T83: what Pi's own transient-failure retry did this session. Pi retries
+   * T83: what Engine's own transient-failure retry did this session. Engine retries
    * 429s and 5xx by default (verified: enabled, 3 attempts, 2000ms base) and
    * Lykos recorded none of it, so a session that survived three rate limits
    * looked exactly like one that never hit any. See `loop/retry-observer.ts`.
@@ -967,7 +967,7 @@ export function buildStandaloneSnapshot(opts: {
         ? { key: booted.harnessObservation.stagnationKey }
         : {}),
     },
-    // T83: Pi's transient-failure retry, observed. Always present, including
+    // T83: Engine's transient-failure retry, observed. Always present, including
     // the all-zero case — "this session retried nothing" and "this session
     // was never measured" are different answers, and only rows written from
     // here can tell them apart.
@@ -1359,7 +1359,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
   let piProjectTrusted = true;
   if (input.delegated === true) {
     const narrowed = withoutUntrustedProjectExtensions({ config, layers, cwd, trusted: projectTrusted });
-    // A `!command` credential the project declares would run on the host when Pi resolves the provider's key.
+    // A `!command` credential the project declares would run on the host when Engine resolves the provider's key.
     const commands = withoutUntrustedProjectCommands({ config: narrowed.config, layers, cwd, trusted: projectTrusted });
     // T194: so would the project's own command fields, and a `containment.level` below what the user's layers give.
     const hostCommands = withoutUntrustedProjectHostCommands({ config: commands.config, layers, cwd, trusted: projectTrusted, commandCwd: toolCwd });
@@ -1367,11 +1367,11 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
     config = containment.config;
     layers = containment.layers;
     const skippedItems = [...narrowed.skipped, ...commands.skipped, ...hostCommands.skipped, ...containment.skipped];
-    // Pi reads the project's own `.pi/settings.json`, and a `packages` entry there is installed on the host. An
-    // untrusted project is hidden from Pi, and what it declared there is named as skipped like the rest.
+    // Engine reads the project's own `.lykos/settings.json`, and a `packages` entry there is installed on the host. An
+    // untrusted project is hidden from Engine, and what it declared there is named as skipped like the rest.
     if (!projectTrusted) {
       piProjectTrusted = false;
-      skippedItems.push(...projectPiPackages(cwd));
+      skippedItems.push(...projectEnginePackages(cwd));
     }
     skippedExtensions = skippedItems.map(skippedLabel);
   }
@@ -1823,7 +1823,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
       const envVar = resolveProviderEnvVar(model.provider, config.providers, modelRuntime);
       sawError = formatAuthenticationFailure(model.provider, envVar);
     }
-    // T89: the ONLY case that reaches a fallback — Pi already retried this
+    // T89: the ONLY case that reaches a fallback — Engine already retried this
     // three times with backoff (T83) and the provider never came back.
     // An ordinary failure (a bad edit, a failing test, a budget trip) must
     // never move the session to another model.

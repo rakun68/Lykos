@@ -128,7 +128,7 @@ describe("round thirteen, item 4: /effort refreshes everything that shows the ef
 
       assert.equal(result.runState, "done");
       assert.equal(session.thinkingLevel, "high", "the level itself changed, as it always did");
-      assert.deepEqual(levels, ["high"], "the composer repaint hook fired once, with the level Pi settled on");
+      assert.deepEqual(levels, ["high"], "the composer repaint hook fired once, with the level Engine settled on");
       assert.ok(ui.hudWrites > 0, "the footer's view model was rebuilt rather than left showing the old badge");
     } finally {
       rmSync(dir, { recursive: true, force: true });

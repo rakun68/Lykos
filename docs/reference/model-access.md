@@ -20,7 +20,7 @@ Every model call records its exact route in `calls.auth_mode`:
 | Route | `auth_mode` | Mechanism |
 |---|---|---|
 | **R1 — Metered Credentials** | `api_key`, `cloud_provider`, `gateway` | User-supplied API keys (Anthropic, DeepSeek, OpenAI) or cloud credentials (Bedrock, Vertex). Billed at published token rates. |
-| **R2 — Delegated Authentication** | `oauth_subscription` | `lykos login` OAuth flows where credentials mint via vendor pages and are stored in Lykos's credential store. Honored for every provider Lykos ships a login for, plus Radius through Pi. Where a vendor's sanction for third-party use is unverified, `lykos login` warns before the first login. |
+| **R2 — Delegated Authentication** | `oauth_subscription` | `lykos login` OAuth flows where credentials mint via vendor pages and are stored in Lykos's credential store. Honored for every provider Lykos ships a login for, plus Radius through Engine. Where a vendor's sanction for third-party use is unverified, `lykos login` warns before the first login. |
 | **R3 — Vendor CLI Adapter** | `vendor_cli` | Driving the vendor's unmodified CLI (e.g. its MCP server mode) as an external process. |
 
 ---
@@ -44,7 +44,7 @@ The ledger attributes cost basis per call to avoid corrupting financial reportin
 - **The credential store.**
   - **Location:** a user-level SQLite database under the home `.lykos` directory, never inside a workspace.
   - **Protection:** plaintext, mode 0600 where the platform honours it.
-  - **How Pi reaches it:** injected into Pi as its `CredentialStore`. Pi no longer reads `~/.pi/agent/auth.json`.
+  - **How Engine reaches it:** injected into Engine as its `CredentialStore`. Engine no longer reads `~/.lykos/auth.json`.
 - **Pools and rotation.** A provider's credentials form a **credential pool**. **Rotation** spreads sessions across it and **cooldown** rests a credential that hit a limit. A subscription pool falls back to metered API keys only when `providers.<id>.fallbackToApiKey` is set.
 - **Key sources.** A stored API key is a literal, `$ENV_VAR`, or `!command`. `config.yaml` rejects literals.
 - **Where secrets never go.** No token or secret is persisted to a workspace `.lykos/`, written to `transcript.jsonl`, or recorded in the ledger. The ledger records a credential's non-secret label in `calls.credential_label`.

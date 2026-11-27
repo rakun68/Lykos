@@ -26,7 +26,7 @@ import { discoverSpecialists, primarySpecialists } from "../config/specialists.j
 import { globalConfigPath, loadConfig, projectConfigPath } from "../config/load.js";
 import { providerCatalog } from "../config/provider-catalog.js";
 import { baseUrlProblem, CUSTOM_PROVIDER_APIS, modelIds, providerIdProblem, writeModelToConfig, writeProviderToConfig } from "../config/provider-add.js";
-import { BUILTIN_PROVIDERS, PI_NATIVE_PROVIDERS } from "../config/provider-table.js";
+import { BUILTIN_PROVIDERS, ENGINE_NATIVE_PROVIDERS } from "../config/provider-table.js";
 import { defaultCredentialDbPath, openCredentialDb } from "../credentials/db.js";
 import { disableCredential, listEnabled } from "../credentials/pool.js";
 import { addToPool } from "../credentials/login-flow.js";
@@ -326,7 +326,7 @@ export class EngineServer {
         if (typeof id !== "string" || typeof api !== "string" || typeof baseUrl !== "string" || typeof models !== "string") throw new Error("provider.add needs id, api, baseUrl and models");
         const root = resolvePath(cwd);
         const { resolved } = loadConfig({ cwd: root, ...this.globalOpt() });
-        const taken = [...Object.keys(BUILTIN_PROVIDERS), ...PI_NATIVE_PROVIDERS, ...Object.keys(resolved.providers)];
+        const taken = [...Object.keys(BUILTIN_PROVIDERS), ...ENGINE_NATIVE_PROVIDERS, ...Object.keys(resolved.providers)];
         const problem =
           providerIdProblem(id, taken) ??
           (CUSTOM_PROVIDER_APIS.some((a) => a.value === api) ? undefined : `"${api}" is not one of the API kinds offered`) ??

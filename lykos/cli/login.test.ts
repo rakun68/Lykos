@@ -60,7 +60,7 @@ function jwt(payload: Record<string, unknown>): string {
   return `${enc({ alg: "none" })}.${enc(payload)}.signature`;
 }
 
-/** A runtime whose `login` persists each queued credential the way Pi's does: `credentials.modify(id, async () => c)`. */
+/** A runtime whose `login` persists each queued credential the way Engine's does: `credentials.modify(id, async () => c)`. */
 function fakeRuntime(queue: Credential[]): (opts: LykosModelRuntimeOptions) => Promise<LoginRuntime> {
   return async (opts) => ({
     async login(providerId, _type, interaction) {

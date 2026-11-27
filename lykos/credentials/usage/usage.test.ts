@@ -12,11 +12,11 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@lykos/coding-agent";
 import { createLykosModelRuntime, type ProviderConfigInput } from "../../session/model-runtime.js";
 import { activeCooldowns, openCredentialDb, type CredentialDb } from "../db.js";
 import { anthropicError, textReply } from "../fake-anthropic-server.js";
-import { LykosCredentialStore } from "../pi-store.js";
+import { LykosCredentialStore } from "../engine-store.js";
 import { upsertCredential } from "../pool.js";
 import { DEFAULT_COOLDOWN_MS, type RotationEvent } from "../rotate.js";
 import { ANTHROPIC_STICKY_WARM_MS, hashedIndex, selectCredential } from "../select.js";
@@ -46,8 +46,8 @@ function tmp(): string {
   return d;
 }
 // Nothing here may read the real home.
-process.env.PI_CODING_AGENT_DIR = tmp();
-process.env.LYKOS_PI_HOST_DIR = tmp();
+process.env.LYKOS_CODING_AGENT_DIR = tmp();
+process.env.LYKOS_HOME_DIR = tmp();
 process.env.LYKOS_CREDENTIALS_DB = join(tmp(), "absent.db");
 
 // ---------------------------------------------------------------------------

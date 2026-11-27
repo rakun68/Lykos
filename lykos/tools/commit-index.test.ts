@@ -1,6 +1,6 @@
 // T179 round 3 — the person's index is theirs: a failed commit leaves it exactly
 // as it was, a successful one brings only the committed paths up to date, and
-// what they staged under .lykos/ or .pi/ survives either way. Plus the ledger
+// what they staged under .lykos/ or .lykos/ survives either way. Plus the ledger
 // failure message and the protected-directory check's case handling.
 // Real git throughout, no .gitignore.
 
@@ -112,9 +112,9 @@ describe("commit leaves the person's index alone (T179, real git)", () => {
 });
 
 describe("commit: protected directories are matched the way git matches them (T179)", () => {
-  it("refuses .Lykos and .PI in any case", async () => {
+  it("refuses .Lykos and .ENGINE in any case", async () => {
     const { root } = repoWithStaging();
-    for (const path of [".Lykos/config.yaml", ".LYKOS/x", ".Pi/agents/a.md"]) {
+    for (const path of [".Lykos/config.yaml", ".LYKOS/x", ".Engine/agents/a.md"]) {
       const out = await commitIn(root, { message: "Sneak", paths: [path] });
       assert.equal(out.isError, true, path);
       assert.match(out.text, /never committed/, path);

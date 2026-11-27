@@ -10,12 +10,12 @@
 // it; a request that left them out would read the whole prefix cold.
 //
 // **The side call has its own `sessionId`; the live turn's cache key and
-// session-affinity value are carried over by hand.** Pi's providers send
+// session-affinity value are carried over by hand.** Engine's providers send
 // `sessionId` in more places than the cache key -- Codex puts it in
 // `session-id` and `x-client-request-id` headers and keys its websocket state
 // by it, openai-responses sends `session_id` / `x-session-id` -- so reusing
 // the live id would hand the live turn's provider session to the side call.
-// Pi's options have only `sessionId`, so the key is put where each provider reads
+// Engine's options have only `sessionId`, so the key is put where each provider reads
 // it: `onPayload` sets the payload's `prompt_cache_key` (OpenAI, Codex, Azure)
 // or `promptCacheKey` (Mistral) to the value the live turn sent, which the
 // extension observes on `before_provider_request` together with the model and
@@ -24,8 +24,8 @@
 // A model whose `compat.sendSessionAffinityHeaders` is set (anthropic-messages and
 // openai-completions read it; Fireworks is one) routes by the session id in a
 // header, and a side id would send the call to another replica and lose the
-// cache: for those the live id goes in the same header(s) Pi would write
-// (`affinityHeaders`), through the public `headers` option, which Pi merges
+// cache: for those the live id goes in the same header(s) Engine would write
+// (`affinityHeaders`), through the public `headers` option, which Engine merges
 // last. Session state stays the side call's own; only routing matches.
 //
 // **Mirrored from the live request**: the model's auth and headers
@@ -35,27 +35,27 @@
 // tools, and `streamSimple` rather than `stream` so the thinking level is
 // mapped by the provider as it is for the live turn. **Not mirrored**: other
 // extensions' `before_provider_request` payload hooks and
-// `before_provider_headers` hooks, and Pi's provider-attribution headers -- Pi
+// `before_provider_headers` hooks, and Engine's provider-attribution headers -- Engine
 // runs those inside its own stream function and exposes no public way to call
 // them -- and the live turn's retry and timeout options. A payload rewrite that
 // places cache breakpoints would not be applied here; whether that changes the
 // cache hit is unmeasured.
 //
-// **The document becomes Pi's compaction summary** (the extension returns it
+// **The document becomes Engine's compaction summary** (the extension returns it
 // from `session_before_compact`). This file only asks for it and reports what
 // the provider charged. A reply that is an error or empty is returned as a
 // failure with its usage, not thrown away: the call was paid for either way.
 
-import { convertToLlm, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { normalizeContext } from "@earendil-works/pi-ai";
+import { convertToLlm, type ExtensionContext } from "@lykos/coding-agent";
+import { normalizeContext } from "@lykos/ai";
 import { SELF_COMPACT_HANDOFF_PROMPT } from "../../loop/self-compact-template.js";
 
 type Complete = ExtensionContext["modelRegistry"]["complete"];
 
-/** Pi's `Usage` for the call, as the provider reported it. */
+/** Engine's `Usage` for the call, as the provider reported it. */
 export type HandoffUsage = Awaited<ReturnType<Complete>>["usage"];
 
-/** The tools of a request, as Pi's `Context` carries them. */
+/** The tools of a request, as Engine's `Context` carries them. */
 export type HandoffTools = NonNullable<Parameters<Complete>[1]["tools"]>;
 
 type Provider = NonNullable<ReturnType<ExtensionContext["modelRegistry"]["getProvider"]>>;
@@ -100,21 +100,21 @@ export function withLiveCacheKey<T>(payload: T, key: LiveCacheKey | undefined, m
 }
 
 /**
- * The `@earendil-works/pi-coding-agent` version `affinityHeaders` was copied from; a test
- * fails when the installed one differs. Pi runs the pi-ai copy bundled inside that package
+ * The `@lykos/coding-agent` version `affinityHeaders` was copied from; a test
+ * fails when the installed one differs. Engine runs the lykos-ai copy bundled inside that package
  * (`dist/bundle`), so its version, which package.json pins exactly, is the one that counts.
  */
 export const AFFINITY_HEADERS_READ_FROM_PI = "1.6.1";
 
 /**
- * The routing headers Pi writes from the session id for a model that sends session-affinity
- * headers, with the live turn's id. **Copied from pi-coding-agent 1.6.1's pi-ai**
+ * The routing headers Engine writes from the session id for a model that sends session-affinity
+ * headers, with the live turn's id. **Copied from lykos-coding-agent 1.6.1's lykos-ai**
  * (`api/openai-completions.js` `createClient` and `getCompat`, `api/anthropic-messages.js`
- * `createClient` and `getAnthropicCompat`), because Pi exposes no function for it. A model on
+ * `createClient` and `getAnthropicCompat`), because Engine exposes no function for it. A model on
  * OpenRouter sends them unless its compat says otherwise; any other model only when
  * `compat.sendSessionAffinityHeaders` is set. Empty for anthropic-messages on the github-copilot or
  * OAuth-token paths, which never write it. Both providers also drop the id when `cacheRetention`
- * is "none"; that is not handled because Pi only sends "none" from its own compaction, never from
+ * is "none"; that is not handled because Engine only sends "none" from its own compaction, never from
  * the live agent turn this call repeats.
  */
 export function affinityHeaders(
@@ -179,7 +179,7 @@ export async function requestHandoffDocument(
     focus !== undefined && focus.trim().length > 0
       ? `${SELF_COMPACT_HANDOFF_PROMPT}\n\n<instruction>\nAdditional focus: ${focus.trim()}\n</instruction>`
       : SELF_COMPACT_HANDOFF_PROMPT;
-  // Since Pi 1.6.1 the session's messages carry its system messages. They are dropped here and the prompt and
+  // Since Engine 1.6.1 the session's messages carry its system messages. They are dropped here and the prompt and
   // tools are given once, or `normalizeContext` would send the prompt twice.
   const context = {
     systemPrompt: ctx.getSystemPrompt(),

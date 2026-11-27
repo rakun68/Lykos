@@ -6,15 +6,15 @@
  * The call goes through the session's own model runtime (so credential rotation serves it as any other call) and
  * is counted in the session's usage as a call of source `aside`, which the ledger ingests with the rest.
  */
-import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import { convertToLlm } from "@earendil-works/pi-coding-agent";
+import type { AgentSession } from "@lykos/coding-agent";
+import { convertToLlm } from "@lykos/coding-agent";
 import { addSideCall, type StandaloneSessionState } from "./session.js";
 
 const INSTRUCTIONS =
   "This is an aside, not part of the task: answer the question below briefly, in markdown, from the conversation " +
   "and what you already know. Use no tools and change nothing.";
 
-/** pi-ai is Pi's own dependency, not Lykos's: its message type is read off the runtime that returns it. */
+/** lykos-ai is Engine's own dependency, not Lykos's: its message type is read off the runtime that returns it. */
 export type AssistantMessage = Awaited<ReturnType<AgentSession["modelRuntime"]["completeSimple"]>>;
 
 export interface AsideAnswer {
@@ -23,7 +23,7 @@ export interface AsideAnswer {
   model: string;
 }
 
-/** The parts of a Pi session an aside reads. `AgentSession` has them all. */
+/** The parts of a Engine session an aside reads. `AgentSession` has them all. */
 export type AsideSession = Pick<AgentSession, "model" | "modelRuntime" | "messages" | "systemPrompt" | "sessionId">;
 
 export async function askAside(session: AsideSession, state: StandaloneSessionState, question: string): Promise<AsideAnswer> {

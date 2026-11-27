@@ -3,7 +3,7 @@
 // path, the CLI reporters, the schema-tax catalog) come through here rather
 // than reading the registry.
 
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "@lykos/coding-agent";
 import type { ApprovalGate, DenialLog } from "../gate/approval.js";
 import type { InteractionMode } from "../gate/modes.js";
 import type { LykosEventSink } from "../extensions/api.js";
@@ -386,11 +386,11 @@ export interface LoadedTools {
 
 /**
  * T168 (ADR-0031): the two tools every session edits through, which are
- * Lykos's own and shadow Pi's under the same names.
+ * Lykos's own and shadow Engine's under the same names.
  *
- * `edit` is Pi's exact text replacement plus `replaceAll` (`tools/edit.ts`),
- * gated through the same `EditOperations` Pi's gated edit used, so it takes
- * Pi's place in the gated list rather than joining it. `read` is Pi's read
+ * `edit` is Engine's exact text replacement plus `replaceAll` (`tools/edit.ts`),
+ * gated through the same `EditOperations` Engine's gated edit used, so it takes
+ * Engine's place in the gated list rather than joining it. `read` is Engine's read
  * with every text line numbered (`tools/read.ts`). There is one mode: no
  * config key picks another editor.
  *

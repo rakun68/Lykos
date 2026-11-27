@@ -1,12 +1,12 @@
 // The builtin-login seam.
 //
 // D1: after `createLykosModelRuntime`, `runtime.getProvider(id)` for anthropic, openai-codex
-// and github-copilot is a wrapper whose prototype is Pi's own provider: everything but
+// and github-copilot is a wrapper whose prototype is Engine's own provider: everything but
 // `auth.oauth.login` / `auth.oauth.refresh` is the builtin's, `toAuth` included.
-// D2 / D5.2: rows shaped exactly as Pi 0.84.3's flows write them (field names read from
-// pi-ai dist/auth/oauth/{anthropic,openai-codex,github-copilot}.js) resolve through the
-// runtime's `getAuth` with Pi's `toAuth`, and refresh through Lykos's refresh against a
-// fake server, updating the same pool row. D5.4: Anthropic streaming still runs Pi's own
+// D2 / D5.2: rows shaped exactly as Engine 0.84.3's flows write them (field names read from
+// lykos-ai dist/auth/oauth/{anthropic,openai-codex,github-copilot}.js) resolve through the
+// runtime's `getAuth` with Engine's `toAuth`, and refresh through Lykos's refresh against a
+// fake server, updating the same pool row. D5.4: Anthropic streaming still runs Engine's own
 // provider and reaches the fake Anthropic-wire server with the pooled OAuth token.
 // No test reaches the network.
 
@@ -15,7 +15,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime } from "@lykos/coding-agent";
 import { openCredentialDb } from "../../credentials/db.js";
 import { startFakeAnthropicServer } from "../../credentials/fake-anthropic-server.js";
 import { type Credential, listEnabledWithData, upsertCredential } from "../../credentials/pool.js";
@@ -23,8 +23,8 @@ import { createLykosModelRuntime } from "../../session/model-runtime.js";
 import { jwt, startFakeAuthServer } from "./fake-auth.js";
 import { BUILTIN_LOGIN_PROVIDERS } from "./register.js";
 
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
-process.env.LYKOS_CREDENTIALS_DB = join(mkdtempSync(join(tmpdir(), "lykos-builtin-logins-")), "absent.db");
+process.env.ENGINE_BUILTIN_LOGINSHOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
+process.env.ENGINE_BUILTIN_LOGINSCREDENTIALS_DB = join(mkdtempSync(join(tmpdir(), "lykos-builtin-logins-")), "absent.db");
 
 /** D27: the credential store's burst connection closes on the next turn; Windows cannot delete an open db. */
 const afterBurst = (): Promise<void> => new Promise((r) => setImmediate(r));
@@ -50,7 +50,7 @@ function rows(dbPath: string, provider: string): ReturnType<typeof listEnabledWi
   }
 }
 
-describe("the builtin-login wrapper delegates to Pi's provider (ticket 15, D1)", () => {
+describe("the builtin-login wrapper delegates to Engine's provider (ticket 15, D1)", () => {
   it("replaces only auth.oauth.login and auth.oauth.refresh", async () => {
     const runtime = await createLykosModelRuntime();
     for (const id of BUILTIN_LOGIN_PROVIDERS) {
@@ -65,7 +65,7 @@ describe("the builtin-login wrapper delegates to Pi's provider (ticket 15, D1)",
       }
       assert.equal(wrapper.baseUrl, builtin.baseUrl);
       assert.equal(wrapper.auth.apiKey, builtin.auth.apiKey, `${id}.auth.apiKey is the builtin's`);
-      assert.equal(wrapper.auth.oauth!.toAuth, builtin.auth.oauth!.toAuth, `${id}.auth.oauth.toAuth is Pi's`);
+      assert.equal(wrapper.auth.oauth!.toAuth, builtin.auth.oauth!.toAuth, `${id}.auth.oauth.toAuth is Engine's`);
       assert.equal(wrapper.auth.oauth!.name, builtin.auth.oauth!.name);
       assert.equal(wrapper.auth.oauth!.isSubscription, builtin.auth.oauth!.isSubscription);
       assert.notEqual(wrapper.auth.oauth!.login, builtin.auth.oauth!.login, `${id}.login is Lykos's`);
@@ -78,9 +78,9 @@ describe("the builtin-login wrapper delegates to Pi's provider (ticket 15, D1)",
     }
   });
 
-  // Pi 1.6.1 added OAuth to meta and openai (ChatGPT). Lykos has no login of its own for them yet, so they keep Pi's.
-  const PI_OWN_LOGIN = new Set(["meta", "openai", "radius"]);
-  it("only radius, meta and openai still use Pi's own login function among Pi builtins with OAuth (ticket 16, D5.4)", async () => {
+  // Engine 1.6.1 added OAuth to meta and openai (ChatGPT). Lykos has no login of its own for them yet, so they keep Engine's.
+  const ENGINE_BUILTIN_LOGINS = new Set(["meta", "openai", "radius"]);
+  it("only radius, meta and openai still use Engine's own login function among Engine builtins with OAuth (ticket 16, D5.4)", async () => {
     const raw = await ModelRuntime.create();
     const rawBuiltinsWithOAuth = raw.getProviders().filter((p) => p.auth?.oauth !== undefined).map((p) => p.id).sort();
     assert.deepEqual(rawBuiltinsWithOAuth, [
@@ -99,7 +99,7 @@ describe("the builtin-login wrapper delegates to Pi's provider (ticket 15, D1)",
     for (const id of rawBuiltinsWithOAuth) {
       const provider = runtime.getProvider(id)!;
       assert.ok(provider, `expected provider ${id}`);
-      if (PI_OWN_LOGIN.has(id)) {
+      if (ENGINE_BUILTIN_LOGINS.has(id)) {
         assert.equal(Object.getPrototypeOf(provider), Object.prototype, `${id} is not wrapped`);
         assert.equal(runtime.getRegisteredNativeProvider(id), undefined, `${id} was not replaced`);
       } else {
@@ -112,16 +112,16 @@ describe("the builtin-login wrapper delegates to Pi's provider (ticket 15, D1)",
   });
 });
 
-describe("rows written by Pi's flow keep working (ticket 15, D2, D5.2)", () => {
-  it("Anthropic: a Pi-shaped row resolves through Pi's toAuth and refreshes through Lykos's refresh, in place", async () => {
+describe("rows written by Engine's flow keep working (ticket 15, D2, D5.2)", () => {
+  it("Anthropic: a Engine-shaped row resolves through Engine's toAuth and refreshes through Lykos's refresh, in place", async () => {
     const fake = await startFakeAuthServer((req) =>
       req.path === "/v1/oauth/token"
         ? { body: { access_token: "refreshed-anthropic-access", refresh_token: "rotated-anthropic-refresh", expires_in: 28_800, account: { uuid: "acct-1", email_address: "a@example.com" } } }
         : undefined,
     );
-    // Pi 0.84.3 anthropic.js `exchangeAuthorizationCode`: { type, refresh, access, expires }.
+    // Engine 0.84.3 anthropic.js `exchangeAuthorizationCode`: { type, refresh, access, expires }.
     const { dir, dbPath } = tmpDb({
-      anthropic: { type: "oauth", refresh: "pi-anthropic-refresh", access: "pi-anthropic-access", expires: Date.now() - 1_000 },
+      anthropic: { type: "oauth", refresh: "engine-anthropic-refresh", access: "engine-anthropic-access", expires: Date.now() - 1_000 },
     });
     try {
       const runtime = await createLykosModelRuntime({
@@ -132,7 +132,7 @@ describe("rows written by Pi's flow keep working (ticket 15, D2, D5.2)", () => {
       const auth = await runtime.getAuth("anthropic");
       assert.equal(auth?.auth.apiKey, "refreshed-anthropic-access");
       assert.equal(fake.requests.length, 1, "one refresh, no bootstrap call (identity came with the response)");
-      assert.equal(JSON.parse(fake.requests[0]!.body).refresh_token, "pi-anthropic-refresh");
+      assert.equal(JSON.parse(fake.requests[0]!.body).refresh_token, "engine-anthropic-refresh");
       const after = rows(dbPath, "anthropic");
       assert.equal(after.length, 1);
       assert.equal(after[0]!.id, before[0]!.id, "refresh updated the same row");
@@ -151,14 +151,14 @@ describe("rows written by Pi's flow keep working (ticket 15, D2, D5.2)", () => {
     }
   });
 
-  it("Codex: a Pi-shaped row resolves and refreshes in place", async () => {
+  it("Codex: a Engine-shaped row resolves and refreshes in place", async () => {
     const access = (marker: string): string => jwt({ "https://api.openai.com/auth": { chatgpt_account_id: "acct-9" }, marker });
     const fake = await startFakeAuthServer((req) =>
       req.path === "/oauth/token" ? { body: { access_token: access("new"), refresh_token: "rotated-codex-refresh", expires_in: 3600 } } : undefined,
     );
-    // Pi 0.84.3 openai-codex.js `credentialsFromToken`: { type, access, refresh, expires, accountId }.
+    // Engine 0.84.3 openai-codex.js `credentialsFromToken`: { type, access, refresh, expires, accountId }.
     const { dir, dbPath } = tmpDb({
-      "openai-codex": { type: "oauth", access: access("old"), refresh: "pi-codex-refresh", expires: Date.now() - 1_000, accountId: "acct-9" },
+      "openai-codex": { type: "oauth", access: access("old"), refresh: "engine-codex-refresh", expires: Date.now() - 1_000, accountId: "acct-9" },
     });
     try {
       const runtime = await createLykosModelRuntime({
@@ -168,7 +168,7 @@ describe("rows written by Pi's flow keep working (ticket 15, D2, D5.2)", () => {
       const before = rows(dbPath, "openai-codex");
       const auth = await runtime.getAuth("openai-codex");
       assert.equal(auth?.auth.apiKey, access("new"));
-      assert.equal(new URLSearchParams(fake.requests[0]!.body).get("refresh_token"), "pi-codex-refresh");
+      assert.equal(new URLSearchParams(fake.requests[0]!.body).get("refresh_token"), "engine-codex-refresh");
       const after = rows(dbPath, "openai-codex");
       assert.equal(after.length, 1);
       assert.equal(after[0]!.id, before[0]!.id);
@@ -182,19 +182,19 @@ describe("rows written by Pi's flow keep working (ticket 15, D2, D5.2)", () => {
     }
   });
 
-  it("Copilot: a Pi-shaped row resolves to the baseUrl Pi's toAuth computes, and refreshes by re-exchange", async () => {
+  it("Copilot: a Engine-shaped row resolves to the baseUrl Engine's toAuth computes, and refreshes by re-exchange", async () => {
     const newToken = "tid=new;exp=9;proxy-ep=proxy.business.githubcopilot.com;";
     const fake = await startFakeAuthServer((req) => {
       if (req.path === "/copilot_internal/v2/token") return { body: { token: newToken, expires_at: Math.floor(Date.now() / 1000) + 1800 } };
       if (req.path === "/models") return { body: { data: [{ id: "gpt-4.1", model_picker_enabled: true, policy: { state: "enabled" } }] } };
       return undefined;
     });
-    // Pi 0.84.3 github-copilot.js: { type, refresh, access, expires, enterpriseUrl, availableModelIds }.
+    // Engine 0.84.3 github-copilot.js: { type, refresh, access, expires, enterpriseUrl, availableModelIds }.
     const fresh = tmpDb({
       "github-copilot": {
         type: "oauth",
         refresh: "gho_pi_github_token",
-        access: "tid=pi;exp=9;proxy-ep=proxy.individual.githubcopilot.com;",
+        access: "tid=engine;exp=9;proxy-ep=proxy.individual.githubcopilot.com;",
         expires: Date.now() + 3_600_000,
         availableModelIds: ["gpt-4.1"],
       },
@@ -203,7 +203,7 @@ describe("rows written by Pi's flow keep working (ticket 15, D2, D5.2)", () => {
       "github-copilot": {
         type: "oauth",
         refresh: "gho_pi_enterprise_token",
-        access: "tid=pi-ent;exp=9",
+        access: "tid=engine-ent;exp=9",
         expires: Date.now() + 3_600_000,
         enterpriseUrl: "company.ghe.com",
         availableModelIds: ["gpt-4.1"],
@@ -213,7 +213,7 @@ describe("rows written by Pi's flow keep working (ticket 15, D2, D5.2)", () => {
       "github-copilot": {
         type: "oauth",
         refresh: "gho_pi_github_token",
-        access: "tid=pi;exp=1;proxy-ep=proxy.individual.githubcopilot.com;",
+        access: "tid=engine;exp=1;proxy-ep=proxy.individual.githubcopilot.com;",
         expires: Date.now() - 1_000,
         availableModelIds: ["gpt-4.1"],
       },
@@ -223,19 +223,19 @@ describe("rows written by Pi's flow keep working (ticket 15, D2, D5.2)", () => {
 
       const r1 = await createLykosModelRuntime({ credentialDbPath: fresh.dbPath, builtinLogins: { githubCopilot: deps } });
       const a1 = await r1.getAuth("github-copilot");
-      assert.equal(a1?.auth.apiKey, "tid=pi;exp=9;proxy-ep=proxy.individual.githubcopilot.com;");
+      assert.equal(a1?.auth.apiKey, "tid=engine;exp=9;proxy-ep=proxy.individual.githubcopilot.com;");
       assert.equal(a1?.auth.baseUrl, "https://api.individual.githubcopilot.com");
 
       const r2 = await createLykosModelRuntime({ credentialDbPath: enterprise.dbPath, builtinLogins: { githubCopilot: deps } });
       const a2 = await r2.getAuth("github-copilot");
-      assert.equal(a2?.auth.baseUrl, "https://copilot-api.company.ghe.com", "Pi's toAuth reads enterpriseUrl");
+      assert.equal(a2?.auth.baseUrl, "https://copilot-api.company.ghe.com", "Engine's toAuth reads enterpriseUrl");
       assert.equal(fake.requests.length, 0);
 
       const r3 = await createLykosModelRuntime({ credentialDbPath: expired.dbPath, builtinLogins: { githubCopilot: deps } });
       const before = rows(expired.dbPath, "github-copilot");
       const a3 = await r3.getAuth("github-copilot");
       assert.equal(a3?.auth.apiKey, newToken);
-      assert.equal(a3?.auth.baseUrl, "https://api.business.githubcopilot.com", "the new token's proxy-ep, through Pi's toAuth");
+      assert.equal(a3?.auth.baseUrl, "https://api.business.githubcopilot.com", "the new token's proxy-ep, through Engine's toAuth");
       assert.equal(fake.requests[0]!.headers.authorization, "Bearer gho_pi_github_token");
       const after = rows(expired.dbPath, "github-copilot");
       assert.equal(after.length, 1);
@@ -250,30 +250,30 @@ describe("rows written by Pi's flow keep working (ticket 15, D2, D5.2)", () => {
     }
   });
 
-  it("OpenRouter: a Pi-shaped row resolves through Pi's toAuth without refresh (ticket 16, D2, D5.2)", async () => {
-    // Pi 0.84.3 openrouter.js: { type, access, refresh, expires }.
+  it("OpenRouter: a Engine-shaped row resolves through Engine's toAuth without refresh (ticket 16, D2, D5.2)", async () => {
+    // Engine 0.84.3 openrouter.js: { type, access, refresh, expires }.
     const { dir, dbPath } = tmpDb({
-      openrouter: { type: "oauth", access: "pi-openrouter-key", refresh: "", expires: Number.MAX_SAFE_INTEGER },
+      openrouter: { type: "oauth", access: "engine-openrouter-key", refresh: "", expires: Number.MAX_SAFE_INTEGER },
     });
     try {
       const runtime = await createLykosModelRuntime({ credentialDbPath: dbPath });
       const auth = await runtime.getAuth("openrouter");
-      assert.equal(auth?.auth.apiKey, "pi-openrouter-key");
+      assert.equal(auth?.auth.apiKey, "engine-openrouter-key");
     } finally {
       await afterBurst();
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("Kimi: a Pi-shaped row resolves to Authorization header and refreshes in place (ticket 16, D2, D5.2)", async () => {
+  it("Kimi: a Engine-shaped row resolves to Authorization header and refreshes in place (ticket 16, D2, D5.2)", async () => {
     const fake = await startFakeAuthServer((req) =>
       req.path === "/api/oauth/token"
         ? { body: { access_token: "refreshed-kimi-access", refresh_token: "rotated-kimi-refresh", expires_in: 3600 } }
         : undefined,
     );
-    // Pi 0.84.3 kimi-coding.js: { type, access, refresh, expires }.
+    // Engine 0.84.3 kimi-coding.js: { type, access, refresh, expires }.
     const { dir, dbPath } = tmpDb({
-      "kimi-coding": { type: "oauth", access: "pi-kimi-access", refresh: "pi-kimi-refresh", expires: Date.now() - 1_000 },
+      "kimi-coding": { type: "oauth", access: "engine-kimi-access", refresh: "engine-kimi-refresh", expires: Date.now() - 1_000 },
     });
     try {
       const runtime = await createLykosModelRuntime({
@@ -296,7 +296,7 @@ describe("rows written by Pi's flow keep working (ticket 15, D2, D5.2)", () => {
     }
   });
 
-  it("xAI: a Pi-shaped row resolves and refreshes in place with userinfo (ticket 16, D2, D5.2)", async () => {
+  it("xAI: a Engine-shaped row resolves and refreshes in place with userinfo (ticket 16, D2, D5.2)", async () => {
     const fake = await startFakeAuthServer((req) => {
       if (req.path === "/oauth2/token") {
         return { body: { access_token: "refreshed-xai-access", refresh_token: "rotated-xai-refresh", expires_in: 3600 } };
@@ -306,9 +306,9 @@ describe("rows written by Pi's flow keep working (ticket 15, D2, D5.2)", () => {
       }
       return undefined;
     });
-    // Pi 0.84.3 xai.js: { type, access, refresh, expires }.
+    // Engine 0.84.3 xai.js: { type, access, refresh, expires }.
     const { dir, dbPath } = tmpDb({
-      xai: { type: "oauth", access: "pi-xai-access", refresh: "pi-xai-refresh", expires: Date.now() - 1_000 },
+      xai: { type: "oauth", access: "engine-xai-access", refresh: "engine-xai-refresh", expires: Date.now() - 1_000 },
     });
     try {
       const runtime = await createLykosModelRuntime({
@@ -341,11 +341,11 @@ describe("rows written by Pi's flow keep working (ticket 15, D2, D5.2)", () => {
   });
 });
 
-describe("streaming still runs Pi's own provider (ticket 15, D5.4)", () => {
+describe("streaming still runs Engine's own provider (ticket 15, D5.4)", () => {
   it("an Anthropic model's streamSimple reaches the fake Anthropic-wire server with the pooled OAuth token", async () => {
     const server = await startFakeAnthropicServer();
-    // No `sk-ant-oat` marker, so Pi's anthropic-messages client sends it as `x-api-key`,
-    // the header the fake server keys on; the row is still an OAuth row resolved by Pi's toAuth.
+    // No `sk-ant-oat` marker, so Engine's anthropic-messages client sends it as `x-api-key`,
+    // the header the fake server keys on; the row is still an OAuth row resolved by Engine's toAuth.
     const pooled = "pooled-anthropic-oauth-access";
     server.script.set(pooled, [{ kind: "ok", text: "hello from the fake" }]);
     const { dir, dbPath } = tmpDb({
@@ -354,7 +354,7 @@ describe("streaming still runs Pi's own provider (ticket 15, D5.4)", () => {
     try {
       const runtime = await createLykosModelRuntime({ credentialDbPath: dbPath });
       const model = runtime.getModels("anthropic")[0];
-      assert.ok(model, "Pi ships anthropic models");
+      assert.ok(model, "Engine ships anthropic models");
       const stream = runtime.streamSimple(
         { ...model, baseUrl: server.baseUrl },
         { messages: [{ role: "user", content: "hi", timestamp: Date.now() }] },

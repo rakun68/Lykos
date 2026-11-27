@@ -1,15 +1,15 @@
-// Lykos's own logins for three Pi builtins: Anthropic, OpenAI Codex, GitHub
+// Lykos's own logins for three Engine builtins: Anthropic, OpenAI Codex, GitHub
 // Copilot.
 //
-// The seam keeps Pi's request auth. For each id, the provider Pi built
+// The seam keeps Engine's request auth. For each id, the provider Engine built
 // (`runtime.getProvider(id)`) is wrapped with `Object.create`, so every member reaches the
 // builtin through the prototype (`getModels`, `stream`, `streamSimple`, `filterModels`,
 // `refreshModels`, `auth.apiKey`, `auth.oauth.toAuth`, …), and only `auth.oauth.login` and
 // `auth.oauth.refresh` are Lykos's. The wrapper is registered with `registerNativeProvider`.
-// A `registerProvider` overlay cannot do this: Pi's `adaptOAuth` (core/provider-composer.js)
+// A `registerProvider` overlay cannot do this: Engine's `adaptOAuth` (core/provider-composer.js)
 // returns only `{ apiKey }`, which would drop Copilot's per-credential `baseUrl`.
 
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@lykos/coding-agent";
 import { type AnthropicOAuthDeps, loginAnthropic, refreshAnthropic } from "../anthropic/oauth.js";
 import { type CopilotOAuthDeps, loginCopilot, refreshCopilot } from "../github-copilot/oauth.js";
 import { type KimiOAuthDeps, loginKimi, refreshKimi } from "../kimi-coding/oauth.js";
@@ -55,7 +55,7 @@ function flowFor(id: BuiltinLoginProvider, builtin: NativeProvider, opts: Builti
         refresh: (credential, signal) => refreshCodex(credential, opts.openaiCodex, signal),
       };
     case "github-copilot": {
-      // Pi's policy step only enables ids its own catalog knows (`GITHUB_COPILOT_MODELS`);
+      // Engine's policy step only enables ids its own catalog knows (`GITHUB_COPILOT_MODELS`);
       // the builtin's model list is that catalog.
       const deps: CopilotOAuthDeps = {
         knownModelIds: () => builtin.getModels().map((m) => m.id),
@@ -90,7 +90,7 @@ function flowFor(id: BuiltinLoginProvider, builtin: NativeProvider, opts: Builti
  */
 export function wrapBuiltinLogin(id: BuiltinLoginProvider, builtin: NativeProvider, opts: BuiltinLoginOptions = {}): NativeProvider {
   const oauth = builtin.auth.oauth;
-  if (oauth === undefined) throw new Error(`Pi's ${id} provider has no OAuth login to replace`);
+  if (oauth === undefined) throw new Error(`Engine's ${id} provider has no OAuth login to replace`);
   const flow = flowFor(id, builtin, opts);
   const wrappedOAuth: NativeOAuth = {
     ...oauth,
@@ -103,7 +103,7 @@ export function wrapBuiltinLogin(id: BuiltinLoginProvider, builtin: NativeProvid
   }) as NativeProvider;
 }
 
-/** Replace the three builtins' login and refresh on `runtime`. A builtin Pi does not ship is skipped. */
+/** Replace the three builtins' login and refresh on `runtime`. A builtin Engine does not ship is skipped. */
 export function registerBuiltinLogins(runtime: ModelRuntime, opts: BuiltinLoginOptions = {}): void {
   for (const id of BUILTIN_LOGIN_PROVIDERS) {
     const builtin = runtime.getProvider(id);

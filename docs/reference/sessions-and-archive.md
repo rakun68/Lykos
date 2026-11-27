@@ -112,7 +112,7 @@ before T264 keeps the number it recorded, which in a resumed parent can name mor
 
 ### 2.2 Turns, Edits and Checkpoints
 A stream transcript marks the start of every model turn with a `turn_start` event whose `turn` is
-counted from 0 across the whole session (Pi's own turn index restarts at each prompt), and since
+counted from 0 across the whole session (Engine's own turn index restarts at each prompt), and since
 T264 across its processes: a resumed process starts one past the highest turn in the transcript, so
 a turn number names one turn of the session. A transcript from before T264 counts each process from
 0 again and is not renumbered. Since T264 `turn_start` also carries the `checkpoint` holding the tree
@@ -154,7 +154,7 @@ In an interactive session, `/rewind` (or Esc Esc on an empty input, in `lykos-tu
 lists the session's earlier prompts. The chosen one offers: code and conversation, conversation
 only, code only, summarize from here, or cancel. Only the person can rewind; there is no tool for it.
 
-- **Conversation** moves Pi's session tree back to before that prompt (`navigateTree`), and the
+- **Conversation** moves Engine's session tree back to before that prompt (`navigateTree`), and the
   prompt goes back in the input box (the append-only surface, which has no input box, prints it).
   The next prompt is answered from that point: the model is not sent the undone turns.
 - **Code** restores the whole tree, shell edits included, from the checkpoint holding the tree the
@@ -163,9 +163,9 @@ only, code only, summarize from here, or cancel. Only the person can rewind; the
   a file the checkpoint did not have is reported and left in place, as `lykos rewind` does.
 - **Summarize from here** (T265) asks for an optional note, then replaces that prompt and every
   turn after it, in context, with one summary: the next request carries the turns before the
-  prompt verbatim, then the summary. The summary is Pi's branch summary (`navigateTree` with
+  prompt verbatim, then the summary. The summary is Engine's branch summary (`navigateTree` with
   `summarize`, from the entry just before the prompt so the prompt itself is summarized), and the
-  note is its `customInstructions` (Pi adds it as "Additional focus"). Lykos's own compaction is not
+  note is its `customInstructions` (Engine adds it as "Additional focus"). Lykos's own compaction is not
   used: it keeps the newest turns and summarizes the oldest, with no prompt to cut at. The
   summarizer's call is a `calls` row of phase `compact`, as a compaction's is, and in the session's
   cost; it writes no `compactions` row. The prompt goes back in the input box, as Claude Code does,
@@ -183,8 +183,8 @@ rewind to before the last prompt, code and conversation, or the conversation alo
 takes no checkpoints; its `rewind` event has `undo: true` and the prompt goes back in the input box.
 Each `/undo` goes one prompt further back. `/redo` (`<leader>r`) takes back every undo since the
 last prompt at once, as OpenCode clears its whole revert: the tree from the first undo's safety
-checkpoint (the current tree checkpointed first, `before redo`), the conversation by moving Pi's
-leaf back, since the undone entries are still in Pi's tree. It writes a `redo` event (`undos`,
+checkpoint (the current tree checkpointed first, `before redo`), the conversation by moving Engine's
+leaf back, since the undone entries are still in Engine's tree. It writes a `redo` event (`undos`,
 `checkpoint`, `safety_checkpoint`, `redone_turns`), and the active branch is again what it was
 before the first undo. A prompt sent after an undo ends the chain and `/redo` refuses, as OpenCode's
 does; so does any other rewind. A chain from before a resume is read from the transcript: the redo
@@ -197,8 +197,8 @@ from its transcript: the code is restored as above, from the checkpoint its `tur
 the `rewind` event is written (its `to_turn` cuts the active branch there); the session ends as
 `/exit` ends it and is resumed through `lykos resume`'s own preflight, under the same id and row, with
 the ordinary frozen head and the active branch replayed after it, and the prompt in the input box.
-Code only rebuilds nothing. Summarize from here is refused for those prompts: Pi's summarizer reads
-Pi's session tree, which holds only this process's turns. In a transcript from before T264, a turn
+Code only rebuilds nothing. Summarize from here is refused for those prompts: Engine's summarizer reads
+Engine's session tree, which holds only this process's turns. In a transcript from before T264, a turn
 whose number a later process used again is not offered, nor is a code restore for a turn whose
 `turn_start` recorded no checkpoint; nothing is backfilled.
 
@@ -221,8 +221,8 @@ the clipboard. The session is found by id or unique id prefix, as `lykos resume`
 ### 2.5 Attachments (`@path` in a `lykos run` prompt)
 An `@path` written in a `lykos run` prompt (at its start or after whitespace; `@"a b.md"` for a
 name with a space) attaches the file to the brief, as an `@path` argument does: a text file as
-Pi's `<file name="<absolute path>">` block before the prompt, an image (PNG, JPEG, GIF, WebP,
-resized to the inline limit by Pi's `resizeImage`) as an image part of the first message, named
+Engine's `<file name="<absolute path>">` block before the prompt, an image (PNG, JPEG, GIF, WebP,
+resized to the inline limit by Engine's `resizeImage`) as an image part of the first message, named
 by an empty block in the text. The mention stays in the prompt. Its path is resolved the way the
 file tools resolve one, relative to the workspace, which is the path the interactive `@`
 completion inserts, and judged by the workspace's path rules: a deny refuses it, and a path that
@@ -243,11 +243,11 @@ interactive session, with the same ledger row and archive; only its approvals, q
 output travel over the server's protocol. A server that exits closes its idle sessions, and each
 is resumable like any other.
 
-Lykos runs in-process on Node using Pi's `@earendil-works/pi-coding-agent` SDK directly via
+Lykos runs in-process on Node using Engine's `@earendil-works/lykos-coding-agent` SDK directly via
 `createAgentSession()`.
 
-### 3.1 Zero Patches to Pi
-The standalone engine runs without monkey-patching Pi or runtime internals:
+### 3.1 Zero Patches to Engine
+The standalone engine runs without monkey-patching Engine or runtime internals:
 - **Streaming & Events:** Subscribes to `AgentSessionEvent` for real-time tokens and tool events.
 - **Token Accounting:** Extracts input, output, `cacheRead`, and `cacheWrite` counts directly from
   event usage blocks, re-priced strictly against Lykos's authoritative `prices.yaml`.
@@ -256,7 +256,7 @@ The standalone engine runs without monkey-patching Pi or runtime internals:
 - **Tool Allowlist:** Passes exact tool names via `CreateAgentSessionOptions.tools`.
 
 ### 3.2 Pluggable Safety Seams
-Pi provides pluggable operations (`WriteOperations`, `EditOperations`, `BashOperations`) designed
+Engine provides pluggable operations (`WriteOperations`, `EditOperations`, `BashOperations`) designed
 for remote execution. Lykos uses these operations as safety boundaries:
 1. **Scope Clamp:** The operations wrapper checks that all file paths resolve under the project root
    directory (`isWithinRoot`). Out-of-root accesses are rejected immediately without prompting.

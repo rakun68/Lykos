@@ -8,9 +8,9 @@ import { join } from "node:path";
 
 export const CONFIG_YAML = `version: 1
 
-# Providers and credential SOURCES, translated into Pi's models.json at
+# Providers and credential SOURCES, translated into Engine's models.json at
 # session start (docs/13-model-access.md D3.0a). Lykos never relocates,
-# rewrites, or reads out of ~/.pi/agent/auth.json — it only declares what
+# rewrites, or reads out of ~/.lykos/auth.json — it only declares what
 # should exist. \`auth\` names the route, recorded per call as calls.auth_mode.
 # \`source\` is \`$ENV_VAR\` or \`!command\`, never a literal key.
 # \`priced: true\` is a claim that rates AND cache semantics are verified in
@@ -21,7 +21,7 @@ providers:
     auth: api_key
     priced: true             # rates AND cache semantics verified in prices.yaml
   # anthropic:
-  #   auth: oauth_subscription  # Pi /login; priced calls record api_list, not plan_credit
+  #   auth: oauth_subscription  # Engine /login; priced calls record api_list, not plan_credit
   #   priced: true
 
 models:
@@ -66,7 +66,7 @@ flags:
 # T190: method_order is the compaction methods in the order they are tried, each
 # falling through to the next when it fails or has nothing to give: note (the
 # agent's own self_compact note), handoff (a side call with no tools that writes
-# the note), shake (drops tool results, no model call), summary (Pi's own
+# the note), shake (drops tool results, no model call), summary (Engine's own
 # summary, always the end). Unknown names are ignored.
 compaction:
   threshold: 0.80
@@ -135,12 +135,12 @@ gate:
 #   require_read: true
 
 # T150: what a session does as its context window fills. Exactly one runs,
-# and Pi's own compaction stays underneath all of them as the last resort.
+# and Engine's own compaction stays underneath all of them as the last resort.
 #   self-compact  the agent writes a note to self and compacts (default; until
-#                 it is built this falls back to pi, and the session says so)
+#                 it is built this falls back to engine, and the session says so)
 #   continue      lykos-continuation stops at compaction.threshold and a fresh
 #                 session continues from disk (task list, checkpoint, gate)
-#   pi            Pi's own compaction only
+#   engine            Engine's own compaction only
 context_strategy: self-compact
 
 # T151: self-compact's thresholds, by the model's context-window tier. A window
@@ -164,7 +164,7 @@ context_strategy: self-compact
 #     deepseek/deepseek-flash: { notice: 30k, warning: 60k, cutoff: 90k }
 #   specialists:
 #     minimal: { notice: 20k, warning: 40k, cutoff: 60k }
-#   keep_recent_tokens: 20000   # recent context every compaction keeps (Pi's default)
+#   keep_recent_tokens: 20000   # recent context every compaction keeps (Engine's default)
 
 # T109: the cap for context_strategy: continue. A continuation starts another
 # paid session; the gate and the persisted task list decide whether it fires,
@@ -267,7 +267,7 @@ retrieval:
     max_tokens: 1500
     max_files_per_dir: 6
 
-# T29: published third-party Pi extensions, declared rather than hardcoded.
+# T29: published third-party Engine extensions, declared rather than hardcoded.
 # "lykos extensions install" is the installation surface; this list is the
 # ACTIVATION surface -- which of them a session loads, in what order.
 # "lykos doctor" reconciles the two and warns on a declaration not installed.
@@ -278,7 +278,7 @@ retrieval:
 # A default extension (lykos-*) ships inside Lykos and takes no version: it is
 # always the build that came with this Lykos.
 extensions:
-  - name: pi-cache-optimizer
+  - name: engine-cache-optimizer
     version: 2.8.6
     scope: [hop0]
   # - name: lykos-repo-map   # ADR-0028: off unless listed; uncomment to turn on
@@ -520,7 +520,7 @@ export function scaffoldLykosDir(dir: string): ScaffoldResult {
   const root = join(dir, ".lykos");
   const agentsDir = join(root, "agents");
   const memoryDir = join(root, "memory");
-  // T102: `.lykos/skills/` -- the Lykos-owned skills location, passed to Pi
+  // T102: `.lykos/skills/` -- the Lykos-owned skills location, passed to Engine
   // as `additionalSkillPaths` at boot. Created here rather than at session
   // start: a session that silently creates directories in a project is doing
   // something the user did not ask for.

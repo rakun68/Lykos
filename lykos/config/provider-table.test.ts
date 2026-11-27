@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   BUILTIN_PROVIDERS,
-  PI_NATIVE_PROVIDERS,
+  ENGINE_NATIVE_PROVIDERS,
 } from "./provider-table.js";
 import {
   builtinProviderDecls,
@@ -101,15 +101,15 @@ describe("built-in provider table", () => {
     }
   });
 
-  it("6. builtinProviderDecls contains none of PI_NATIVE_PROVIDERS, only known APIs, and contains abliteration", () => {
+  it("6. builtinProviderDecls contains none of ENGINE_NATIVE_PROVIDERS, only known APIs, and contains abliteration", () => {
     const builtins = builtinProviderDecls();
-    const nativeSet = new Set(PI_NATIVE_PROVIDERS);
+    const nativeSet = new Set(ENGINE_NATIVE_PROVIDERS);
 
     for (const pId of Object.keys(builtins)) {
       assert.equal(
         nativeSet.has(pId),
         false,
-        `builtinProviderDecls should not include pi native provider ${pId}`
+        `builtinProviderDecls should not include engine native provider ${pId}`
       );
       const decl = builtins[pId]!;
       assert.ok(
@@ -126,7 +126,7 @@ describe("built-in provider table", () => {
       }
     }
 
-    // Verify abliteration as a representative provider Pi lacks today
+    // Verify abliteration as a representative provider Engine lacks today
     assert.ok(builtins.abliteration, "expected abliteration in builtinProviderDecls");
     assert.equal(builtins.abliteration.api, "openai-responses");
     assert.equal(builtins.abliteration.auth, "api_key");
@@ -195,8 +195,8 @@ describe("built-in provider table", () => {
     });
     assert.equal(result.written, true);
 
-    const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
-    // authPath beside the tmp models.json: without it Pi opens the real ~/.pi/agent/auth.json.
+    const { ModelRuntime } = await import("@lykos/coding-agent");
+    // authPath beside the tmp models.json: without it Engine opens the real ~/.lykos/auth.json.
     const runtime = await ModelRuntime.create({
       modelsPath: targetPath,
       authPath: join(dirname(targetPath), "auth.json"),

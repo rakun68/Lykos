@@ -1,17 +1,17 @@
 // Model runtime factory.
 //
-// The single place in Lykos that constructs Pi's ModelRuntime. Both the
+// The single place in Lykos that constructs Engine's ModelRuntime. Both the
 // one-shot standalone path (session.ts) and the interactive loop
 // (interactive.ts) boot through this factory, providing one seam to inject
 // Lykos's credential store (ticket 02), the providers Lykos implements
 // (ticket 04), and credential rotation around `streamSimple` (ticket 05).
 
 import { join } from "node:path";
-import { type CreateModelRuntimeOptions, ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { piHostDir } from "../config/pi-host.js";
+import { type CreateModelRuntimeOptions, ModelRuntime } from "@lykos/coding-agent";
+import { lykosHomeDir } from "../config/home.js";
 import type { ProvidersConfig } from "../config/types.js";
 import { defaultCredentialDbPath } from "../credentials/db.js";
-import { LykosCredentialStore } from "../credentials/pi-store.js";
+import { LykosCredentialStore } from "../credentials/engine-store.js";
 import { type RotationEvent, wrapStreamWithRotation } from "../credentials/rotate.js";
 import { type BuiltinLoginOptions, registerBuiltinLogins } from "../providers/builtin-logins/register.js";
 import { googleCcaProviders } from "../providers/google-cca/register.js";
@@ -20,15 +20,15 @@ import type { LykosEventSink } from "../extensions/api.js";
 
 export type CredentialStore = NonNullable<CreateModelRuntimeOptions["credentials"]>;
 export type Provider = Parameters<ModelRuntime["registerNativeProvider"]>[0];
-/** Pi's `ProviderConfigInput`, derived because it is not exported by name. */
+/** Engine's `ProviderConfigInput`, derived because it is not exported by name. */
 export type ProviderConfigInput = Parameters<ModelRuntime["registerProvider"]>[1];
 
 export interface LykosModelRuntimeOptions {
   /** Generated models.json path; omitted when no provider config was written. */
   modelsPath?: string;
   /**
-   * Credential store to hand Pi. Omitted = Lykos's own store (ticket 02,
-   * ADR-0025). Pi never falls back to `auth.json` once a store is passed.
+   * Credential store to hand Engine. Omitted = Lykos's own store (ticket 02,
+   * ADR-0025). Engine never falls back to `auth.json` once a store is passed.
    * Rotation wraps the runtime only when the store is a `LykosCredentialStore`.
    */
   credentials?: CredentialStore;
@@ -41,15 +41,15 @@ export interface LykosModelRuntimeOptions {
    */
   providers?: Record<string, ProviderConfigInput>;
   /**
-   * Lykos's own login and refresh for Pi's builtins: `anthropic`, `openai-codex`,
+   * Lykos's own login and refresh for Engine's builtins: `anthropic`, `openai-codex`,
    * `github-copilot`, `openrouter`, `kimi-coding` and `xai` (tickets 15 & 16):
-   * the injectable deps (fetch, URLs, ports). Always registered; Pi's stream
+   * the injectable deps (fetch, URLs, ports). Always registered; Engine's stream
    * and `toAuth` stay in charge.
    */
   builtinLogins?: BuiltinLoginOptions;
   /**
    * Session id for selection outside a stream call. Inside `streamSimple`
-   * the session id Pi passes in `options.sessionId` wins (ticket 05).
+   * the session id Engine passes in `options.sessionId` wins (ticket 05).
    */
   sessionId?: string;
   /** Credential db path. Omitted = `defaultCredentialDbPath()` (`LYKOS_CREDENTIALS_DB` or `~/.lykos/credentials.db`). */
@@ -105,7 +105,7 @@ export function forwardRotationsToSink(relay: RotationRelay, sink: LykosEventSin
   );
 }
 
-/** The only place in Lykos that builds Pi's model runtime. */
+/** The only place in Lykos that builds Engine's model runtime. */
 export async function createLykosModelRuntime(opts: LykosModelRuntimeOptions = {}): Promise<ModelRuntime> {
   const providerConfig = opts.providerConfig;
   const credentials =
@@ -115,12 +115,12 @@ export async function createLykosModelRuntime(opts: LykosModelRuntimeOptions = {
       ...(opts.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
       fallbackToApiKey: (provider) => providerConfig?.[provider]?.fallbackToApiKey === true,
     });
-  // Ticket 08 (ADR-0027): Pi defaults an omitted modelsPath to
+  // Ticket 08 (ADR-0027): Engine defaults an omitted modelsPath to
   // getAgentDir()/models.json and keeps models-store.json beside it
-  // (pi-coding-agent dist/core/model-runtime.js create()). Name the pi-host
-  // here so no caller depends on PI_CODING_AGENT_DIR having been set.
+  // (lykos-coding-agent dist/core/model-runtime.js create()). Name the lykos-home
+  // here so no caller depends on LYKOS_CODING_AGENT_DIR having been set.
   const runtime = await ModelRuntime.create({
-    modelsPath: opts.modelsPath ?? join(piHostDir(), "models.json"),
+    modelsPath: opts.modelsPath ?? join(lykosHomeDir(), "models.json"),
     credentials,
   });
 

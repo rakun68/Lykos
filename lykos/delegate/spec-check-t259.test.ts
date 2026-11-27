@@ -2,7 +2,7 @@
 //
 // Seams:
 //   - `specCheckRefusal`, the rule the harness applies to a tool call before the check is recorded, on real call shapes.
-//   - The real `lykos session-child` (runSessionChild + runStandaloneTask) on Pi's scripted model, in a real repository:
+//   - The real `lykos session-child` (runSessionChild + runStandaloneTask) on Engine's scripted model, in a real repository:
 //     the edit, write and shell-write refusals reach the model as tool results, the check's points are asked of the
 //     coordinator as question frames before the first edit, and the ledger holds the check afterwards.
 //   - The MCP server over an in-memory transport with a stand-in runner, for what the result and status show.

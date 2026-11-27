@@ -54,7 +54,7 @@ export type SemanticToken =
   // four-step ramp, darkest at `off` and brightest at `max`. Used both to
   // colour a level's NAME wherever `/effort` prints one and to tint the
   // composer's two border rules, so the current effort is legible from the
-  // input box without reading anything. Pi's ladder has seven levels and
+  // input box without reading anything. Engine's ladder has seven levels and
   // this ramp has four steps; `surface/effort.ts` owns the mapping and says so.
   | "effortOff"
   | "effortLow"

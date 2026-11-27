@@ -34,7 +34,7 @@
 // under the head contract's own definition: `tools` is a `HEAD_FIELD_ORDER`
 // member, `session/head-contract.ts`) and, where the surface allows it,
 // applies the new model and thinking level too. Frozen `instructions` text
-// stays frozen — Pi's `AgentSession` has no public setter for it
+// stays frozen — Engine's `AgentSession` has no public setter for it
 // (`_systemPromptOverride` is private, set once at construction), and T17.3's
 // `HeadContract.rebase()` refusal is not a gap this ticket works around; the
 // switch report says so rather than silently no-opping.
@@ -98,7 +98,7 @@ import { gitStatus, resolveProject } from "./identity.js";
 import { deleteSessionConversation } from "./mutations.js";
 import { ingestDelegateSnapshot, parseProviderModel, writeBootRow, type DelegateSnapshot, type IngestOpts } from "../ledger/ingest.js";
 import type { SessionOptions } from "./session-options.js";
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@lykos/coding-agent";
 import { createLykosModelRuntime, forwardRotationsToSink, RotationRelay, type Provider } from "./model-runtime.js";
 import {
   bindExtensionChildSessions,
@@ -154,7 +154,7 @@ export interface InteractiveSession extends RewindableSession {
   /** Synchronous truth, not a promise chain's accumulated flag — the loop's inner steering race checks this directly so a coincidental tie (idle and a new line arriving on the same microtask) can never leave a completed turn misread as still running. */
   readonly isIdle: boolean;
   prompt(text: string): Promise<void>;
-  /** Pi resolves whether the line was handled or queued; this loop does not read it. */
+  /** Engine resolves whether the line was handled or queued; this loop does not read it. */
   steer(text: string): Promise<unknown>;
   abort(): Promise<void>;
   waitForIdle(): Promise<void>;
@@ -174,9 +174,9 @@ export interface InteractiveSession extends RewindableSession {
     options?: { excludeFromContext?: boolean },
   ): Promise<{ output: string; exitCode: number | undefined }>;
   getLastAssistantText?(): string | undefined;
-  /** The model in use; its `thinkingLevelMap` names Pi's levels as the person sees them (`config/model-efforts.ts`). */
+  /** The model in use; its `thinkingLevelMap` names Engine's levels as the person sees them (`config/model-efforts.ts`). */
   readonly model?: { provider: string; id: string; thinkingLevelMap?: ThinkingLevelMap } | undefined;
-  /** T-2026-09-02 item 6: Pi's reasoning-effort control. Absent on the fake session `interactive.test.ts` drives, which is why every caller is optional-chained. */
+  /** T-2026-09-02 item 6: Engine's reasoning-effort control. Absent on the fake session `interactive.test.ts` drives, which is why every caller is optional-chained. */
   readonly thinkingLevel?: string;
   setThinkingLevel?(level: string, options?: { persist?: boolean }): void;
   getAvailableThinkingLevels?(): string[];
@@ -184,7 +184,7 @@ export interface InteractiveSession extends RewindableSession {
   getContextUsage?(): { tokens: number | null; contextWindow: number; percent: number | null } | undefined;
   /** Every configured tool with its schema: what `/context` sizes the tools from. */
   getAllTools?(): ContextTool[];
-  /** The conversation so far: what `/context` sizes the messages from before Pi has a total. */
+  /** The conversation so far: what `/context` sizes the messages from before Engine has a total. */
   readonly messages?: readonly unknown[];
 }
 
@@ -418,9 +418,9 @@ export interface RunInteractiveLoopOpts {
   contextInfo?: () => SessionContextFacts;
   /**
    * T191: the compactions `lykos-self-compact` has recorded so far, oldest first. `/compact <method>` reads
-   * what its own run recorded to say how it went: a shake cancels Pi's compaction by design (Pi has no
-   * "compacted in place"), so Pi's error is no report, and the extension cannot reach the person from
-   * inside Pi. Omitted (tests, a strategy without the extension) and the command says only Pi's error.
+   * what its own run recorded to say how it went: a shake cancels Engine's compaction by design (Engine has no
+   * "compacted in place"), so Engine's error is no report, and the extension cannot reach the person from
+   * inside Engine. Omitted (tests, a strategy without the extension) and the command says only Engine's error.
    */
   compactionRecords?: () => ReadonlyArray<CompactionRecord>;
   /**
@@ -655,7 +655,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     if (!session.setThinkingLevel || session.supportsThinking?.() === false) {
       return { text: "lykos: this model has no reasoning-effort control" };
     }
-    // Pi's levels, named as the person sees them: `auto` and `none` on a model whose efforts are Lykos's.
+    // Engine's levels, named as the person sees them: `auto` and `none` on a model whose efforts are Lykos's.
     const shown = (l: string): string => effortLabel(session.model, l);
     const available = (session.getAvailableThinkingLevels?.() ?? [...EFFORT_LEVELS]).map(shown);
     if (level.length === 0) {
@@ -665,7 +665,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
       return effortReport(`lykos: unknown effort "${level}"`, null, available);
     }
     session.setThinkingLevel(effortLevel(session.model, level));
-    // Read back rather than echo: Pi clamps to what the model actually
+    // Read back rather than echo: Engine clamps to what the model actually
     // supports, and reporting the requested level when it was clamped is
     // the kind of small lie the footer would then repeat all session.
     const now = session.thinkingLevel !== undefined ? shown(session.thinkingLevel) : level;
@@ -720,12 +720,12 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
    * `/context` — the other half of item 8: "how much context is used and
    * how much used by each thing (memory, skill, messages, ...)".
    *
-   * Two honesty rules run this. Pi's `getContextUsage()` is the only
-   * measured number — it is what Pi compacts against, and it is reported
+   * Two honesty rules run this. Engine's `getContextUsage()` is the only
+   * measured number — it is what Engine compacts against, and it is reported
    * rather than derived. Everything underneath it is a byte-count estimate
    * at 4 bytes per token, and every such line says `~` so nobody reads it
    * as a measurement; the tool schemas are the one component Lykos genuinely
-   * cannot size (Pi builds them and never exposes the serialised form), and
+   * cannot size (Engine builds them and never exposes the serialised form), and
    * that line says so instead of guessing a number.
    */
   /** `/context`'s parts for a surface that draws them (the TUI's Context window); the report says the same in text. */
@@ -751,8 +751,8 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     const facts = opts.contextInfo?.();
     const lines: string[] = [];
     if (usage) {
-      const pct = usage.percent !== null ? ` (${Math.round(usage.percent)}%)` : ""; // D28: Pi's percent is already 0-100
-      lines.push(`context ${usage.tokens ?? "?"} / ${usage.contextWindow}${pct}  — measured by Pi`);
+      const pct = usage.percent !== null ? ` (${Math.round(usage.percent)}%)` : ""; // D28: Engine's percent is already 0-100
+      lines.push(`context ${usage.tokens ?? "?"} / ${usage.contextWindow}${pct}  — measured by Engine`);
     } else {
       lines.push("context — this session exposes no usage figure");
     }
@@ -774,7 +774,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
 
   async function runBash(command: string, sendToModel: boolean): Promise<string | undefined> {
     if (!session.executeBash) {
-      chrome("lykos: !cmd needs executeBash on the session (Pi AgentSession).");
+      chrome("lykos: !cmd needs executeBash on the session (Engine AgentSession).");
       return undefined;
     }
     chrome(`$ ${command}`);

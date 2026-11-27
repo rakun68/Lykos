@@ -171,7 +171,7 @@ describe("the schema tax, recorded at the moment the tool is added (rule 3)", ()
     const delta = (withAsk.tokens ?? 0) - (without.tokens ?? 0);
     assert.ok(delta > 0, "the tool has to cost something");
     // §2.10 calls it "one small schema". Measured: 165 tokens on the
-    // pi_estimateTokens_chars/4 basis, against 711 for Pi's own four
+    // pi_estimateTokens_chars/4 basis, against 711 for Engine's own four
     // built-ins and 7453 for the single SubagentWorkflow description T20
     // dropped. The bound is deliberately close to the measured value so that
     // growing this description is a decision somebody has to make rather

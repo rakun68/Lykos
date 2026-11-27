@@ -58,7 +58,7 @@ import {
   generateUnifiedPatch,
   type EditToolDetails,
   type ToolDefinition,
-} from "@earendil-works/pi-coding-agent";
+} from "@lykos/coding-agent";
 import { ApprovalDeniedError, authorizeEditBody, type ApprovalGate, type DenialLog } from "../gate/approval.js";
 import {
   AST_SUPPORTED_EXTENSIONS,
@@ -115,7 +115,7 @@ export interface AstEditOpts {
   cwd: string;
   gate: ApprovalGate;
   denials?: DenialLog;
-  /** The walk. Injectable so a test need not shell out to `fd`; the default is Pi's `find`. */
+  /** The walk. Injectable so a test need not shell out to `fd`; the default is Engine's `find`. */
   walk?: AstWalk;
 }
 

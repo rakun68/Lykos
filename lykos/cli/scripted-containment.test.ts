@@ -249,18 +249,18 @@ describe("the container boundary (T175)", () => {
   const relPaths = (workspace: string, paths: readonly string[]): string[] =>
     paths.map((p) => relative(workspace, p).split("\\").join("/")).sort();
 
-  it(".git, .lykos and .pi are protected in the container when they exist, and only then", async () => {
+  it(".git, .lykos and .lykos are protected in the container when they exist, and only then", async () => {
     const runtime = standInRuntime();
     const s = await runScriptedSession({
-      files: { ".git/config": "[core]\n", ".pi/settings.json": "{}\n", "src/a.ts": "x\n" },
+      files: { ".git/config": "[core]\n", ".lykos/settings.json": "{}\n", "src/a.ts": "x\n" },
       config: config("  level: required\n"),
       extra: { containmentDrivers: [runtime.driver] },
       script: [reply(say("done"))],
     });
     const spec = startSpec(runtime);
     const protectedRel = relPaths(s.workspace, spec.protect);
-    assert.ok(protectedRel.includes(".git") && protectedRel.includes(".pi"), protectedRel.join());
-    assert.deepEqual(protectedRel.filter((p) => ![".git", ".lykos", ".pi"].includes(p)), []);
+    assert.ok(protectedRel.includes(".git") && protectedRel.includes(".lykos"), protectedRel.join());
+    assert.deepEqual(protectedRel.filter((p) => ![".git", ".lykos", ".lykos"].includes(p)), []);
     assert.equal(spec.mount, "rw", "the workspace is writable, so the protection is what keeps these read-only");
   });
 

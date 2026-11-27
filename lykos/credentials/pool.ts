@@ -4,15 +4,11 @@
 // a cause; nothing here deletes a row. Listings used for output never carry
 // the `data` column.
 
-import type { CredentialStore } from "../session/model-runtime.js";
+import type { ApiKeyCredential, Credential, OAuthCredential } from "@lykos/ai";
 import type { CredentialDb } from "./db.js";
 import { apiKeyIdentityKey, oauthDisplayEmail, oauthIdentityKey } from "./identity.js";
 export { poolSummary, summaryPoolSizes, type PoolCounts } from "./presence.js";
-
-/** Pi's `Credential` (`ApiKeyCredential | OAuthCredential`), derived because `@earendil-works/pi-ai` is not resolvable here. */
-export type Credential = NonNullable<Awaited<ReturnType<CredentialStore["read"]>>>;
-export type OAuthCredential = Extract<Credential, { type: "oauth" }>;
-export type ApiKeyCredential = Extract<Credential, { type: "api_key" }>;
+export type { ApiKeyCredential, Credential, OAuthCredential };
 
 export type CredentialType = "api_key" | "oauth";
 

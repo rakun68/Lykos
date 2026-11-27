@@ -44,7 +44,7 @@ function freshState(): StandaloneSessionState {
 }
 
 describe("parseInteractiveInput", () => {
-  it("maps Pi-shaped commands to owned actions and leaves unknown /foo as a prompt", () => {
+  it("maps Engine-shaped commands to owned actions and leaves unknown /foo as a prompt", () => {
     assert.equal(parseInteractiveInput("").kind, "empty");
     assert.equal(parseInteractiveInput("/exit").kind, "exit");
     assert.equal(parseInteractiveInput("/quit").kind, "exit");
@@ -152,9 +152,9 @@ describe("createAgentUi — streaming and HUD", () => {
   });
 });
 
-describe("piContextFraction — Pi reports context percent on a 0-100 scale (D28)", () => {
+describe("piContextFraction — Engine reports context percent on a 0-100 scale (D28)", () => {
   it("turns 11.1k of a 1M window into 1%, not 111%", () => {
-    // Pi: percent = (tokens / contextWindow) * 100 (agent-session getContextUsage).
+    // Engine: percent = (tokens / contextWindow) * 100 (agent-session getContextUsage).
     const usage = { tokens: 11_100, contextWindow: 1_000_000, percent: (11_100 / 1_000_000) * 100 };
     const pct = piContextFraction(usage.percent);
     assert.equal(pct, 0.0111);

@@ -1,7 +1,7 @@
 // API-key sources.
 //
 // A stored `api_key` row holds a source: a literal key, `$VAR` / `${VAR}`, or
-// `!command`. Pi resolves `!` the same way (see `lykos/config/providers.ts`).
+// `!command`. Engine resolves `!` the same way (see `lykos/config/providers.ts`).
 // An unresolvable source is treated as absent, never as an error: an error
 // message is exactly where a source or its resolved value would leak.
 

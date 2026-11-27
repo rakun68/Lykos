@@ -1,7 +1,7 @@
 // The search-and-navigation four.
 //
 // Two kinds of test here, and the split is deliberate. The parity tests
-// compare each catalog row against the LIVE Pi definition rather than
+// compare each catalog row against the LIVE Engine definition rather than
 // against a transcription of it, because the whole value of the row is that
 // it prices what actually goes on the wire — a row nobody checks against the
 // runtime is a number that drifts silently, and this test found exactly that
@@ -18,7 +18,7 @@ import {
   createGrepToolDefinition,
   createLsToolDefinition,
   createPowerShellToolDefinition,
-} from "@earendil-works/pi-coding-agent";
+} from "@lykos/coding-agent";
 import { TOOL_CATALOG } from "../ledger/tool-catalog.js";
 import { measureToolset } from "../ledger/tool-schema.js";
 import {
@@ -35,7 +35,7 @@ function tmp(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
-/** Pi's definitions return `parameters` as a typebox object; the catalog stores plain JSON. */
+/** Engine's definitions return `parameters` as a typebox object; the catalog stores plain JSON. */
 function asJson(value: unknown): unknown {
   return JSON.parse(JSON.stringify(value));
 }
@@ -54,8 +54,8 @@ function textOf(result: TextResult): string {
   return result.content?.[0]?.text ?? "";
 }
 
-describe("P10.4 D5: the catalog prices what Pi actually sends", () => {
-  it("grep, find and ls rows equal the live Pi definitions", () => {
+describe("P10.4 D5: the catalog prices what Engine actually sends", () => {
+  it("grep, find and ls rows equal the live Engine definitions", () => {
     const live = {
       grep: createGrepToolDefinition(CWD),
       find: createFindToolDefinition(CWD),
@@ -66,21 +66,21 @@ describe("P10.4 D5: the catalog prices what Pi actually sends", () => {
       assert.ok(row, `catalog missing ${name}`);
       assert.equal(row.description, (def as { description: string }).description, `${name} description`);
       assert.deepEqual(row.parameters, asJson((def as { parameters: unknown }).parameters), `${name} parameters`);
-      assert.equal(row.source, "pi-builtin");
+      assert.equal(row.source, "engine-builtin");
     }
   });
 
-  it("the powershell row equals Pi's live shell definition", () => {
+  it("the powershell row equals Engine's live shell definition", () => {
     const def = createPowerShellToolDefinition(CWD) as unknown as { description: string; parameters: unknown };
     const row = TOOL_CATALOG.powershell;
     assert.ok(row);
     assert.equal(row.description, def.description);
     assert.deepEqual(row.parameters, asJson(def.parameters));
-    // Same schema as `bash`: Pi builds both from one `createShellToolDefinition`.
+    // Same schema as `bash`: Engine builds both from one `createShellToolDefinition`.
     assert.deepEqual(row.parameters, TOOL_CATALOG.bash!.parameters);
   });
 
-  it("the glob row is Lykos's description over Pi's find parameters (D1)", () => {
+  it("the glob row is Lykos's description over Engine's find parameters (D1)", () => {
     const row = TOOL_CATALOG.glob;
     assert.ok(row);
     assert.equal(row.description, GLOB_DESCRIPTION);
@@ -110,7 +110,7 @@ describe("P10.4 D1: glob is find under a second name", () => {
     assert.deepEqual(asJson(glob.parameters), asJson(find.parameters));
   });
 
-  it("finds the same files Pi's find finds, because it is Pi's find", async () => {
+  it("finds the same files Engine's find finds, because it is Engine's find", async () => {
     const dir = tmp("lykos-p104-glob-");
     try {
       mkdirSync(join(dir, "src"));
@@ -140,12 +140,12 @@ describe("P10.4 D1: glob is find under a second name", () => {
   });
 });
 
-describe("T168: grep is Pi's grep, with no tag header", () => {
-  it("is the same definition as Pi's, schema object included", () => {
+describe("T168: grep is Engine's grep, with no tag header", () => {
+  it("is the same definition as Engine's, schema object included", () => {
     const ours = buildGrepTool(CWD) as unknown as { name: string; parameters: unknown };
-    const pi = createGrepToolDefinition(CWD) as unknown as { name: string; parameters: unknown };
-    assert.equal(ours.name, pi.name);
-    assert.equal(ours.parameters, pi.parameters);
+    const engine = createGrepToolDefinition(CWD) as unknown as { name: string; parameters: unknown };
+    assert.equal(ours.name, engine.name);
+    assert.equal(ours.parameters, engine.parameters);
   });
 
   it("prints a file's matches under no [path#TAG] line, for the anchored editor that is gone", async () => {

@@ -9,7 +9,7 @@
 // The thresholds come from a per-model override on the faux model, because
 // the faux model's prompt is a few thousand tokens and the shipped table's
 // lines are tens of thousands: notice at 1 000 is crossed before the first
-// call (since Pi 1.6.1 usage is estimated before any reply), and warning at 60 000 only by the ~70 000-token file the model
+// call (since Engine 1.6.1 usage is estimated before any reply), and warning at 60 000 only by the ~70 000-token file the model
 // writes on its second call.
 
 import assert from "node:assert/strict";
@@ -27,7 +27,7 @@ import {
 
 const WINDOW = 400_000;
 const OVERRIDE = `self_compact:\n  models:\n    faux/scripted-1: { notice: 1000, warning: 60k, cutoff: 300k }\n`;
-const BIG = "x".repeat(280_000); // ~70 000 tokens at Pi's chars/4
+const BIG = "x".repeat(280_000); // ~70 000 tokens at Engine's chars/4
 
 /** Every text the model was sent on one call, flattened. */
 function texts(context: ModelContext): string[] {
@@ -67,7 +67,7 @@ describe("self-compact: the gauge (T151)", () => {
       script: [
         (ctx) => {
           assert.ok(ctx.tools?.some((t) => t.name === "context_usage"), "the tool rides the request");
-          // Pi 1.6.1 estimates usage before any reply, and the prompt alone is past the 1 000-token notice line.
+          // Engine 1.6.1 estimates usage before any reply, and the prompt alone is past the 1 000-token notice line.
           assert.ok(has(ctx, NOTICE) && !has(ctx, WARNING), "the estimate before any reply crosses the notice line");
           assert.equal(ctx.messages[ctx.messages.length - 1]!.role, "user", "the guidance is the last message of the call");
           return reply(call("context_usage", {}));
@@ -120,7 +120,7 @@ describe("self-compact: the gauge (T151)", () => {
 
   it("under another strategy the extension is inert: no tool, no guidance", async () => {
     const { run } = await withStderr({
-      config: `context_strategy: pi\n${OVERRIDE}`,
+      config: `context_strategy: engine\n${OVERRIDE}`,
       contextWindow: WINDOW,
       script: [
         (ctx) => {

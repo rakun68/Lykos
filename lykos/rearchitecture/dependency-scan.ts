@@ -8,9 +8,8 @@ export type RuleId =
   | "no-domain-imports-cli"
   | "no-tui-directory"
   | "only-ledger-opens-database"
-  | "only-boundary-names-pi-paths"
   | "no-core-directory"
-  | "only-pi-host-names-home-pi-agent";
+  | "no-engine-outside-compat";
 
 export type RuleStatus = "green" | "pending";
 
@@ -40,18 +39,13 @@ export const DEPENDENCY_RULES: readonly RuleSpec[] = [
     status: "green",
   },
   {
-    id: "only-boundary-names-pi-paths",
-    name: "Only boundary modules name .pi/ paths",
-    status: "green",
-  },
-  {
     id: "no-core-directory",
     name: "Nothing named core/ exists",
     status: "green",
   },
   {
-    id: "only-pi-host-names-home-pi-agent",
-    name: "Only config/pi-host.ts builds ~/.pi/agent",
+    id: "no-engine-outside-compat",
+    name: "No module names Engine outside compat/ and the .lykos/** guards",
     status: "green",
   },
 ] as const;
@@ -82,16 +76,11 @@ export function isDomainModule(relativePath: string): boolean {
   return true;
 }
 
-/** Boundary modules that may name Lykos-managed `.pi/` workspace paths. */
-export const BOUNDARY_MODULES = new Set([
-  "config/extensions.ts",
-  "config/providers.ts",
-  "config/scaffold.ts",
-  "cli/doctor.ts",
-]);
+/** The one compatibility module allowed to name Engine (ADR-0065 decision 6). */
+export const COMPAT_MODULES = new Set(["compat/pi-extensions.ts"]);
 
-/** Agent-facing tool schema prose — not Lykos constructing runtime paths. */
-export const PI_PATH_PROSE_EXEMPT = new Set(["ledger/tool-catalog.ts"]);
+/** Modules carrying the `.lykos/**` protection guards (ADR-0065 decision 7). */
+export const LEGACY_GUARD_MODULES = new Set(["gate/path-rules.ts", "tools/commit.ts"]);
 
 const IMPORT_FROM =
   /(?:import|export)\s+(?:type\s+)?(?:[\w*{}\s,$]+\s+from\s+)?['"]([^'"]+)['"]/g;
@@ -100,20 +89,15 @@ const DYNAMIC_IMPORT = /import\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
 const LEDGER_OPEN_APIS = /\b(openLedgerWithRetry|Ledger\.open)\s*\(/;
 const BETTER_SQLITE_IMPORT = /import\s+(?:[\w*{}\s,]+\s+from\s+)?['"]better-sqlite3['"]/;
 
-const PI_WORKSPACE_PATH = /\.pi\/(?:agents|workflows)\b/;
-
-/**
- * P14 ticket 08 (ADR-0027): Pi's agent directory is the Lykos pi-host, resolved
- * in one place. What this catches is a module BUILDING the old default —
- * `join(homedir(), ".pi", "agent")` or a path starting with a `".pi/agent"`
- * segment — not prose that mentions `~/.pi/agent`, and not the container's
- * absolute `/home/node/.pi/agent`, which is the container image's own path and stays.
- * Comments, line or block, are allowed.
- */
-const HOME_PI_AGENT_DIR = /["'`]\.pi["'`]\s*,\s*["'`]agent\b|["'`]\.pi[\\/]agent\b/;
-
-/** The resolver, which names the legacy directory only so `lykos doctor` can report it. */
-export const PI_HOST_RESOLVER_MODULES = new Set(["config/pi-host.ts"]);
+/** Banned engine-origin patterns outside compat/ and the `.pi/**` guards (ADR-0065, #65). */
+const BANNED_PI_PATTERNS: readonly { name: string; re: RegExp }[] = [
+  { name: "\\.pi\\b", re: /\.pi\b/ },
+  { name: "~\\/\\.pi", re: /~\/\.pi/ },
+  { name: "\\bPI_[A-Z]", re: /\bPI_[A-Z]/ },
+  { name: "@earendil-works", re: /@earendil-works/i },
+  { name: "@mariozechner", re: /@mariozechner/i },
+  { name: "\\bpi\\b", re: /\bpi\b/i },
+];
 
 export function parseImportEdges(source: string): ParsedImport[] {
   const edges: ParsedImport[] = [];
@@ -241,31 +225,25 @@ export function scanFile(relativePath: string, source: string): Violation[] {
     });
   }
 
-  if (!BOUNDARY_MODULES.has(file) && !PI_PATH_PROSE_EXEMPT.has(file)) {
+  if (!COMPAT_MODULES.has(file) && file !== "rearchitecture/dependency-scan.ts") {
     source.split("\n").forEach((rawLine, index) => {
-      const line = stripLineComment(rawLine);
-      if (PI_WORKSPACE_PATH.test(line)) {
-        violations.push({
-          file,
-          line: index + 1,
-          rule: "only-boundary-names-pi-paths",
-          detail: `${file} names a .pi/ workspace path`,
-        });
+      // Mask JavaScript Math.PI, the Inflection 3 Engine model id, and the intentional `.lykos/**` guard patterns.
+      let line = rawLine.replaceAll("Math.PI", "Math.__CONST__").replaceAll("inflection-3-pi", "inflection-3-__MODEL__");
+      if (LEGACY_GUARD_MODULES.has(file)) {
+        line = line.replace(/\.pi\/\*\*/g, "__GUARD__").replace(/\.pi\//g, "__GUARD__/").replace(/"\.pi"/g, '"__GUARD__"');
       }
-    });
-  }
-
-  if (!PI_HOST_RESOLVER_MODULES.has(file) && !PI_PATH_PROSE_EXEMPT.has(file)) {
-    source.split("\n").forEach((rawLine, index) => {
-      if (/^\s*(?:\/\*|\*)/.test(rawLine)) return;
-      const line = stripLineComment(rawLine);
-      if (HOME_PI_AGENT_DIR.test(line)) {
-        violations.push({
-          file,
-          line: index + 1,
-          rule: "only-pi-host-names-home-pi-agent",
-          detail: `${file} builds ~/.pi/agent instead of asking config/pi-host.ts`,
-        });
+      // Allow importing the compat module itself.
+      line = line.replaceAll("compat/pi-extensions", "compat/__compat__");
+      for (const { name, re } of BANNED_PI_PATTERNS) {
+        if (re.test(line)) {
+          violations.push({
+            file,
+            line: index + 1,
+            rule: "no-engine-outside-compat",
+            detail: `${file} matches ${name} outside compat/`,
+          });
+          break;
+        }
       }
     });
   }

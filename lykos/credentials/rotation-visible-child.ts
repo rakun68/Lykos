@@ -2,7 +2,7 @@
 // session (the append-only surface, a real AgentUi) against the parent's fake
 // model server, driven by a scripted line source.
 //
-// It runs in its own process so the parent can give it a throwaway home, Pi
+// It runs in its own process so the parent can give it a throwaway home, Engine
 // agent dir and credential db, and read what the surface printed. It observes
 // the session's real extension host by wrapping `LykosExtensionHost.prototype
 // .emit`: no production path installs a Lykos extension yet, so this is the
@@ -12,7 +12,7 @@
 // argv: <workspace> <provider/model> <ledgerPath> <eventsFile> <prompt>...
 
 import { appendFileSync } from "node:fs";
-import { AgentSession } from "@earendil-works/pi-coding-agent";
+import { AgentSession } from "@lykos/coding-agent";
 import { LykosExtensionHost } from "../extensions/api.js";
 import { runInteractiveStandaloneSession, type LineSource } from "../session/interactive.js";
 

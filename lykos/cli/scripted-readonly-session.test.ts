@@ -25,7 +25,7 @@ describe("a top-level read-only session (T181)", () => {
       script: [reply(call("read", { path: "notes.txt" })), reply(say("done"))],
     });
     assert.equal(run.result.status, "ok", JSON.stringify(run.result));
-    // Since Pi 1.6.1 usage is estimated before any reply, so the guidance may already ride the first call.
+    // Since Engine 1.6.1 usage is estimated before any reply, so the guidance may already ride the first call.
     const told = run.sent.some((ctx) => texts(ctx).some((t) => /\[self-compact (notice|warning|cutoff)]/.test(t)));
     assert.ok(told, "self-compact spoke");
   });
@@ -99,7 +99,7 @@ describe("a top-level read-only session (T181)", () => {
     assert.equal(run.result.status, "ok", JSON.stringify(run.result));
     // The real assertion: with continuation armed the first turn's crossing would abort the session and leave a step unused.
     assert.equal(run.unusedSteps, 0, "the review ran on past the threshold");
-    assert.match(stderr, /context_strategy continue is off for a read-only session/, "the active strategy is recorded as pi, with a note");
+    assert.match(stderr, /context_strategy continue is off for a read-only session/, "the active strategy is recorded as engine, with a note");
     assert.doesNotMatch(stderr, /context boundary reached/);
     // Corroboration only: a read-only session could not satisfy the successor's preconditions, so this alone proves nothing.
     const rows = run.query(`SELECT id, resumed_from FROM sessions`);

@@ -1,22 +1,22 @@
-// T168 (ADR-0031, decisions 8–10) — Lykos's own `edit`: Pi's exact text
+// T168 (ADR-0031, decisions 8–10) — Lykos's own `edit`: Engine's exact text
 // replacement, plus `replaceAll`, plus the `old_string` argument shape.
 //
-// **Why Lykos owns it at all.** Pi's `edit` cannot say "every occurrence", and
+// **Why Lykos owns it at all.** Engine's `edit` cannot say "every occurrence", and
 // a rename is the commonest multi-site change there is: without `replaceAll`
 // the model sends one edit per site and pays for a unique `oldText` at each.
-// Everything else about Pi's tool is right and is kept — the schema
+// Everything else about Engine's tool is right and is kept — the schema
 // (`{path, edits: [{oldText, newText}]}`), BOM and line-ending handling, the
 // exact-then-normalized match, uniqueness, overlap and no-change errors with
-// Pi's own wording, the one-line result, and the `details` the interface
-// renders. `tools/edit-match.ts` is the port of Pi's matching and carries the
-// provenance, because Pi does not export it. The two things Lykos takes from
-// Pi's exports are `withFileMutationQueue` (same-file calls are serialised
-// exactly as Pi's are) and `generateDiffString` / `generateUnifiedPatch` (the
+// Engine's own wording, the one-line result, and the `details` the interface
+// renders. `tools/edit-match.ts` is the port of Engine's matching and carries the
+// provenance, because Engine does not export it. The two things Lykos takes from
+// Engine's exports are `withFileMutationQueue` (same-file calls are serialised
+// exactly as Engine's are) and `generateDiffString` / `generateUnifiedPatch` (the
 // `details` the renderer consumes).
 //
 // **What this replaces.** From P10.3 until T168 this file was an anchored,
 // line-numbered editor that addressed lines inside a content-hashed snapshot.
-// Pi's `read` printed no line numbers, an edit returned no fresh ones, and the
+// Engine's `read` printed no line numbers, an edit returned no fresh ones, and the
 // model counted by hand: in the P4 demonstration runs 3 of 6 post-edit checks
 // failed in both, and run 1's first edit deleted `loadPrices`. Every edit in
 // those runs was a tool-level success, so `loop/edit-retry.ts` read zero
@@ -24,7 +24,7 @@
 // `read` is the answer, and why there is no second mode.
 //
 // **Gated exactly as before.** The write goes through `buildEditOperations()`,
-// the same `EditOperations` Pi's gated edit was built with: the same
+// the same `EditOperations` Engine's gated edit was built with: the same
 // `authorize()` call, the same `{ kind: "edit" }` operation, the same scope
 // clamp and risk tier, with the whole new file as the approval body. A tool
 // does not become cheaper to approve by being rewritten. The tool keeps the
@@ -32,12 +32,12 @@
 // checkpoint hook, the session gate, `edited_files`, `computeHitQuality` and
 // `isFileChangingCall` all key on.
 //
-// **Renderers are Pi's.** The definition is spread from
-// `createEditToolDefinition`, so `renderCall` and `renderResult` are Pi's, and
+// **Renderers are Engine's.** The definition is spread from
+// `createEditToolDefinition`, so `renderCall` and `renderResult` are Engine's, and
 // they read `details.diff` and `details.firstChangedLine`, which this tool sets
 // in the same shape. Lykos's own interface (`lykos/server/event-ui.ts`, then lykos-tui) reads the call's
-// `edits[].oldText`/`newText` and the result's text. One exception: Pi's
-// `renderCall` previews the diff with Pi's own matcher, which knows no
+// `edits[].oldText`/`newText` and the result's text. One exception: Engine's
+// `renderCall` previews the diff with Engine's own matcher, which knows no
 // `replaceAll` and would show a valid rename as a red "Found N occurrences"
 // until the result arrived. A call with `replaceAll` gets no preview, and
 // the result's real diff is shown when it lands.
@@ -47,7 +47,7 @@
 // the record right after they are read and BEFORE any matching, so an unread or
 // changed file is rejected with nothing written and, above all, before the
 // approval gate is asked: the gate sits inside `ops.writeFile`, which a rejected
-// call never reaches. A rejection is an ordinary thrown error, which Pi turns
+// call never reaches. A rejection is an ordinary thrown error, which Engine turns
 // into an error tool result the model can recover from by reading. After a
 // successful write the record is updated to the bytes just written, so the
 // model's own consecutive edits to a file pass without a re-read. The record is
@@ -65,7 +65,7 @@ import {
   withFileMutationQueue,
   type EditToolDetails,
   type ToolDefinition,
-} from "@earendil-works/pi-coding-agent";
+} from "@lykos/coding-agent";
 import { buildEditOperations, type ApprovalGate, type DenialLog } from "../gate/approval.js";
 import {
   applyEditsToNormalizedContent,
@@ -84,7 +84,7 @@ export const EDIT_TOOL_NAME = "edit";
  * The model-facing contract. Exported so `ledger/tool-catalog.ts` can be
  * asserted equal to it rather than re-typed next to it — a catalog entry that
  * drifts from the tool mis-prices the tax for every session, silently. The
- * first three sentences are Pi's own.
+ * first three sentences are Engine's own.
  */
 export const EDIT_DESCRIPTION =
   "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping " +
@@ -119,7 +119,7 @@ export const EDIT_PARAMETERS = Type.Object({
 export const EDIT_PROMPT_SNIPPET =
   "Make precise file edits with exact text replacement, including multiple disjoint edits in one call";
 
-/** Pi's four guidelines, then Lykos's two. */
+/** Engine's four guidelines, then Lykos's two. */
 export const EDIT_PROMPT_GUIDELINES: readonly string[] = [
   "Use edit for precise changes (edits[].oldText must match exactly)",
   "When changing multiple separate locations in one file, use one edit call with multiple entries in edits[] instead of multiple edit calls",
@@ -138,7 +138,7 @@ export interface EditToolOpts {
 }
 
 /**
- * Pi's `resolveToCwd`, which it does not export: unicode spaces folded, a
+ * Engine's `resolveToCwd`, which it does not export: unicode spaces folded, a
  * leading `@` stripped, Git Bash / MSYS / WSL drive paths on Windows,
  * `~`, `file://`, then resolved against the session's cwd. Without it the
  * same `path` would name one file for `read` and another for `edit`.
@@ -168,7 +168,7 @@ function validateEditInput(input: { path: string; edits?: unknown }): EditInput 
   return { path: input.path, edits: input.edits as TextEdit[] };
 }
 
-/** Does the call ask for `replaceAll`, in either argument shape? Pi's preview cannot render it. */
+/** Does the call ask for `replaceAll`, in either argument shape? Engine's preview cannot render it. */
 export function hasReplaceAll(args: unknown): boolean {
   if (typeof args !== "object" || args === null) return false;
   const a = args as { edits?: unknown; replace_all?: unknown; replaceAll?: unknown };
@@ -176,7 +176,7 @@ export function hasReplaceAll(args: unknown): boolean {
   return Array.isArray(a.edits) && a.edits.some((e) => typeof e === "object" && e !== null && (e as { replaceAll?: unknown }).replaceAll === true);
 }
 
-/** The result sentence: Pi's, unless a `replaceAll` entry made the count something other than the number of entries. */
+/** The result sentence: Engine's, unless a `replaceAll` entry made the count something other than the number of entries. */
 export function successText(path: string, edits: number, replacements: number, anyReplaceAll: boolean): string {
   if (!anyReplaceAll) return `Successfully replaced ${edits} block(s) in ${path}.`;
   const noun = replacements === 1 ? "occurrence" : "occurrences";
@@ -185,7 +185,7 @@ export function successText(path: string, edits: number, replacements: number, a
 }
 
 export function buildEditTool(opts: EditToolOpts): ToolDefinition {
-  // The same operations object Pi's gated edit was built with: one approval
+  // The same operations object Engine's gated edit was built with: one approval
   // path, one scope clamp, one place that records a denial.
   const ops = buildEditOperations(opts.cwd, opts.gate, opts.denials);
   const base = createEditToolDefinition(opts.cwd, { operations: ops }) as unknown as ToolDefinition;

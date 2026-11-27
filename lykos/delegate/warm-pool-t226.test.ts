@@ -330,7 +330,7 @@ describe("T226 warm pool: the real child", () => {
     }
     server.reset();
     server.script.set("pooled-key", [{ kind: "ok", text: "pong" }]);
-    const env = { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, ".pi", "agent"), LYKOS_CREDENTIALS_DB: dbPath };
+    const env = { HOME: home, USERPROFILE: home, LYKOS_CODING_AGENT_DIR: join(home, ".lykos", "agent"), LYKOS_CREDENTIALS_DB: dbPath };
     const pool = await createPool({ size: 1, env, exitGraceMs: 5000 });
     try {
       pool.warm(ws, "flag");

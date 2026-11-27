@@ -2,10 +2,10 @@
 //
 // T35 is declaration and translation at the boundary, not a provider layer.
 // `.lykos/config.yaml` declares providers and credential *sources*; this
-// module generates Pi's `models.json` from that declaration at session start
-// (AGENTS.md rule 7: translate at the boundary). Pi keeps
+// module generates Engine's `models.json` from that declaration at session start
+// (AGENTS.md rule 7: translate at the boundary). Engine keeps
 // the transport, the OAuth flows, and credential resolution. Lykos never
-// relocates, rewrites, or reads out of `~/.pi/agent/auth.json`.
+// relocates, rewrites, or reads out of `~/.lykos/auth.json`.
 //
 // T36 is the other half of the same idea: a provider being reachable is not
 // the same as it being priced. `resolveCallAccounting()` reads the declared
@@ -19,7 +19,7 @@ import { dirname, join } from "node:path";
 import type { AuthMode, PriceBasis, SessionModelSource } from "../ledger/ledger.js";
 import { isPriced, providerHasVerifiedPricing } from "../ledger/prices.js";
 import { DEFAULT_MODEL_EFFORTS, isModelEffort, MODEL_EFFORTS, thinkingLevelMapOf, type ThinkingLevelMap } from "./model-efforts.js";
-import { BUILTIN_PROVIDERS, PI_NATIVE_PROVIDERS } from "./provider-table.js";
+import { BUILTIN_PROVIDERS, ENGINE_NATIVE_PROVIDERS } from "./provider-table.js";
 import type { ProviderAuth, ProviderDecl, ProviderModelDecl, ProvidersConfig } from "./types.js";
 
 export type { SessionModelSource, ProvidersConfig };
@@ -36,23 +36,23 @@ const AUTH_VALUES = new Set<string>([
 /**
  * `$ENV_VAR` or `${ENV_VAR}` — the whole value is one interpolation, not a
  * mix of literal key material and a variable. `!command` is the other
- * legitimate source (Pi resolves it at request time). Anything else is
+ * legitimate source (Engine resolves it at request time). Anything else is
  * either a pasted credential or a shape we refuse to translate.
  */
 export const ENV_SOURCE = /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$/;
 
-// Only providers the table adds. A Pi-native provider keeps Pi's own
+// Only providers the table adds. A engine-native provider keeps Engine's own
 // credential story: github-copilot, say, is OAuth and must stay unprobeable.
 const builtinsEnvVars: Record<string, readonly string[]> = {};
 for (const [id, provider] of Object.entries(BUILTIN_PROVIDERS)) {
-  if (PI_NATIVE_PROVIDERS.includes(id)) continue;
+  if (ENGINE_NATIVE_PROVIDERS.includes(id)) continue;
   if (provider.envVars && provider.envVars.length > 0) {
     builtinsEnvVars[id] = provider.envVars;
   }
 }
 
 /**
- * Env vars Pi documents for built-in API-key providers (providers.md).
+ * Env vars Engine documents for built-in API-key providers (providers.md).
  * Doctor checks PRESENCE of these, never their values. A declared
  * `source: $OTHER` is checked instead when present.
  */
@@ -145,7 +145,7 @@ interface PiProviderJson {
 }
 
 /**
- * A declared model's reasoning in Pi's terms. `efforts` wins; a model the person declared with neither it nor
+ * A declared model's reasoning in Engine's terms. `efforts` wins; a model the person declared with neither it nor
  * `reasoning` offers the default efforts (`model-efforts.ts`). A built-in's table entry keeps what it says.
  */
 function reasoningOf(m: ProviderModelDecl, declared: boolean): Pick<PiModelJson, "reasoning" | "thinkingLevelMap"> {
@@ -180,7 +180,7 @@ function toPiProvider(decl: ProviderDecl, declared: boolean): PiProviderJson | n
 export interface GenerateProviderConfigInput {
   providers: ProvidersConfig;
   builtins?: ProvidersConfig;
-  /** Absolute path of the generated models.json (Lykos-managed, never ~/.pi/agent/). */
+  /** Absolute path of the generated models.json (Lykos-managed, never ~/.lykos/). */
   targetPath: string;
 }
 
@@ -193,7 +193,7 @@ export interface GenerateProviderConfigResult {
 }
 
 /**
- * Pi's streamable APIs (KnownApi in pi-ai types.d.ts line 15).
+ * Engine's streamable APIs (KnownApi in lykos-ai types.d.ts line 15).
  */
 export const KNOWN_STREAMABLE_APIS: ReadonlySet<string> = new Set([
   "openai-completions",
@@ -205,15 +205,15 @@ export const KNOWN_STREAMABLE_APIS: ReadonlySet<string> = new Set([
   "bedrock-converse-stream",
   "google-generative-ai",
   "google-vertex",
-  "pi-messages",
+  "engine-messages",
 ]);
 
 /**
- * Turns BUILTIN_PROVIDERS into ProviderDecls for the providers Pi can use
+ * Turns BUILTIN_PROVIDERS into ProviderDecls for the providers Engine can use
  * and does not already ship (ticket 03 D2).
  */
 export function builtinProviderDecls(): ProvidersConfig {
-  const nativeSet = new Set(PI_NATIVE_PROVIDERS);
+  const nativeSet = new Set(ENGINE_NATIVE_PROVIDERS);
   const decls: ProvidersConfig = {};
 
   for (const [providerId, provider] of Object.entries(BUILTIN_PROVIDERS)) {
@@ -252,9 +252,9 @@ export function builtinProviderDecls(): ProvidersConfig {
 }
 
 /**
- * T35.2: write Pi's `models.json` from the declared set. Only providers
+ * T35.2: write Engine's `models.json` from the declared set. Only providers
  * that carry a source, a baseUrl, or models need a file; built-in
- * providers with only `auth`/`priced` are already in Pi's registry.
+ * providers with only `auth`/`priced` are already in Engine's registry.
  *
  * Never takes an auth.json path. Never reads one. The only file it
  * touches is `targetPath`.
@@ -304,12 +304,12 @@ export interface ResolvedBootModel {
 }
 
 /**
- * Specialists ticket 02: the Pi-compatible `provider`+`model` pair, combined
+ * Specialists ticket 02: the engine-compatible `provider`+`model` pair, combined
  * into the `provider/model` spec string `resolveBootModel`'s `specialistModel`
- * expects. Mirrors Pi's own preset extension, which only applies a model
+ * expects. Mirrors Engine's own preset extension, which only applies a model
  * when BOTH fields are set together (`examples/extensions/preset.ts`,
  * "Apply model if specified"); a specialist naming only one of the two is valid
- * — it simply does not produce an override here, the same way Pi's own
+ * — it simply does not produce an override here, the same way Engine's own
  * preset silently skips a half-specified model rather than erroring.
  */
 export function specialistModelSpec(config: { provider?: string | undefined; model?: string | undefined }): string | undefined {
@@ -359,7 +359,7 @@ export function authModeForCredentialType(type: ServedCredentialType): AuthMode 
  *   Omitted is false: reachable is not priced (D3.0c).
  * - `oauth_subscription` records `api_list` when priced, never
  *   `plan_credit`, until a verified subscription-attributed credit pool
- *   exists. Pi's `/login` flows are honored for any provider they
+ *   exists. Engine's `/login` flows are honored for any provider they
  *   support; this accounting rule is measurement, not permission.
  */
 export function resolveCallAccounting(
@@ -483,7 +483,7 @@ export function resolveReach(
   if (decl.source?.startsWith("!")) {
     return {
       reach: "unknown",
-      reachReason: "source is !command — Pi resolves at request time; Lykos does not execute it",
+      reachReason: "source is !command — Engine resolves at request time; Lykos does not execute it",
     };
   }
   const envNames = envNamesFor(name, decl);

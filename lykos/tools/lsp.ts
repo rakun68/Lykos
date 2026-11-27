@@ -50,7 +50,7 @@ import {
   generateUnifiedPatch,
   type EditToolDetails,
   type ToolDefinition,
-} from "@earendil-works/pi-coding-agent";
+} from "@lykos/coding-agent";
 import { USELESS_DETAILS } from "../loop/tool-result-prune.js";
 import { ApprovalDeniedError, authorizeEditBody, type ApprovalGate, type DenialLog } from "../gate/approval.js";
 import {

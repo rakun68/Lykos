@@ -15,7 +15,7 @@
 // discovered at boot and is different in every project, so the completion
 // source cannot be a `const` array any more — it has to be something a
 // runtime can add to. `setSkillCommands()` is that seam, called once from
-// the session boot path with whatever Pi's discovery found.
+// the session boot path with whatever Engine's discovery found.
 //
 // **Layering.** The parser (`s0.ts`) and the engine server's session child
 // (which sends this roster as the `commands` event lykos-tui completes from)
@@ -29,7 +29,7 @@
 export type CostClass = "local" | "costed" | "refused";
 
 /** T163: every source a slash command can come from, in the order dispatch tries a colliding name. */
-export type CommandSource = "builtin" | "skill" | "extension" | "pi-extension";
+export type CommandSource = "builtin" | "skill" | "extension" | "engine-extension";
 
 export interface CommandSpec {
   /** `/name` as typed, including the leading slash. */
@@ -40,8 +40,8 @@ export interface CommandSpec {
   args?: readonly string[];
   /**
    * Where it came from. The completion popup shows this, so a `/foo` is never ambiguous about its origin.
-   * T163: `pi-extension` is a command a Pi extension registered through Pi's `registerCommand`; typing
-   * it sends it to Pi, which runs it.
+   * T163: `engine-extension` is a command a Engine extension registered through Engine's `registerCommand`; typing
+   * it sends it to Engine, which runs it.
    */
   source: CommandSource;
   /** Skills only: the skill name to dispatch, which may differ in case from the typed name. */
@@ -232,22 +232,22 @@ export function setExtensionCommands(specs: readonly ExtensionCommandSpec[]): vo
 }
 
 /**
- * T163: a command a Pi extension registered (`pi.registerCommand`), as Pi's
- * extension runner resolves it — `name` is Pi's invocation name, which Pi
- * already suffixes (`foo:1`, `foo:2`) when two Pi extensions register the
- * same word. Handled by Pi: a typed one is sent to the session as text, and
- * Pi's prompt path runs the command before any model call.
+ * T163: a command a Engine extension registered (`engine.registerCommand`), as Engine's
+ * extension runner resolves it — `name` is Engine's invocation name, which Engine
+ * already suffixes (`foo:1`, `foo:2`) when two Engine extensions register the
+ * same word. Handled by Engine: a typed one is sent to the session as text, and
+ * Engine's prompt path runs the command before any model call.
  */
 export interface PiCommandSpec {
   name: string;
   description: string;
-  /** The Pi extension that registered it: its package or file name. */
+  /** The Engine extension that registered it: its package or file name. */
   extension: string;
 }
 
 let piCommands: readonly PiCommandSpec[] = [];
 
-/** T163: replace the Pi-extension command roster. Called once per session from the boot path. */
+/** T163: replace the engine-extension command roster. Called once per session from the boot path. */
 export function setPiExtensionCommands(specs: readonly PiCommandSpec[]): void {
   piCommands = specs
     .filter((c) => typeof c.name === "string" && c.name.length > 0)
@@ -255,9 +255,9 @@ export function setPiExtensionCommands(specs: readonly PiCommandSpec[]): void {
 }
 
 /**
- * T163: the Pi-extension commands dispatch actually reaches. Dispatch tries a
+ * T163: the engine-extension commands dispatch actually reaches. Dispatch tries a
  * skill, then a Lykos extension command, then a built-in, and only then hands
- * the text to Pi — so a Pi command whose word one of those owns can be typed
+ * the text to Engine — so a Engine command whose word one of those owns can be typed
  * and never run. It is left out here and named by `commandConflicts()`.
  */
 function reachablePiCommands(): readonly PiCommandSpec[] {
@@ -266,20 +266,20 @@ function reachablePiCommands(): readonly PiCommandSpec[] {
   );
 }
 
-/** T163: Pi-extension commands as command specs, under the names Tab should offer. */
+/** T163: engine-extension commands as command specs, under the names Tab should offer. */
 export function piExtensionCommandSpecs(): readonly CommandSpec[] {
   return reachablePiCommands().map((c) => ({
     name: `/${c.name}`,
     // As for a Lykos extension's command: nothing says whether it sends a
     // message, so it is never presented as free.
     costClass: "costed" as const,
-    description: c.description.length > 0 ? c.description : `from the Pi extension ${c.extension}`,
-    source: "pi-extension" as const,
+    description: c.description.length > 0 ? c.description : `from the Engine extension ${c.extension}`,
+    source: "engine-extension" as const,
     extension: c.extension,
   }));
 }
 
-/** T163: resolve a typed word to a Pi-extension command dispatch reaches, or undefined. */
+/** T163: resolve a typed word to a engine-extension command dispatch reaches, or undefined. */
 export function resolvePiCommandName(word: string): string | undefined {
   const lower = word.replace(/^\//, "").toLowerCase();
   return reachablePiCommands().find((c) => c.name === lower)?.name;
@@ -308,7 +308,7 @@ export function commandConflicts(): string[] {
   for (const c of piCommands) {
     const winner = owner(c.name);
     if (winner !== undefined) {
-      out.push(`/${c.name} from the Pi extension ${c.extension} is shadowed by ${winner} /${c.name}; typing it runs ${winner}`);
+      out.push(`/${c.name} from the Engine extension ${c.extension} is shadowed by ${winner} /${c.name}; typing it runs ${winner}`);
     }
   }
   return out;
@@ -424,11 +424,11 @@ export function resolveSkillName(word: string): string | undefined {
 /**
  * What a `/handoff` turns into before it is sent.
  *
- * A skill body is deliberately NOT inlined here: Pi's whole skills design is
+ * A skill body is deliberately NOT inlined here: Engine's whole skills design is
  * progressive disclosure — name and description in the head, body loaded
  * with `read` only when it is needed — and pasting the file into the prompt
  * would throw that away and pay for every skill that is merely available.
- * So this is an instruction to go and read it, which is what Pi's own
+ * So this is an instruction to go and read it, which is what Engine's own
  * `/skill:` form does.
  */
 export function skillPrompt(name: string, args: string): string {

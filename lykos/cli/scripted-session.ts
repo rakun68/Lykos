@@ -4,11 +4,11 @@
 // A fake model, scripted turn by turn, drives a REAL standalone session —
 // `runStandaloneTask`, the same boot, gate, post-edit loop, checkpoints and
 // ingest a person gets from `lykos run` — inside a
-// temporary git repository, at no model cost. The fake model is Pi's own
-// faux provider (`@earendil-works/pi-ai` `providers/faux`), registered as a
+// temporary git repository, at no model cost. The fake model is Engine's own
+// faux provider (`@lykos/ai` `providers/faux`), registered as a
 // native provider on the session's model runtime through
 // `RunStandaloneTaskInput.nativeProviders`. Lykos does not write a fake of
-// its own: Pi ships one (AGENTS.md rule 2).
+// its own: Engine ships one (AGENTS.md rule 2).
 //
 // A scenario is a script of model turns plus assertions on what a person
 // could read afterwards: the ledger, `lykos show`, and the files on disk.
@@ -36,19 +36,19 @@
 // the way `lykos run` does and reads it back the way
 // `lykos show` does (a domain module may not import cli/).
 //
-// Isolation: the first call points HOME/USERPROFILE, the Pi host dir (and so
-// Pi's agent dir) and the credential db at a throwaway directory for the rest of
+// Isolation: the first call points HOME/USERPROFILE, the Engine host dir (and so
+// Engine's agent dir) and the credential db at a throwaway directory for the rest of
 // this process. `node --test` runs each test file in its own process, so
 // this touches only the file that imports this module — and never the real
 // home. Import it only from a test file.
 
 import { execFileSync } from "node:child_process";
-import { flattenTranscript, type PiTranscript } from "../providers/google-cca/types.js";
+import { flattenTranscript, type EngineTranscript } from "../providers/google-cca/types.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { adoptPiHost, PI_HOST_DIR_ENV } from "../config/pi-host.js";
+import { adoptLykosHome, LYKOS_HOME_DIR_ENV } from "../config/home.js";
 import { openLedgerSync } from "../ledger/use.js";
 import type { Provider } from "../session/model-runtime.js";
 import { runStandaloneTask, type RunStandaloneTaskInput, type RunStandaloneTaskResult } from "../session/session.js";
@@ -57,10 +57,10 @@ import { runResume } from "./resume.js";
 import { runShow } from "./show.js";
 
 // ---------------------------------------------------------------------------
-// The faux provider, reached where Pi installs it
+// The faux provider, reached where Engine installs it
 // ---------------------------------------------------------------------------
 
-/** The slice of Pi's faux module this seam uses (pi-ai `dist/providers/faux.d.ts`). */
+/** The slice of Engine's faux module this seam uses (lykos-ai `dist/providers/faux.d.ts`). */
 interface FauxContent {
   type: string;
   [k: string]: unknown;
@@ -71,7 +71,7 @@ interface FauxAssistantMessage {
   stopReason: string;
   [k: string]: unknown;
 }
-/** What the model was sent on one request: Pi's `Context`, flattened from its transcript. */
+/** What the model was sent on one request: Engine's `Context`, flattened from its transcript. */
 export interface ModelContext {
   systemPrompt?: string;
   messages: Array<{ role: string; content: unknown; toolName?: string; isError?: boolean; [k: string]: unknown }>;
@@ -103,22 +103,22 @@ interface FauxModule {
 let fauxModule: Promise<FauxModule> | undefined;
 
 /**
- * `@earendil-works/pi-ai` is Pi's dependency, not Lykos's: npm installs it
- * under `pi-coding-agent/node_modules` (Pi ships a shrinkwrap). Try the hoisted
+ * `@lykos/ai` is Engine's dependency, not Lykos's: npm installs it
+ * under `lykos-coding-agent/node_modules` (Engine ships a shrinkwrap). Try the hoisted
  * name first in case a future install flattens it, then the nested path
  * beside the resolved coding-agent entry.
  */
 function loadFaux(): Promise<FauxModule> {
   fauxModule ??= (async () => {
     try {
-      return (await import("@earendil-works/pi-ai/providers/faux" as string)) as FauxModule;
+      return (await import("@lykos/ai/providers/faux" as string)) as FauxModule;
     } catch {
-      const agentEntry = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
-      // <pkg>/dist/index.js -> <pkg>/node_modules/@earendil-works/pi-ai/dist/providers/faux.js
+      const agentEntry = fileURLToPath(import.meta.resolve("@lykos/coding-agent"));
+      // <pkg>/dist/index.js -> <pkg>/node_modules/@lykos/ai/dist/providers/faux.js
       const pkg = dirname(dirname(agentEntry));
-      const nested = join(pkg, "node_modules", "@earendil-works", "pi-ai", "dist", "providers", "faux.js");
+      const nested = join(pkg, "node_modules", "@lykos", "ai", "dist", "providers", "faux.js");
       if (!existsSync(nested)) {
-        throw new Error(`scripted-session: Pi's faux provider not found (looked for ${nested})`);
+        throw new Error(`scripted-session: Engine's faux provider not found (looked for ${nested})`);
       }
       return (await import(pathToFileURL(nested).href)) as FauxModule;
     }
@@ -135,7 +135,7 @@ export type ScriptedBlock =
   | { kind: "text"; text: string }
   | { kind: "call"; tool: string; args: Record<string, unknown>; id?: string };
 
-/** One model response: text and/or tool calls. Tool calls make Pi run the tools and ask again; text alone ends the turn. */
+/** One model response: text and/or tool calls. Tool calls make Engine run the tools and ask again; text alone ends the turn. */
 export interface ScriptedReply {
   blocks: ScriptedBlock[];
   /** T152: set, the response is a provider error with this message (`stopReason: "error"`). */
@@ -236,22 +236,22 @@ function isolateHome(): string {
   mkdirSync(join(home, ".lykos"), { recursive: true });
   process.env.HOME = home;
   process.env.USERPROFILE = home;
-  process.env[PI_HOST_DIR_ENV] = join(home, ".lykos", "pi-host");
-  // What `lykos/cli.ts` does before dispatch: Pi's agent dir is the Pi host.
-  adoptPiHost();
+  process.env[LYKOS_HOME_DIR_ENV] = join(home, ".lykos", "lykos-home");
+  // What `lykos/cli.ts` does before dispatch: Engine's agent dir is the Engine host.
+  adoptLykosHome();
   process.env.LYKOS_CREDENTIALS_DB = join(home, ".lykos", "credentials.db");
   isolatedHome = home;
   return home;
 }
 
 /**
- * T147: the throwaway Pi host directory every scripted session in this process
+ * T147: the throwaway Engine host directory every scripted session in this process
  * runs from — where a test lays down an installed extension package
- * (`<pi-host>/npm/node_modules/<name>`) before the session boots.
+ * (`<lykos-home>/npm/node_modules/<name>`) before the session boots.
  */
 export function scriptedPiHost(): string {
   isolateHome();
-  return process.env[PI_HOST_DIR_ENV]!;
+  return process.env[LYKOS_HOME_DIR_ENV]!;
 }
 
 function git(cwd: string, ...args: string[]): string {
@@ -311,9 +311,9 @@ export interface ScriptedSessionOptions {
    * without git.
    */
   env?: Record<string, string | undefined>;
-  /** The faux model's context window. Default 128000, Pi's faux default. */
+  /** The faux model's context window. Default 128000, Engine's faux default. */
   contextWindow?: number;
-  /** T268: what the faux model declares it takes. Default Pi's faux default, text and images. */
+  /** T268: what the faux model declares it takes. Default Engine's faux default, text and images. */
   modelInput?: ("text" | "image")[];
 }
 
@@ -415,7 +415,7 @@ export async function runScriptedSession(opts: ScriptedSessionOptions): Promise<
   }
 }
 
-/** A scripted model, registered as Pi's faux provider, answering `script` in order. */
+/** A scripted model, registered as Engine's faux provider, answering `script` in order. */
 async function scriptedModel(script: ScriptStep[], contextWindow: number | undefined, input?: ("text" | "image")[]) {
   const faux = await loadFaux();
   const handle = faux.fauxProvider({
@@ -425,15 +425,15 @@ async function scriptedModel(script: ScriptStep[], contextWindow: number | undef
   });
   const sent: ModelContext[] = [];
   // A step that throws (a failed assertion on what the model was sent) would
-  // otherwise reach Pi as a provider error and end the session quietly; it is
+  // otherwise reach Engine as a provider error and end the session quietly; it is
   // kept and rethrown once the session is over.
   const errors: { step?: unknown } = {};
   handle.setResponses(
     script.map((step, index) => (context: ModelContext, streamOptions?: { sessionId?: string; toolChoice?: string; transport?: string }) => {
       // T190: the request's cache key, tool choice and transport ride along, so a test can say what a call asked for.
-      // Pi 1.6.1 sends the prompt and tools as system messages; a script reads the flat form.
+      // Engine 1.6.1 sends the prompt and tools as system messages; a script reads the flat form.
       context = {
-        ...(flattenTranscript(context as unknown as PiTranscript) as unknown as ModelContext),
+        ...(flattenTranscript(context as unknown as EngineTranscript) as unknown as ModelContext),
         ...(streamOptions?.sessionId !== undefined ? { sessionId: streamOptions.sessionId } : {}),
         ...(streamOptions?.toolChoice !== undefined ? { toolChoice: streamOptions.toolChoice } : {}),
         ...(streamOptions?.transport !== undefined ? { transport: streamOptions.transport } : {}),

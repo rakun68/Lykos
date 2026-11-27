@@ -1,4 +1,4 @@
-// P14.1 ticket 02, plan D6 cases 1-9: the credential db, the pool, the Pi
+// P14.1 ticket 02, plan D6 cases 1-9: the credential db, the pool, the Engine
 // store, auth.json isolation and the cross-process refresh lease. Every test
 // uses a tmp dir and an explicit db path; none touches the real home.
 
@@ -10,14 +10,14 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, describe, it } from "node:test";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime } from "@lykos/coding-agent";
 import { createLykosModelRuntime } from "../session/model-runtime.js";
 import { activeCooldowns, defaultCredentialDbPath, openCredentialDb, upsertCooldown } from "./db.js";
 import { disableCredential, listCredentials, listEnabled, readCredentialById, upsertCredential } from "./pool.js";
-import { LykosCredentialStore } from "./pi-store.js";
+import { LykosCredentialStore } from "./engine-store.js";
 
-// Ticket 08: keep Pi's agent dir (piHostDir) off the real ~/.lykos/pi-host.
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+// Ticket 08: keep Engine's agent dir (lykosHomeDir) off the real ~/.lykos/lykos-home.
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..");
@@ -150,7 +150,7 @@ describe("the pool (D6.4-6)", () => {
       assert.equal(row.disabledCause, "logout");
       assert.deepEqual(listEnabled(db, "openai").map((r) => r.label), ["erin@example.com"]);
     });
-    // Pi's delete also soft-disables the active row.
+    // Engine's delete also soft-disables the active row.
     await new LykosCredentialStore({ dbPath: path }).delete("openai");
     withDb(path, (db) => {
       assert.equal(listCredentials(db, "openai").length, 2);
@@ -261,16 +261,16 @@ describe("one connection per burst of reads (D27)", () => {
 describe("auth.json is never read (D6.8)", () => {
   it("8. getAuth resolves the Lykos key and no path ending auth.json is opened", async () => {
     const dir = tmp();
-    const agentDir = join(dir, "pi-agent");
+    const agentDir = join(dir, "engine-agent");
     fs.mkdirSync(agentDir);
     const authJson = join(agentDir, "auth.json");
     writeFileSync(authJson, JSON.stringify({ anthropic: { type: "api_key", key: "sk-ant-FROM-AUTH-JSON" } }));
     const dbPath = join(dir, "credentials.db");
     withDb(dbPath, (db) => upsertCredential(db, "anthropic", { type: "api_key", key: "sk-ant-FROM-LYKOS" }));
 
-    const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+    const savedAgentDir = process.env.LYKOS_CODING_AGENT_DIR;
     const savedKey = process.env.ANTHROPIC_API_KEY;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
+    process.env.LYKOS_CODING_AGENT_DIR = agentDir;
     delete process.env.ANTHROPIC_API_KEY;
 
     const opened: string[] = [];
@@ -306,7 +306,7 @@ describe("auth.json is never read (D6.8)", () => {
       lykosKey = (await runtime.getAuth("anthropic"))?.auth.apiKey;
       openedDuringLykos = [...opened];
 
-      // Control: Pi's own default store does read auth.json, and the spies see it.
+      // Control: Engine's own default store does read auth.json, and the spies see it.
       const piDefault = await ModelRuntime.create({ authPath: authJson, modelsPath: null });
       piDefaultKey = (await piDefault.getAuth("anthropic"))?.auth.apiKey;
     } finally {
@@ -316,8 +316,8 @@ describe("auth.json is never read (D6.8)", () => {
       fp.readFile = orig.pReadFile;
       fp.open = orig.pOpen;
       syncBuiltinESMExports();
-      if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-      else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+      if (savedAgentDir === undefined) delete process.env.LYKOS_CODING_AGENT_DIR;
+      else process.env.LYKOS_CODING_AGENT_DIR = savedAgentDir;
       if (savedKey !== undefined) process.env.ANTHROPIC_API_KEY = savedKey;
     }
 
@@ -326,7 +326,7 @@ describe("auth.json is never read (D6.8)", () => {
     assert.equal(piDefaultKey, "sk-ant-FROM-AUTH-JSON");
     assert.ok(
       opened.slice(openedDuringLykos.length).some((p) => p.endsWith("auth.json")),
-      "the spies must catch Pi's own auth.json read, or the assertion above proves nothing",
+      "the spies must catch Engine's own auth.json read, or the assertion above proves nothing",
     );
   });
 });

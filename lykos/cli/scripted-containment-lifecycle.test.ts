@@ -198,7 +198,7 @@ describe("a killed command (T176)", () => {
           setImmediate(() => runtime.crash(id));
           return {};
         }
-        // Past Pi's 2000-line and 50KB limits, so only the tail reaches the model.
+        // Past Engine's 2000-line and 50KB limits, so only the tail reaches the model.
         return line.includes("big") ? { stdout: Array.from({ length: 6000 }, (_, i) => `line ${i}\n`).join("") } : undefined;
       },
     });

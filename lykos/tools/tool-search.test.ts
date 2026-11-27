@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { defineTool } from "@earendil-works/pi-coding-agent";
+import { defineTool } from "@lykos/coding-agent";
 import { Type, type TSchema } from "typebox";
 import { TOOL_CATALOG } from "../ledger/tool-catalog.js";
 import { measureToolset } from "../ledger/tool-schema.js";

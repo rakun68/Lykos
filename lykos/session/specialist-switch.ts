@@ -45,7 +45,7 @@ export interface SpecialistChangeLine {
   to: string;
   /**
    * Set when the new value is resolved and recorded but does NOT reach the
-   * already-running session. Pi's `AgentSession` takes its system-prompt
+   * already-running session. Engine's `AgentSession` takes its system-prompt
    * override in the constructor and exposes no setter for it
    * (`dist/core/agent-session.d.ts`), so a switch cannot re-inject
    * `instructions` into a live head — the head is frozen at boot by the

@@ -1,7 +1,7 @@
 // The Lykos extension API.
 //
-// **Why it exists.** A user cannot add a tool to Lykos. Pi extensions load and
-// cover anything Pi can express, but Pi has no concept of the moments Lykos
+// **Why it exists.** A user cannot add a tool to Lykos. Engine extensions load and
+// cover anything Engine can express, but Engine has no concept of the moments Lykos
 // owns — a post-edit check coming back red, a verification gate's verdict, a
 // specialist switch, a budget band crossed, a checkpoint written, a memory
 // injected, an approval decided, a task list changing — and those are exactly
@@ -9,12 +9,12 @@
 //
 // **TWO SURFACES, NO MIRRORING (D1), and the reason is release coupling.**
 // This module has its own event names and its own payloads. It does not
-// re-export, wrap or shadow a single Pi event, and it is not on the path Pi
+// re-export, wrap or shadow a single Engine event, and it is not on the path Engine
 // extensions load by: `config/extensions.ts` is untouched and
-// `config/extensions.test.ts` passes unchanged. An unknown Pi event therefore
-// passes through without this module knowing what it is, so a new Pi
+// `config/extensions.test.ts` passes unchanged. An unknown Engine event therefore
+// passes through without this module knowing what it is, so a new Engine
 // capability is usable the day it ships without a Lykos release — and,
-// symmetrically, a Pi event-shape change cannot break a Lykos extension. That
+// symmetrically, a Engine event-shape change cannot break a Lykos extension. That
 // is the same reason the runtime is pinned exactly, applied one layer up.
 //
 // **EVERY PAYLOAD IS ALREADY COMPUTED SOMEWHERE (D2).** Each event fires from
@@ -64,13 +64,13 @@
 // `recordCounter`, an extension's own numbers in the ledger under its
 // declared name. Each is open to any extension.
 //
-// **THE ESCAPE HATCH (D8).** Anything this API does not cover: write a Pi
+// **THE ESCAPE HATCH (D8).** Anything this API does not cover: write a Engine
 // extension, and Lykos will load it. That sentence is in
 // `docs/reference/extension-policy.md`, which is where an extension author
 // looks.
 
 import { Type, type TSchema } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import {
   ApprovalDeniedError,
   authorizeExtensionTool,
@@ -98,7 +98,7 @@ import type { JobRecord } from "../tools/job-runner.js";
 // ---------------------------------------------------------------------------
 
 /**
- * The moments Pi has no concept of. Order is the ticket's order, and the list
+ * The moments Engine has no concept of. Order is the ticket's order, and the list
  * is closed: an event nobody fires is an event an extension author will write
  * a handler for and never find out is dead.
  */
@@ -510,7 +510,7 @@ export const INTERFACE_REGISTRATION_REFUSAL =
   "lykos: registering an interface surface is not supported. The registration point exists so that " +
   "adding it later is additive rather than a new method every extension has to learn, and it refuses " +
   "today because an extension that can draw interface is an extension that can break a product surface. " +
-  "Register a tool or a slash command instead; for anything this API does not cover, write a Pi " +
+  "Register a tool or a slash command instead; for anything this API does not cover, write a Engine " +
   "extension and lykos will load it.";
 
 // ---------------------------------------------------------------------------

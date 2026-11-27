@@ -34,7 +34,7 @@
 //   a guard and a decorative one.
 //
 //   `credential-file.*` is the one rule that is not a content match, and it
-//   is here for a reason neither of the others can reach: **the walk is Pi's
+//   is here for a reason neither of the others can reach: **the walk is Engine's
 //   `find`, which honours `.gitignore`**, so a file this scan is handed is a
 //   file that is one `git add -A` from a commit. No regex over contents can
 //   establish that. It also catches the DER or encrypted key whose bytes
@@ -90,7 +90,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Type } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import { CRITICAL_COMMAND_PATTERNS } from "../gate/critical-commands.js";
 import { SECRET_PATTERNS } from "../loop/hooks.js";
 import {
@@ -116,7 +116,7 @@ export type SecuritySeverity = (typeof SECURITY_SEVERITIES)[number];
  * How many files one scan opens before it stops and says so.
  *
  * `AST_MAX_FILES` rather than a second number, because the walk IS
- * `ast.ts`'s: `piWalk` passes that limit to Pi's `find`, so inventing a
+ * `ast.ts`'s: `piWalk` passes that limit to Engine's `find`, so inventing a
  * larger cap here would be a promise this module cannot keep.
  */
 export const SECURITY_MAX_FILES = AST_MAX_FILES;
@@ -598,7 +598,7 @@ export interface SecurityScanOpts {
   cwd: string;
   /** T184: where the project's `.lykos/security` is, when `cwd` is a worktree. Absent, `cwd`. */
   stateRoot?: string;
-  /** The walk. Injectable so a test need not shell out to `fd`; the default is Pi's `find`, which honours .gitignore. */
+  /** The walk. Injectable so a test need not shell out to `fd`; the default is Engine's `find`, which honours .gitignore. */
   walk?: AstWalk;
   /** The real store. A test passes its own, or points `cwd` at a temporary directory (D11). */
   store?: SecurityStore;

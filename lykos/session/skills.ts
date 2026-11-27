@@ -20,13 +20,13 @@
 //     `skillsOverride` hook.
 //
 // Lykos has been booting with all of that available and `booted.skillNames`
-// has been reporting whatever Pi's own default discovery found. So the task
-// is NOT to build a skills surface. It is four smaller things Pi cannot do
+// has been reporting whatever Engine's own default discovery found. So the task
+// is NOT to build a skills surface. It is four smaller things Engine cannot do
 // for us:
 //
 //  1. **A Lykos-owned location.** `.lykos/skills/`, passed as
 //     `additionalSkillPaths`. Rule 6: translate at the boundary, never teach
-//     Pi a new path and never patch it.
+//     Engine a new path and never patch it.
 //
 //  2. **A deliberate cap.** §2.5's load-bearing caveat is that skill
 //     *selection* degrades with count — forty skills is a retrieval problem
@@ -58,7 +58,7 @@ import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import type { loadSkillsFromDir as LoadSkillsFromDir } from "@earendil-works/pi-coding-agent";
+import type { loadSkillsFromDir as LoadSkillsFromDir } from "@lykos/coding-agent";
 import type { SkillsConfig } from "../config/types.js";
 
 export type { SkillsConfig };
@@ -68,35 +68,35 @@ export const LYKOS_SKILLS_DIRNAME = "skills";
 /** The heading of the prompt-inspection block that lists the loaded skills (ticket 05). */
 export const SKILLS_HEADING = "## lykos-skills";
 
-/** `.lykos/skills` — the Lykos-owned location, never `.pi/skills`. */
+/** `.lykos/skills` — the Lykos-owned location, never `.lykos/skills`. */
 export function lykosSkillsDir(cwd: string): string {
   return join(cwd, ".lykos", LYKOS_SKILLS_DIRNAME);
 }
 
 /**
  * Specialists ticket 05: the skills actually on disk under `.lykos/skills`,
- * discovered with **Pi's own loader** (`loadSkillsFromDir`) rather than a
+ * discovered with **Engine's own loader** (`loadSkillsFromDir`) rather than a
  * second, hand-rolled name derivation. That matters because a skill's `name`
  * is `frontmatter.name`, falling back to its parent directory's name — NOT
  * the `.md` basename — and the missing-skill check must compare against the
  * names the session actually loads, not a guess. Deduplicated by name,
- * first-wins, exactly as Pi's `loadSkills` does, so this roster is byte-faithful
+ * first-wins, exactly as Engine's `loadSkills` does, so this roster is byte-faithful
  * to what `boot()` offers the model.
  */
 let piLoader: typeof LoadSkillsFromDir | undefined;
 
 /**
- * Pi's loader, loaded on first use. Config validation reaches this module (a specialist's skills roster is checked
- * against these names), and a static import of Pi's root costs every `lykos` command about 2 s at startup, `serve`
- * among them; its skills module alone costs 0.4 s and only a roster needs it. Pi exports only its root, and loading
- * the root through `require` fails under tsx, so the module is required by its file, next to the root's: a Pi
+ * Engine's loader, loaded on first use. Config validation reaches this module (a specialist's skills roster is checked
+ * against these names), and a static import of Engine's root costs every `lykos` command about 2 s at startup, `serve`
+ * among them; its skills module alone costs 0.4 s and only a roster needs it. Engine exports only its root, and loading
+ * the root through `require` fails under tsx, so the module is required by its file, next to the root's: a Engine
  * that moves it fails here, by name, the first time a roster is checked (`lykos/cli/prompt.test.ts` covers it).
  */
 function piLoadSkillsFromDir(): typeof LoadSkillsFromDir {
   if (piLoader === undefined) {
-    const root = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
+    const root = fileURLToPath(import.meta.resolve("@lykos/coding-agent"));
     const mod = createRequire(import.meta.url)(join(dirname(root), "core", "skills.js")) as { loadSkillsFromDir?: typeof LoadSkillsFromDir };
-    if (typeof mod.loadSkillsFromDir !== "function") throw new Error(`Pi's skills loader is not at ${join(dirname(root), "core", "skills.js")}`);
+    if (typeof mod.loadSkillsFromDir !== "function") throw new Error(`Engine's skills loader is not at ${join(dirname(root), "core", "skills.js")}`);
     piLoader = mod.loadSkillsFromDir;
   }
   return piLoader;
@@ -123,12 +123,12 @@ export function discoverSkillNames(cwd: string): string[] {
 export interface SkillsPolicy {
   enabled: boolean;
   /**
-   * ADR-0029: absent means no cap, which is the default. Pi caps
+   * ADR-0029: absent means no cap, which is the default. Engine caps
    * nothing, and T102's ceiling of 12 dropped a project's own skill behind
    * the global ones. A project that wants a ceiling sets `skills.max`.
    */
   max?: number;
-  /** Directories handed to Pi as `additionalSkillPaths`. Only ones that exist. */
+  /** Directories handed to Engine as `additionalSkillPaths`. Only ones that exist. */
   paths: string[];
   /**
    * Specialists ticket 02/05: when set, only skills named here are candidates
@@ -145,7 +145,7 @@ export function resolveSkillsPolicy(cwd: string, config?: SkillsConfig): SkillsP
   return {
     enabled,
     ...(config?.max !== undefined ? { max: Math.max(1, config.max) } : {}),
-    // A path that does not exist is not passed: Pi would report a diagnostic
+    // A path that does not exist is not passed: Engine would report a diagnostic
     // for it on every boot, and "you have no skills directory" is not a
     // problem, it is the default state of a project.
     paths: enabled && existsSync(dir) ? [dir] : [],
@@ -180,12 +180,12 @@ export function filterSkillsByRoster<T extends SkillLike>(skills: readonly T[], 
   return skills.filter((s) => wanted.has(s.name));
 }
 
-/** The minimum of Pi's `Skill` this module needs; narrow so tests need no loader. */
+/** The minimum of Engine's `Skill` this module needs; narrow so tests need no loader. */
 export interface SkillLike {
   name: string;
   description: string;
   filePath: string;
-  /** Pi hides a skill from the prompt when its frontmatter sets this — carried so `formatSkillsBlockText` can match `formatSkillsForPrompt` exactly. */
+  /** Engine hides a skill from the prompt when its frontmatter sets this — carried so `formatSkillsBlockText` can match `formatSkillsForPrompt` exactly. */
   disableModelInvocation?: boolean;
 }
 
@@ -220,7 +220,7 @@ export function skillsCapNotice<T extends SkillLike>(result: SkillsCapResult<T>,
 }
 
 /**
- * Specialists ticket 05: the exact text Pi's `formatSkillsForPrompt` puts in the
+ * Specialists ticket 05: the exact text Engine's `formatSkillsForPrompt` puts in the
  * system prompt for this roster (an `<available_skills>` XML block), for the
  * prompt-inspection block. Byte-faithful to `skills.js` — same preamble, same
  * XML, same escaping, and the same `disable-model-invocation` filter — so what
@@ -259,12 +259,12 @@ function escapeXml(str: string): string {
 
 /**
  * The head cost of a roster, in the same basis the tool-schema tax uses
- * (Pi 0.84.3's own `estimateTokens`: ceil(chars / 4)). This is what rides
+ * (Engine 0.84.3's own `estimateTokens`: ceil(chars / 4)). This is what rides
  * every request for the whole session, so it is the number that matters when
  * deciding whether one more skill is worth it.
  *
  * It reproduces `formatSkillsForPrompt`'s shape rather than importing it,
- * because the exported function takes Pi's full `Skill` and this must be
+ * because the exported function takes Engine's full `Skill` and this must be
  * callable from a config check with three strings.
  */
 export function skillsHeadCost(skills: readonly SkillLike[]): number {
@@ -382,17 +382,17 @@ export interface ListedSkill {
 }
 
 /**
- * Every skill a session started in `cwd` would offer, without starting one: Pi's own loader, given what `boot()`
- * gives it (the pi-host agent directory, `.lykos/skills`, the cap), so it finds what a session finds in
- * `~/.lykos/pi-host/skills`, `.pi/skills`, `.agents/skills` and `~/.agents/skills`. A specialist's roster narrows it
- * further in a session. Pi is loaded here, not at startup.
+ * Every skill a session started in `cwd` would offer, without starting one: Engine's own loader, given what `boot()`
+ * gives it (the lykos-home agent directory, `.lykos/skills`, the cap), so it finds what a session finds in
+ * `~/.lykos/lykos-home/skills`, `.lykos/skills`, `.agents/skills` and `~/.agents/skills`. A specialist's roster narrows it
+ * further in a session. Engine is loaded here, not at startup.
  */
 export async function listSkills(cwd: string, config?: SkillsConfig): Promise<ListedSkill[]> {
   const policy = resolveSkillsPolicy(cwd, config);
   if (!policy.enabled) return [];
-  const { DefaultResourceLoader, SettingsManager } = await import("@earendil-works/pi-coding-agent");
-  const { piHostDir } = await import("../config/pi-host.js");
-  const agentDir = piHostDir();
+  const { DefaultResourceLoader, SettingsManager } = await import("@lykos/coding-agent");
+  const { lykosHomeDir } = await import("../config/home.js");
+  const agentDir = lykosHomeDir();
   const loader = new DefaultResourceLoader({
     cwd,
     agentDir,

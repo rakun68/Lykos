@@ -1,11 +1,11 @@
 // Specialists review follow-up — the two findings the /code-review spec axis
 // raised against tickets 02 and 04.
 //
-// F1: `config/pi-preset-export.ts` existed but nothing called it, so ticket
-// 02's "a Lykos specialist file is valid input to Pi's preset extension for
-// those five" was unmet in practice — the file Pi reads was never produced.
+// F1: `config/engine-preset-export.ts` existed but nothing called it, so ticket
+// 02's "a Lykos specialist file is valid input to Engine's preset extension for
+// those five" was unmet in practice — the file Engine reads was never produced.
 // These tests drive the real command and then assert the artefact is what
-// Pi's own `loadPresets()` expects: one JSON object keyed by specialist name.
+// Engine's own `loadPresets()` expects: one JSON object keyed by specialist name.
 //
 // F2: a mid-session switch reported `instructions` as changed when the value
 // never reaches the running session. Covered in `specialist-switch.test.ts`.
@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { resetIoMode } from "../io-mode.js";
-import { runSpecialistExportPi, runSpecialistList, runSpecialistShow } from "./specialist.js";
+import { runSpecialistList, runSpecialistShow } from "./specialist.js";
 import { applySpecialist } from "../session/specialist-apply.js";
 import { PONYTAIL_HEADING } from "../session/ponytail-head.js";
 import { runPrompt } from "./prompt.js";
@@ -101,82 +101,6 @@ describe("lykos specialist — the command-line surface", () => {
     const { result, out } = withCapturedStdout(() => runSpecialistList(cwd, globalDir, shipped));
     assert.equal(result, 0);
     assert.match(out, /no specialists discovered/);
-  });
-
-  // F1: the checkbox this closes. Before this command existed the translator
-  // was unreachable, so `.pi/presets.json` was never written and Pi could not
-  // read a Lykos specialist at all.
-  test("export-pi writes the file Pi's preset extension actually reads", () => {
-    writeFileSync(
-      join(cwd, ".lykos", "specialists", "deliberate.yaml"),
-      [
-        "description: full reasoning effort",
-        "provider: anthropic",
-        "model: claude-opus-5",
-        "thinkingLevel: high",
-        "tools:",
-        "  - read",
-        "  - grep",
-        "instructions: Weigh alternatives before committing.",
-        "",
-      ].join("\n"),
-      "utf8",
-    );
-
-    // Ticket 07: isolate the shipped library so this asserts the project's
-    // specialist alone, not the bundled five.
-    const shipped = join(root, "no-shipped");
-    const { result } = withCapturedStdout(() => runSpecialistExportPi(cwd, globalDir, shipped));
-    assert.equal(result, 0);
-
-    // Pi's `loadPresets()` reads `<cwd>/.pi/presets.json` as a map of
-    // name -> preset. Assert that exact shape, not our own.
-    const raw = readFileSync(join(cwd, ".pi", "presets.json"), "utf8");
-    const parsed = JSON.parse(raw) as Record<string, Record<string, unknown>>;
-    assert.deepEqual(Object.keys(parsed), ["deliberate"]);
-    assert.deepEqual(parsed.deliberate, {
-      provider: "anthropic",
-      model: "claude-opus-5",
-      thinkingLevel: "high",
-      tools: ["read", "grep"],
-      instructions: "Weigh alternatives before committing.",
-    });
-  });
-
-  test("export-pi carries only the five shared fields, never a Lykos-only one", () => {
-    writeFileSync(
-      join(cwd, ".lykos", "specialists", "review.yaml"),
-      [
-        "description: reviewer, no writes",
-        "instructions: Report, do not fix.",
-        "read_only: true",
-        "gate:",
-        "  enabled: false",
-        "",
-      ].join("\n"),
-      "utf8",
-    );
-
-    withCapturedStdout(() => runSpecialistExportPi(cwd, globalDir));
-    const parsed = JSON.parse(readFileSync(join(cwd, ".pi", "presets.json"), "utf8")) as Record<
-      string,
-      Record<string, unknown>
-    >;
-    assert.deepEqual(Object.keys(parsed.review ?? {}), ["instructions"]);
-    for (const lykosOnly of ["read_only", "gate", "description", "tools_add", "tools_remove"]) {
-      assert.equal(lykosOnly in (parsed.review ?? {}), false, `${lykosOnly} must not reach Pi's format`);
-    }
-  });
-
-  test("a project specialist beats a global one of the same name in the export", () => {
-    writeFileSync(join(globalDir, "specialists", "plan.yaml"), "model: global-model\n", "utf8");
-    writeFileSync(join(cwd, ".lykos", "specialists", "plan.yaml"), "model: project-model\n", "utf8");
-    withCapturedStdout(() => runSpecialistExportPi(cwd, globalDir));
-    const parsed = JSON.parse(readFileSync(join(cwd, ".pi", "presets.json"), "utf8")) as Record<
-      string,
-      Record<string, unknown>
-    >;
-    assert.equal(parsed.plan?.model, "project-model");
   });
 
   test("show prints per-tool disposition in three named groups (resident, mounted, off)", () => {

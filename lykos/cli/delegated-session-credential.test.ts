@@ -1,8 +1,8 @@
 // T180, acceptance: a delegated `lykos run` uses a credential from Lykos's own
-// pool (~/.lykos/credentials.db), not Pi's auth.json.
+// pool (~/.lykos/credentials.db), not Engine's auth.json.
 //
 // A fake Anthropic server sees which API key each request carried. The key is
-// only in the pool; the child's Pi agent dir is empty.
+// only in the pool; the child's Engine agent dir is empty.
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -53,7 +53,7 @@ describe("a delegated `lykos run` uses Lykos's credential pool (T180)", () => {
     const outFile = join(root, "result.json");
     const child = spawn(process.execPath, ["--import", "tsx", join(here, "delegated-session-child.ts"), workspace, `${PROVIDER}/m1`, outFile], {
       cwd: repoRoot,
-      env: { ...process.env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, ".pi", "agent"), LYKOS_CREDENTIALS_DB: dbPath },
+      env: { ...process.env, HOME: home, USERPROFILE: home, LYKOS_CODING_AGENT_DIR: join(home, ".lykos", "agent"), LYKOS_CREDENTIALS_DB: dbPath },
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });

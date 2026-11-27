@@ -210,9 +210,9 @@ describe("P10.5 D5: output streams to a file under .lykos/", () => {
       assert.equal(job.status, "running");
       assert.equal(job.logPath, join(jobsDirectory(dir), `${job.id}.log`));
       assert.equal(existsSync(job.logPath), true, "the log file exists the moment the job starts");
-      // Runtime state lives in `.lykos/`, never `.pi/` (AGENTS.md rule 8).
+      // Runtime state lives in `.lykos/`, never `.lykos/` (AGENTS.md rule 8).
       assert.equal(jobsDirectory(dir), join(dir, ".lykos", "jobs"));
-      assert.equal(existsSync(join(dir, ".pi")), false);
+      assert.equal(existsSync(join(dir, ".lykos")), false);
     } finally {
       await registry.stopAll();
       rmSync(dir, { recursive: true, force: true, maxRetries: 5 });

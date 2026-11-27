@@ -5,7 +5,7 @@
 
 import { createHash } from "node:crypto";
 
-/** The OAuth fields identity reads. Pi's `OAuthCredential` satisfies it. */
+/** The OAuth fields identity reads. Engine's `OAuthCredential` satisfies it. */
 export interface OAuthIdentityFields {
   access?: unknown;
   refresh?: unknown;

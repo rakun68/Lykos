@@ -1,5 +1,5 @@
 // T164: `lykos extensions install` and `lykos extensions list`, driven through
-// the CLI entry against a real project config and a real (temporary) Pi host
+// the CLI entry against a real project config and a real (temporary) Engine host
 // directory. npm is never run: the injected runner does what a successful
 // install does to the tree, which is all `installHostExtension` checks.
 
@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { hostExtensionNotice, hostExtensionPath, resolveExtensions, resolveHostExtensions } from "../config/extensions.js";
-import { PI_HOST_DIR_ENV } from "../config/pi-host.js";
+import { LYKOS_HOME_DIR_ENV } from "../config/home.js";
 import { defaultExtensionVersion } from "../extensions/defaults/index.js";
 import type { HostInstallCommand } from "../extensions/host-install.js";
 import { reconcileHostExtensions, reconcileHostLykosExtensions } from "./doctor.js";
@@ -33,14 +33,14 @@ function capture(fn: () => number): { code: number; stdout: string; stderr: stri
 function project(config: string) {
   const root = mkdtempSync(join(tmpdir(), "lykos-ext-cli-"));
   const cwd = join(root, "repo");
-  const host = join(root, "pi-host");
+  const host = join(root, "lykos-home");
   const globalDir = join(root, "global");
   mkdirSync(join(cwd, ".lykos"), { recursive: true });
   mkdirSync(globalDir);
   writeFileSync(join(cwd, ".lykos", "config.yaml"), config);
   const runs: HostInstallCommand[] = [];
   const deps = {
-    env: { [PI_HOST_DIR_ENV]: host },
+    env: { [LYKOS_HOME_DIR_ENV]: host },
     globalDir,
     // What a successful `npm install --prefix <p> name@v` leaves behind.
     run: (cmd: HostInstallCommand) => {
@@ -57,7 +57,7 @@ function project(config: string) {
 const V = defaultExtensionVersion();
 const CONFIG = [
   "extensions:",
-  "  - { name: pi-fake-one, version: 1.2.3 }",
+  "  - { name: engine-fake-one, version: 1.2.3 }",
   `  - { name: lykos-continuation, version: ${V} }`,
   "lykos_extensions:",
   "  - { name: lykos-ext-fake, version: 0.1.0 }",
@@ -73,12 +73,12 @@ describe("lykos extensions (T164)", () => {
       assert.equal(first.code, 0, first.stderr);
       assert.deepEqual(
         p.runs.map((r) => r.args[r.args.length - 1]),
-        ["pi-fake-one@1.2.3", "lykos-ext-fake@0.1.0"],
+        ["engine-fake-one@1.2.3", "lykos-ext-fake@0.1.0"],
         "only the two third-party packages; the defaults are never installed",
       );
-      assert.match(first.stdout, /pi-fake-one@1\.2\.3: installed — ran `npm install --prefix /);
+      assert.match(first.stdout, /engine-fake-one@1\.2\.3: installed — ran `npm install --prefix /);
       assert.match(first.stdout, /lykos-ext-fake@0\.1\.0: installed/);
-      assert.ok(existsSync(hostExtensionPath(p.host, "pi-fake-one")));
+      assert.ok(existsSync(hostExtensionPath(p.host, "engine-fake-one")));
 
       const second = capture(() => runExtensionsCli(p.cwd, "install", p.deps));
       assert.equal(second.code, 0);
@@ -95,7 +95,7 @@ describe("lykos extensions (T164)", () => {
       const before = capture(() => runExtensionsCli(p.cwd, "list", p.deps));
       assert.equal(before.code, 0, before.stderr);
       assert.match(before.stdout, /4 declared/);
-      assert.match(before.stdout, /pi-fake-one@1\.2\.3\s+extensions\s+MISSING$/m);
+      assert.match(before.stdout, /engine-fake-one@1\.2\.3\s+extensions\s+MISSING$/m);
       assert.match(before.stdout, /lykos-ext-fake@0\.1\.0\s+lykos_extensions\s+MISSING$/m);
       assert.match(before.stdout, new RegExp(`lykos-continuation@${V.replace(/\./g, "\\.")}\\s+extensions\\s+installed\\s+\\(default, ships with Lykos\\)`));
       assert.match(before.stdout, new RegExp(`lykos-reviewer@${V.replace(/\./g, "\\.")}\\s+lykos_extensions\\s+installed\\s+\\(default, ships with Lykos\\)`));
@@ -103,7 +103,7 @@ describe("lykos extensions (T164)", () => {
 
       capture(() => runExtensionsCli(p.cwd, "install", p.deps));
       const after = capture(() => runExtensionsCli(p.cwd, undefined, p.deps));
-      assert.match(after.stdout, /pi-fake-one@1\.2\.3\s+extensions\s+installed$/m);
+      assert.match(after.stdout, /engine-fake-one@1\.2\.3\s+extensions\s+installed$/m);
       assert.match(after.stdout, /lykos-ext-fake@0\.1\.0\s+lykos_extensions\s+installed$/m);
       assert.doesNotMatch(after.stdout, /missing —/);
     } finally {
@@ -134,7 +134,7 @@ describe("lykos extensions (T164)", () => {
   });
 
   it("the session-start notice and both doctor rows name the install command", () => {
-    const missing = resolveExtensions([{ name: "pi-fake-one", version: "1.2.3" }]);
+    const missing = resolveExtensions([{ name: "engine-fake-one", version: "1.2.3" }]);
     const host = resolveHostExtensions(missing.extensions, "/nowhere", () => false);
     assert.match(hostExtensionNotice(host) ?? "", /Install them with `lykos extensions install`/);
     const piRow = reconcileHostExtensions(missing, "/nowhere", () => false).find((c) => c.status === "warn");

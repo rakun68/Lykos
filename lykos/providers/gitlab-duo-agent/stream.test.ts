@@ -9,18 +9,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { classifyFailure } from "../../credentials/classify.js";
-import type { AssistantMessage, AssistantMessageEvent, PiContext, PiModel, PiTool } from "../google-cca/types.js";
+import type { AssistantMessage, AssistantMessageEvent, EngineContext, EngineModel, EngineTool } from "../google-cca/types.js";
 import { plainContext } from "../test-context.js";
 import { type FakeDuoServer, type FakeRestRequest, type FakeRestResponse, startFakeDuoServer } from "./fake-duo-server.js";
 import { createGitLabDuoAgentStreamSimple, resetGitLabDuoAgentState, UNSUPPORTED_ACTION_MESSAGE } from "./stream.js";
 
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 process.env.LYKOS_CREDENTIALS_DB = join(mkdtempSync(join(tmpdir(), "lykos-duo-agent-stream-")), "absent.db");
 
 /** A workspace with no `.git`, so nothing outside the temp dir is read for a remote. */
 const workspace = mkdtempSync(join(tmpdir(), "lykos-duo-agent-ws-"));
 
-function modelAt(baseUrl: string): PiModel {
+function modelAt(baseUrl: string): EngineModel {
   return {
     id: "claude_sonnet_4_6_vertex",
     name: "Claude Sonnet 4.6 - Vertex",
@@ -32,16 +32,16 @@ function modelAt(baseUrl: string): PiModel {
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: 1_000_000,
     maxTokens: 16_384,
-  } as unknown as PiModel;
+  } as unknown as EngineModel;
 }
 
 const readTool = {
   name: "read",
   description: "Read a file",
   parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
-} as unknown as PiTool;
+} as unknown as EngineTool;
 
-const userContext: PiContext = {
+const userContext: EngineContext = {
   systemPrompt: "You are Lykos.",
   messages: [{ role: "user", content: "Help me update the code.", timestamp: Date.now() }],
   tools: [readTool],
@@ -210,7 +210,7 @@ describe("gitlab-duo-agent stream (ticket 13, D6.2)", () => {
     assert.equal(start.flowConfig.prompts[0]!.prompt_template.system, "You are Lykos.");
   });
 
-  it("a runMCPTool action becomes a Pi tool call; the next call's tool result goes back as the actionResponse on the same socket", async () => {
+  it("a runMCPTool action becomes a Engine tool call; the next call's tool result goes back as the actionResponse on the same socket", async () => {
     const rest = duoRest();
     let actionResponse: unknown;
     server = await startFakeDuoServer({

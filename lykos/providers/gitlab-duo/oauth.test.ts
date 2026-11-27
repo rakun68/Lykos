@@ -18,8 +18,8 @@ import {
   refreshGitLabDuo,
 } from "./oauth.js";
 
-// Nothing here may read the real home: the pi-host and the credential db point at tmp.
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+// Nothing here may read the real home: the lykos-home and the credential db point at tmp.
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 process.env.LYKOS_CREDENTIALS_DB = join(mkdtempSync(join(tmpdir(), "lykos-gitlab-duo-")), "absent.db");
 
 /** Whether this host can bind `host` (IPv6 loopback is missing on some CI and container hosts). */
@@ -247,7 +247,7 @@ describe("GitLab Duo OAuth flow and stream (D2, D4.1, D4.4)", () => {
     try {
       // 3. Create Lykos Model Runtime
       // The GitLab token reaches the stream the way it does in a session: an
-      // OAuth row in the pool, resolved by Pi through the Lykos store.
+      // OAuth row in the pool, resolved by Engine through the Lykos store.
       const credentialDbPath = join(mkdtempSync(join(tmpdir(), "lykos-gitlab-duo-pool-")), "credentials.db");
       const db = openCredentialDb(credentialDbPath, { create: true })!;
       try {

@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { ModelRegistry, type ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { ModelRegistry, type ModelRuntime } from "@lykos/coding-agent";
 import { builtinProviderDecls, cacheModelsPath, generateProviderConfig } from "../config/providers.js";
 import type { ResolvedConfig } from "../config/types.js";
 import { hostGit } from "../git/host-git.js";
@@ -31,7 +31,7 @@ import { SEVERITIES, recordFinding, type FindingInput, type Severity } from "./f
 /** The package, pinned in package.json's optionalDependencies. */
 export const OCR_PACKAGE = "@alibaba-group/open-code-review";
 
-/** OCR's protocols (`internal/llm/protocol.go`) for the Pi APIs that speak them. Anything else is refused. */
+/** OCR's protocols (`internal/llm/protocol.go`) for the Engine APIs that speak them. Anything else is refused. */
 const PROTOCOL_OF_API: Readonly<Record<string, string>> = {
   "openai-completions": "openai",
   "openai-responses": "openai-responses",

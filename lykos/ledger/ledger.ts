@@ -126,7 +126,7 @@ export interface StartSessionInput {
   extensions?: string;
   /** T29.4: extensionSetKey() handle for the set in force. Always recorded ("none" for empty). */
   extensionSet?: string;
-  /** T29.3: schema-tax delta beyond Pi's own built-ins. Omit — never guess — when measureToolset()
+  /** T29.3: schema-tax delta beyond Engine's own built-ins. Omit — never guess — when measureToolset()
    * hit a tool name the catalog doesn't know. */
   extensionSchemaTokens?: number;
   extensionSchemaShare?: number;
@@ -386,7 +386,7 @@ export interface RecordCallInput {
    * — never guess one from the catalog.
    */
   prefixFingerprint?: string;
-  /** Defaults to 'pi_delegate_mcp_worker_host_state' — the only source today. */
+  /** Defaults to 'engine_delegate_mcp_worker_host_state' — the only source today. */
   prefixFingerprintSource?: string;
   /** T25.1: defaults to 'api_key' for callers that skip ingest. Ingest
    *  (T36.1) always passes the value from resolveCallAccounting() — never
@@ -1398,7 +1398,7 @@ function migrateSessionsTable(db: Database.Database): void {
     ["edit_tool_calls", "INTEGER DEFAULT 0"],
     ["edit_error_count", "INTEGER DEFAULT 0"],
     ["edit_retry_count", "INTEGER DEFAULT 0"],
-    // T83: Pi's transient-failure retry, observed. NO DEFAULT, deliberately.
+    // T83: Engine's transient-failure retry, observed. NO DEFAULT, deliberately.
     // Every pre-T83 session ran with the same retry active and recorded none
     // of it, so 0 would be a claim ("nothing retried") the row cannot
     // support. NULL is the honest value and `nothing is backfilled` covers
@@ -1656,7 +1656,7 @@ function prefixFingerprintFields(
   const prev = previousPrefixFingerprint(db, input.sessionId);
   return {
     fingerprint: input.prefixFingerprint,
-    source: input.prefixFingerprintSource ?? "pi_delegate_mcp_worker_host_state",
+    source: input.prefixFingerprintSource ?? "engine_delegate_mcp_worker_host_state",
     changed: prev === null ? 0 : prev === input.prefixFingerprint ? 0 : 1,
   };
 }

@@ -126,7 +126,7 @@ export interface SessionView {
   /** Seconds since startedUtc (null when no session). */
   elapsedSec: number | null;
   /**
-   * Pi's current reasoning-effort setting for this session — one of
+   * Engine's current reasoning-effort setting for this session — one of
    * `off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`, or null where
    * the surface has no live session to ask (the ledger-backed `lykos
    * hud`, `lykos watch`). Read from `AgentSession.thinkingLevel`, never

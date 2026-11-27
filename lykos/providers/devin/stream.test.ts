@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { classifyFailure } from "../../credentials/classify.js";
-import type { AssistantMessage, AssistantMessageEvent, PiContext, PiModel, PiTool, ToolCall } from "../google-cca/types.js";
+import type { AssistantMessage, AssistantMessageEvent, EngineContext, EngineModel, EngineTool, ToolCall } from "../google-cca/types.js";
 import { plainContext } from "../test-context.js";
 import { create, toBinary } from "../protobuf/codec.js";
 import {
@@ -43,10 +43,10 @@ import {
   parseStreamingJson,
 } from "./stream.js";
 
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 process.env.LYKOS_CREDENTIALS_DB = join(mkdtempSync(join(tmpdir(), "lykos-devin-stream-")), "absent.db");
 
-function model(baseUrl: string, id = "swe-1-6"): PiModel {
+function model(baseUrl: string, id = "swe-1-6"): EngineModel {
   return {
     id,
     name: id,
@@ -58,16 +58,16 @@ function model(baseUrl: string, id = "swe-1-6"): PiModel {
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: 200_000,
     maxTokens: 128_000,
-  } as PiModel;
+  } as EngineModel;
 }
 
-const TOOL: PiTool = {
+const TOOL: EngineTool = {
   name: "read_file",
   description: "Read a file",
   parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } as never,
 };
 
-const hi = (text = "hi", extra: Partial<PiContext> = {}): PiContext => ({
+const hi = (text = "hi", extra: Partial<EngineContext> = {}): EngineContext => ({
   messages: [{ role: "user", content: text, timestamp: 1 }],
   ...extra,
 });
@@ -288,7 +288,7 @@ describe("devin-agent stream (D3, D6.2)", () => {
   it("reports a large-history opaque invalid_argument as a context overflow, and a small one plainly", async () => {
     // Written from the wire format; not recorded against a live account.
     const trailer = endStreamFrame({ code: "invalid_argument", message: "an internal error occurred (trace ID: large-request)" });
-    const largeRead: PiContext = {
+    const largeRead: EngineContext = {
       messages: Array.from({ length: 4 }, (_, index) => ({
         role: "toolResult" as const,
         toolCallId: `read-${index}`,
@@ -343,7 +343,7 @@ describe("devin-agent stream (D3, D6.2)", () => {
 
   it("replays history on the USER / SYSTEM / TOOL channels", async () => {
     const fake = await serve(simpleDevinHandler([chatFrame({ deltaText: "ok" })]));
-    const context: PiContext = {
+    const context: EngineContext = {
       messages: [
         { role: "user", content: "read it", timestamp: 1 },
         {

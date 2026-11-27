@@ -6,18 +6,18 @@
 // ledger, which method ran and why each one before it fell through.
 //
 //   note      the agent's own note (`self_compact`, today's path): the
-//             compaction a pending note asked for, summarised by Pi
+//             compaction a pending note asked for, summarised by Engine
 //   handoff   a side call with no tools that writes the note from the
-//             template when Pi compacts and the agent left none
+//             template when Engine compacts and the agent left none
 //   shake     drops tool results the agent can run again, in place, with no
 //             model call
-//   summary   Pi's own summary: the last resort, and what runs when the others
+//   summary   Engine's own summary: the last resort, and what runs when the others
 //             do not
 //
-// **Pi's summary is always the end of the chain.** A method list that leaves it
+// **Engine's summary is always the end of the chain.** A method list that leaves it
 // out still ends there, because a compaction that no method took has to be
-// done by someone, and Pi's summariser is the one that exists. An empty list
-// therefore means "Pi's summary only", which is what Lykos did before T190.
+// done by someone, and Engine's summariser is the one that exists. An empty list
+// therefore means "Engine's summary only", which is what Lykos did before T190.
 //
 // **Unknown names are ignored**, not refused (the ticket's rule): a name from a
 // newer or older Lykos must not stop a session. `parseMethodOrder` returns what
@@ -39,7 +39,7 @@ export function isCompactionMethod(value: unknown): value is CompactionMethod {
 /**
  * The order as configuration wrote it, validated: known names, first mention
  * wins, case and surrounding space ignored. Absent (`undefined`) is the
- * default; present but empty is Pi's summary alone. `ignored` lists what was
+ * default; present but empty is Engine's summary alone. `ignored` lists what was
  * dropped (an unknown name, a repeat, a value that is not text), for the notice.
  */
 export function parseMethodOrder(raw: unknown): { order: CompactionMethod[]; ignored: string[] } {
@@ -67,7 +67,7 @@ export interface FellThrough {
  * What a compaction's own model call used, as the provider reported it and as
  * the `calls` row keeps it: cache read, cache write and the part of the write
  * that was a one-hour write (priced differently, findings 1.3) apart. 0 for
- * shake, which makes no call; null when the provider reported none (Pi's
+ * shake, which makes no call; null when the provider reported none (Engine's
  * summariser sometimes does not; only Anthropic reports the one-hour split).
  */
 export interface CompactionUsage {
@@ -87,7 +87,7 @@ export type ChainSteps<T> = Partial<Record<Exclude<CompactionMethod, "summary">,
 export interface ChainOutcome<T> {
   /** The method that ran; `summary` when none before it did. */
   method: CompactionMethod;
-  /** What that method produced; undefined for `summary`, which Pi does itself. */
+  /** What that method produced; undefined for `summary`, which Engine does itself. */
   value?: T;
   /** Every method tried before it, in order, with why each fell through. */
   tried: FellThrough[];
@@ -127,7 +127,7 @@ export async function runChain<T>(
 // A table of modes, one parser, and a first token that is not a mode keeps its
 // old meaning as focus text. Lykos's table has the two chain methods a person can ask for by name.
 // `note` is the agent's own and `summary` is the end of the chain every run
-// has; neither is a mode, and naming them in `/compact` stays focus text. Pi
+// has; neither is a mode, and naming them in `/compact` stays focus text. Engine
 // hands a manual compaction's whole argument string to its own summariser as
 // the focus, and an extension cannot rewrite it, so a `summary` mode would send
 // the word "summary" to the summariser as its instruction.

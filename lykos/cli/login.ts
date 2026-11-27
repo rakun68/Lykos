@@ -1,8 +1,8 @@
 // `lykos login` and `lykos logout` (ADR-0025).
 //
 // Login puts a credential into the provider's pool in the Lykos credential db:
-// an API key source read from stdin (`--api-key`), or the result of Pi's own
-// OAuth flow, run against an in-memory capture store so Pi cannot write it
+// an API key source read from stdin (`--api-key`), or the result of Engine's own
+// OAuth flow, run against an in-memory capture store so Engine cannot write it
 // anywhere else. Logout soft-disables rows. Output names labels only: no key,
 // token, or resolved key source reaches stdout, stderr, or a thrown message.
 

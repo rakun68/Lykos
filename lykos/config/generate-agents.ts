@@ -1,7 +1,7 @@
 // Parses `.lykos/agents/*.md` (T10, T11's `lykos agents`).
 //
-// T10 also generated `<workspace>/.pi/agents/*.md` from these files for the
-// `pi-subagents` extension inside the retired delegate container.
+// T10 also generated `<workspace>/.lykos/agents/*.md` from these files for the
+// `engine-subagents` extension inside the retired delegate container.
 // `generateAgentFiles()` had no caller after #38 deleted that path and was
 // removed in #47. The parser is still how `lykos agents` reads a definition.
 

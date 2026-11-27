@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { Ledger } from "../ledger/ledger.js";
-import { PI_DEFAULT_TOOLS, measureToolset } from "../ledger/tool-schema.js";
+import { ENGINE_DEFAULT_TOOLS, measureToolset } from "../ledger/tool-schema.js";
 import { runCost } from "./cost.js";
 
 function captureStdout(fn: () => number): { code: number; out: string } {
@@ -29,8 +29,8 @@ describe("runCost", () => {
     const { code, out } = captureStdout(() => runCost(ledgerPath));
     assert.equal(code, 0);
     assert.match(out, /no ledger at/);
-    assert.match(out, /without pi-subagents/);
-    assert.match(out, /with pi-subagents/);
+    assert.match(out, /without engine-subagents/);
+    assert.match(out, /with engine-subagents/);
     assert.match(out, /T20 hop-0 worker/);
     assert.match(out, /T20 before \(omit\)/);
     assert.match(out, /T20 \+ subagent host/);
@@ -66,7 +66,7 @@ describe("runCost", () => {
     const ledgerPath = join(dir, "ledger.db");
     const ledger = Ledger.open(ledgerPath);
     const sessionId = ledger.startSession({ brief: "schema-measured", harnessCommit: "abc123" });
-    const names = [...PI_DEFAULT_TOOLS];
+    const names = [...ENGINE_DEFAULT_TOOLS];
     const expected = measureToolset(names);
     ledger.recordCall({
       sessionId,
@@ -99,7 +99,7 @@ describe("runCost", () => {
       model: "deepseek-v4-flash",
       tokens: { input: 100, output: 10, cacheRead: 0, cacheWrite: 0 },
       ts: new Date("2026-08-29T12:00:00Z"),
-      toolNames: [...PI_DEFAULT_TOOLS],
+      toolNames: [...ENGINE_DEFAULT_TOOLS],
     });
     ledger.recordCall({
       sessionId,
@@ -108,7 +108,7 @@ describe("runCost", () => {
       model: "deepseek-v4-flash",
       tokens: { input: 100, output: 10, cacheRead: 0, cacheWrite: 0 },
       ts: new Date("2026-08-29T12:00:01Z"),
-      toolNames: [...PI_DEFAULT_TOOLS, "grep"],
+      toolNames: [...ENGINE_DEFAULT_TOOLS, "grep"],
     });
     ledger.endSession({ id: sessionId, outcome: "success", outcomeSource: "verification_command" });
     ledger.close();
@@ -295,7 +295,7 @@ describe("runCost", () => {
     const withExt = ledger.startSession({
       brief: "hashline session",
       harnessCommit: "abc123",
-      extensions: JSON.stringify([{ name: "pi-hashline-edit", version: "0.8.3" }]),
+      extensions: JSON.stringify([{ name: "engine-hashline-edit", version: "0.8.3" }]),
       extensionSet: "abc123def456",
     });
     ledger.endSession({ id: withExt, outcome: "success", outcomeSource: "verification_command" });
@@ -306,7 +306,7 @@ describe("runCost", () => {
     const { code, out } = captureStdout(() => runCost(ledgerPath, { compare: "extensions" }));
     assert.equal(code, 0);
     assert.match(out, /observational — not a controlled experiment/);
-    assert.match(out, /abc123def456\s+1 sessions\s+1 success.*pi-hashline-edit@0\.8\.3/);
+    assert.match(out, /abc123def456\s+1 sessions\s+1 success.*engine-hashline-edit@0\.8\.3/);
     assert.match(out, /none\s+1 sessions\s+0 success/);
     // Same flag, aliased spelling — both must resolve to the same report.
     const aliased = captureStdout(() => runCost(ledgerPath, { compare: "extension_set" }));
@@ -379,7 +379,7 @@ describe("runCost", () => {
     const sessionId = ledger.startSession({
       brief: "hashline current",
       harnessCommit: "abc123",
-      extensions: JSON.stringify([{ name: "pi-hashline-edit", version: "0.8.3" }]),
+      extensions: JSON.stringify([{ name: "engine-hashline-edit", version: "0.8.3" }]),
       extensionSet: "abc123def456",
       extensionSchemaTokens: 120,
       extensionSchemaShare: 0.15,
@@ -390,8 +390,8 @@ describe("runCost", () => {
     const { code, out } = captureStdout(() => runCost(ledgerPath));
     assert.equal(code, 0);
     assert.match(out, /extensions \(T29\)/);
-    assert.match(out, /set abc123def456\s+pi-hashline-edit@0\.8\.3/);
-    assert.match(out, /schema tax\s+15\.0% of billed input\s+\(120 tokens beyond Pi's own built-ins\)/);
+    assert.match(out, /set abc123def456\s+engine-hashline-edit@0\.8\.3/);
+    assert.match(out, /schema tax\s+15\.0% of billed input\s+\(120 tokens beyond Engine's own built-ins\)/);
   });
 
   it("reports 'unmeasured' with the unknown tool names when the schema-tax pair is NULL", () => {

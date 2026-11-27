@@ -1,5 +1,5 @@
 // A workspace handed to Lykos cannot run its own code on the host, and cannot lower the containment the user's
-// layers give. T183 closed extensions, Pi packages and `!command` credentials; this closes the project config's
+// layers give. T183 closed extensions, Engine packages and `!command` credentials; this closes the project config's
 // own command fields and `containment.level`.
 //
 // Seam: the delegated session (`runStandaloneTask`, the engine `lykos run` calls) against a real temp project.

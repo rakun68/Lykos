@@ -2,7 +2,7 @@
 // every model a provider's endpoint offers. The runtime is the one a session builds from the same config
 // (`delegate/ocr.ts`'s default), so a model listed here is one a session can switch to.
 
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@lykos/coding-agent";
 import { loadConfig } from "../config/load.js";
 import { builtinProviderDecls, cacheModelsPath, generateProviderConfig } from "../config/providers.js";
 import type { ProvidersConfig } from "../config/types.js";
@@ -28,7 +28,7 @@ export interface ProviderModel {
   listed: boolean;
 }
 
-type PiModel = ReturnType<ModelRuntime["getModels"]>[number];
+type EngineModel = ReturnType<ModelRuntime["getModels"]>[number];
 
 /** The runtime a session in `cwd` would build, with Lykos's credential store. */
 export async function catalogRuntime(cwd: string, providers: ProvidersConfig): Promise<ModelRuntime> {
@@ -54,7 +54,7 @@ export function loginKinds(runtime: ModelRuntime): Map<string, LoginKinds> {
   return new Map(runtime.getProviders().map((p) => [p.id, { oauth: p.auth.oauth?.login !== undefined, apiKey: p.auth.apiKey !== undefined }]));
 }
 
-/** Pi's `getSupportedThinkingLevels`, which Pi's package does not export: a level mapped to null is not offered, and xhigh and max only when mapped. */
+/** Engine's `getSupportedThinkingLevels`, which Engine's package does not export: a level mapped to null is not offered, and xhigh and max only when mapped. */
 export function effortsOf(model: { reasoning?: boolean; thinkingLevelMap?: Partial<Record<string, string | null>> }): string[] {
   if (model.reasoning !== true) return ["off"];
   return EFFORT_LEVELS.filter((level) => {
@@ -65,7 +65,7 @@ export function effortsOf(model: { reasoning?: boolean; thinkingLevelMap?: Parti
   }).map((level) => effortLabel(model, level));
 }
 
-function fromPi(m: PiModel): ProviderModel {
+function fromPi(m: EngineModel): ProviderModel {
   return {
     id: m.id,
     name: m.name || m.id,

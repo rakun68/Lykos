@@ -1,7 +1,7 @@
 // The Lykos credential database (ADR-0025).
 //
 // One user-level SQLite file, mode 0600, never inside a workspace. Secrets are
-// stored in plaintext, as Pi does. A read never creates the file,
+// stored in plaintext, as Engine does. A read never creates the file,
 // so a session with no logins, and every test, leaves the home directory alone.
 
 import Database from "better-sqlite3";

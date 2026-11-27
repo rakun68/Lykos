@@ -1,13 +1,13 @@
 // Lykos spawns its own subagents. D3.4: a child spawned here is a Lykos session
 // with a Lykos identity and a Lykos transcript — `session/session.ts` called
-// recursively, not `pi-subagents`.
+// recursively, not `engine-subagents`.
 //
 // The host path carries `noExtensions: true` (T33); the Agent tool on this
 // path is therefore a Lykos-owned `customTools` entry that shadows the name
 // T20 already justified for the hop-0 surface when subagents are opted in.
 // It runs foreground (blocks until the child finishes) so
 // `get_subagent_result` / `steer_subagent` are not needed and are not
-// registered — those exist for pi-subagents' background agents, which this
+// registered — those exist for engine-subagents' background agents, which this
 // path deliberately does not use (T30: "the host path does not need that
 // extension at all").
 //
@@ -17,7 +17,7 @@
 // kill switch checks the *task* total, not the node (T39.4).
 
 import { Type } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import type { ResolvedConfig } from "../config/types.js";
 import { resolveSpecialist } from "../config/specialists.js";
 import { applySpecialist, type SpecialistFields } from "../session/specialist-apply.js";
@@ -445,8 +445,8 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
 
 /**
  * Lykos-owned spawn tool. The wire name is `agent`. `canonicalToolName`
- * still accepts Pi's `Agent` on an old allowlist. The implementation is
- * recursive `runStandaloneTask`, not pi-subagents.
+ * still accepts Engine's `Agent` on an old allowlist. The implementation is
+ * recursive `runStandaloneTask`, not engine-subagents.
  */
 export function buildAgentTool(ctx: SpawnContext): ToolDefinition {
   return defineTool({

@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { homedir, tmpdir } from "node:os";
 import { join, win32 } from "node:path";
-import { piHostDir } from "../config/pi-host.js";
+import { lykosHomeDir } from "../config/home.js";
 import {
   hostExtensionPath,
   resolveExtensions,
@@ -22,12 +22,12 @@ import {
   type InstallRun,
 } from "./host-install.js";
 
-const AGENT_DIR = "/home/someone/.lykos/pi-host";
+const AGENT_DIR = "/home/someone/.lykos/lykos-home";
 
 function declared(): ReturnType<typeof resolveHostExtensions> {
   const resolution = resolveExtensions([
-    { name: "pi-cache-optimizer", version: "1.2.3" },
-    { name: "pi-hashline-edit", version: "0.4.0" },
+    { name: "engine-cache-optimizer", version: "1.2.3" },
+    { name: "engine-hashline-edit", version: "0.4.0" },
   ]);
   assert.deepEqual(resolution.errors, []);
   // Nothing exists on this imaginary machine, so both are declared-but-missing.
@@ -36,7 +36,7 @@ function declared(): ReturnType<typeof resolveHostExtensions> {
 
 describe("P10.9 D7 the host install path", () => {
   it("resolves to the host's own package directory, never the container's", () => {
-    const ext = { name: "pi-cache-optimizer", version: "1.2.3", path: "" };
+    const ext = { name: "engine-cache-optimizer", version: "1.2.3", path: "" };
     const cmd = hostInstallCommand(AGENT_DIR, ext);
     assert.equal(cmd.prefix, hostInstallPrefix(AGENT_DIR));
     assert.ok(!cmd.args.some((a) => a.includes("/home/node/")), "no container path anywhere");
@@ -46,16 +46,16 @@ describe("P10.9 D7 the host install path", () => {
   });
 
   it("mirrors the image's command, with the declaration's exact version", () => {
-    const cmd = hostInstallCommand(AGENT_DIR, { name: "pi-hashline-edit", version: "0.4.0", path: "" });
+    const cmd = hostInstallCommand(AGENT_DIR, { name: "engine-hashline-edit", version: "0.4.0", path: "" });
     assert.equal(cmd.command, "npm");
     assert.deepEqual(cmd.args, [
       "install",
       "--prefix",
       hostInstallPrefix(AGENT_DIR),
       ...HOST_INSTALL_FLAGS,
-      "pi-hashline-edit@0.4.0",
+      "engine-hashline-edit@0.4.0",
     ]);
-    assert.match(renderInstallCommand(cmd), /npm install --prefix .* pi-hashline-edit@0\.4\.0/);
+    assert.match(renderInstallCommand(cmd), /npm install --prefix .* engine-hashline-edit@0\.4\.0/);
   });
 
   it("installs a declared-but-missing package and reports what it ran", () => {
@@ -78,7 +78,7 @@ describe("P10.9 D7 the host install path", () => {
   it("runs nothing for a package that is already there", () => {
     let calls = 0;
     const result = installHostExtension(
-      { name: "pi-cache-optimizer", version: "1.2.3", path: "" },
+      { name: "engine-cache-optimizer", version: "1.2.3", path: "" },
       AGENT_DIR,
       () => {
         calls += 1;
@@ -93,7 +93,7 @@ describe("P10.9 D7 the host install path", () => {
 
   it("fails loudly on a non-zero exit, naming the command and keeping the output", () => {
     const result = installHostExtension(
-      { name: "pi-cache-optimizer", version: "1.2.3", path: "" },
+      { name: "engine-cache-optimizer", version: "1.2.3", path: "" },
       AGENT_DIR,
       () => ({ exitCode: 1, stdout: "", stderr: "E404 Not Found - GET https://registry" }),
       () => false,
@@ -110,7 +110,7 @@ describe("P10.9 D7 the host install path", () => {
 
   it("fails loudly when the package manager cannot be started at all", () => {
     const result = installHostExtension(
-      { name: "pi-cache-optimizer", version: "1.2.3", path: "" },
+      { name: "engine-cache-optimizer", version: "1.2.3", path: "" },
       AGENT_DIR,
       () => ({ exitCode: null, stdout: "", stderr: "", problem: "spawn npm ENOENT" }),
       () => false,
@@ -123,7 +123,7 @@ describe("P10.9 D7 the host install path", () => {
     // npm's own report of success does not count — AGENTS.md rule 4 applied to
     // a package manager. The path is what is checked.
     const result = installHostExtension(
-      { name: "pi-cache-optimizer", version: "1.2.3", path: "" },
+      { name: "engine-cache-optimizer", version: "1.2.3", path: "" },
       AGENT_DIR,
       () => ({ exitCode: 0, stdout: "up to date", stderr: "" }),
       () => false,
@@ -147,7 +147,7 @@ describe("P10.9 D7 the host install path", () => {
 
   it("says so when there is nothing to install", () => {
     const nothingMissing = resolveHostExtensions(
-      resolveExtensions([{ name: "pi-cache-optimizer", version: "1.2.3" }]).extensions,
+      resolveExtensions([{ name: "engine-cache-optimizer", version: "1.2.3" }]).extensions,
       AGENT_DIR,
       () => true,
     );
@@ -160,26 +160,26 @@ describe("P10.9 D7 the host install path", () => {
     );
   });
 
-  it("ADR-0027: the agent directory is the Lykos pi-host, never ~/.pi/agent, and PI_CODING_AGENT_DIR is not an override", () => {
-    const override = join(tmpdir(), "lykos-pi-host-override");
-    assert.equal(hostAgentDir({ LYKOS_PI_HOST_DIR: override }), override);
-    assert.equal(hostAgentDir({ LYKOS_PI_HOST_DIR: override }), piHostDir({ LYKOS_PI_HOST_DIR: override }));
-    const fallback = hostAgentDir({ PI_CODING_AGENT_DIR: "/custom/agent" });
-    assert.equal(fallback, join(homedir(), ".lykos", "pi-host"));
-    assert.ok(!fallback.endsWith(join(".pi", "agent")), fallback);
+  it("ADR-0027: the agent directory is the Lykos lykos-home, never ~/.lykos, and LYKOS_CODING_AGENT_DIR is not an override", () => {
+    const override = join(tmpdir(), "lykos-lykos-home-override");
+    assert.equal(hostAgentDir({ LYKOS_HOME_DIR: override }), override);
+    assert.equal(hostAgentDir({ LYKOS_HOME_DIR: override }), lykosHomeDir({ LYKOS_HOME_DIR: override }));
+    const fallback = hostAgentDir({ LYKOS_CODING_AGENT_DIR: "/custom/agent" });
+    assert.equal(fallback, join(homedir(), ".lykos", "lykos-home"));
+    assert.ok(!fallback.endsWith(join(".lykos", "agent")), fallback);
   });
 
-  it("ADR-0027 (D6.4): host install computes --prefix <pi-host>/npm from the resolver", () => {
-    const pihost = join(tmpdir(), "lykos-pi-host-prefix");
-    const agentDir = hostAgentDir({ LYKOS_PI_HOST_DIR: pihost });
-    const cmd = hostInstallCommand(agentDir, { name: "pi-cache-optimizer", version: "1.2.3", path: "" });
+  it("ADR-0027 (D6.4): host install computes --prefix <lykos-home>/npm from the resolver", () => {
+    const pihost = join(tmpdir(), "lykos-lykos-home-prefix");
+    const agentDir = hostAgentDir({ LYKOS_HOME_DIR: pihost });
+    const cmd = hostInstallCommand(agentDir, { name: "engine-cache-optimizer", version: "1.2.3", path: "" });
     assert.equal(cmd.prefix, join(pihost, "npm"));
     assert.deepEqual(cmd.args.slice(0, 3), ["install", "--prefix", join(pihost, "npm")]);
     // The loader looks where npm writes.
     const slash = (p: string): string => p.replace(/\\/g, "/");
     assert.equal(
-      slash(hostExtensionPath(agentDir, "pi-cache-optimizer")),
-      slash(join(pihost, "npm", "node_modules", "pi-cache-optimizer")),
+      slash(hostExtensionPath(agentDir, "engine-cache-optimizer")),
+      slash(join(pihost, "npm", "node_modules", "engine-cache-optimizer")),
     );
   });
 });
@@ -192,8 +192,8 @@ describe("the host install starts npm on Windows", () => {
   // arguments and a prefix with a space in it stays one argument.
   const cmd: HostInstallCommand = {
     command: "npm",
-    args: ["install", "--prefix", "C:\\pi host\\npm", "x@1.0.0"],
-    prefix: "C:\\pi host\\npm",
+    args: ["install", "--prefix", "C:\\engine host\\npm", "x@1.0.0"],
+    prefix: "C:\\engine host\\npm",
   };
   const node = "C:\\Program Files\\nodejs\\node.exe";
   const bundled = win32.join("C:\\Program Files\\nodejs", "node_modules", "npm", "bin", "npm-cli.js");

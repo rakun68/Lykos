@@ -6,9 +6,9 @@
 // works. JSON token exchange at `https://api.anthropic.com/v1/oauth/token` with the standard
 // parameters plus `state`; refresh at the same URL with `anthropic-beta` and a User-Agent.
 //
-// Credential shape (plan D2): Pi 0.84.3's anthropic.js stores `type`, `refresh`, `access`,
+// Credential shape (plan D2): Engine 0.84.3's anthropic.js stores `type`, `refresh`, `access`,
 // `expires` (5-minute skew). Lykos adds `accountId`, `email`, `orgId`, `orgName`;
-// nothing is renamed. Pi's `toAuth` (`{ apiKey: access }`) is untouched (D1).
+// nothing is renamed. Engine's `toAuth` (`{ apiKey: access }`) is untouched (D1).
 //
 // Second endpoint (plan D3): the `anthropic-identity` hook calls
 // `https://api.anthropic.com/api/claude_cli/bootstrap` when the token response omits identity.
@@ -182,7 +182,7 @@ export function buildAnthropicAuthorizeUrl(
   return `${authorizeUrl}?${params.toString()}`;
 }
 
-/** Run Anthropic's authorization-code login through Pi's native interaction. */
+/** Run Anthropic's authorization-code login through Engine's native interaction. */
 export async function loginAnthropic(interaction: LoginInteraction, deps: AnthropicOAuthDeps = {}): Promise<OAuthCredential> {
   const now = deps.now ?? Date.now;
   const state = generateState();
@@ -228,7 +228,7 @@ export async function loginAnthropic(interaction: LoginInteraction, deps: Anthro
 }
 
 /**
- * Refresh an Anthropic credential, written by Pi's flow or Lykos's. Every stored field
+ * Refresh an Anthropic credential, written by Engine's flow or Lykos's. Every stored field
  * is kept (plan D2): the org the credential is scoped to is fixed at login.
  */
 export async function refreshAnthropic(

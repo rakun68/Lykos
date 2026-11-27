@@ -30,7 +30,7 @@ export interface CursorOAuthDeps {
   fetch?: typeof fetch;
   /** Waits between polls. Defaults to a timer; tests pass a no-op. */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
-  /** Opens the login URL. Pi's `onAuth` callback is always notified too. */
+  /** Opens the login URL. Engine's `onAuth` callback is always notified too. */
   openBrowser?: (url: string) => void;
   now?: () => number;
   urls?: CursorOAuthUrls;

@@ -1,7 +1,7 @@
 // Sealed acceptance test (ADR-0055).
 //
 // A delegated session starts with a lean frozen head. Measured before the build:
-// no skill BODY is in any head — Pi's
+// no skill BODY is in any head — Engine's
 // `<available_skills>` listing carries name, description and location only —
 // and the one place skill-body text enters the head is the
 // `## lykos-plan-against-skill` block, which copies every loaded skill's steps
@@ -45,7 +45,7 @@ import { resetIoMode } from "../io-mode.js";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_PATH = join(HERE, "lean-head-t227.fixture.json");
 
-// Isolate the user's home (global config, pi-host) for every seam in this file.
+// Isolate the user's home (global config, lykos-home) for every seam in this file.
 scriptedPiHost();
 
 const ALPHA_STEP = "Alpha step one";
@@ -133,7 +133,7 @@ function headParts(extra: Record<string, unknown>): string[] {
     memoryHead: "",
     ...extra,
   };
-  return buildAppendSystemPromptOverride(ARTIFACTS, opts as unknown as OverrideOpts)(["<pi base>"]);
+  return buildAppendSystemPromptOverride(ARTIFACTS, opts as unknown as OverrideOpts)(["<engine base>"]);
 }
 
 const isPlan = (part: string): boolean => part.startsWith(PLAN_AGAINST_SKILL_HEADING);

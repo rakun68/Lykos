@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { ModelRuntime, createAgentSession } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime, createAgentSession } from "@lykos/coding-agent";
 import { SHIPPED_DEFAULTS } from "../config/defaults.js";
 import { AutoApproveGate } from "../gate/approval.js";
 import type { BootConfig } from "./boot.js";
@@ -15,10 +15,10 @@ async function bootWith(
   overrides: Partial<BootConfig> = {},
 ): Promise<{ tools: string[]; booted: Awaited<ReturnType<typeof boot>> }> {
   const cwd = overrides.cwd ?? mkdtempSync(join(tmpdir(), "lykos-boot-t213-"));
-  const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
-  const prevPiHost = process.env.LYKOS_PI_HOST_DIR;
-  process.env.PI_CODING_AGENT_DIR = join(cwd, "pi-agent");
-  process.env.LYKOS_PI_HOST_DIR = join(cwd, "pi-agent");
+  const prevAgentDir = process.env.LYKOS_CODING_AGENT_DIR;
+  const prevPiHost = process.env.LYKOS_HOME_DIR;
+  process.env.LYKOS_CODING_AGENT_DIR = join(cwd, "engine-agent");
+  process.env.LYKOS_HOME_DIR = join(cwd, "engine-agent");
   let capturedTools: string[] = [];
   try {
     const stub = (async (opts: { tools?: string[] } = {}) => {
@@ -52,10 +52,10 @@ async function bootWith(
     );
     return { tools: capturedTools, booted };
   } finally {
-    if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
-    if (prevPiHost === undefined) delete process.env.LYKOS_PI_HOST_DIR;
-    else process.env.LYKOS_PI_HOST_DIR = prevPiHost;
+    if (prevAgentDir === undefined) delete process.env.LYKOS_CODING_AGENT_DIR;
+    else process.env.LYKOS_CODING_AGENT_DIR = prevAgentDir;
+    if (prevPiHost === undefined) delete process.env.LYKOS_HOME_DIR;
+    else process.env.LYKOS_HOME_DIR = prevPiHost;
     rmSync(cwd, { recursive: true, force: true });
   }
 }

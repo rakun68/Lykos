@@ -21,7 +21,7 @@ import {
   refreshKimi,
 } from "./oauth.js";
 
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 process.env.LYKOS_CREDENTIALS_DB = join(mkdtempSync(join(tmpdir(), "lykos-kimi-oauth-")), "absent.db");
 
 const SECRET_ACCESS = "sk-kimi-SECRET-ACCESS-TOKEN-VALUE";
@@ -124,7 +124,7 @@ describe("Kimi Code login (ticket 16, D3)", () => {
 
       const deviceReq = server.requests.find((r) => r.path === "/api/oauth/device_authorization")!;
       assert.ok(deviceReq);
-      // Plan D3: like Pi's flow, no machine identifier is sent (no X-Msh-* fingerprint).
+      // Plan D3: like Engine's flow, no machine identifier is sent (no X-Msh-* fingerprint).
       assert.deepEqual(Object.keys(deviceReq.headers).filter((h) => h.startsWith("x-msh-")), []);
       assert.ok(!deviceReq.headers["user-agent"]?.includes("KimiCLI"));
       assert.equal(new URLSearchParams(deviceReq.body).get("client_id"), KIMI_CLIENT_ID);

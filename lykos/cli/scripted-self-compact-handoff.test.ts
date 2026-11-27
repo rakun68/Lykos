@@ -7,7 +7,7 @@
 // prompt is a few thousand tokens, so the cutoff at 60 000 is crossed only by
 // the ~70 000-token file the model writes on its first call.
 //
-// The compaction's summary is itself a model request (Pi's summariser), so it
+// The compaction's summary is itself a model request (Engine's summariser), so it
 // takes a script step: `summary()` answers it and checks it is one.
 
 import assert from "node:assert/strict";
@@ -26,7 +26,7 @@ import {
 
 const WINDOW = 400_000;
 const CONFIG = `self_compact:\n  models:\n    faux/scripted-1: { notice: 1000, warning: 30k, cutoff: 60k }\n`;
-const BIG = "x".repeat(280_000); // ~70 000 tokens at Pi's chars/4
+const BIG = "x".repeat(280_000); // ~70 000 tokens at Engine's chars/4
 const NOTE =
   "Task: add a.txt.\n  Done: wrote big.txt (70k of x).\n  Next: write a.txt containing `ok` — exactly that, no newline.\n\t$HOME and {braces} stay as written.";
 
@@ -42,13 +42,13 @@ function texts(context: ModelContext): string[] {
   return out;
 }
 
-/** ~25 000 tokens written before the note: Pi keeps the last 20 000 of a context uncompacted, so a smaller session has nothing to cut. */
+/** ~25 000 tokens written before the note: Engine keeps the last 20 000 of a context uncompacted, so a smaller session has nothing to cut. */
 const PAD = reply(call("write", { path: "pad.txt", content: "p".repeat(100_000) }));
 
 const noteBlocks = (ctx: ModelContext) => texts(ctx).filter((t) => t === NOTE).length;
 const headers = (ctx: ModelContext) => texts(ctx).filter((t) => t === NOTE_HEADER).length;
 
-/** A step answering Pi's compaction summariser, asserting that is what it was asked. */
+/** A step answering Engine's compaction summariser, asserting that is what it was asked. */
 function summary(text = "SUMMARY of the work so far."): ScriptStep {
   return (ctx) => {
     assert.match(ctx.systemPrompt ?? "", /summar/i, "a summariser request");
@@ -89,7 +89,7 @@ describe("self-compact: the handoff (T152)", () => {
         },
         (ctx) => {
           assert.ok(texts(ctx).some((t) => t.startsWith("[self-compact cutoff]")), "told once that only self_compact runs");
-          // ~25 000 tokens of its own, so the big write falls before the part Pi keeps.
+          // ~25 000 tokens of its own, so the big write falls before the part Engine keeps.
           return reply(call("write", { path: "a.txt", content: "y".repeat(100_000) }));
         },
         (ctx) => {

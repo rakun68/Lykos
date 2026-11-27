@@ -69,7 +69,7 @@
 // in `web-search.test.ts`.
 
 import { Type } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import { ApprovalDeniedError, authorizeNetworkRead, type ApprovalGate, type DenialLog } from "../gate/approval.js";
 import { defaultCredentialDbPath, openCredentialDb } from "../credentials/db.js";
 import { resolveKeySource } from "../credentials/resolve-key.js";

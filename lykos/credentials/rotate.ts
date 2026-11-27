@@ -2,13 +2,13 @@
 //
 // `wrapStreamWithRotation` replaces one `ModelRuntime` instance's
 // `streamSimple` with an own property that calls the original bound method.
-// Pi's agent `streamFn` calls `modelRuntime.streamSimple` for every session,
-// subagent and extension stream (`pi-coding-agent/dist/core/sdk.js`), so this
-// one seam covers them all without patching Pi (AGENTS.md rule 7).
+// Engine's agent `streamFn` calls `modelRuntime.streamSimple` for every session,
+// subagent and extension stream (`lykos-coding-agent/dist/core/sdk.js`), so this
+// one seam covers them all without patching Engine (AGENTS.md rule 7).
 //
-// Each call runs attempts. An attempt runs Pi's original `streamSimple` inside
+// Each call runs attempts. An attempt runs Engine's original `streamSimple` inside
 // `credentialContext` naming the session id and the pool row chosen for it,
-// so the store's `read` hands Pi exactly that row. Events are held back until
+// so the store's `read` hands Engine exactly that row. Events are held back until
 // the first content event (`text_*`, `thinking_*`, `toolcall_*`) or a terminal
 // event. A terminal `error` that arrives first, and that the classifier says
 // is the credential's fault, is not forwarded: the row is cooled (or
@@ -17,19 +17,18 @@
 // committed and every later event, `error` included, passes through untouched:
 // nothing already shown, and no tool call, is ever produced twice.
 
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { AssistantMessage, AssistantMessageEvent } from "@lykos/ai";
+import type { ModelRuntime } from "@lykos/coding-agent";
 import { formatAuthenticationFailure } from "./auth-failure.js";
 import { classifyFailure, type FailureKind } from "./classify.js";
 import { credentialContext } from "./context.js";
-import type { LykosCredentialStore, PoolRowRef } from "./pi-store.js";
+import type { LykosCredentialStore, PoolRowRef } from "./engine-store.js";
 
 type StreamSimple = ModelRuntime["streamSimple"];
-type PiModel = Parameters<StreamSimple>[0];
-type PiContext = Parameters<StreamSimple>[1];
-type PiOptions = Parameters<StreamSimple>[2];
-type PiEventStream = ReturnType<StreamSimple>;
-type AssistantMessageEvent = PiEventStream extends AsyncIterable<infer E> ? E : never;
-type AssistantMessage = Awaited<ReturnType<PiEventStream["result"]>>;
+type EngineModel = Parameters<StreamSimple>[0];
+type EngineContext = Parameters<StreamSimple>[1];
+type EngineOptions = Parameters<StreamSimple>[2];
+type EngineEventStream = ReturnType<StreamSimple>;
 
 /** The cooldown when no reset is stated. */
 export const DEFAULT_COOLDOWN_MS = 60_000;
@@ -68,9 +67,9 @@ const served = new Map<string, ServedCredential>();
 
 /**
  * Which row produced each assistant message this wrapper returned (ticket 06,
- * plan D2). Keyed by the message object itself: Pi's agent loop emits
+ * plan D2). Keyed by the message object itself: Engine's agent loop emits
  * `message_end` with the very object `result()` resolved to
- * (`pi-agent-core/dist/agent-loop.js`), and an extension's replacement is
+ * (`lykos-agent-core/dist/agent-loop.js`), and an extension's replacement is
  * applied in place (`agent-session.js` `_replaceMessageInPlace`), so the
  * session's usage listener can look each call up by the message it saw. A
  * rotation mid-turn therefore attributes every call to its own row.
@@ -92,8 +91,8 @@ export function lastServedCredential(sessionId: string | undefined, provider: st
 }
 
 /**
- * The async-iterable + `result()` surface Pi consumes from a stream (Pi's
- * `AssistantMessageEventStream` lives in `@earendil-works/pi-ai`, which Lykos
+ * The async-iterable + `result()` surface Engine consumes from a stream (Engine's
+ * `AssistantMessageEventStream` lives in `@lykos/ai`, which Lykos
  * cannot resolve). Same semantics: `done` / `error` resolve the result.
  */
 class RotationEventStream implements AsyncIterable<AssistantMessageEvent> {
@@ -150,8 +149,8 @@ function isContentEvent(event: AssistantMessageEvent): boolean {
   );
 }
 
-/** An error message shaped as Pi's own setup failures are (`pi-ai/dist/api/lazy.js`). */
-function errorMessage(model: PiModel, text: string): AssistantMessage {
+/** An error message shaped as Engine's own setup failures are (`lykos-ai/dist/api/lazy.js`). */
+function errorMessage(model: EngineModel, text: string): AssistantMessage {
   return {
     role: "assistant",
     content: [],
@@ -183,7 +182,7 @@ type AttemptOutcome =
  * before content it returns the buffered events, forwarding nothing.
  */
 async function runAttempt(
-  source: PiEventStream,
+  source: EngineEventStream,
   out: RotationEventStream,
   onDone: () => void,
   attribute: (message: AssistantMessage) => void = () => {},
@@ -224,7 +223,7 @@ async function runAttempt(
   }
   if (!committed) {
     // The source ended with no terminal event and no content: forward what it
-    // said, as Pi's own `forwardStream` would.
+    // said, as Engine's own `forwardStream` would.
     for (const held of buffered) out.push(held);
   }
   const result = await source.result();
@@ -243,7 +242,7 @@ function describeCooling(provider: string, untilMs: number | undefined): string 
 
 /**
  * Replace `runtime.streamSimple` with the rotating wrapper. The original bound
- * method is kept and called for every attempt; Pi's prototype is untouched.
+ * method is kept and called for every attempt; Engine's prototype is untouched.
  */
 export function wrapStreamWithRotation(
   runtime: ModelRuntime,
@@ -260,7 +259,7 @@ export function wrapStreamWithRotation(
       out.push({ type: "error", reason: "error", error: message } as AssistantMessageEvent);
       out.end(message);
     });
-    return out as unknown as PiEventStream;
+    return out as unknown as EngineEventStream;
   };
   runtime.streamSimple = rotating;
 }
@@ -270,9 +269,9 @@ async function rotate(
   store: LykosCredentialStore,
   opts: RotationOptions,
   now: () => number,
-  model: PiModel,
-  context: PiContext,
-  options: PiOptions,
+  model: EngineModel,
+  context: EngineContext,
+  options: EngineOptions,
   out: RotationEventStream,
 ): Promise<void> {
   const provider = model.provider;
@@ -285,7 +284,7 @@ async function rotate(
       servedByMessage.set(message, { id: row.id, label: row.label, type: row.type });
     }
   };
-  const run = (row: PoolRowRef | undefined): PiEventStream =>
+  const run = (row: PoolRowRef | undefined): EngineEventStream =>
     credentialContext.run(
       {
         provider,
@@ -295,7 +294,7 @@ async function rotate(
       () => original(model, context, options),
     );
 
-  // No pool for this provider (an env key, a models.json source): Pi resolves
+  // No pool for this provider (an env key, a models.json source): Engine resolves
   // auth as before. The wrapper only carries the session id.
   if (store.enabledCount(provider) === 0) {
     const outcome = await runAttempt(run(undefined), out, () => {});
@@ -311,7 +310,7 @@ async function rotate(
   const cap = store.reachableCount(provider, now());
   let row = store.selectForRequest(provider, sessionId, new Set(), now(), model.id);
   if (row === undefined) {
-    // The pool exists but nothing in it may serve (ADR-0026): never let Pi
+    // The pool exists but nothing in it may serve (ADR-0026): never let Engine
     // fall through to an ambient key.
     const message = errorMessage(model, describeCooling(provider, store.nextCooldownEnd(provider, now())));
     out.push({ type: "error", reason: "error", error: message } as AssistantMessageEvent);
@@ -345,7 +344,7 @@ async function rotate(
           });
 
     if (verdict.kind === "none") {
-      // Not the credential's fault (a transient 429, a 5xx, an abort): Pi's
+      // Not the credential's fault (a transient 429, a 5xx, an abort): Engine's
       // own retry owns it. Surface this attempt's failure as it came.
       attributeTo(row)(failure);
       for (const event of outcome.events) out.push(event);

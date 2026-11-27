@@ -47,7 +47,7 @@ export interface DevinOAuthUrls {
 
 export interface DevinOAuthDeps {
   fetch?: typeof fetch;
-  /** Opens the authorize URL. Pi's `onAuth` callback is always notified too. */
+  /** Opens the authorize URL. Engine's `onAuth` callback is always notified too. */
   openBrowser?: (url: string) => void;
   /** Loopback bind host. Defaults to the rule's `127.0.0.1`. */
   callbackHost?: string;

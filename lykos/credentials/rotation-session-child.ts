@@ -2,7 +2,7 @@
 // against the fake model server.
 //
 // It runs in its own process so the parent can give it a throwaway home
-// (`HOME` / `USERPROFILE`), Pi agent dir and credential db: a standalone run
+// (`HOME` / `USERPROFILE`), Engine agent dir and credential db: a standalone run
 // registers the project and reads user-level config under the home directory,
 // and a test must never touch the real one. The result goes to a file, not
 // stdout (T32.2: stdout belongs to io-mode.ts).

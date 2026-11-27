@@ -261,7 +261,7 @@ export interface DelegateSnapshot {
     key?: string;
   };
   /**
-   * T83: Pi's own transient-failure retry, observed rather than built.
+   * T83: Engine's own transient-failure retry, observed rather than built.
    * Absent on every pre-T83 snapshot, and absent is not zero — nothing is
    * backfilled, so a NULL column means "not measured" and a 0 means "measured,
    * nothing retried."
@@ -424,7 +424,7 @@ function hop0ToolNames(
  * The denominator is **billed input** (fresh + cache-read), not the tool schema.
  * problems/14 states the ~5%/~10% thresholds "in *billed* share-of-prompt
  * terms", and `v_schema_tax.share_of_prompt` already uses that denominator.
- * Measured against the schema instead, pi-subagents' host trio alone would sit
+ * Measured against the schema instead, engine-subagents' host trio alone would sit
  * near 75% and the line would fire on every session while meaning nothing --
  * a threshold that always trips is a threshold nobody reads.
  */
@@ -466,7 +466,7 @@ function resolveSnapshotExtensions(ext: DelegateSnapshot["extensions"]): Snapsho
 }
 
 /**
- * T29.3: the schema-tax delta an extension's tools add beyond Pi's own four
+ * T29.3: the schema-tax delta an extension's tools add beyond Engine's own four
  * built-ins (piDefaultBaseline(), T20). Both fields NULL together — never a
  * partial number — when measureToolset() hits a tool name the catalog
  * doesn't know, which is exactly what a genuinely new extension produces.
@@ -661,14 +661,14 @@ export function ingestDelegateSnapshot(
 }
 
 /** T9.1 (docs/08-sessions-and-archive.md §1.1, DECISIONS.md 2026-08-29) verified
- * this empirically: `pi-subagents`' own tool surface (`Agent`/`get_subagent_result`)
+ * this empirically: `engine-subagents`' own tool surface (`Agent`/`get_subagent_result`)
  * does hand back a working id and a final-answer string, but only as free text
  * inside one container invocation's tool-call results, never as a structured field
  * the worker's usage capture attaches to a `calls` row — and it stops resolving to
  * anything the moment that container exits. A hop-1 session Lykos creates here is
  * an aggregate bucket it synthesized, not a resumable conversation. */
 const HOP1_NOT_RESUMABLE_REASON =
-  "hop-1 identity is synthesized by Lykos; pi-subagents exposes an agent id and final " +
+  "hop-1 identity is synthesized by Lykos; engine-subagents exposes an agent id and final " +
   "answer only as free text within one container's own tool-call results, never as a " +
   "structured, persisted field the ledger can read";
 
@@ -834,7 +834,7 @@ function ingestSnapshotBody(
   // below reads the same variable — one source of "was this captured live".
   const liveRecorder = opts?.liveTranscript;
 
-  // T29.4/T29.3: which set was declared, and what its tools cost beyond Pi's
+  // T29.4/T29.3: which set was declared, and what its tools cost beyond Engine's
   // own built-ins. Computed before startSession() so both land on the same
   // row they describe, and before the missing-declaration note below so a
   // silently-absent extension is never lost to the caller.

@@ -20,7 +20,7 @@
 //
 // THE TWO PLACES A HOOK CAN INTERCEPT, and why they are different:
 //
-//   `pre_tool` runs on Pi's `tool_call` event, which sees EVERY tool
+//   `pre_tool` runs on Engine's `tool_call` event, which sees EVERY tool
 //   including `read` — the one `gate/approval.ts` deliberately does not
 //   shadow. It can `block` with a reason, which is how a "never touch
 //   `.lykos/ledger.db`" rule becomes mechanical instead of prompt text.

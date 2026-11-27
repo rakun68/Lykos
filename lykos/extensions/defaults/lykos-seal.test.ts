@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "@lykos/coding-agent";
 import { LykosExtensionHost, type GateCheckContext, type GateCheckResult } from "../api.js";
 import { register, sealExtension } from "./lykos-seal.js";
 import { generateEd25519KeyPair, signPayload } from "../../seal/crypto.js";

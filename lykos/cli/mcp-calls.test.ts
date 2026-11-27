@@ -56,7 +56,7 @@ describe("`lykos mcp` serves calls through child processes (T181)", () => {
     Object.assign(env, {
       HOME: home,
       USERPROFILE: home,
-      PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
+      LYKOS_CODING_AGENT_DIR: join(home, ".lykos", "agent"),
       LYKOS_CREDENTIALS_DB: dbPath,
       LYKOS_TRUST_WORKSPACE: "1",
       LYKOS_SESSION_PROGRESS_MS: "100",

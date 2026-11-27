@@ -11,7 +11,7 @@ import {
   checkCredentialPools,
   checkFeedbackLoop,
   checkPruneExtension,
-  checkPiHost,
+  checkLykosHome,
   checkProviderMatrix,
   checkGit,
   checkRetryPolicy,
@@ -224,68 +224,41 @@ describe("T102 checkSkills", () => {
   });
 });
 
-describe("P14 ticket 08 D4/D6.6: the pi host, and packages left under ~/.pi/agent", () => {
-  it("states the pi-host directory and says nothing more when the home has no ~/.pi/agent packages", () => {
-    const root = mkdtempSync(join(tmpdir(), "lykos-doctor-pihost-"));
+describe("ADR-0065: lykos home directory", () => {
+  it("reports the configured lykos home directory", () => {
+    const root = mkdtempSync(join(tmpdir(), "lykos-doctor-home-"));
     try {
-      const pihost = join(root, "pi-host");
-      const home = join(root, "home");
-      mkdirSync(home);
-      const checks = checkPiHost({ LYKOS_PI_HOST_DIR: pihost }, home);
+      const lykosHome = join(root, "lykos-home");
+      const checks = checkLykosHome({ LYKOS_HOME_DIR: lykosHome });
       assert.equal(checks.length, 1);
       assert.equal(checks[0]!.status, "ok");
-      assert.match(checks[0]!.label, /^pi host: /);
-      assert.ok(checks[0]!.label.includes(pihost), checks[0]!.label);
-      // An empty legacy directory is still nothing to warn about.
-      mkdirSync(join(home, ".pi", "agent", "npm", "node_modules"), { recursive: true });
-      assert.equal(checkPiHost({ LYKOS_PI_HOST_DIR: pihost }, home).length, 1);
+      assert.match(checks[0]!.label, /^lykos home: /);
+      assert.ok(checks[0]!.label.includes(lykosHome), checks[0]!.label);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it("warns once, by name only, that packages under ~/.pi/agent are no longer loaded, and how to install under the pi host", () => {
-    const root = mkdtempSync(join(tmpdir(), "lykos-doctor-legacy-"));
-    try {
-      const pihost = join(root, "pi-host");
-      const home = join(root, "home");
-      const nm = join(home, ".pi", "agent", "npm", "node_modules");
-      mkdirSync(join(nm, "@tintinweb", "pi-subagents"), { recursive: true });
-      // Presence only: a package whose manifest cannot be parsed is still just a name.
-      writeFileSync(join(nm, "@tintinweb", "pi-subagents", "package.json"), "{ not json");
-      const checks = checkPiHost({ LYKOS_PI_HOST_DIR: pihost }, home);
-      const warns = checks.filter((c) => c.status === "warn");
-      assert.equal(warns.length, 1);
-      const label = warns[0]!.label;
-      assert.match(label, /NO LONGER LOADED/);
-      assert.ok(label.includes("@tintinweb/pi-subagents"), label);
-      assert.ok(label.includes(nm), label);
-      assert.ok(label.includes(`npm install --prefix ${join(pihost, "npm")}`), label);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("reconciles declared extensions against the pi host and names the install command for it", () => {
+  it("reconciles declared extensions against the engine host and names the install command for it", () => {
     const pihost = join(tmpdir(), "lykos-doctor-reconcile-pihost");
-    const checks = reconcileHostExtensions({ extensions: [ext("pi-cache-optimizer", "1.2.3")] }, pihost, () => false);
+    const checks = reconcileHostExtensions({ extensions: [ext("engine-cache-optimizer", "1.2.3")] }, pihost, () => false);
     assert.equal(checks.length, 1);
     assert.equal(checks[0]!.status, "warn");
     assert.ok(checks[0]!.label.includes(pihost), checks[0]!.label);
     assert.ok(checks[0]!.label.includes(`npm install --prefix ${join(pihost, "npm")}`), checks[0]!.label);
-    assert.ok(checks[0]!.label.includes("pi-cache-optimizer@1.2.3"), checks[0]!.label);
+    assert.ok(checks[0]!.label.includes("engine-cache-optimizer@1.2.3"), checks[0]!.label);
   });
 
-  it("the retry check reads the pi host's settings.json, and the generated one keeps Pi's defaults", () => {
+  it("the retry check reads the engine host's settings.json, and the generated one keeps Engine's defaults", () => {
     const root = mkdtempSync(join(tmpdir(), "lykos-doctor-retry-"));
     try {
-      const pihost = join(root, "pi-host");
+      const pihost = join(root, "lykos-home");
       mkdirSync(pihost);
       writeFileSync(join(pihost, "settings.json"), "{}\n");
-      const ok = checkRetryPolicy({ LYKOS_PI_HOST_DIR: pihost, PI_CODING_AGENT_DIR: join(root, "elsewhere") });
+      const ok = checkRetryPolicy({ LYKOS_HOME_DIR: pihost, LYKOS_CODING_AGENT_DIR: join(root, "elsewhere") });
       assert.equal(ok.status, "ok");
       writeFileSync(join(pihost, "settings.json"), JSON.stringify({ retry: { enabled: false } }));
-      const off = checkRetryPolicy({ LYKOS_PI_HOST_DIR: pihost });
+      const off = checkRetryPolicy({ LYKOS_HOME_DIR: pihost });
       assert.equal(off.status, "warn");
       assert.ok(off.label.includes(join(pihost, "settings.json")), off.label);
     } finally {

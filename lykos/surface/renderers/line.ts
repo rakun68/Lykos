@@ -72,8 +72,8 @@ function modelBadge(vm: ViewModel, theme: ResolvedTheme): { plain: string; style
  * `ctx ?` stays the honest answer when the window is unknown. Until this
  * round that was ALSO what a standalone session showed even when it knew,
  * because the gauge was only ever fed from a compaction event's
- * before/after tokens — `deriveHud` now reads Pi's own `getContextUsage()`
- * instead, which is a number Pi computes and Lykos reports rather than one
+ * before/after tokens — `deriveHud` now reads Engine's own `getContextUsage()`
+ * instead, which is a number Engine computes and Lykos reports rather than one
  * the UI derives (07-ui-and-hud.md §1.2).
  */
 export function contextSegment(

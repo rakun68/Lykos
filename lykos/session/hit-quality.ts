@@ -132,7 +132,7 @@ function basename(path: string): string {
 function pathFromArgs(args: unknown): string | undefined {
   if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
   const rec = args as Record<string, unknown>;
-  // Same key order `edit-retry.ts` uses, plus `file_path`, which Pi's write tool emits.
+  // Same key order `edit-retry.ts` uses, plus `file_path`, which Engine's write tool emits.
   for (const key of ["path", "file_path", "file", "target", "filename"]) {
     const v = rec[key];
     if (typeof v === "string" && v.length > 0) return normalizePath(v);

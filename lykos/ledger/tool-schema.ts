@@ -4,7 +4,7 @@
 //
 // This is a *local* measurement of the wire payload, not a billed token
 // count. The basis is named on every result the same way avoided_basis is
-// named on every counterfactual: `pi_estimateTokens_chars/4` is Pi 0.84.3's
+// named on every counterfactual: `pi_estimateTokens_chars/4` is Engine 0.84.3's
 // own estimator (`Math.ceil(chars / 4)`, packages/coding-agent compaction),
 // applied to the canonical OpenAI-function JSON DeepSeek actually receives.
 // It will disagree with the provider tokenizer; it is comparable across
@@ -20,16 +20,16 @@ import { CATALOG_META, TOOL_CATALOG, type CatalogTool } from "./tool-catalog.js"
 export const SCHEMA_TOKENS_BASIS = "pi_estimateTokens_chars/4" as const;
 export type SchemaTokensBasis = typeof SCHEMA_TOKENS_BASIS;
 
-/** Pi 0.84.3 default built-ins (createAgentSession with no `tools` allowlist). */
-export const PI_DEFAULT_TOOLS = ["read", "bash", "edit", "write"] as const;
+/** Engine 0.84.3 default built-ins (createAgentSession with no `tools` allowlist). */
+export const ENGINE_DEFAULT_TOOLS = ["read", "bash", "edit", "write"] as const;
 
 /**
- * Default built-ins plus the four tools pi-subagents 0.19.0 registers when
+ * Default built-ins plus the four tools engine-subagents 0.19.0 registers when
  * workflows are on (the Lykos sandbox default). Order matches typical
  * registration: builtins first, then Agent, result, steer, workflow.
  */
-export const PI_DEFAULT_PLUS_SUBAGENTS = [
-  ...PI_DEFAULT_TOOLS,
+export const ENGINE_DEFAULT_PLUS_SUBAGENTS = [
+  ...ENGINE_DEFAULT_TOOLS,
   "agent",
   "get_subagent_result",
   "steer_subagent",
@@ -57,13 +57,13 @@ export interface SchemaTaxShare {
   share: number | null;
 }
 
-/** Pi 0.84.3 estimateTokens for text: ceil(chars / 4). Conservative (overestimates). */
+/** Engine 0.84.3 estimateTokens for text: ceil(chars / 4). Conservative (overestimates). */
 export function estimateTokensChars4(text: string): number {
   return Math.ceil(text.length / 4);
 }
 
 /**
- * OpenAI-compatible function-calling payload (DeepSeek's path through pi-ai).
+ * OpenAI-compatible function-calling payload (DeepSeek's path through lykos-ai).
  * Field order is fixed so the hash is stable across process runs.
  */
 export function toolToWireFunction(tool: CatalogTool): {
@@ -97,11 +97,11 @@ export function catalogMeta(): typeof CATALOG_META {
  * would send (hash-sensitive). Unknown names make `complete: false` and
  * tokens/bytes/hash NULL — a partial sum would look like a complete tax.
  *
- * `catalog` defaults to Pi's own `TOOL_CATALOG`. A caller measuring a
+ * `catalog` defaults to Engine's own `TOOL_CATALOG`. A caller measuring a
  * *swap* — a third-party extension that overrides a built-in tool under the
  * same name — passes a merged catalog
  * (`{ ...TOOL_CATALOG, read: swappedRead, edit: swappedEdit }`) so the
- * measurement reflects what the wire payload actually becomes, not what Pi
+ * measurement reflects what the wire payload actually becomes, not what Engine
  * ships by default.
  */
 export function measureToolset(
@@ -171,11 +171,11 @@ export function measureSpecialist(
 }
 
 export function piDefaultBaseline(): ReturnType<typeof measureSpecialist> {
-  return measureSpecialist(PI_DEFAULT_TOOLS);
+  return measureSpecialist(ENGINE_DEFAULT_TOOLS);
 }
 
 export function piDefaultPlusSubagentsBaseline(): ReturnType<typeof measureSpecialist> {
-  return measureSpecialist(PI_DEFAULT_PLUS_SUBAGENTS);
+  return measureSpecialist(ENGINE_DEFAULT_PLUS_SUBAGENTS);
 }
 
 /** schema_tokens / billed input-side tokens (fresh + cache-read). */

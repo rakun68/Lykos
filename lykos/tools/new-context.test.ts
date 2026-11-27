@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import type { createAgentSession, CreateAgentSessionOptions } from "@earendil-works/pi-coding-agent";
+import type { createAgentSession, CreateAgentSessionOptions } from "@lykos/coding-agent";
 import { loadConfig } from "../config/load.js";
 import { AutoApproveGate } from "../gate/approval.js";
 import {
@@ -20,8 +20,8 @@ import { measureToolset } from "../ledger/tool-schema.js";
 import { riskForTool, tierForTool } from "./tool-risk.js";
 import { DEFAULT_RESIDENT_TOOLS, MOUNTED_TOOLS, RUNTIME_AVAILABLE_TOOLS, TOOL_REGISTRY } from "./tool-surface.js";
 
-// Ticket 08: keep Pi's agent dir (piHostDir) off the real ~/.lykos/pi-host.
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+// Ticket 08: keep Engine's agent dir (lykosHomeDir) off the real ~/.lykos/lykos-home.
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 async function call(
   tool: { execute: (...args: never[]) => unknown },

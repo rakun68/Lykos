@@ -24,7 +24,7 @@ import {
   refreshOpenRouter,
 } from "./oauth.js";
 
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 process.env.LYKOS_CREDENTIALS_DB = join(mkdtempSync(join(tmpdir(), "lykos-openrouter-oauth-")), "absent.db");
 
 const SECRET_KEY = "sk-or-v1-SECRET-API-KEY-VALUE";

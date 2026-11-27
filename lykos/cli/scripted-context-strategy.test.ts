@@ -74,10 +74,10 @@ describe("context strategy (T150)", () => {
     assert.equal(run.file("b.txt"), "b\n");
   });
 
-  it("pi: the same crossing leaves Pi in charge — no stop, no successor", async () => {
+  it("engine: the same crossing leaves Engine in charge — no stop, no successor", async () => {
     const { run, stderr } = await withStderr({
       files: { "package.json": "{}\n" },
-      config: config("pi"),
+      config: config("engine"),
       script: [TURN_ONE, reply(say("done"))],
     });
     assert.equal(run.result.status, "ok", JSON.stringify(run.result));
@@ -100,7 +100,7 @@ describe("context strategy (T150)", () => {
     assert.equal(sessions(run).length, 1, "continuation did not run alongside it");
   });
 
-  it("continue without its extension declared falls back to pi and says so", async () => {
+  it("continue without its extension declared falls back to engine and says so", async () => {
     const { run, stderr } = await withStderr({
       files: { "package.json": "{}\n" },
       config: config("continue", "extensions: []\n"),

@@ -121,7 +121,7 @@ function finalText(ledgerPath: string, sessionId: string, recordedPath: string |
   return null;
 }
 
-/** The text of a tool result as the transcript keeps it: Pi's `{content:[{type:"text",text}]}`, a bare string, or nothing readable (a spill stub). */
+/** The text of a tool result as the transcript keeps it: Engine's `{content:[{type:"text",text}]}`, a bare string, or nothing readable (a spill stub). */
 function resultText(result: unknown): string | undefined {
   if (typeof result === "string") return result;
   if (typeof result !== "object" || result === null) return undefined;

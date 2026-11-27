@@ -72,7 +72,7 @@ Commands are dispatched locally without incurring LLM turns:
 - `/close-session`: Mark current session closed and exit.
 - `/new`: Start a fresh session.
 - `/skill:<name>`: Load and invoke a specific registered skill; `/<name>` too when no built-in owns the word (`/handoff`).
-- `/context`: What the context holds: the usage Pi measures, the system prompt, context files, skills and tools.
+- `/context`: What the context holds: the usage Engine measures, the system prompt, context files, skills and tools.
 - `/followup <text>`: Send `text` as the next prompt; typed while a turn runs, it is queued for after it.
 
 ### 2.3 Completion of Slash Commands
@@ -86,14 +86,14 @@ command carrying where it came from). The sources, in the order a colliding word
 2. **Lykos extension commands** (`[lykos ext <name>]`) — registered with `registerCommand` on the
    Lykos extension API.
 3. **Built-ins** (`[builtin]`).
-4. **Pi extension commands** (`[pi ext <name>]`) — registered through Pi's `pi.registerCommand`,
-   such as `/self-compact`, read from Pi's extension runner when the session boots. Typing one sends
-   it to Pi, which runs it. Two Pi extensions registering the same word are both offered, under
-   Pi's own names (`/foo:1`, `/foo:2`).
+4. **Engine extension commands** (`[engine ext <name>]`) — registered through Engine's `engine.registerCommand`,
+   such as `/self-compact`, read from Engine's extension runner when the session boots. Typing one sends
+   it to Engine, which runs it. Two Engine extensions registering the same word are both offered, under
+   Engine's own names (`/foo:1`, `/foo:2`).
 
 A command whose word an earlier source already owns can be typed but never runs, so it is not
 offered; instead the session prints one line naming it, the extension that registered it, and what
-runs in its place (`lykos: /help from the Pi extension demo is shadowed by the built-in /help; …`).
+runs in its place (`lykos: /help from the Engine extension demo is shadowed by the built-in /help; …`).
 No registered command is dropped silently.
 
 ---
@@ -247,8 +247,8 @@ previous, and the palette stays open. Skills are one `Skills` row with their cou
 own, the name on the left and the description on the right over two rows, cut with `…` past them, searched by name
 and description; `Enter`
 puts the skill in the prompt. With no session, or before one has listed its skills, the engine server's `skills.list`
-runs Pi's loader as a session boots it: `~/.lykos/pi-host/skills`, `.lykos/skills`, and in a trusted project
-`.pi/skills` and `.agents/skills` up to the git root, and `~/.agents/skills`; a specialist's roster narrows it in a
+runs Engine's loader as a session boots it: `~/.lykos/lykos-home/skills`, `.lykos/skills`, and in a trusted project
+`.lykos/skills` and `.agents/skills` up to the git root, and `~/.agents/skills`; a specialist's roster narrows it in a
 session. `~/.claude/skills` is not read. A palette search finds commands, not skills. A slash command that does what an action does is that action's row,
 its name shown on the right when no key is bound (`Connect a provider` · `/connect`). `/help` lists every key of every group and
 the layer that set it.
@@ -286,8 +286,8 @@ characters a token; messages are the measured total less the head when the provi
 shows the head estimate as the context bar until a request measures it, never `unknown`.
 
 **Login.** `/connect` lists every provider Lykos supports, from the engine server's `providers.list`, with or
-without a session: the built-in ones, Pi's, the config's and any with a credential. Each row says `browser`,
-`API key`, `browser` or `browser · API key`, as Pi's runtime offers an OAuth login and
+without a session: the built-in ones, Engine's, the config's and any with a credential. Each row says `browser`,
+`API key`, `browser` or `browser · API key`, as Engine's runtime offers an OAuth login and
 an API key for it (Anthropic takes both, Google Antigravity a browser only). A provider with no endpoint (one the
 runtime does not know and no declaration gives a base URL, such as a name with only a stored key) is left out. A
 provider already configured (a credential in its pool, its environment
@@ -467,7 +467,7 @@ The transcript (#44) follows OpenCode's `routes/session/grouping/` and `message-
   their whole width). The inline HTML a model writes (`<b>`, `<i>`,
   `<s>`, `<mark>`, `<a href>`, `<sub>`, `<sup>`, `<br>`, `<img>`, `<h1>`…, `<details>`) and entities are drawn
   too. LaTeX (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`) loses its delimiters and takes a background of its own;
-  what has a character is drawn as it (`\pi` → π, `\leq` → ≤, `x^2` → x², `x_1` → x₁, `\frac{a}{b}` → a/b,
+  what has a character is drawn as it (`\engine` → π, `\leq` → ≤, `x^2` → x², `x_1` → x₁, `\frac{a}{b}` → a/b,
   `\sqrt{x}` → √x, `\mathbb{R}` → ℝ), and a display formula is centred. `$5 and $10` stays as it is.
 - **The turn's word:** while the model works, a word from `BUSY_WORDS` (`transcript.rs`: `Prowling`, `Noodling`,
   `Hornswoggling`…) stands where `Thinking` would, the same one a turn in the transcript and beside the spinner in
@@ -588,7 +588,7 @@ question at a session's end are the session's system lines, as in the old TUI. `
 `/permissions`, `/output-style` and `/credential` are palette actions (Agent) that send the command;
 `/login` is `Connect a provider` and `/specialist` is `List specialists`.
 
-**The old TUI's last commands (#55).** `/handoff` (a skill), `/self-compact` (a Pi extension command),
+**The old TUI's last commands (#55).** `/handoff` (a skill), `/self-compact` (a Engine extension command),
 `/context` and `/followup` are not the TUI's, so it sends them to the session as typed and the session
 runs them as the old TUI's did (section 2.2). `/mode` holds: the session `lykos-tui` drives applies the
 interaction modes (section 3), which before #55 only the old TUI's approval prompt did. The old session

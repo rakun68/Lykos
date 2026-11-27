@@ -1,7 +1,7 @@
 // Child process for store.test.ts's cross-process lease test.
 //
 // Opens the store on a shared db and runs a refresh through `modify`, the way
-// Pi's `resolveStoredOAuth` does: refresh only if the credential it is handed
+// Engine's `resolveStoredOAuth` does: refresh only if the credential it is handed
 // still carries the original access token. Two children must overlap: each
 // creates `<outPrefix>.ready`, waits for the parent to create a go file, so
 // both call `modify` at the same moment whatever their start-up time, and
@@ -12,7 +12,7 @@
 // argv: <dbPath> <provider> <originalAccess> <refreshedAccess> <counterFile> <goFile> <outPrefix>
 
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
-import { LykosCredentialStore } from "./pi-store.js";
+import { LykosCredentialStore } from "./engine-store.js";
 
 const [dbPath, provider, originalAccess, refreshedAccess, counterFile, goFile, outPrefix] = process.argv.slice(2);
 if (!dbPath || !provider || !originalAccess || !refreshedAccess || !counterFile || !goFile || !outPrefix) {

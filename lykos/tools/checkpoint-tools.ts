@@ -47,7 +47,7 @@
 // `checkpoint-tools.test.ts`.
 
 import { Type } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 // READ-ONLY, and the import list is load-bearing: `createCheckpoint` and
 // `restoreCheckpoint` are exported from the same module and are deliberately
 // not named here. A test asserts this file's source mentions neither.

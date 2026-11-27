@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { loadConfig } from "./load.js";
-import { projectPiPackages, skippedLabel, withoutUntrustedProjectCommands, withoutUntrustedProjectExtensions } from "./project-extensions.js";
+import { projectEnginePackages, skippedLabel, withoutUntrustedProjectCommands, withoutUntrustedProjectExtensions } from "./project-extensions.js";
 import { resolveExtensions } from "./extensions.js";
 
 function setup(project: string, global = ""): { cwd: string; globalDir: string } {
@@ -24,15 +24,15 @@ const names = (decls: readonly { name: string }[]): string[] => decls.map((d) =>
 
 const PROJECT = `
 extensions:
-  - { name: pi-project-thing, version: 1.0.0, scope: [hop0] }
+  - { name: engine-project-thing, version: 1.0.0, scope: [hop0] }
   - { name: lykos-prune }
-  - { name: pi-user-thing, version: 2.0.0 }
+  - { name: engine-user-thing, version: 2.0.0 }
 lykos_extensions:
   - { name: lykos-project-thing, version: 3.0.0 }
 `;
 const GLOBAL = `
 extensions:
-  - { name: pi-user-thing, version: 2.0.0 }
+  - { name: engine-user-thing, version: 2.0.0 }
 `;
 
 describe("withoutUntrustedProjectExtensions (T183)", () => {
@@ -40,9 +40,9 @@ describe("withoutUntrustedProjectExtensions (T183)", () => {
     const { cwd, globalDir } = setup(PROJECT, GLOBAL);
     const { resolved, layers } = loadConfig({ cwd, globalDir, env: {} });
     const out = withoutUntrustedProjectExtensions({ config: resolved, layers, cwd, trusted: false });
-    assert.deepEqual(names(out.config.extensions), ["lykos-prune", "pi-user-thing"]);
+    assert.deepEqual(names(out.config.extensions), ["lykos-prune", "engine-user-thing"]);
     assert.deepEqual(names(out.config.lykos_extensions), []);
-    assert.deepEqual(out.skipped.map(skippedLabel), ["pi-project-thing@1.0.0", "lykos-project-thing@3.0.0"]);
+    assert.deepEqual(out.skipped.map(skippedLabel), ["engine-project-thing@1.0.0", "lykos-project-thing@3.0.0"]);
     assert.deepEqual(resolveExtensions(out.config.extensions).errors, []);
   });
 
@@ -50,7 +50,7 @@ describe("withoutUntrustedProjectExtensions (T183)", () => {
     const { cwd, globalDir } = setup(PROJECT, GLOBAL);
     const { resolved, layers } = loadConfig({ cwd, globalDir, env: {} });
     const out = withoutUntrustedProjectExtensions({ config: resolved, layers, cwd, trusted: true });
-    assert.deepEqual(names(out.config.extensions), ["pi-project-thing", "lykos-prune", "pi-user-thing"]);
+    assert.deepEqual(names(out.config.extensions), ["engine-project-thing", "lykos-prune", "engine-user-thing"]);
     assert.deepEqual(names(out.config.lykos_extensions), ["lykos-project-thing"]);
     assert.deepEqual(out.skipped, []);
   });
@@ -73,17 +73,17 @@ describe("how skipped extensions are named (T183)", () => {
     assert.equal(skippedLabel({ kind: "extension", name: "a", version: "" }), "a");
     assert.equal(skippedLabel({ kind: "provider-command", provider: "p", field: "credential" }), "provider p: !command credential");
     assert.equal(skippedLabel({ kind: "provider-command", provider: "p", field: { header: "h" } }), "provider p: !command header h");
-    assert.match(skippedLabel({ kind: "pi-package", source: "npm:x" }), /^pi package npm:x \(install withheld/);
+    assert.match(skippedLabel({ kind: "engine-package", source: "npm:x" }), /^engine package npm:x \(install withheld/);
   });
 
-  it("reads the packages a project's .pi/settings.json lists, strings and objects, and nothing from a missing or broken file", () => {
+  it("reads the packages a project's .lykos/settings.json lists, strings and objects, and nothing from a missing or broken file", () => {
     const { cwd } = setup("");
-    assert.deepEqual(projectPiPackages(cwd), []);
-    mkdirSync(join(cwd, ".pi"));
-    writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ packages: ["npm:foo@1.0.0", { source: "git:github.com/x/y" }, 3, {}] }));
-    assert.deepEqual(projectPiPackages(cwd), [{ kind: "pi-package", source: "npm:foo@1.0.0" }, { kind: "pi-package", source: "git:github.com/x/y" }]);
-    writeFileSync(join(cwd, ".pi", "settings.json"), "{ not json");
-    assert.deepEqual(projectPiPackages(cwd), []);
+    assert.deepEqual(projectEnginePackages(cwd), []);
+    mkdirSync(join(cwd, ".lykos"));
+    writeFileSync(join(cwd, ".lykos", "settings.json"), JSON.stringify({ packages: ["npm:foo@1.0.0", { source: "git:github.com/x/y" }, 3, {}] }));
+    assert.deepEqual(projectEnginePackages(cwd), [{ kind: "engine-package", source: "npm:foo@1.0.0" }, { kind: "engine-package", source: "git:github.com/x/y" }]);
+    writeFileSync(join(cwd, ".lykos", "settings.json"), "{ not json");
+    assert.deepEqual(projectEnginePackages(cwd), []);
   });
 });
 

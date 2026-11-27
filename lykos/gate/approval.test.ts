@@ -1,7 +1,7 @@
 // T34.2 — unit tests against the Operations objects directly: the gating
 // logic this module actually adds (scope clamp, approve/deny/always-allow),
-// exercised without faking Pi's `ExtensionContext`/tool-dispatch machinery,
-// which is Pi's own responsibility and was proven working end to end with a
+// exercised without faking Engine's `ExtensionContext`/tool-dispatch machinery,
+// which is Engine's own responsibility and was proven working end to end with a
 // real AgentSession and a real DeepSeek call before this module was written
 // (a `customTools` entry sharing a built-in tool's name shadows the
 // built-in cleanly — see DECISIONS.md 2026-08-31 "T34").

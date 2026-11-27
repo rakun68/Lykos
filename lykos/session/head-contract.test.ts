@@ -45,9 +45,9 @@ describe("assembleBootHead (T17.1 deterministic assembly)", () => {
     assert.equal(text.includes("<session-overview"), false);
   });
 
-  it("renders an empty tool list as the stable '(pi-default)' token, not a missing line", () => {
+  it("renders an empty tool list as the stable '(engine-default)' token, not a missing line", () => {
     const text = assembleBootHead({ ...FROZEN, toolNames: [] });
-    assert.match(text, /tools: \(pi-default\)$/m);
+    assert.match(text, /tools: \(engine-default\)$/m);
   });
 
 });

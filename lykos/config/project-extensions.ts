@@ -25,7 +25,7 @@ type ListKey = "extensions" | typeof LYKOS_EXTENSIONS_KEY;
  */
 export type SkippedItem =
   | { kind: "extension"; name: string; version: string | undefined }
-  | { kind: "pi-package"; source: string }
+  | { kind: "engine-package"; source: string }
   | { kind: "provider-command"; provider: string; field: "credential" | { header: string } }
   /** T194: a project config command field a trusted project would have run on the host (`gate.command`, `eval.python`, ...). */
   | { kind: "config-command"; field: CommandField }
@@ -39,15 +39,15 @@ export type SkippedItem =
 /** The project config keys that hold one command (or interpreter) each. */
 export type CommandField = "feedback.command" | "gate.command" | "gate.rerun_command" | "eval.python";
 
-/** The wire string: `name@version` (bare name without a version), `pi package <source> (...)`, or `provider <name>: !command ...`. */
+/** The wire string: `name@version` (bare name without a version), `engine package <source> (...)`, or `provider <name>: !command ...`. */
 export function skippedLabel(item: SkippedItem): string {
   switch (item.kind) {
     case "extension":
       return item.version === undefined || item.version === "" ? item.name : `${item.name}@${item.version}`;
-    case "pi-package":
-      // A delegated session boots Pi with `noExtensions`, so a package in the project's settings is installed but
+    case "engine-package":
+      // A delegated session boots Engine with `noExtensions`, so a package in the project's settings is installed but
       // never loaded even for a trusted project; the label says what was withheld (the install).
-      return `pi package ${item.source} (install withheld; delegated sessions never load Pi packages)`;
+      return `engine package ${item.source} (install withheld; delegated sessions never load Engine packages)`;
     case "provider-command":
       return item.field === "credential"
         ? `provider ${item.provider}: !command credential`
@@ -67,7 +67,7 @@ export function skippedLabel(item: SkippedItem): string {
   }
 }
 
-/** A provider `source` or header value starting with `!` is a command Pi runs on the host. */
+/** A provider `source` or header value starting with `!` is a command Engine runs on the host. */
 const isCommandValue = (value: unknown): value is string => typeof value === "string" && value.startsWith("!");
 
 const idOf = (name: string, version: string | undefined): string => `${name}@${version ?? ""}`;
@@ -91,7 +91,7 @@ export interface ProjectExtensionsInput {
 
 export interface ProjectExtensionsResult {
   config: ResolvedConfig;
-  /** Everything this call withheld from the untrusted project: extensions, Pi packages, `!command` provider values. */
+  /** Everything this call withheld from the untrusted project: extensions, Engine packages, `!command` provider values. */
   skipped: SkippedItem[];
 }
 
@@ -105,7 +105,7 @@ export function withoutUntrustedProjectExtensions(input: ProjectExtensionsInput)
       for (const e of resolveExtensions(layer.value[key], key).extensions) {
         const id = idOf(e.name, e.version);
         if (!isProjectLayer(layer, input.cwd)) elsewhere.add(id);
-        else if (defaultExtensionPath(e.name, e.version, key === "extensions" ? "pi" : "lykos") === undefined) own.add(id);
+        else if (defaultExtensionPath(e.name, e.version, key === "extensions" ? "engine" : "lykos") === undefined) own.add(id);
       }
     }
     return list.filter((e) => {
@@ -129,18 +129,18 @@ export function withoutUntrustedProjectExtensions(input: ProjectExtensionsInput)
 }
 
 /**
- * The packages a project's own `.pi/settings.json` lists, as written. Pi installs a listed package on the host, so
- * for an untrusted project they are named as skipped (the session hides the file from Pi, see `piProjectTrusted`).
+ * The packages a project's own `.lykos/settings.json` lists, as written. Engine installs a listed package on the host, so
+ * for an untrusted project they are named as skipped (the session hides the file from Engine, see `piProjectTrusted`).
  */
-export function projectPiPackages(cwd: string): SkippedItem[] {
-  const path = join(cwd, ".pi", "settings.json");
+export function projectEnginePackages(cwd: string): SkippedItem[] {
+  const path = join(cwd, ".lykos", "settings.json");
   if (!existsSync(path)) return [];
   try {
     const packages = (JSON.parse(readFileSync(path, "utf8")) as { packages?: unknown }).packages;
     if (!Array.isArray(packages)) return [];
     return packages.flatMap((p): SkippedItem[] => {
       const source = typeof p === "string" ? p : (p as { source?: unknown } | null)?.source;
-      return typeof source === "string" && source.length > 0 ? [{ kind: "pi-package", source }] : [];
+      return typeof source === "string" && source.length > 0 ? [{ kind: "engine-package", source }] : [];
     });
   } catch {
     return [];
@@ -148,7 +148,7 @@ export function projectPiPackages(cwd: string): SkippedItem[] {
 }
 
 /**
- * A provider's `source` and `headers` may be `!command`, which Pi runs on the host when it resolves the
+ * A provider's `source` and `headers` may be `!command`, which Engine runs on the host when it resolves the
  * provider's key (`resolve-config-value.js`). A project's own config can declare them, so an untrusted delegated
  * session drops every `!command` the project layer declared and names it. A `!command` from the user's own
  * config is theirs and stays; `$ENV_VAR` and literal header values are not commands and stay.

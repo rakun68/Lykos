@@ -36,8 +36,8 @@ function prompts(sent: ModelContext[]): string[] {
 /** The shipped `extensions:` list plus the repo map — the list replaces, it does not merge. */
 const LISTED = [
   "extensions:",
-  "  - { name: pi-cache-optimizer, version: 2.8.6 }",
-  "  - { name: pi-hashline-edit, version: 0.8.3 }",
+  "  - { name: engine-cache-optimizer, version: 2.8.6 }",
+  "  - { name: engine-hashline-edit, version: 0.8.3 }",
   `  - { name: lykos-repo-map, version: ${defaultExtensionVersion()} }`,
   `  - { name: lykos-continuation, version: ${defaultExtensionVersion()} }`,
   `  - { name: lykos-self-compact, version: ${defaultExtensionVersion()} }`,

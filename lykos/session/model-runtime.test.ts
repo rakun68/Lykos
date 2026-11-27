@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime } from "@lykos/coding-agent";
 import { BUILTIN_PROVIDERS } from "../config/provider-table.js";
 import { openCredentialDb } from "../credentials/db.js";
 import { anthropicProhibitionWarning, type LoginSurface, runLoginFlow, sanctionWarning } from "../credentials/login-flow.js";
@@ -23,8 +23,8 @@ import { createLykosModelRuntime, type Provider } from "./model-runtime.js";
 process.env.LYKOS_CREDENTIALS_DB = join(mkdtempSync(join(tmpdir(), "lykos-model-runtime-creds-")), "absent.db");
 
 // Ticket 08: the factory keeps models.json and models-store.json under the
-// pi-host, so point it at a tmp dir rather than the real ~/.lykos/pi-host.
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+// lykos-home, so point it at a tmp dir rather than the real ~/.lykos/lykos-home.
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 describe("createLykosModelRuntime (Ticket 01)", () => {
   it("ModelRuntime.create({ is only called in lykos/session/model-runtime.ts", () => {
@@ -91,7 +91,7 @@ describe("createLykosModelRuntime (Ticket 01)", () => {
     const fakeProvider = {
       id: "fake-native-provider",
       name: "Fake Native Provider",
-      // Pi 1.6.1 reads the provider's auth when it registers one.
+      // Engine 1.6.1 reads the provider's auth when it registers one.
       auth: {},
     } as unknown as Provider;
 
@@ -142,13 +142,13 @@ describe("createLykosModelRuntime (Ticket 01)", () => {
     );
   });
 
-  it("wraps streamSimple for rotation as an own property, leaving Pi's prototype untouched (ticket 05)", async () => {
+  it("wraps streamSimple for rotation as an own property, leaving Engine's prototype untouched (ticket 05)", async () => {
     const protoStream = ModelRuntime.prototype.streamSimple;
     const runtime = await createLykosModelRuntime({ providers: {} });
     assert.ok(Object.prototype.hasOwnProperty.call(runtime, "streamSimple"));
     assert.equal(ModelRuntime.prototype.streamSimple, protoStream);
 
-    // A foreign store (login's capture store, say) gets Pi's own stream path.
+    // A foreign store (login's capture store, say) gets Engine's own stream path.
     const foreign = await createLykosModelRuntime({
       providers: {},
       credentials: {

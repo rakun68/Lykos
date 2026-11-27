@@ -18,7 +18,7 @@ import type {
   ToolCallEvent,
   ToolCallEventResult,
   ToolDefinition,
-} from "@earendil-works/pi-coding-agent";
+} from "@lykos/coding-agent";
 import { Ledger } from "../ledger/ledger.js";
 import { openLedger } from "../ledger/use.js";
 import { SHIPPED_DEFAULTS } from "../config/defaults.js";
@@ -27,8 +27,8 @@ import { taskExceedsRunCap } from "../ledger/budget.js";
 import { loadSessionSummary, formatSessionSummary } from "../ledger/summary.js";
 import { loadConfig } from "../config/load.js";
 
-// Ticket 08: keep Pi's agent dir (piHostDir) off the real ~/.lykos/pi-host.
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+// Ticket 08: keep Engine's agent dir (lykosHomeDir) off the real ~/.lykos/lykos-home.
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 const OFF_PEAK = new Date("2026-08-15T12:00:00.000Z"); // Saturday UTC — DeepSeek off-peak
 
@@ -125,7 +125,7 @@ describe("resolveStandaloneTools (T39)", () => {
     ]);
   });
 
-  it("puts the task list and the question on the default surface, never the pi-subagents trio", () => {
+  it("puts the task list and the question on the default surface, never the engine-subagents trio", () => {
     assert.deepEqual(resolveStandaloneTools({}), [
       "read", "bash", "edit", "write", "commit", "grep", "powershell", "glob",
       // P10.7 (ticket 12): resident, so every standalone surface carries them.
@@ -247,7 +247,7 @@ describe("T39 ledger: Lykos child vs MCP hop-1", () => {
         )
         .get(mcpParentId) as { id: string; resumable: number; not_resumable_reason: string | null };
       assert.equal(mcpChild.resumable, 0);
-      assert.ok(mcpChild.not_resumable_reason && /pi-subagents|hop-1/i.test(mcpChild.not_resumable_reason));
+      assert.ok(mcpChild.not_resumable_reason && /engine-subagents|hop-1/i.test(mcpChild.not_resumable_reason));
 
       // T39.2: no double-count — parent calls + child calls = task total.
       const parentCost = ledger.callTotals(parentId).costUsd!;
@@ -402,7 +402,7 @@ function makeCtx(dir: string, ledgerPath: string, createSession?: typeof createA
     // P14 ticket 07: a child's session start checks its provider has a
     // credential. The stubbed session never calls a model, so fake keys
     // stand in; before ticket 07 these tests leaned on the machine having a
-    // real ~/.pi/agent/auth.json.
+    // real ~/.lykos/auth.json.
     env: {
       ...process.env,
       ANTHROPIC_API_KEY: "sk-test-fake",

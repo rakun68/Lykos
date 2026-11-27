@@ -122,7 +122,7 @@ export function buildContinuationPrompt(input: ContinuationDiskState): string {
 // T150 — continuation as the `lykos-continuation` default extension.
 //
 // The threshold watch that used to live inside the harness extension is now a
-// Pi extension shipped in Lykos's package (`extensions/defaults/
+// Engine extension shipped in Lykos's package (`extensions/defaults/
 // lykos-continuation.ts`). Everything below is the boundary between that
 // extension and the session that loads it, on the pattern `lykos-repo-map`
 // set: the policy travels in by one env var, and the crossing travels out as
@@ -160,7 +160,7 @@ export function encodeContinuationPolicyEnv(policy: ContinuationPolicy): string 
   return JSON.stringify(policy);
 }
 
-/** Null on anything malformed — the extension then does nothing, which is Pi in charge. */
+/** Null on anything malformed — the extension then does nothing, which is Engine in charge. */
 export function decodeContinuationPolicyEnv(raw: string | undefined): ContinuationPolicy | null {
   if (raw === undefined || raw === "") return null;
   try {

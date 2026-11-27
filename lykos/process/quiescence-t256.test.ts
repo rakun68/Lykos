@@ -225,7 +225,7 @@ describe("T256: a delegated session files its records under the owners row", () 
     }
   });
 
-  it("a continuation's records are under the owners row, whatever its Pi session id", async () => {
+  it("a continuation's records are under the owners row, whatever its Engine session id", async () => {
     const run = await runScriptedSession({
       files: { "package.json": "{}\n" },
       config: "gate:\n  enabled: false\n",

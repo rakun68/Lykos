@@ -16,7 +16,7 @@ const ROW: CompactionRow = {
   id: "c1",
   ts: "2026-10-11T00:00:00.000Z",
   strategy: "self-compact",
-  trigger: "pi-threshold",
+  trigger: "engine-threshold",
   attempt: 1,
   model: "faux/scripted-1",
   tier: "128k",

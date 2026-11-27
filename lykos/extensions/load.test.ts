@@ -44,7 +44,7 @@ const COMMAND_EXT = `export default function register(api) {
 `;
 
 describe("T147 lykos_extensions: in config.yaml", () => {
-  it("is a list in the Pi list's shape, shipped with default extensions (lykos-reviewer, lykos-seal), replaced (not merged) by a layer", () => {
+  it("is a list in the Engine list's shape, shipped with default extensions (lykos-reviewer, lykos-seal), replaced (not merged) by a layer", () => {
     // T149/T199: default extensions `lykos-reviewer` and `lykos-seal`.
     assert.deepEqual(
       SHIPPED_DEFAULTS.lykos_extensions.map((e) => e.name),
@@ -60,11 +60,11 @@ describe("T147 lykos_extensions: in config.yaml", () => {
     );
     const { resolved } = loadConfig({ cwd, globalDir, env: {} });
     assert.deepEqual(resolved.lykos_extensions, [{ name: "my-ext", version: "1.2.3", scope: ["hop0"] }]);
-    // The Pi list is untouched by it.
+    // The Engine list is untouched by it.
     assert.deepEqual(resolved.extensions, SHIPPED_DEFAULTS.extensions);
   });
 
-  it("is validated by the Pi list's rules, and a rejection names the lykos_extensions block", () => {
+  it("is validated by the Engine list's rules, and a rejection names the lykos_extensions block", () => {
     const r = resolveExtensions(
       [
         { name: "ok-ext", version: "1.0.0" },
@@ -80,7 +80,7 @@ describe("T147 lykos_extensions: in config.yaml", () => {
     assert.match(resolveExtensions("nope", LYKOS_EXTENSIONS_KEY).errors[0]!, /^lykos_extensions: expected a list/);
   });
 
-  it("is resolved per machine and a missing one is reported like a missing Pi extension", () => {
+  it("is resolved per machine and a missing one is reported like a missing Engine extension", () => {
     const agentDir = tmp("lykos-ext-agent-");
     installPackage(agentDir, "here-ext", { "index.js": COMMAND_EXT });
     const { extensions } = resolveExtensions(
@@ -141,11 +141,11 @@ describe("T147 lykos_extensions: in config.yaml", () => {
   });
 });
 
-describe("T147 resolveLykosExtensionEntries mirrors Pi's entry rule", () => {
+describe("T147 resolveLykosExtensionEntries mirrors Engine's entry rule", () => {
   it("prefers package.json lykos.extensions, then index.ts, then index.js", () => {
     const agentDir = tmp("lykos-ext-agent-");
     const manifest = installPackage(agentDir, "m", {
-      "package.json": JSON.stringify({ name: "m", lykos: { extensions: ["./a.js", "./missing.js"] }, pi: { extensions: ["./pi.js"] } }),
+      "package.json": JSON.stringify({ name: "m", lykos: { extensions: ["./a.js", "./missing.js"] }, engine: { extensions: ["./engine.js"] } }),
       "a.js": COMMAND_EXT,
       "index.js": COMMAND_EXT,
     });

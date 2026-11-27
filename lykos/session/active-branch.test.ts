@@ -10,7 +10,7 @@ import type { ResumePlan } from "./interactive.js";
 import { buildReplay, type TranscriptRecord } from "./replay.js";
 import { readTranscript, transcriptFilePath } from "./transcript.js";
 
-/** One process's recorder on a session's transcript, fed the event shapes Pi's `AgentSession` emits. */
+/** One process's recorder on a session's transcript, fed the event shapes Engine's `AgentSession` emits. */
 function liveProcess(ledgerPath: string, sessionId: string) {
   const recorder = new LiveTranscriptRecorder(ledgerPath, sessionId);
   let emit: (ev: unknown) => void = () => {};

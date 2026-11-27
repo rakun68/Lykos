@@ -20,16 +20,16 @@
 // into a cache write. A deeper
 // candidate waits, and the whole sent region is rewritten only once the last
 // model response is older than the cache retention (`cacheRetentionMs`), when
-// the provider's cache has expired anyway. The idle cutoff is the retention Pi
+// the provider's cache has expired anyway. The idle cutoff is the retention Engine
 // is configured with plus a margin, and the comparison is strictly greater. The third rule -- never touch entries before the
 // latest compaction's kept boundary -- needs no code here: the `context` event
-// carries only what Pi sends, so a summarised-away entry is not in the messages.
+// carries only what Engine sends, so a summarised-away entry is not in the messages.
 //
-// **Persisted by decision, not by rewrite.** Pi's session is append-only, and
-// the history Lykos resumes is the transcript, not Pi's entries. So a prune is
+// **Persisted by decision, not by rewrite.** Engine's session is append-only, and
+// the history Lykos resumes is the transcript, not Engine's entries. So a prune is
 // a `lykos-prune` record (this file's `PruneRecord`): which tool calls, which
 // notice, how many tokens it freed. Every model request applies the recorded
-// prunes to Pi's messages (`applyPrunes`) and decides new ones (`planPrunes`).
+// prunes to Engine's messages (`applyPrunes`) and decides new ones (`planPrunes`).
 // A decision is made once and never reconsidered, so the sent prefix stays
 // byte-stable; the live-capture copies the record into the transcript and the
 // replay a resume sends renders the result as its notice.
@@ -80,7 +80,7 @@ export function isUselessResult(details: unknown): boolean {
 }
 
 /** The two rule switches `lykos-prune` reads at load: `compaction.supersede_reads` and `compaction.drop_useless`. */
-export const PRUNE_POLICY_ENV = "LYKOS_PRUNE_POLICY";
+export const PRUNE_POLICY_ENV = "LYKOS_CACHE_RETENTIONPRUNE_POLICY";
 
 export interface PrunePolicyEnv {
   supersedeReads: boolean;
@@ -121,7 +121,7 @@ export interface PruneRecord {
   entries: Array<{ id: string; kind: PruneKind }>;
   superseded: number;
   useless: number;
-  /** Estimated at Pi's chars/4, the same estimate the suffix guard uses -- never a measurement. */
+  /** Estimated at Engine's chars/4, the same estimate the suffix guard uses -- never a measurement. */
   tokens_saved: number;
   reason: PruneReason;
 }
@@ -130,7 +130,7 @@ export interface PrunePlan {
   record: PruneRecord;
 }
 
-/** The slice of a Pi message this module reads and writes. */
+/** The slice of a Engine message this module reads and writes. */
 export interface MessageLike {
   role?: string;
   content?: unknown;
@@ -181,13 +181,13 @@ export function applyPrunes(messages: ReadonlyArray<object>, pruned: ReadonlyMap
 }
 
 /**
- * How long the provider keeps a prompt prefix, from Pi's `PI_CACHE_RETENTION`
- * (`short` unless `long`) and the model's api. Read from Pi 0.84.3's provider
+ * How long the provider keeps a prompt prefix, from Engine's `LYKOS_CACHE_RETENTION`
+ * (`short` unless `long`) and the model's api. Read from Engine 0.84.3's provider
  * code, not its README: `long` sends `ttl: "1h"` on the `anthropic-messages`
  * api and `prompt_cache_retention: "24h"` on the OpenAI apis; `short` names no
- * figure anywhere in Pi; Bedrock `long` sends a one-hour cache point TTL
+ * figure anywhere in Engine; Bedrock `long` sends a one-hour cache point TTL
  * (`bedrock-converse-stream.js`). So Anthropic and Bedrock long, one hour, are
- * Pi's figures. The five
+ * Engine's figures. The five
  * minutes for Anthropic short is Anthropic's documented default for an
  * ephemeral breakpoint with no ttl, and every other pairing takes the
  * conservative (longer) figure, because a flush that comes too early rewrites a
@@ -196,7 +196,7 @@ export function applyPrunes(messages: ReadonlyArray<object>, pruned: ReadonlyMap
 export function cacheRetentionMs(env: Readonly<Record<string, string | undefined>>, api: string | undefined): number {
   const MIN = 60_000;
   const anthropic = api === "anthropic-messages";
-  if (env.PI_CACHE_RETENTION === "long") return anthropic || api === "bedrock-converse-stream" ? 60 * MIN : 24 * 60 * MIN;
+  if (env.LYKOS_CACHE_RETENTION === "long") return anthropic || api === "bedrock-converse-stream" ? 60 * MIN : 24 * 60 * MIN;
   return anthropic ? 5 * MIN : 60 * MIN;
 }
 
@@ -372,7 +372,7 @@ export function pruneNotice(
   );
 }
 
-/** Every prune record in a Pi session's entries, in order. */
+/** Every prune record in a Engine session's entries, in order. */
 export function pruneRecordsFromEntries(
   entries: ReadonlyArray<{ type: string; customType?: string; data?: unknown }>,
 ): PruneRecord[] {

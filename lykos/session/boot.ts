@@ -19,7 +19,7 @@ import {
   SessionManager,
   SettingsManager,
   type AgentSession,
-} from "@earendil-works/pi-coding-agent";
+} from "@lykos/coding-agent";
 import {
   TASK_LIST_TOOL_NAME,
   applyToolDeltas,
@@ -158,7 +158,8 @@ import {
   REGISTRY_OFF_TOOLS_ENV,
   DEFAULT_REGISTRY_OFF_TOOLS,
 } from "../config/extensions.js";
-import { piHostDir } from "../config/pi-host.js";
+import { installPiExtensionCompat } from "../compat/pi-extensions.js";
+import { lykosHomeDir } from "../config/home.js";
 import { gitHeadOnce } from "./head-view.js";
 import { buildMemoryHead, resolveMemoryPolicy, type MemoryHead, type MemoryHeadPolicy } from "./memory-head.js";
 import { assemblePonytailHead, resolvePonytailAndSpecialistHeads, resolveSpecialistOverrideHeads } from "./ponytail-head.js";
@@ -246,7 +247,7 @@ export function buildAppendSystemPromptOverride(
     specialistContext?: SpecialistContext;
     /**
      * T154: the session's final tool list, read when the head is rendered —
-     * which, in a session, is while Pi's resource loader reloads, after every
+     * which, in a session, is while Engine's resource loader reloads, after every
      * extension has registered. Absent, the head states `bootArtifacts.toolNames`
      * (`lykos prompt --show`, which boots no session).
      */
@@ -526,9 +527,9 @@ export interface BootedStandaloneSession {
   startedAt: string;
   /**
    * Names of whatever `resourceLoader.getSkills()` actually found — the
-   * same skill directories (project + `agentDir`, honestly whatever Pi's
-   * own default discovery resolves, e.g. `<pi-host>/skills`, ADR-0027) a bare
-   * `pi` session would list at startup. Surfaced for the UI's resources
+   * same skill directories (project + `agentDir`, honestly whatever Engine's
+   * own default discovery resolves, e.g. `<lykos-home>/skills`, ADR-0027) a bare
+   * `engine` session would list at startup. Surfaced for the UI's resources
    * panel — real data, not a guess, since `noSkills` is never set on this
    * session's `DefaultResourceLoader` when skills are enabled.
    */
@@ -651,9 +652,9 @@ export interface BootConfig {
    */
   trustSource?: TrustSource;
   /**
-   * T183: false tells Pi the project is not trusted, so it reads no project `.pi/settings.json` and a `packages`
+   * T183: false tells Engine the project is not trusted, so it reads no project `.lykos/settings.json` and a `packages`
    * entry there can neither be resolved nor installed (`package-manager.js` runs `npm install` or `git clone`
-   * for a listed package, even under `noExtensions`). Absent means Pi's default, trusted.
+   * for a listed package, even under `noExtensions`). Absent means Engine's default, trusted.
    */
   piProjectTrusted?: boolean;
   /** T217: output style text override. Absent derives from config.output_style. */
@@ -667,7 +668,7 @@ export interface BootConfig {
 }
 
 /**
- * P4 T149: the whole surface of a read-only child. Pi's own read-only agent
+ * P4 T149: the whole surface of a read-only child. Engine's own read-only agent
  * (`examples/extensions/subagent/agents/planner.md`) carries exactly these
  * four; its reviewer adds `bash`, which can write, so Lykos's does not.
  */
@@ -692,13 +693,13 @@ export interface ReadOnlyChildTestOverride {
 }
 
 /**
- * T154: the tools Pi defines itself (`createAllToolDefinitions` in the
- * installed Pi, read at source for 0.84.3). Lykos shadows most of them with
- * gated definitions of the same name; any it does not shadow is still Pi's.
+ * T154: the tools Engine defines itself (`createAllToolDefinitions` in the
+ * installed Engine, read at source for 0.84.3). Lykos shadows most of them with
+ * gated definitions of the same name; any it does not shadow is still Engine's.
  */
-export const PI_BASE_TOOL_NAMES: readonly string[] = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
+export const ENGINE_BUILTIN_TOOL_NAMES: readonly string[] = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
 
-/** T154: every tool the loaded Pi extensions registered, by name. Read after the resource loader has loaded them. */
+/** T154: every tool the loaded Engine extensions registered, by name. Read after the resource loader has loaded them. */
 export function piExtensionToolNames(loader: { getExtensions(): { extensions: ReadonlyArray<{ tools: ReadonlyMap<string, unknown> }> } }): string[] {
   return loader.getExtensions().extensions.flatMap((e) => [...e.tools.keys()]);
 }
@@ -737,7 +738,7 @@ interface AssembleOpts {
   lspServers?: Record<string, LspServerDecl>;
   /** T171: whether the project is trusted; gates a workspace-local language server. */
   workspaceTrusted?: boolean;
-  /** T183: false makes Pi ignore the project's `.pi/settings.json`. See `BootConfig.piProjectTrusted`. */
+  /** T183: false makes Engine ignore the project's `.lykos/settings.json`. See `BootConfig.piProjectTrusted`. */
   piProjectTrusted?: boolean;
   /** P10.6 (ticket 19, D6): the resolved `eval.python` interpreter. Absent or empty means Python is unconfigured, which is the shipped default. */
   evalPython?: string;
@@ -754,7 +755,7 @@ interface AssembleOpts {
   /**
    * T150: present only when the context strategy is `continue` and a successor
    * is still allowed — the policy `lykos-continuation` reads at load. Absent,
-   * the extension loads inert and Pi's compaction is in charge.
+   * the extension loads inert and Engine's compaction is in charge.
    */
   continuation?: { threshold: number };
   /** T150: the resolved context strategy; its fallback note is printed once, at boot. */
@@ -834,13 +835,14 @@ export function specialistGuardExtensionPath(): string {
  * The shared boot sequence: resolve the head, the diet blocks, and the
  * approval-gated tool set, then call `createAgentSession`. Every write,
  * edit, and bash call from the resulting session goes through
- * `loadTools()` — there is no path back to Pi's raw local tools from
+ * `loadTools()` — there is no path back to Engine's raw local tools from
  * a session booted here (T34.2).
  *
  * Feature flags have already been folded in by `boot`; this is the
  * assembly those flags selected.
  */
 async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSession> {
+  installPiExtensionCompat();
   const { cwd, model, modelRuntime, toolNames, gate } = opts;
   const startedAt = new Date().toISOString();
   // P10.9 (ticket 21): the extension host is built FIRST, because its sink is
@@ -871,10 +873,10 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
   // T147 (D25): the declared Lykos extensions load HERE, straight after the
   // host exists and before the first firing site (the memory head, below) or
   // the tool list is assembled — so their handlers see every event and their
-  // tools reach `customTools`. Resolved against the same Pi host directory the
-  // Pi list resolves against, and reported the same way when missing. A
+  // tools reach `customTools`. Resolved against the same Engine host directory the
+  // Engine list resolves against, and reported the same way when missing. A
   // package that fails to load is counted on the host and the session goes on.
-  const lykosExtensions = resolveHostExtensions(opts.lykosExtensions ?? [], piHostDir(), existsSync, "lykos");
+  const lykosExtensions = resolveHostExtensions(opts.lykosExtensions ?? [], lykosHomeDir(), existsSync, "lykos");
   const lykosExtensionNotice = hostExtensionNotice(lykosExtensions, "lykos extensions");
   if (lykosExtensionNotice !== undefined) stderrWrite(`${lykosExtensionNotice}
 `);
@@ -896,7 +898,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
     opts.memory ?? { enabled: false, scope: [], maxInjectTokens: 0 },
     events,
   );
-  // T148: the repo map is the `lykos-repo-map` default extension, loaded by Pi
+  // T148: the repo map is the `lykos-repo-map` default extension, loaded by Engine
   // with the other declared extensions below. Its setting crosses to it here,
   // before the resource loader loads it; it reads the value once, at load.
   process.env[REPO_MAP_POLICY_ENV] = encodeRepoMapPolicyEnv(
@@ -999,12 +1001,12 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
   });
   const frozenContextFiles = promptDietEnabled ? ingestContextFiles({ cwd }) : [];
 
-  // ADR-0027 (P14 ticket 08, D2): Pi's agent directory is the Lykos-generated
-  // pi-host, passed explicitly — to the resource loader, and to the session
+  // ADR-0027 (P14 ticket 08, D2): Engine's agent directory is the Lykos-generated
+  // lykos-home, passed explicitly — to the resource loader, and to the session
   // through one explicit `SettingsManager` both share — rather than left to
-  // Pi's own `~/.pi/agent` default. `cli.ts` also sets `PI_CODING_AGENT_DIR` to
+  // Engine's own `~/.lykos` default. `cli.ts` also sets `LYKOS_CODING_AGENT_DIR` to
   // the same value for the process so an extension's `getAgentDir()` agrees.
-  const agentDir = piHostDir();
+  const agentDir = lykosHomeDir();
   const settingsManager = SettingsManager.create(cwd, agentDir, opts.piProjectTrusted === false ? { projectTrusted: false } : {});
   // T190: the handoff side call repeats the live turn's `thinkingBudgets` and `transport`, which only the
   // settings manager holds; the extension reads the policy, so they join it here, before the extensions load.
@@ -1211,22 +1213,22 @@ ${note}
   // T154: the session's FINAL tool list — exactly what reaches the wire — is
   // decided once, here, and both the head block and the head contract's drift
   // baseline are built from it. It is computed lazily because the head block
-  // is rendered while Pi's resource loader reloads, and memoized so boot hands
+  // is rendered while Engine's resource loader reloads, and memoized so boot hands
   // `createSession` the very list the head states.
   const finalTools: { names?: string[] } = {};
   const finalToolNames = (): string[] => {
     if (finalTools.names !== undefined) return finalTools.names;
-    // Only a name something defines reaches the wire: Pi's `_refreshToolRegistry`
+    // Only a name something defines reaches the wire: Engine's `_refreshToolRegistry`
     // drops any allowed name its registry lacks — `ask` and `exit_plan` in a
     // session with no human channel, whose definitions were never built.
     const defined = new Set<string>([
-      ...PI_BASE_TOOL_NAMES,
+      ...ENGINE_BUILTIN_TOOL_NAMES,
       ...customTools.map((t) => t.name),
       ...piExtensionToolNames(resourceLoader),
     ]);
     const names = activeToolNames.filter((n) => defined.has(n));
-    // T155: declaring a Pi extension is consent for all of its tools. Pi drops
-    // any tool whose name is not on `tools:`, so every tool the loaded Pi
+    // T155: declaring a Engine extension is consent for all of its tools. Engine drops
+    // any tool whose name is not on `tools:`, so every tool the loaded Engine
     // extensions registered — `lykos-self-compact`'s `context_usage` and
     // `self_compact` among them — is admitted here, in load order, fixed at
     // boot like every other resident tool. An extension switched off in config
@@ -1252,7 +1254,7 @@ ${note}
     finalTools.names = names;
     return names;
   };
-  // T168 (ADR-0031): `pi-hashline-edit` registers its own `read` and `edit`,
+  // T168 (ADR-0031): `engine-hashline-edit` registers its own `read` and `edit`,
   // and there is one editor now, so it is dropped here whoever declared it.
   const declaredExtensions = withoutHashlineEdit(opts.extensions ?? []);
   if (declaredExtensions.notice !== undefined) stderrWrite(`${declaredExtensions.notice}
@@ -1293,9 +1295,9 @@ ${note}
       : {}),
   });
   await resourceLoader.reload();
-  // T157: how much recent context a compaction keeps. Pi reads it from its
+  // T157: how much recent context a compaction keeps. Engine reads it from its
   // settings on every `compact()`; there is no per-call option, so it is an
-  // override on this session's settings manager — never a `.pi/` file. Applied
+  // override on this session's settings manager — never a `.lykos/` file. Applied
   // AFTER the loader's reload, because `SettingsManager.reload()` (which the
   // loader calls) rebuilds settings from files and drops earlier overrides.
   // Lykos never reloads a session after this, so it holds for the session.
@@ -1351,7 +1353,7 @@ ${note}
   // across. The predecessor's records were copied to its session directory as
   // they were appended (`startLiveCapture`); the one still open is appended to
   // THIS session's entries before any turn, where the extension finds it with
-  // `getEntries()` exactly as it would in a Pi session reopened from its file.
+  // `getEntries()` exactly as it would in a Engine session reopened from its file.
   // Only while self-compact is the active strategy: under any other the
   // extension is inert and a carried note would be read by nothing.
   if (opts.resumeHandoffFrom !== undefined && selfCompactPolicy.enabled) {
@@ -1549,7 +1551,7 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
     : undefined;
 
   const continuationIndex = input.continuationIndex ?? 0;
-  // Only a top-level, writable session owns its context strategy: a child and a read-only session leave Pi's own
+  // Only a top-level, writable session owns its context strategy: a child and a read-only session leave Engine's own
   // compaction in charge (a read-only one has no self_compact tool, and a successor is a session id an MCP result would not report).
   const ownsContextStrategy = !isChild && !readOnly;
   // T150: exactly one context strategy; continuation runs only when it is the
@@ -1571,7 +1573,7 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
     config.extensions.map((e) => e.name),
   );
   // T151: self-compact switches itself off below the smallest tier, leaving
-  // Pi's compaction in charge (story 51) — so the record says `pi`.
+  // Engine's compaction in charge (story 51) — so the record says `engine`.
   let selfCompactPolicy: SelfCompactPolicy | undefined;
   if (contextStrategy.active === "self-compact") {
     const contextWindow = contextWindowOf(input.model);
@@ -1585,10 +1587,10 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
       const smallest = selfCompactTable.tiers[0]!;
       contextStrategy = {
         declared: contextStrategy.declared,
-        active: "pi",
+        active: "engine",
         note:
           `lykos: self-compact is off for this model's ${contextWindow}-token window, below the smallest tier (${formatTokens(smallest.window)}); ` +
-          "Pi's own compaction is in charge this session",
+          "Engine's own compaction is in charge this session",
       };
     } else {
       if (resolved.thresholds.cutoff > contextWindow) {
@@ -1598,7 +1600,7 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
       }
       selfCompactPolicy = {
         // Off for a child and for any read-only session: the read-only cut removes self_compact, so an armed
-        // gauge would tell the model to call a tool it lacks and then refuse every read. Pi's own compaction
+        // gauge would tell the model to call a tool it lacks and then refuse every read. Engine's own compaction
         // is what keeps a long review within its window, as it does for a read-only child.
         enabled: ownsContextStrategy,
         table: selfCompactTable,
@@ -1609,12 +1611,12 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
   }
   const pruneKnobs = { supersedeReads: config.compaction.supersede_reads, dropUseless: config.compaction.drop_useless };
   const pruneWarning = pruneNotice(pruneKnobs, config.extensions.map((e) => e.name));
-  // T181b: a read-only session never continues, so the record says `pi` rather than a strategy that did not run.
+  // T181b: a read-only session never continues, so the record says `engine` rather than a strategy that did not run.
   if (readOnly && !isChild && contextStrategy.active === "continue") {
     contextStrategy = {
       declared: contextStrategy.declared,
-      active: "pi",
-      note: "lykos: context_strategy continue is off for a read-only session, which never continues into a successor; Pi's own compaction is in charge",
+      active: "engine",
+      note: "lykos: context_strategy continue is off for a read-only session, which never continues into a successor; Engine's own compaction is in charge",
     };
   }
   const continuationAvailable = contextStrategy.active === "continue" && continuationIndex < config.continuation.max;
@@ -1910,7 +1912,7 @@ export function startLiveCapture(opts: {
   const subscribe = opts.session.subscribe?.bind(opts.session);
   const dir = transcriptDir(opts.ledgerPath, opts.session.sessionId);
   // T152: every self-compact record lands in `self-compact.jsonl` as it is
-  // appended (Pi's `entry_appended`), so a session killed mid-handoff still
+  // appended (Engine's `entry_appended`), so a session killed mid-handoff still
   // leaves the note on disk for `lykos resume` to finish (spec story 58).
   // It rides the recorder's one subscription rather than adding a second.
   const copyRecord = (raw: unknown): void => {

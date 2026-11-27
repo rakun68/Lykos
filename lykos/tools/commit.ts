@@ -33,7 +33,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { Type } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import { authorizeCommit, type ApprovalGate, type DenialLog } from "../gate/approval.js";
 import { hostGit, type GitRun } from "../git/host-git.js";
 import { stderrWrite } from "../io-mode.js";
@@ -150,7 +150,7 @@ function text(s: string): Array<{ type: "text"; text: string }> {
   return [{ type: "text" as const, text: s }];
 }
 
-/** Pi hands a thrown message back to the model as an error result; a returned `isError` is not read. */
+/** Engine hands a thrown message back to the model as an error result; a returned `isError` is not read. */
 function failure(message: string): never {
   throw new Error(`lykos commit: ${message}`);
 }
@@ -242,7 +242,7 @@ export function buildCommitTool(opts: CommitToolOpts): ToolDefinition {
         if (!made.ok) failure(gitFailure("git commit", made));
 
         // Only now bring the REAL index up to date for the committed paths: they are, by construction, what HEAD
-        // now has. Whatever the person staged elsewhere, or under `.lykos/` and `.pi/`, is not matched.
+        // now has. Whatever the person staged elsewhere, or under `.lykos/` and `.lykos/`, is not matched.
         const synced = git([...only, "reset", "-q", ...confine], opts.cwd);
         if (!synced.ok) notes += `\nlykos: the commit was made, but your index could not be brought up to date: ${synced.stderr}`;
 

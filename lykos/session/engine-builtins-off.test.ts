@@ -1,35 +1,35 @@
-// P23 (#62): Pi 1.6.1 ships built-in extensions (codemode, tool-search, mcp, llama.cpp) and idle
+// P23 (#62): Engine 1.6.1 ships built-in extensions (codemode, tool-search, mcp, llama.cpp) and idle
 // cache warming. Lykos keeps its own versions until a measurement decides the overlap (ADR-0065,
 // decision 9), so a booted session must load none of them and must veto every warm request.
 //
-// The session here is Pi's real `createAgentSession`, given the resource loader and settings
-// manager `boot` built: the guard is tested against what boot actually hands Pi.
+// The session here is Engine's real `createAgentSession`, given the resource loader and settings
+// manager `boot` built: the guard is tested against what boot actually hands Engine.
 
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { ModelRuntime, createAgentSession } from "@earendil-works/pi-coding-agent";
-import type { AgentSession, CreateAgentSessionOptions, CreateAgentSessionResult } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime, createAgentSession } from "@lykos/coding-agent";
+import type { AgentSession, CreateAgentSessionOptions, CreateAgentSessionResult } from "@lykos/coding-agent";
 import { SHIPPED_DEFAULTS } from "../config/defaults.js";
 import { AutoApproveGate } from "../gate/approval.js";
 import type { BootConfig } from "./boot.js";
 import { boot } from "./boot.js";
 
-const PI_BUILTIN_EXTENSIONS = ["codemode", "tool-search", "mcp", "llama.cpp"];
+const ENGINE_BUILTIN_EXTENSIONS = ["codemode", "tool-search", "mcp", "llama.cpp"];
 
 async function bootReal(): Promise<{ session: AgentSession; options: CreateAgentSessionOptions; cleanup: () => void }> {
-  const cwd = mkdtempSync(join(tmpdir(), "lykos-pi-builtins-"));
-  const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
-  const prevPiHost = process.env.LYKOS_PI_HOST_DIR;
-  process.env.PI_CODING_AGENT_DIR = join(cwd, "pi-agent");
-  process.env.LYKOS_PI_HOST_DIR = join(cwd, "pi-agent");
+  const cwd = mkdtempSync(join(tmpdir(), "lykos-engine-builtins-"));
+  const prevAgentDir = process.env.ENGINE_BUILTIN_EXTENSIONSCODING_AGENT_DIR;
+  const prevPiHost = process.env.ENGINE_BUILTIN_EXTENSIONSHOME_DIR;
+  process.env.ENGINE_BUILTIN_EXTENSIONSCODING_AGENT_DIR = join(cwd, "engine-agent");
+  process.env.ENGINE_BUILTIN_EXTENSIONSHOME_DIR = join(cwd, "engine-agent");
   const restore = (): void => {
-    if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
-    if (prevPiHost === undefined) delete process.env.LYKOS_PI_HOST_DIR;
-    else process.env.LYKOS_PI_HOST_DIR = prevPiHost;
+    if (prevAgentDir === undefined) delete process.env.ENGINE_BUILTIN_EXTENSIONSCODING_AGENT_DIR;
+    else process.env.ENGINE_BUILTIN_EXTENSIONSCODING_AGENT_DIR = prevAgentDir;
+    if (prevPiHost === undefined) delete process.env.ENGINE_BUILTIN_EXTENSIONSHOME_DIR;
+    else process.env.ENGINE_BUILTIN_EXTENSIONSHOME_DIR = prevPiHost;
   };
   try {
     const modelRuntime = await ModelRuntime.create({ authPath: join(cwd, "auth.json"), modelsPath: null });
@@ -69,17 +69,17 @@ async function bootReal(): Promise<{ session: AgentSession; options: CreateAgent
   }
 }
 
-describe("Pi 1.6.1 built-ins stay off in a Lykos session (#62)", () => {
-  it("loads none of Pi's built-in extensions and registers none of their tools", async () => {
+describe("Engine 1.6.1 built-ins stay off in a Lykos session (#62)", () => {
+  it("loads none of Engine's built-in extensions and registers none of their tools", async () => {
     const { session, options, cleanup } = await bootReal();
     try {
       const loaded = options.resourceLoader?.getExtensions().extensions.map((e) => e.path) ?? [];
-      for (const name of PI_BUILTIN_EXTENSIONS) {
+      for (const name of ENGINE_BUILTIN_EXTENSIONS) {
         assert.equal(loaded.includes(`builtin:${name}`), false, `builtin:${name} must not load`);
       }
       // Lykos has its own `tool_search`, so a tool is told apart by the extension it came from, not its name.
-      // With Pi's discovery on, these tools carry `builtin:codemode` and `builtin:tool-search`.
-      const builtinPaths = new Set(PI_BUILTIN_EXTENSIONS.map((name) => `builtin:${name}`));
+      // With Engine's discovery on, these tools carry `builtin:codemode` and `builtin:tool-search`.
+      const builtinPaths = new Set(ENGINE_BUILTIN_EXTENSIONS.map((name) => `builtin:${name}`));
       const fromBuiltin = session.getAllTools().filter((t) => builtinPaths.has(t.sourceInfo.path));
       assert.deepEqual(fromBuiltin.map((t) => `${t.name} (${t.sourceInfo.path})`), []);
     } finally {
@@ -91,7 +91,7 @@ describe("Pi 1.6.1 built-ins stay off in a Lykos session (#62)", () => {
     const { session, options, cleanup } = await bootReal();
     try {
       assert.deepEqual(session.getActiveToolNames(), options.tools);
-      // Lykos registers its tools through the SDK; a tool from anywhere else is Pi adding one.
+      // Lykos registers its tools through the SDK; a tool from anywhere else is Engine adding one.
       const notLykos = session.getAllTools().filter((t) => !t.sourceInfo.path.startsWith("<sdk:"));
       assert.deepEqual(notLykos.map((t) => `${t.name} (${t.sourceInfo.path})`), []);
     } finally {
@@ -99,7 +99,7 @@ describe("Pi 1.6.1 built-ins stay off in a Lykos session (#62)", () => {
     }
   });
 
-  it("vetoes every cache-warming request Pi would send", async () => {
+  it("vetoes every cache-warming request Engine would send", async () => {
     const { options, cleanup } = await bootReal();
     try {
       const runner = options.resourceLoader?.getExtensions().runtime;

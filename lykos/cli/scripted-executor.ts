@@ -8,7 +8,7 @@
 
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import type { BashOperations } from "@earendil-works/pi-coding-agent";
+import type { BashOperations } from "@lykos/coding-agent";
 import type { ExecChild, ExecSpawnOptions, ProjectExecutor } from "../tools/executor.js";
 
 /** One command the session started through the executor. */

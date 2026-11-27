@@ -11,7 +11,7 @@
 // Computed host-side from the snapshot's existing toolCalls trace.
 // The session's `tool_execution_end` handler already sets `call.state = ev.isError ? "error" : "ok"` on every
 // tool call (T20's `countExplorationToolCalls` reads the same trace) — so
-// this needs no new hook and no patch to Pi (AGENTS.md rule 6).
+// this needs no new hook and no patch to Engine (AGENTS.md rule 6).
 
 // Only the `edit` tool is counted. `ast_edit` and `lsp` rename change files
 // too, but they match a pattern or a symbol rather than text the model copied

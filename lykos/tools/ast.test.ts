@@ -158,7 +158,7 @@ describe("P10.4 D4: a file whose language cannot be inferred is skipped and name
   });
 });
 
-describe("P10.4 D5: scope is a path, a directory or a glob, and the walk is Pi's", () => {
+describe("P10.4 D5: scope is a path, a directory or a glob, and the walk is Engine's", () => {
   it("resolves a directory to a recursive walk and a file to itself", async () => {
     const dir = tmp("lykos-p104-scope-");
     try {

@@ -304,7 +304,7 @@ describe("engine server", () => {
       await assert.rejects(a.request("credential.remove", { provider: "local", id: credentials[0]!.id }), /has no credential/);
       assert.equal((await list()).find((p) => p.name === "local")?.configured, false, "no credential left, and no key source declared");
 
-      // The skills a session here would offer, before one starts: `.lykos/skills` among Pi's own places.
+      // The skills a session here would offer, before one starts: `.lykos/skills` among Engine's own places.
       mkdirSync(join(work, ".lykos", "skills", "fold-socks"), { recursive: true });
       writeFileSync(join(work, ".lykos", "skills", "fold-socks", "SKILL.md"), ["---", "name: fold-socks", "description: Folds the socks.", "---", "Fold them.", ""].join("\n"));
       const { skills } = await a.request<{ skills: { name: string; description: string }[] }>("skills.list", { cwd: work });

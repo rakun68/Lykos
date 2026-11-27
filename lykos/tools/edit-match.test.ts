@@ -1,15 +1,15 @@
-// T168 (ADR-0031): `edit-match.ts` is a port of Pi's matching, so the proof that
-// it is a faithful one is a differential test — the same call run through Pi's
+// T168 (ADR-0031): `edit-match.ts` is a port of Engine's matching, so the proof that
+// it is a faithful one is a differential test — the same call run through Engine's
 // own `edit` and through Lykos's, on the same bytes, comparing what lands on
 // disk, what the model is told and what the interface renders. `replaceAll`,
-// which Pi does not have, is tested on its own below.
+// which Engine does not have, is tested on its own below.
 
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { describe, it } from "node:test";
-import { createEditToolDefinition } from "@earendil-works/pi-coding-agent";
+import { createEditToolDefinition } from "@lykos/coding-agent";
 import { AutoApproveGate } from "../gate/approval.js";
 import { buildEditTool } from "./edit.js";
 import { applyEditsToNormalizedContent, prepareEditArguments, type TextEdit } from "./edit-match.js";
@@ -41,19 +41,19 @@ async function run(tool: { prepareArguments?: (a: unknown) => unknown; execute: 
   }
 }
 
-/** The same call through Pi's tool and Lykos's, in two directories holding the same file. */
-async function bothWays(content: string, args: unknown): Promise<{ pi: Outcome; lykos: Outcome }> {
-  const piDir = mkdtempSync(resolve(tmpdir(), "lykos-edit-pi-"));
+/** The same call through Engine's tool and Lykos's, in two directories holding the same file. */
+async function bothWays(content: string, args: unknown): Promise<{ engine: Outcome; lykos: Outcome }> {
+  const piDir = mkdtempSync(resolve(tmpdir(), "lykos-edit-engine-"));
   const lykosDir = mkdtempSync(resolve(tmpdir(), "lykos-edit-lykos-"));
-  const pi = await run(createEditToolDefinition(piDir) as never, piDir, content, args);
+  const engine = await run(createEditToolDefinition(piDir) as never, piDir, content, args);
   const lykos = await run(buildEditTool({ cwd: lykosDir, gate: new AutoApproveGate() }) as never, lykosDir, content, args);
-  return { pi, lykos };
+  return { engine, lykos };
 }
 
 const e = (oldText: string, newText: string): { oldText: string; newText: string } => ({ oldText, newText });
 
-/** Every case here is one Pi's `edit` handles; Lykos's must answer it identically. */
-const PI_CASES: Array<{ name: string; content: string; args: Record<string, unknown> }> = [
+/** Every case here is one Engine's `edit` handles; Lykos's must answer it identically. */
+const ENGINE_CASES: Array<{ name: string; content: string; args: Record<string, unknown> }> = [
   { name: "one exact replacement", content: "one\ntwo\nthree\n", args: { path: "a.ts", edits: [e("two", "TWO")] } },
   {
     name: "several disjoint replacements, matched against the original",
@@ -115,17 +115,17 @@ const PI_CASES: Array<{ name: string; content: string; args: Record<string, unkn
   { name: "a file that does not exist", content: "one\n", args: { path: "missing.ts", edits: [e("one", "1")] } },
 ];
 
-describe("T168: Lykos's edit answers every Pi edit case the way Pi does (differential)", () => {
-  for (const c of PI_CASES) {
+describe("T168: Lykos's edit answers every Engine edit case the way Engine does (differential)", () => {
+  for (const c of ENGINE_CASES) {
     it(c.name, async () => {
-      const { pi, lykos } = await bothWays(c.content, c.args);
-      // Pi names the file in some messages: both ran against `a.ts`, so the text is comparable.
-      assert.deepEqual(lykos, pi);
+      const { engine, lykos } = await bothWays(c.content, c.args);
+      // Engine names the file in some messages: both ran against `a.ts`, so the text is comparable.
+      assert.deepEqual(lykos, engine);
     });
   }
 });
 
-describe("applyEditsToNormalizedContent: Pi's wording, pinned", () => {
+describe("applyEditsToNormalizedContent: Engine's wording, pinned", () => {
   const apply = (content: string, edits: TextEdit[]) => applyEditsToNormalizedContent(content, edits, "f.ts");
 
   it("names the single-edit and the indexed forms of each error", () => {
@@ -215,7 +215,7 @@ describe("replaceAll (ADR-0031 decision 9)", () => {
 });
 
 describe("prepareEditArguments", () => {
-  it("is Pi's repair, unchanged, for the edits[] shapes", () => {
+  it("is Engine's repair, unchanged, for the edits[] shapes", () => {
     assert.deepEqual(prepareEditArguments({ path: "a", edits: JSON.stringify([e("o", "n")]) }), { path: "a", edits: [e("o", "n")] });
     assert.deepEqual(prepareEditArguments({ path: "a", edits: e("o", "n") }), { path: "a", edits: [e("o", "n")] });
     assert.deepEqual(prepareEditArguments({ path: "a", oldText: "o", newText: "n" }), { path: "a", edits: [e("o", "n")] });

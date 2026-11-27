@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { describe, it } from "node:test";
-import { createWriteToolDefinition } from "@earendil-works/pi-coding-agent";
+import { createWriteToolDefinition } from "@lykos/coding-agent";
 import { DenialLog, type ApprovalDecision, type ApprovalRequest } from "../gate/approval.js";
 import { EDIT_DESCRIPTION, buildEditTool } from "./edit.js";
 import { buildGatedTools } from "./gated.js";
@@ -302,8 +302,8 @@ describe("the descriptions", () => {
     const w = world(false);
     assert.equal(w.edit.description, EDIT_DESCRIPTION);
     const dir = mkdtempSync(resolve(tmpdir(), "lykos-reqread-desc-"));
-    const pi = createWriteToolDefinition(dir) as unknown as AnyTool;
-    assert.equal(w.write.description, pi.description);
+    const engine = createWriteToolDefinition(dir) as unknown as AnyTool;
+    assert.equal(w.write.description, engine.description);
     assert.equal(buildEditTool({ cwd: dir, gate: new RecordingGate() }).description, EDIT_DESCRIPTION);
   });
 
@@ -311,8 +311,8 @@ describe("the descriptions", () => {
     const w = world(true);
     assert.equal(w.edit.description, `${EDIT_DESCRIPTION}${REQUIRE_READ_SENTENCE}`);
     const dir = mkdtempSync(resolve(tmpdir(), "lykos-reqread-desc-"));
-    const pi = createWriteToolDefinition(dir) as unknown as AnyTool;
-    assert.equal(w.write.description, `${pi.description}${REQUIRE_READ_SENTENCE}`);
+    const engine = createWriteToolDefinition(dir) as unknown as AnyTool;
+    assert.equal(w.write.description, `${engine.description}${REQUIRE_READ_SENTENCE}`);
     assert.equal(REQUIRE_READ_SENTENCE.match(/\./g)?.length, 1, "one sentence");
   });
 

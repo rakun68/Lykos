@@ -21,7 +21,7 @@
 // and the variation selectors get 0, C0/C1 controls get 0, everything else
 // gets 1. That is a `wcwidth`, not a full grapheme segmenter — a family
 // emoji built from ZWJ sequences will still be mismeasured, and no
-// terminal agrees on those anyway. Pi bundles a full
+// terminal agrees on those anyway. Engine bundles a full
 // `get-east-asian-width` table for exactly this job (read out of
 // `node_modules` while chasing this bug); the ranges below are the same
 // Unicode property, transcribed for the blocks that can actually appear

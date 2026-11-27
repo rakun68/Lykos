@@ -7,12 +7,12 @@ import { newPostEditState } from "./post-edit.js";
 import { builtinHooks, HookRegistry, type Hook } from "./hooks.js";
 import type { LykosExtensionHost } from "../extensions/api.js";
 
-/** Minimal stand-in for Pi's ExtensionAPI: captures the one handler this registers. */
+/** Minimal stand-in for Engine's ExtensionAPI: captures the one handler this registers. */
 function drive(maxBytes: number) {
   const observation = newHarnessObservation();
   const ext = createHarnessExtension({ maxBytes, observation }) as {
     name: string;
-    factory: (pi: unknown) => void;
+    factory: (engine: unknown) => void;
   };
   let handler: ((event: unknown) => unknown) | undefined;
   ext.factory({
@@ -25,7 +25,7 @@ function drive(maxBytes: number) {
 }
 
 /**
- * T99 made the `tool_result` handler async — Pi's `ExtensionHandler` returns
+ * T99 made the `tool_result` handler async — Engine's `ExtensionHandler` returns
  * `Promise<R | void> | R | void`, so the post-edit check can await a
  * subprocess instead of blocking the event loop. Every driver below awaits
  * the handler for that reason.
@@ -119,7 +119,7 @@ describe("T85 stagnation brake inside the harness extension", () => {
       observation,
       onHardStop: (note) => stops.push(note),
       env: { LYKOS_STAGNATION_THRESHOLD: threshold } as NodeJS.ProcessEnv,
-    }) as { factory: (pi: unknown) => void };
+    }) as { factory: (engine: unknown) => void };
     let handler: ((event: unknown) => unknown) | undefined;
     ext.factory({
       on: (event: string, h: (e: unknown) => unknown) => {
@@ -162,7 +162,7 @@ describe("T85 stagnation brake inside the harness extension", () => {
       maxBytes: 1_000_000,
       observation,
       env: { LYKOS_STAGNATION_BRAKE: "0" } as NodeJS.ProcessEnv,
-    }) as { factory: (pi: unknown) => void };
+    }) as { factory: (engine: unknown) => void };
     let handler: ((event: unknown) => unknown) | undefined;
     ext.factory({
       on: (e: string, h: (x: unknown) => unknown) => {
@@ -183,7 +183,7 @@ describe("T86 context budget notice inside the harness extension", () => {
       observation,
       compactionThreshold: 0.8,
       env: {} as NodeJS.ProcessEnv,
-    }) as { factory: (pi: unknown) => void };
+    }) as { factory: (engine: unknown) => void };
     let handler: ((event: unknown) => unknown) | undefined;
     ext.factory({
       on: (e: string, h: (x: unknown) => unknown) => {
@@ -226,7 +226,7 @@ describe("T86 context budget notice inside the harness extension", () => {
       maxBytes: 1_000_000,
       observation,
       env: { LYKOS_STAGNATION_THRESHOLD: "2" } as NodeJS.ProcessEnv,
-    }) as { factory: (pi: unknown) => void };
+    }) as { factory: (engine: unknown) => void };
     let handler: ((event: unknown) => unknown) | undefined;
     ext.factory({
       on: (e: string, h: (x: unknown) => unknown) => {
@@ -250,7 +250,7 @@ describe("T98.4 the task-list reminder in the tail", () => {
       taskList: state,
       reminderInterval: interval,
       env: {},
-    }) as { factory: (pi: unknown) => void };
+    }) as { factory: (engine: unknown) => void };
     let handler: ((event: unknown) => unknown) | undefined;
     ext.factory({
       on: (event: string, h: (e: unknown) => unknown) => {
@@ -317,7 +317,7 @@ describe("T99 the post-edit check in the tail", () => {
           return { exitCode: next.exitCode, output: next.output ?? "", ms: 5 };
         },
       },
-    }) as { factory: (pi: unknown) => void };
+    }) as { factory: (engine: unknown) => void };
     let handler: ((event: unknown) => unknown) | undefined;
     ext.factory({
       on: (e: string, h: (x: unknown) => unknown) => {
@@ -410,7 +410,7 @@ describe("T104 the turn-start checkpoint", () => {
           return { ok: true, stdout: "", stderr: "" };
         },
       },
-    }) as { factory: (pi: unknown) => void };
+    }) as { factory: (engine: unknown) => void };
     const handlers: Record<string, (e: unknown) => unknown> = {};
     ext.factory({
       on: (e: string, h: (x: unknown) => unknown) => {
@@ -428,7 +428,7 @@ describe("T104 the turn-start checkpoint", () => {
     const commit = calls.find((a) => a[0] === "commit-tree");
     assert.ok(commit, "a commit-tree call must have been made");
     // T146: the turn is the session-wide count, carried as a trailer too —
-    // Pi's own `turnIndex` restarts at every prompt, so it is not used.
+    // Engine's own `turnIndex` restarts at every prompt, so it is not used.
     assert.ok(commit!.includes("before turn 0\n\nLykos-Turn: 0"), `message was ${JSON.stringify(commit)}`);
     handlers["turn_start"]!({ turnIndex: 0 });
     const second = calls.filter((a) => a[0] === "commit-tree")[1];
@@ -450,7 +450,7 @@ describe("T104 the turn-start checkpoint", () => {
   it("registers no turn_start handler at all when checkpointing is off", () => {
     const observation = newHarnessObservation();
     const ext = createHarnessExtension({ maxBytes: 1000, observation, env: {} }) as {
-      factory: (pi: unknown) => void;
+      factory: (engine: unknown) => void;
     };
     const handlers: Record<string, unknown> = {};
     ext.factory({
@@ -472,7 +472,7 @@ describe("T105 the hook surface inside the harness extension", () => {
       observation,
       env: {},
       hooks: { registry, cwd: "/repo" },
-    }) as { factory: (pi: unknown) => void };
+    }) as { factory: (engine: unknown) => void };
     const handlers: Record<string, (e: unknown) => unknown> = {};
     ext.factory({
       on: (e: string, h: (x: unknown) => unknown) => {
@@ -482,7 +482,7 @@ describe("T105 the hook surface inside the harness extension", () => {
     return { observation, handlers };
   }
 
-  it("blocks a tool call a pre_tool hook denied, and gives Pi the reason", async () => {
+  it("blocks a tool call a pre_tool hook denied, and gives Engine the reason", async () => {
     const { observation, handlers } = driveWithHooks([
       { name: "no-ledger", event: "pre_tool", run: () => ({ action: "deny", reason: "not the ledger" }) },
     ]);
@@ -580,7 +580,7 @@ describe("P4 T149 a read-only child's harness refuses anything that is not a rea
   function driveReadOnly() {
     const observation = newHarnessObservation();
     const ext = createHarnessExtension({ maxBytes: 1_000_000, observation, env: {}, readOnly: true }) as {
-      factory: (pi: unknown) => void;
+      factory: (engine: unknown) => void;
     };
     const handlers: Record<string, (e: unknown) => unknown> = {};
     ext.factory({
@@ -619,7 +619,7 @@ describe("P4 T149 a read-only child's harness refuses anything that is not a rea
 
   it("registers no such block on an ordinary session", () => {
     const observation = newHarnessObservation();
-    const ext = createHarnessExtension({ maxBytes: 1000, observation, env: {} }) as { factory: (pi: unknown) => void };
+    const ext = createHarnessExtension({ maxBytes: 1000, observation, env: {} }) as { factory: (engine: unknown) => void };
     const handlers: Record<string, unknown> = {};
     ext.factory({ on: (e: string, h: unknown) => void (handlers[e] = h) });
     assert.equal(handlers["tool_call"], undefined);

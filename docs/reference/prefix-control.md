@@ -42,10 +42,10 @@ Lykos observes and verifies prefix stability in real-time:
   immediately surfacing extensions or hooks that inject volatile content.
 - **The frozen tool list (T154).** The `## lykos-head` block's `tools:` line and the head contract's
   drift baseline are both the session's **final** tool list — the one `createSession` receives,
-  after mounted tools are stripped, resident Lykos-extension tools and admitted Pi-extension tools
-  are added, read-only filtering runs, and any name nothing defines is dropped (Pi drops it too). So
+  after mounted tools are stripped, resident Lykos-extension tools and admitted engine-extension tools
+  are added, read-only filtering runs, and any name nothing defines is dropped (Engine drops it too). So
   the head names exactly the tools on the wire: a session with no human channel is never told it has
-  `ask` or `exit_plan`. The head is rendered while Pi's resource loader reloads, after every
+  `ask` or `exit_plan`. The head is rendered while Engine's resource loader reloads, after every
   extension has registered, and the list is computed once and reused, so the head and the wire
   cannot disagree. `lykos head-drift (…): changed field(s): toolNames` on stderr therefore means the
   tool list really changed mid-session (an extension calling `setActiveTools`, say), not that the

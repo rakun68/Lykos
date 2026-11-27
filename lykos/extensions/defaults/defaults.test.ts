@@ -18,7 +18,7 @@ import {
   REVIEWER_EXTENSION,
 } from "./index.js";
 
-const AGENT_DIR = "/nowhere/pi-host";
+const AGENT_DIR = "/nowhere/lykos-home";
 
 describe("default extensions (T148)", () => {
   it("every one carries the lykos- prefix and has an entry file in this package", () => {
@@ -50,7 +50,7 @@ describe("default extensions (T148)", () => {
     const other = resolveExtensions([{ name: REPO_MAP_EXTENSION, version: "9.9.9" }]).extensions;
     assert.equal(resolveHostExtensions(other, AGENT_DIR, existsSync).missing.length, 1);
     const same = resolveExtensions([{ name: REPO_MAP_EXTENSION, version: defaultExtensionVersion() }]).extensions;
-    assert.equal(resolveHostExtensions(same, AGENT_DIR, existsSync, "lykos").missing.length, 1, "a Pi extension is not a Lykos one");
+    assert.equal(resolveHostExtensions(same, AGENT_DIR, existsSync, "lykos").missing.length, 1, "a Engine extension is not a Lykos one");
   });
 
 });
@@ -63,7 +63,7 @@ describe("the first Lykos-kind default extension (T149)", () => {
 
   it("resolves from the package in the lykos list only, and loads into a host from that file", async () => {
     const { extensions } = resolveExtensions([{ name: REVIEWER_EXTENSION, version: defaultExtensionVersion() }]);
-    assert.equal(resolveHostExtensions(extensions, AGENT_DIR, existsSync, "pi").missing.length, 1, "a Lykos extension is not a Pi one");
+    assert.equal(resolveHostExtensions(extensions, AGENT_DIR, existsSync, "engine").missing.length, 1, "a Lykos extension is not a Engine one");
     const host = resolveHostExtensions(extensions, AGENT_DIR, existsSync, "lykos");
     assert.equal(host.missing.length, 0);
     assert.ok(!host.loaded[0]!.path.startsWith(AGENT_DIR));

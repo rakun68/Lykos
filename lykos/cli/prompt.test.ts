@@ -45,7 +45,7 @@ describe("renderHeadView", () => {
       assert.ok(text.includes(view.fingerprints.bootHead));
       assert.ok(text.includes("f".repeat(64)));
       assert.ok(text.includes("sess-1"));
-      assert.ok(text.includes("(pi base)"), "the unreadable half of the head must still be named");
+      assert.ok(text.includes("(engine base)"), "the unreadable half of the head must still be named");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

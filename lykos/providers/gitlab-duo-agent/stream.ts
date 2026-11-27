@@ -1,13 +1,13 @@
 // The GitLab Duo Agent `streamSimple` for api `gitlab-duo-agent`.
 //
-// Pi 0.84.3 has no implementation of this protocol; Lykos registers this one through
-// `ModelRuntime.registerProvider` and never patches Pi (rule 7).
+// Engine 0.84.3 has no implementation of this protocol; Lykos registers this one through
+// `ModelRuntime.registerProvider` and never patches Engine (rule 7).
 //
 // The run: REST setup against the GitLab instance (namespace discovery, the best-effort
 // namespace settings PUT, project discovery, `direct_access`, workflow create, the available
 // models query), each fetch on its own 30 s deadline; then one WebSocket to
 // `/api/v4/ai/duo_workflows/ws` that sends `{ startRequest }` and reads checkpoints until a
-// terminal status. A `runMCPTool` action ends the Pi turn with a tool call and keeps the socket
+// terminal status. A `runMCPTool` action ends the Engine turn with a tool call and keeps the socket
 // open; the next `streamSimple` call for the same session finds the tool result in the context
 // (paired by `requestID` == `toolCallId`) and sends it back as `{ actionResponse }` on that
 // same socket. Bounded restarts on a FRESH workflow: idle socket (1), step limit (4), the
@@ -15,18 +15,18 @@
 // context overflow (`prompt is too long: ...`).
 //
 // Plan D3, every tool goes through Lykos's gate: only `runMCPTool` / `run_mcp_tool` is surfaced
-// to Pi as a tool call. Any other action is answered at once with an `actionResponse` whose
+// to Engine as a tool call. Any other action is answered at once with an `actionResponse` whose
 // `plainTextResponse.error` says it is unsupported. Nothing in
 // this module executes a tool, reads a file for a tool, or spawns a process. Lykos's tools are
 // advertised as MCP tool definitions.
 //
 // Choices, and why:
 // - No tracing to a file (plan D2).
-// - No pause/replay path: a `pause_turn` stop has no field in Pi's AssistantMessage, and a
-//   plain `stop` would end Pi's agent loop mid-workflow. A server-side boundary inside a
+// - No pause/replay path: a `pause_turn` stop has no field in Engine's AssistantMessage, and a
+//   plain `stop` would end Engine's agent loop mid-workflow. A server-side boundary inside a
 //   checkpoint closes the open text/thinking block and the stream carries on.
 // - A tool's parameters go out as a JSON clone.
-// - Pi has no provider session state option, so the resumable sessions live in a module map
+// - Engine has no provider session state option, so the resumable sessions live in a module map
 //   keyed by base URL, model and session id.
 //
 // Against the plan's wording: plan D2 says an idle socket reconnects "on the same workflow".
@@ -42,18 +42,18 @@
 // so ticket 05's classifier reads the status (a 401 is auth). A FAILED/STOPPED workflow status
 // surfaces the server's message.
 
-import type { JsonObject } from "@earendil-works/pi-ai";
+import type { JsonObject } from "@lykos/ai";
 import { createHash } from "node:crypto";
 import { CcaEventStream } from "../google-cca/stream.js";
 import type {
   AssistantMessage,
   AssistantMessageEvent,
-  PiContext,
-  PiEventStream,
-  PiMessage,
-  PiModel,
-  PiSimpleStreamOptions,
-  PiTool,
+  EngineContext,
+  EngineEventStream,
+  EngineMessage,
+  EngineModel,
+  EngineSimpleStreamOptions,
+  EngineTool,
   StreamSimpleFn,
   ToolCall,
 } from "../google-cca/types.js";
@@ -450,7 +450,7 @@ function buildInlineFlowConfig(systemPrompt: string): InlineFlowConfig {
   };
 }
 
-function buildMcpToolDefinition(tool: PiTool): GitLabMcpToolDefinition {
+function buildMcpToolDefinition(tool: EngineTool): GitLabMcpToolDefinition {
   let schema: unknown;
   try {
     schema = JSON.parse(JSON.stringify(tool.parameters ?? null)) as unknown;
@@ -467,7 +467,7 @@ function buildMcpToolDefinition(tool: PiTool): GitLabMcpToolDefinition {
   };
 }
 
-export function buildMcpTools(tools: readonly PiTool[] | undefined): GitLabMcpToolDefinition[] {
+export function buildMcpTools(tools: readonly EngineTool[] | undefined): GitLabMcpToolDefinition[] {
   return tools?.map(buildMcpToolDefinition) ?? [];
 }
 
@@ -479,9 +479,9 @@ function selectModelRef(selectedModel: string, availableModels?: AvailableModels
 
 export function buildStartRequest(
   workflowId: string,
-  model: PiModel,
-  context: PiContext,
-  tools: readonly PiTool[] | undefined,
+  model: EngineModel,
+  context: EngineContext,
+  tools: readonly EngineTool[] | undefined,
   availableModels: AvailableModelsPayload | null | undefined,
   meta: { projectId?: string | undefined; namespaceId?: string; rootNamespaceId?: string; workflowDefinition?: string },
 ): GitLabDuoWorkflowStartRequest {
@@ -521,8 +521,8 @@ function buildActionResponse(requestID: string, response: PlainTextResponse): Ac
 // The goal: the conversation as a ChatML transcript
 // ---------------------------------------------------------------------------
 
-type ToolResultMessage = Extract<PiMessage, { role: "toolResult" }>;
-type UserMessage = Extract<PiMessage, { role: "user" }>;
+type ToolResultMessage = Extract<EngineMessage, { role: "toolResult" }>;
+type UserMessage = Extract<EngineMessage, { role: "user" }>;
 
 interface ReplayToolCall {
   id: string;
@@ -548,7 +548,7 @@ function assistantText(message: AssistantMessage): string {
   return message.content.map((item) => (item.type === "text" ? item.text : "")).join("\n");
 }
 
-function buildReplayMessage(message: PiMessage | undefined): ReplayMessage | undefined {
+function buildReplayMessage(message: EngineMessage | undefined): ReplayMessage | undefined {
   if (!message) return undefined;
   if (message.role === "toolResult") {
     return {
@@ -572,7 +572,7 @@ function buildReplayMessage(message: PiMessage | undefined): ReplayMessage | und
   return { role: "user", content };
 }
 
-function buildConversationHistory(messages: readonly PiMessage[]): ReplayMessage[] {
+function buildConversationHistory(messages: readonly EngineMessage[]): ReplayMessage[] {
   const history: ReplayMessage[] = [];
   for (const message of messages) {
     const replay = buildReplayMessage(message);
@@ -599,7 +599,7 @@ function renderChatMlTurn(message: ReplayMessage): string {
   return `${GITLAB_DUO_WORKFLOW_CHATML_START}${message.role}\n${body}${GITLAB_DUO_WORKFLOW_CHATML_END}`;
 }
 
-function extractLatestUserPrompt(messages: readonly PiMessage[]): string {
+function extractLatestUserPrompt(messages: readonly EngineMessage[]): string {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     if (message?.role === "user") return contentToText(message.content);
@@ -608,20 +608,20 @@ function extractLatestUserPrompt(messages: readonly PiMessage[]): string {
 }
 
 /** A lone turn goes out as bare text; a real multi-turn session as a flat ChatML transcript. */
-export function buildGoal(context: PiContext): string {
+export function buildGoal(context: EngineContext): string {
   const conversation = buildConversationHistory(context.messages);
   if (conversation.length <= 1) return extractLatestUserPrompt(context.messages);
   return conversation.map(renderChatMlTurn).join("\n");
 }
 
-function buildSystemPrompt(context: PiContext): string {
+function buildSystemPrompt(context: EngineContext): string {
   const base = context.systemPrompt?.trim() ? context.systemPrompt : "";
   if (buildConversationHistory(context.messages).length <= 1) return base;
   return base ? `${base}\n\n${GITLAB_DUO_WORKFLOW_CHATML_HISTORY_NOTE}` : GITLAB_DUO_WORKFLOW_CHATML_HISTORY_NOTE;
 }
 
 // ---------------------------------------------------------------------------
-// Checkpoints -> Pi events
+// Checkpoints -> Engine events
 // ---------------------------------------------------------------------------
 
 interface CheckpointAgentEntry {
@@ -1391,7 +1391,7 @@ export function resetGitLabDuoAgentState(): void {
   accounts.clear();
 }
 
-function findToolResult(messages: readonly PiMessage[], requestID: string): ToolResultMessage | undefined {
+function findToolResult(messages: readonly EngineMessage[], requestID: string): ToolResultMessage | undefined {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     if (message?.role === "toolResult" && message.toolCallId === requestID) return message;
@@ -1400,7 +1400,7 @@ function findToolResult(messages: readonly PiMessage[], requestID: string): Tool
 }
 
 function resolveActionBatch(
-  messages: readonly PiMessage[],
+  messages: readonly EngineMessage[],
   actions: readonly ActionDescriptor[],
 ): { requestID: string; result: ToolResultMessage }[] | undefined {
   const resolved: { requestID: string; result: ToolResultMessage }[] = [];
@@ -1412,7 +1412,7 @@ function resolveActionBatch(
   return resolved;
 }
 
-function hasSteerAfterBatch(messages: readonly PiMessage[], batch: readonly { requestID: string }[]): boolean {
+function hasSteerAfterBatch(messages: readonly EngineMessage[], batch: readonly { requestID: string }[]): boolean {
   const ids = new Set(batch.map((entry) => entry.requestID));
   let lastIndex = -1;
   for (let index = messages.length - 1; index >= 0; index--) {
@@ -1465,9 +1465,9 @@ interface NamespaceSetup {
 }
 
 async function run(
-  model: PiModel,
-  context: PiContext,
-  options: PiSimpleStreamOptions | undefined,
+  model: EngineModel,
+  context: EngineContext,
+  options: EngineSimpleStreamOptions | undefined,
   deps: GitLabDuoAgentStreamDeps,
   state: StreamState,
 ): Promise<void> {
@@ -1735,7 +1735,7 @@ function finalizeResult(state: StreamState, session: SessionState, result: Socke
   if (result !== "terminal" && !state.stream.finished) finishStream(state, "stop");
 }
 
-/** The `gitlab-duo-agent` `streamSimple`: returns Pi's event stream at once and runs the workflow behind it. */
+/** The `gitlab-duo-agent` `streamSimple`: returns Engine's event stream at once and runs the workflow behind it. */
 export function createGitLabDuoAgentStreamSimple(deps: GitLabDuoAgentStreamDeps = {}): StreamSimpleFn {
   return (model, context, options) => {
     const stream = new DuoEventStream();
@@ -1763,6 +1763,6 @@ export function createGitLabDuoAgentStreamSimple(deps: GitLabDuoAgentStreamDeps 
         if (!stream.finished) finishStream(state, "stop");
         stream.end(output);
       });
-    return stream as unknown as PiEventStream;
+    return stream as unknown as EngineEventStream;
   };
 }

@@ -1,11 +1,11 @@
-// T188: the extension's seam is Pi's `context` event. A fake `pi` hands it
+// T188: the extension's seam is Engine's `context` event. A fake `engine` hands it
 // messages and a session manager, so what is checked is what the next model
 // request carries and what is persisted -- the clock and the cache retention
 // are the only things a real session cannot be made to wait for.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@lykos/coding-agent";
 import { PRUNE_ENTRY_TYPE, PRUNE_POLICY_ENV, pruneRecordsFromEntries, SUPERSEDED_NOTICE } from "../../loop/tool-result-prune.js";
 import lykosPrune, { installPrune } from "./lykos-prune.js";
 
@@ -18,19 +18,19 @@ type Entry = { type: "custom"; customType: string; data: unknown };
 function fakePi() {
   const entries: Entry[] = [];
   let handler: ((event: { messages: object[] }, ctx: unknown) => { messages: object[] } | undefined) | undefined;
-  const pi = {
+  const engine = {
     on: (name: string, fn: typeof handler) => {
       if (name === "context") handler = fn;
     },
     appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }),
   } as unknown as ExtensionAPI;
   const ctx = { sessionManager: { getBranch: () => entries }, model: { api: "anthropic-messages" } };
-  return { pi, entries, send: (messages: object[]) => handler?.({ messages }, ctx) };
+  return { engine, entries, send: (messages: object[]) => handler?.({ messages }, ctx) };
 }
 
 function harness(opts: { now: () => number; env?: Record<string, string> }) {
   const h = fakePi();
-  installPrune(h.pi, ON, opts);
+  installPrune(h.engine, ON, opts);
   return h;
 }
 
@@ -82,7 +82,7 @@ describe("lykos-prune extension", () => {
 
   it("long cache retention moves the flush past an hour", () => {
     let now = T0 + 61 * MIN;
-    const h = harness({ now: () => now, env: { PI_CACHE_RETENTION: "long" } });
+    const h = harness({ now: () => now, env: { LYKOS_CACHE_RETENTION: "long" } });
     assert.equal(h.send(deep(T0)), undefined);
     now = T0 + 61 * MIN + 1;
     assert.ok(h.send(deep(T0)));
@@ -90,7 +90,7 @@ describe("lykos-prune extension", () => {
 
   it("with both rules off it records nothing", () => {
     const h = fakePi();
-    installPrune(h.pi, { supersedeReads: false, dropUseless: false }, { now: () => T0 });
+    installPrune(h.engine, { supersedeReads: false, dropUseless: false }, { now: () => T0 });
     assert.equal(h.send([...read("r1", body, T0), ...read("r2", body, T0)]), undefined);
     assert.equal(h.entries.length, 0);
   });
@@ -100,7 +100,7 @@ describe("lykos-prune extension", () => {
     const prior = process.env[PRUNE_POLICY_ENV];
     delete process.env[PRUNE_POLICY_ENV];
     try {
-      lykosPrune(h.pi);
+      lykosPrune(h.engine);
     } finally {
       if (prior !== undefined) process.env[PRUNE_POLICY_ENV] = prior;
     }

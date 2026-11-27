@@ -64,7 +64,7 @@
 import { spawn } from "node:child_process";
 import { PROTECTION_ENV, protectedGitArgs } from "../git/host-git.js";
 import { Type } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import {
   ApprovalDeniedError,
   authorizeForgeOperation,

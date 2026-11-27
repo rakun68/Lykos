@@ -25,7 +25,7 @@
 // distinction.
 //
 // `turn_index` on every event is CAPTURE ORDER (an incrementing counter as
-// events are appended), not Pi's own turn boundary — neither source exposes
+// events are appended), not Engine's own turn boundary — neither source exposes
 // that directly. Documented here rather than silently relabelling it.
 
 import type { ContainmentRecord } from "../containment/containment.js";
@@ -104,7 +104,7 @@ export interface UserMessageEvent {
 export interface SteerEvent {
   kind: "steer";
   text: string;
-  /** `steer` interrupts the running turn; `follow_up` queues behind it. Pi exposes both. */
+  /** `steer` interrupts the running turn; `follow_up` queues behind it. Engine exposes both. */
   mode: "steer" | "follow_up";
 }
 
@@ -244,7 +244,7 @@ export interface PruneEvent {
 export interface ShakeEvent {
   kind: "shake";
   tool_call_ids: string[];
-  /** Estimated at Pi's chars/4, never a measurement. */
+  /** Estimated at Engine's chars/4, never a measurement. */
   tokens_saved: number;
 }
 

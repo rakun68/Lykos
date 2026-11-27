@@ -16,7 +16,7 @@
 // turn (an abort at `turn_end`, as `lykos-continuation` does — no further
 // model call is made on the full context). Once the session is idle
 // (`agent_settled`) the extension compacts through `ctx.compact()`, the call
-// Pi's `examples/extensions/trigger-compact.ts` makes, and then hands the note
+// Engine's `examples/extensions/trigger-compact.ts` makes, and then hands the note
 // back as its own text block of a custom message, byte for byte, which starts
 // the next turn (story 44). Past the cutoff every other tool call is refused
 // through `tool_call` with a reason naming `self_compact` (story 43).
@@ -36,32 +36,32 @@
 // compaction is run or recorded for it — none happened.
 //
 // **The ledger** (story 54). Each compaction attempt — the handoff's, and
-// Pi's own underneath while this strategy is active — is a `compaction`
+// Engine's own underneath while this strategy is active — is a `compaction`
 // record; the host writes them to the ledger's `compactions` table at the
 // session's end with the model, tier, tokens and result.
 //
 // **`/self-compact`** (story 57) asks the agent to write its note and compact
 // now; with a note already pending it retries the compaction instead.
 //
-// **The method chain** (P17 T190, ADR-0040). A compaction Pi starts with no
+// **The method chain** (P17 T190, ADR-0040). A compaction Engine starts with no
 // agent note pending goes through `compaction.method_order` (default note,
 // handoff, shake, summary) from `session_before_compact`: the handoff side
-// call returns a templated note as Pi's summary; shake records which tool
-// results to drop, applies them on `context` from then on, and cancels Pi's
-// compaction; otherwise Pi's summary runs. A compaction the agent's own note
-// asked for is the `note` method and is left to Pi, as before. Each row in
+// call returns a templated note as Engine's summary; shake records which tool
+// results to drop, applies them on `context` from then on, and cancels Engine's
+// compaction; otherwise Engine's summary runs. A compaction the agent's own note
+// asked for is the `note` method and is left to Engine, as before. Each row in
 // `compactions` names the method and what fell through before it.
 //
-// **Public Pi API only** (spec story 26): `context`, `tool_call`, `turn_end`,
+// **Public Engine API only** (spec story 26): `context`, `tool_call`, `turn_end`,
 // `agent_settled`, `before_agent_start`, `session_before_compact`,
 // `session_compact(_failed)`,
-// `ctx.getContextUsage()`, `ctx.compact()`, `ctx.abort()`, `pi.registerTool`,
-// `pi.registerCommand`, `pi.appendEntry`, `pi.sendMessage` and
+// `ctx.getContextUsage()`, `ctx.compact()`, `ctx.abort()`, `engine.registerTool`,
+// `engine.registerCommand`, `engine.appendEntry`, `engine.sendMessage` and
 // `ctx.sessionManager.getEntries()`. Nothing here reaches into Lykos's session.
 //
 // **Its setting is `context_strategy: self-compact`** plus the `self_compact:`
 // table, carried in by `SELF_COMPACT_POLICY_ENV`, which boot sets from the
-// resolved configuration before Pi loads extensions. Any other strategy loads
+// resolved configuration before Engine loads extensions. Any other strategy loads
 // it inert: no tool, no handler, no command. Loaded outside Lykos, with no
 // policy in the environment, it also does nothing.
 //
@@ -75,8 +75,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Type } from "typebox";
-import { buildSessionContext, estimateTokens } from "@earendil-works/pi-coding-agent";
-import type { CompactionResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { buildSessionContext, estimateTokens } from "@lykos/coding-agent";
+import type { CompactionResult, ExtensionAPI, ExtensionContext } from "@lykos/coding-agent";
 import { DEFAULT_METHOD_ORDER, parseCompactArgs, runChain, type CompactionMethod, type FellThrough } from "../../loop/compaction-chain.js";
 import {
   applyShakes,
@@ -178,7 +178,7 @@ function readPrompt(cwd: string, file: string, fallback: string): string {
 }
 
 /**
- * Pi declines to compact a context that is already compacted or too small to
+ * Engine declines to compact a context that is already compacted or too small to
  * cut (`AgentSession.compact`). Retrying changes nothing: the context is
  * intact and small, so the handoff ends by returning the note.
  */
@@ -190,7 +190,7 @@ function isCancelled(error: Error): boolean {
   return error.name === "AbortError" || /cancell?ed|aborted/i.test(error.message);
 }
 
-export default function lykosSelfCompact(pi: ExtensionAPI): void {
+export default function lykosSelfCompact(engine: ExtensionAPI): void {
   // Read once, at load: a later session in the same process sets its own.
   const policy: SelfCompactPolicy | null = decodeSelfCompactPolicyEnv(process.env[SELF_COMPACT_POLICY_ENV]);
   if (policy === null || !policy.enabled) return;
@@ -198,12 +198,12 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
   const methodOrder: readonly CompactionMethod[] = policy.methodOrder ?? DEFAULT_METHOD_ORDER;
   let announced: SelfCompactLevel = "below";
   /**
-   * What the chain decided for the Pi-started compaction now in flight, kept
+   * What the chain decided for the Engine-started compaction now in flight, kept
    * from `session_before_compact` to the `session_compact(_failed)` that
-   * records it. Pi runs one compaction at a time.
+   * records it. Engine runs one compaction at a time.
    */
   let chosen: { method: CompactionMethod; tried: FellThrough[]; usage?: HandoffUsage } | undefined;
-  /** Set when this extension cancelled Pi's compaction on purpose (a shake, or a refused `/compact`), so the failed event that follows is not a row of its own. */
+  /** Set when this extension cancelled Engine's compaction on purpose (a shake, or a refused `/compact`), so the failed event that follows is not a row of its own. */
   let cancelledOnPurpose = false;
   /** The prompt-cache key the last live request sent, for the side call to share (see self-compact-handoff.ts). */
   let liveCacheKey: LiveCacheKey | undefined;
@@ -218,7 +218,7 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
   let savedThisTurn = false;
   /** Set by `/self-compact`; the next handoff says the person asked for it. */
   let requestedByCommand = false;
-  /** True while one of OUR compactions runs, so Pi's events for it are not recorded twice. */
+  /** True while one of OUR compactions runs, so Engine's events for it are not recorded twice. */
   let compactingOurs = false;
   let finishing = false;
 
@@ -239,7 +239,7 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
     });
 
   const record = (r: SelfCompactRecord): void => {
-    pi.appendEntry(SELF_COMPACT_ENTRY_TYPE, r);
+    engine.appendEntry(SELF_COMPACT_ENTRY_TYPE, r);
   };
 
   const init = (ctx: ExtensionContext): void => {
@@ -304,7 +304,7 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
   };
 
   /**
-   * The context as the live turn sends it: Pi's own, rebuilt from the session's
+   * The context as the live turn sends it: Engine's own, rebuilt from the session's
    * current BRANCH (never every entry: a forked session has others), with the
    * recorded prunes and shakes applied. The one rebuild the side call, shake and
    * the after-estimate all read.
@@ -317,11 +317,11 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
     return { messages, branch };
   };
 
-  /** Pi's estimate of the context as the next request will send it: the figure a compaction leaves behind. */
+  /** Engine's estimate of the context as the next request will send it: the figure a compaction leaves behind. */
   const estimateContextTokens = (ctx: ExtensionContext): number =>
     liveMessages(ctx).messages.reduce((sum, m) => sum + estimateTokens(m), 0);
 
-  /** What the chain decided for the Pi-started compaction that just ended, once; a summary by default. */
+  /** What the chain decided for the Engine-started compaction that just ended, once; a summary by default. */
   const takeChosen = (): NonNullable<typeof chosen> => {
     const via = chosen ?? { method: "summary" as const, tried: [] as FellThrough[] };
     chosen = undefined;
@@ -357,8 +357,8 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
       if (h.phase === "pending") {
         let compacted = false;
         let declined = false;
-        // The agent's note asked for this compaction, so it is the note method's (Pi's summariser
-        // still writes the summary underneath); with `note` out of the order it is Pi's summary.
+        // The agent's note asked for this compaction, so it is the note method's (Engine's summariser
+        // still writes the summary underneath); with `note` out of the order it is Engine's summary.
         const noteAttempt = { method: (methodOrder.includes("note") ? "note" : "summary") as CompactionMethod, tried: [] };
         for (let attempt = 1; attempt <= SELF_COMPACT_MAX_ATTEMPTS; attempt += 1) {
           const before = figures(ctx)?.tokens ?? null;
@@ -402,7 +402,7 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
         }
         if (declined) {
           const done = setPhase("delivered", "uncompacted");
-          pi.sendMessage(noteMessage(done), { triggerTurn: true });
+          engine.sendMessage(noteMessage(done), { triggerTurn: true });
           return;
         }
         if (!compacted) {
@@ -414,13 +414,13 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
       }
       const done = setPhase("delivered", "compaction");
       // Starts the next turn: the note is the first thing the agent reads.
-      pi.sendMessage(noteMessage(done), { triggerTurn: true });
+      engine.sendMessage(noteMessage(done), { triggerTurn: true });
     } finally {
       finishing = false;
     }
   };
 
-  pi.on("context", (event, ctx) => {
+  engine.on("context", (event, ctx) => {
     // T190: a shake is a recorded decision applied to every request after it (ADR-0039's way).
     const shaken = shakenIds(shakeRecordsFromEntries(ctx.sessionManager.getBranch()));
     applyShakes(event.messages, shaken);
@@ -428,7 +428,7 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
     const f = figures(ctx);
     if (f === undefined || f.tokens === null) return unchanged;
     const resolved = resolve(ctx, f.contextWindow);
-    if (resolved === undefined) return unchanged; // below the smallest tier: Pi's compaction is in charge
+    if (resolved === undefined) return unchanged; // below the smallest tier: Engine's compaction is in charge
     const level = levelFor(f.tokens, resolved.thresholds);
     if (levelRank(level) <= levelRank(announced)) {
       announced = level; // a fall re-arms the lines below it; equal is already said
@@ -456,7 +456,7 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
   });
 
   // Story 43: past the cutoff only `self_compact` runs.
-  pi.on("tool_call", (event, ctx) => {
+  engine.on("tool_call", (event, ctx) => {
     init(ctx);
     if (event.toolName === SELF_COMPACT_TOOL_NAME) return undefined;
     const f = figures(ctx);
@@ -467,21 +467,21 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
   });
 
   // The turn that saved a note is the last one on the full context.
-  pi.on("turn_end", (_event, ctx) => {
+  engine.on("turn_end", (_event, ctx) => {
     if (!savedThisTurn) return;
     savedThisTurn = false;
     ctx.abort();
   });
 
   // "Compacts once idle": the run is over, nothing is streaming.
-  pi.on("agent_settled", async (_event, ctx) => {
+  engine.on("agent_settled", async (_event, ctx) => {
     init(ctx);
     if (inherited) return; // a resumed session's handoff finishes with its first message
     await finish(ctx);
   });
 
   // A resumed session's unfinished handoff: the note comes back once, with the first message.
-  pi.on("before_agent_start", (_event, ctx) => {
+  engine.on("before_agent_start", (_event, ctx) => {
     init(ctx);
     if (!inherited || handoff === undefined) return undefined;
     inherited = false;
@@ -489,20 +489,20 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
     return { message: noteMessage(done) };
   });
 
-  // Pi's own compactions while this strategy is active: the last resort
+  // Engine's own compactions while this strategy is active: the last resort
   // underneath (story 38) is recorded beside the handoff's. T190: a compaction
-  // Pi starts with no agent note goes through the method chain first.
+  // Engine starts with no agent note goes through the method chain first.
   const piTrigger = (reason: "manual" | "threshold" | "overflow"): CompactionTrigger =>
-    reason === "manual" ? "manual" : reason === "threshold" ? "pi-threshold" : "pi-overflow";
+    reason === "manual" ? "manual" : reason === "threshold" ? "engine-threshold" : "engine-overflow";
 
   // Observed, never changed: the cache key the live turn sends, which the handoff side call shares.
-  pi.on("before_provider_request", (event, ctx) => {
+  engine.on("before_provider_request", (event, ctx) => {
     // Kept with the model it was sent to, and dropped when the newest request has none: a switch must not carry a key over.
     liveCacheKey = observeCacheKey(event.payload, ctx.model);
     return undefined;
   });
 
-  pi.on("session_before_compact", async (event, ctx) => {
+  engine.on("session_before_compact", async (event, ctx) => {
     init(ctx);
     chosen = undefined;
     if (compactingOurs) return undefined; // the note's own compaction: finish() records it
@@ -514,7 +514,7 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
       cancelledOnPurpose = true;
       return { cancel: true };
     }
-    // A note already saved is the agent's own handoff: nothing for the chain to write. Pi's
+    // A note already saved is the agent's own handoff: nothing for the chain to write. Engine's
     // summariser compacts, as for `finish`, and the note comes back after it. A method the person
     // named wins over it (ADR-0040): the note stays pending and is delivered at the next idle moment.
     if (asked.method === undefined && handoff !== undefined && handoff.phase === "pending") {
@@ -533,8 +533,8 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
         note: async () => ({ fell: "the agent left no note" }),
         handoff: async () => {
           // The live turn's tools, in its order, sent with tool choice none: they open the cached prefix.
-          const all = new Map(pi.getAllTools().map((t) => [t.name, t]));
-          const tools = pi
+          const all = new Map(engine.getAllTools().map((t) => [t.name, t]));
+          const tools = engine
             .getActiveTools()
             .flatMap((name) => {
               const t = all.get(name);
@@ -549,13 +549,13 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
           if (made.failure !== undefined) {
             // The call was paid for whether or not it wrote a note: the usage rides the row's
             // fell_through entry and reaches `calls` through the session's usage entry.
-            if (made.usage !== undefined) pi.appendEntry(HANDOFF_USAGE_ENTRY_TYPE, made.usage);
+            if (made.usage !== undefined) engine.appendEntry(HANDOFF_USAGE_ENTRY_TYPE, made.usage);
             return { fell: made.failure, ...(made.usage !== undefined ? { usage: compactionUsage(made.usage) } : {}) };
           }
           return { ran: { method: "handoff", document: made.document, usage: made.usage } };
         },
         shake: async () => {
-          // Shake is no compaction to Pi: it cancels Pi's, and a cancelled compaction is not retried, so an
+          // Shake is no compaction to Engine: it cancels Engine's, and a cancelled compaction is not retried, so an
           // overflow that is waiting to retry its turn needs a real summary instead.
           if (event.willRetry) return { fell: "an overflow retry needs a summary, not a cancelled compaction" };
           const { messages, branch } = liveMessages(ctx);
@@ -583,14 +583,14 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
       };
     }
     if (done?.method === "shake") {
-      pi.appendEntry(SHAKE_ENTRY_TYPE, done.plan);
+      engine.appendEntry(SHAKE_ENTRY_TYPE, done.plan);
       record(
         compactionRecord(ctx, {
           trigger: piTrigger(event.reason),
           result: "ok",
           attempt: 1,
           tokens_before: tokensBefore,
-          // An estimate: the measured figure Pi reported, less the chars/4 estimate of what the shake dropped.
+          // An estimate: the measured figure Engine reported, less the chars/4 estimate of what the shake dropped.
           tokens_after: Math.max(0, tokensBefore - done.plan.tokens_saved),
           method: "shake",
           tried: outcome.tried,
@@ -605,7 +605,7 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
     }
     if (asked.method === "shake") {
       // Shake was asked for alone, and a summary is a model call nobody asked for: the compaction
-      // fails, with the reason, instead of falling through to Pi's summariser.
+      // fails, with the reason, instead of falling through to Engine's summariser.
       const reason = outcome.tried[0]?.reason ?? "the compaction was aborted";
       record(
         compactionRecord(ctx, {
@@ -628,7 +628,7 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
     return undefined;
   });
 
-  pi.on("session_compact", (event, ctx) => {
+  engine.on("session_compact", (event, ctx) => {
     if (compactingOurs) return;
     const via = takeChosen();
     record(
@@ -644,7 +644,7 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
       }),
     );
   });
-  pi.on("session_compact_failed", (event, ctx) => {
+  engine.on("session_compact_failed", (event, ctx) => {
     if (compactingOurs) return;
     if (cancelledOnPurpose) {
       cancelledOnPurpose = false; // our own cancellation (a shake, whose row is written, or a refused command, which has none), not a failed compaction
@@ -664,12 +664,12 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
         usage: compactionUsage(via.usage),
       }),
     );
-    // A handoff that wrote its note but whose compaction did not land was still paid for. Pi reports no usage
+    // A handoff that wrote its note but whose compaction did not land was still paid for. Engine reports no usage
     // for a compaction that failed or was aborted, so the call reaches `calls` through this entry: exactly once.
-    if (via.method === "handoff" && via.usage !== undefined) pi.appendEntry(HANDOFF_USAGE_ENTRY_TYPE, via.usage);
+    if (via.method === "handoff" && via.usage !== undefined) engine.appendEntry(HANDOFF_USAGE_ENTRY_TYPE, via.usage);
   });
 
-  pi.registerTool({
+  engine.registerTool({
     name: CONTEXT_USAGE_TOOL_NAME,
     label: "Context usage",
     description: CONTEXT_USAGE_DESCRIPTION,
@@ -686,7 +686,7 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
         if (f.tokens !== null) out.percent = Math.round((f.tokens / f.contextWindow) * 1000) / 10;
         if (resolved === undefined) {
           const smallest = table.tiers[0];
-          out.self_compact = `off: the window is below the smallest tier${smallest !== undefined ? ` (${formatTokens(smallest.window)})` : ""}; Pi's own compaction is in charge`;
+          out.self_compact = `off: the window is below the smallest tier${smallest !== undefined ? ` (${formatTokens(smallest.window)})` : ""}; Engine's own compaction is in charge`;
         } else {
           out.tier = formatTokens(resolved.tier.window);
           out.thresholds = { ...resolved.thresholds, source: resolved.source };
@@ -697,7 +697,7 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
     },
   });
 
-  pi.registerTool({
+  engine.registerTool({
     name: SELF_COMPACT_TOOL_NAME,
     label: "Self-compact",
     description: SELF_COMPACT_DESCRIPTION,
@@ -733,7 +733,7 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
     },
   });
 
-  pi.registerCommand(SELF_COMPACT_COMMAND, {
+  engine.registerCommand(SELF_COMPACT_COMMAND, {
     description: "Ask the agent to write a note to self and compact now (retries a pending compaction)",
     handler: async (args, ctx) => {
       init(ctx);
@@ -745,7 +745,7 @@ export default function lykosSelfCompact(pi: ExtensionAPI): void {
       requestedByCommand = true;
       const request = args.trim().length > 0 ? `\n\nThe person added: ${args.trim()}` : "";
       const text = prompt(ctx.cwd, "command", DEFAULT_COMMAND_PROMPT).replace("{request}", request);
-      pi.sendMessage(
+      engine.sendMessage(
         { customType: SELF_COMPACT_REQUEST_TYPE, content: text, display: true },
         ctx.isIdle() ? { triggerTurn: true } : { triggerTurn: true, deliverAs: "steer" },
       );

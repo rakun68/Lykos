@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { Type } from "typebox";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "@lykos/coding-agent";
 import {
   AutoApproveGate,
   DenialLog,
@@ -329,7 +329,7 @@ describe("P10.9 D3 a throwing extension is reported and counted", () => {
 // ---------------------------------------------------------------------------
 
 describe("P10.9 D1 two surfaces, no mirroring", () => {
-  it("the eleven events are Lykos's own names and none of them is a Pi event name", () => {
+  it("the eleven events are Lykos's own names and none of them is a Engine event name", () => {
     assert.deepEqual([...LYKOS_EVENTS], [
       "post_edit_check",
       "verification_verdict",
@@ -343,8 +343,8 @@ describe("P10.9 D1 two surfaces, no mirroring", () => {
       "session_end",
       "job_end",
     ]);
-    // Pi's own event vocabulary, as `loop/harness-extension.ts` uses it. If a
-    // name ever appeared in both lists, a Pi release could change a Lykos
+    // Engine's own event vocabulary, as `loop/harness-extension.ts` uses it. If a
+    // name ever appeared in both lists, a Engine release could change a Lykos
     // extension's payload — which is the coupling D1 exists to prevent.
     const piEvents = [
       "turn_start",
@@ -362,7 +362,7 @@ describe("P10.9 D1 two surfaces, no mirroring", () => {
     const host = hostWith(new RecordingGate());
     let fired = 0;
     host.install({ name: "x", register: (api) => api.on("checkpoint_written", () => (fired += 1)) });
-    // A Pi event passing through the runtime never enters this bus at all;
+    // A Engine event passing through the runtime never enters this bus at all;
     // emitting something nothing listens for is simply a no-op.
     host.emit("memory_injected", { ids: [], count: 0, tokens: 0, skipped: 0, stale: 0, available: 0 });
     assert.equal(fired, 0);
@@ -435,7 +435,7 @@ describe("P10.9 D6 interface registration exists and refuses", () => {
     assert.match(INTERFACE_REGISTRATION_REFUSAL, /break a product surface/);
     // D8's escape hatch is named in the refusal itself, where somebody who
     // just hit the boundary is standing.
-    assert.match(INTERFACE_REGISTRATION_REFUSAL, /write a Pi\s+extension/);
+    assert.match(INTERFACE_REGISTRATION_REFUSAL, /write a Engine\s+extension/);
   });
 });
 

@@ -1,4 +1,4 @@
-// The four gated shadows of Pi's write/edit/bash/powershell. Operations stay
+// The four gated shadows of Engine's write/edit/bash/powershell. Operations stay
 // in `gate/approval.ts` (the gate); this module owns the tool definitions that
 // shadow the built-ins so every mutating call goes through that gate.
 
@@ -11,7 +11,7 @@ import {
   createWriteToolDefinition,
   type ToolDefinition,
   type WriteOperations,
-} from "@earendil-works/pi-coding-agent";
+} from "@lykos/coding-agent";
 import {
   buildBashOperations,
   buildEditOperations,
@@ -29,7 +29,7 @@ export const POWERSHELL_TOOL_NAME = "powershell";
  * T168 part B (`edit.require_read`): `write`'s operations, with the read record
  * in front of the approval gate.
  *
- * Pi's write calls `operations.writeFile(path, content)` inside the file's
+ * Engine's write calls `operations.writeFile(path, content)` inside the file's
  * mutation queue, and `buildWriteOperations`' `writeFile` is where the gate is
  * asked. The check runs here, one step ahead of it, so a write that is going to
  * be rejected never reaches the human as a question, and it runs under the same
@@ -69,7 +69,7 @@ function recordedWriteOperations(inner: WriteOperations, reads: FileReadRecord, 
  *
  * P10.4 (ticket 13, D3): `powershell` joined this list rather than getting a
  * module of its own. It is a shell; it belongs beside the other shell, built
- * the same way, from operations that differ only in which child process Pi
+ * the same way, from operations that differ only in which child process Engine
  * spawns. It was dropped early on because "the sandbox is Linux" — but the
  * machine the maintainer actually works on is Windows, and the reasoning
  * never covered the host path.
@@ -89,7 +89,7 @@ export function buildGatedTools(
         : buildWriteOperations(cwd, gate, denials),
   });
   return [
-    // Pi's own description, byte for byte, unless `edit.require_read` is on.
+    // Engine's own description, byte for byte, unless `edit.require_read` is on.
     reads?.requireRead === true ? { ...write, description: `${write.description}${REQUIRE_READ_SENTENCE}` } : write,
     createEditToolDefinition(cwd, { operations: buildEditOperations(cwd, gate, denials) }),
     createBashToolDefinition(cwd, { operations: buildBashOperations(cwd, gate, denials, opts) }),

@@ -6,9 +6,9 @@
 // No device fingerprint headers are sent (see below).
 // Refresh at the same token endpoint.
 //
-// Credential shape (plan D2): Pi 0.84.3's kimi-coding.js stores `type`, `access`, `refresh`,
+// Credential shape (plan D2): Engine 0.84.3's kimi-coding.js stores `type`, `access`, `refresh`,
 // `expires`. The account id comes from the JWT user_id/sub claim. Both old and new rows
-// resolve through Pi's toAuth ({ headers: { Authorization: `Bearer ${credential.access}` } }).
+// resolve through Engine's toAuth ({ headers: { Authorization: `Bearer ${credential.access}` } }).
 
 import {
   type FetchLike,
@@ -29,7 +29,7 @@ export const KIMI_REQUEST_TIMEOUT_MS = 30_000;
 
 /**
  * Plan D3: Kimi accepts `X-Msh-*` device headers (host name, OS version, device model, device
- * id). Pi 0.84.3's kimi-coding.js sends none of them and its login works, so Lykos sends none either: no machine identifier leaves the machine that Pi's flow did
+ * id). Engine 0.84.3's kimi-coding.js sends none of them and its login works, so Lykos sends none either: no machine identifier leaves the machine that Engine's flow did
  * not already send.
  */
 export function getKimiBaseUrl(override?: string): string {

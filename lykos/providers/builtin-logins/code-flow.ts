@@ -5,31 +5,31 @@
 // and the hex state with its `code#state` fragment.
 //
 // Deliberate choices:
-// - The listener binds 127.0.0.1 only, as Pi 0.84.3's own flows do (`CALLBACK_HOST` in
-//   pi-ai dist/auth/oauth/anthropic.js).
+// - The listener binds 127.0.0.1 only, as Engine 0.84.3's own flows do (`CALLBACK_HOST` in
+//   lykos-ai dist/auth/oauth/anthropic.js).
 // - No `/launch` route and no native-scheme receiver: neither provider here uses one.
 // - A failed token request names its status only: the body may carry a token. No thrown message here carries a token.
-// - The interaction is Pi's native one (`prompt` / `notify`), which `runLoginFlow` supplies.
+// - The interaction is Engine's native one (`prompt` / `notify`), which `runLoginFlow` supplies.
 
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@lykos/coding-agent";
 
-/** Pi's native provider (`registerNativeProvider`'s argument). */
+/** Engine's native provider (`registerNativeProvider`'s argument). */
 export type NativeProvider = Parameters<ModelRuntime["registerNativeProvider"]>[0];
 export type NativeOAuth = NonNullable<NativeProvider["auth"]["oauth"]>;
-/** Pi's `ProviderAuthInteraction`: `prompt`, `notify` and a required `signal`. */
+/** Engine's `ProviderAuthInteraction`: `prompt`, `notify` and a required `signal`. */
 export type LoginInteraction = Parameters<NativeOAuth["login"]>[0];
-/** Pi's stored `OAuthCredential` (`type: "oauth"`, `access`, `refresh`, `expires`, extras). */
+/** Engine's stored `OAuthCredential` (`type: "oauth"`, `access`, `refresh`, `expires`, extras). */
 export type OAuthCredential = Parameters<NativeOAuth["refresh"]>[0];
 export type FetchLike = typeof globalThis.fetch;
 
 export const CALLBACK_TIMEOUT_MS = 300_000;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
-/** The listener's bind host: Pi 0.84.3's default `PI_OAUTH_CALLBACK_HOST` fallback. */
+/** The listener's bind host: Engine 0.84.3's default `LYKOS_OAUTH_CALLBACK_HOST` fallback. */
 export const LOOPBACK_BIND_HOST = "127.0.0.1";
-/** Pi 0.84.3's manual prompt message (anthropic.js and openai-codex.js). */
+/** Engine 0.84.3's manual prompt message (anthropic.js and openai-codex.js). */
 export const MANUAL_CODE_MESSAGE = "Complete login in your browser, or paste the authorization code / redirect URL here:";
 
 export class OAuthLoginError extends Error {
@@ -107,7 +107,7 @@ export interface CredentialMap {
 
 /**
  * Maps a token response: `access_token`, `refresh_token`, and `expires_in` seconds. A missing refresh token keeps `previousRefresh`.
- * The result is Pi's credential shape: `type`, `access`, `refresh`, `expires`, plus extras.
+ * The result is Engine's credential shape: `type`, `access`, `refresh`, `expires`, plus extras.
  */
 export function mapTokenResponse(
   provider: string,

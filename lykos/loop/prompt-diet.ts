@@ -10,12 +10,12 @@
 //          file content is stubbed at tool_result time so a second read
 //          of the same bytes never enters history.
 //   T21.2  Tight tool-result formatting. Byte caps with an explicit
-//          `[lykos-trunc:]` marker, applied on Pi's documented
+//          `[lykos-trunc:]` marker, applied on Engine's documented
 //          `tool_result` hook as the result is produced — not on the
 //          `context` hook, which would rewrite already-cached messages
-//          (T19: that busts the prefix T17 just stabilised). Pi tools
+//          (T19: that busts the prefix T17 just stabilised). Engine tools
 //          are not rewritten (AGENTS.md rule 3).
-//   T21.3  AGENTS.md is first-class alongside CLAUDE.md. Pi 0.84.3's
+//   T21.3  AGENTS.md is first-class alongside CLAUDE.md. Engine 0.84.3's
 //          loadContextFileFromDir is XOR per directory (first of
 //          AGENTS.override.md / AGENTS.md / CLAUDE.md). This walk loads
 //          both AGENTS.md and CLAUDE.md when both exist. Frozen at boot
@@ -25,7 +25,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
-/** Tighter than Pi's built-in 50KB live cap; larger than T19's 16KB stale snip. */
+/** Tighter than Engine's built-in 50KB live cap; larger than T19's 16KB stale snip. */
 export const DEFAULT_TOOL_RESULT_MAX_BYTES = 32_768;
 
 export const DIET_HEADING = "## lykos-diet";
@@ -119,7 +119,7 @@ export interface DietToolResult {
 /**
  * T21.1: the lean rules, stated once, frozen at boot. No cwd, no clock, no
  * git — those already live in the T17 boot block. Context-file bodies go
- * through Pi's `<project_context>` via agentsFilesOverride, not here.
+ * through Engine's `<project_context>` via agentsFilesOverride, not here.
  */
 export function assembleDietHead(): string {
   return [
@@ -362,7 +362,7 @@ function realPathOr(path: string): string {
 }
 
 /**
- * One directory's context files. Pi 0.84.3 picks the first of
+ * One directory's context files. Engine 0.84.3 picks the first of
  * AGENTS.override.md / AGENTS.md / AGENTS.MD / CLAUDE.md / CLAUDE.MD.
  * T21.3 loads AGENTS.md and CLAUDE.md both, when both exist.
  * AGENTS.override.md still replaces the other two in that directory.
@@ -396,14 +396,14 @@ export function loadContextFilesFromDir(dir: string): ContextFile[] {
 
 export interface IngestContextFilesOpts {
   cwd: string;
-  /** Pi's agent dir (the Lykos pi-host, ADR-0027; `config/pi-host.ts`). Global AGENTS.md lives here. */
+  /** Engine's agent dir (the Lykos lykos-home, ADR-0027; `config/lykos-home.ts`). Global AGENTS.md lives here. */
   agentDir?: string;
 }
 
 /**
- * Walk matching Pi's loadProjectContextFiles: global agentDir first, then
+ * Walk matching Engine's loadProjectContextFiles: global agentDir first, then
  * ancestors from filesystem root toward cwd. Per directory, T21.3's AND
- * rather than Pi's XOR. Identical bodies across the walk are kept once
+ * rather than Engine's XOR. Identical bodies across the walk are kept once
  * (T21.1: do not restate). Contents are whatever is on disk at the call —
  * the caller freezes the result at boot (T17.2).
  */

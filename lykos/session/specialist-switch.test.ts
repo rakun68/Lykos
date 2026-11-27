@@ -22,7 +22,7 @@ import { AutoApproveGate, PostureGate, type ApprovalRequest, type ReadOnlyPostur
 import { resolveStandaloneTools, applyToolDeltas } from "../tools.js";
 import { newRetryObservation } from "../loop/retry-observer.js";
 import type { StandaloneSessionState } from "./session.js";
-import type { ModelRuntime, ToolCallEvent } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime, ToolCallEvent } from "@lykos/coding-agent";
 
 function tmp(): string {
   return mkdtempSync(join(tmpdir(), "lykos-specialist-switch-"));

@@ -442,7 +442,7 @@ export class EvalRuntime {
    * D7: one cell, in the context the last one left behind.
    *
    * Serialized through `queue` so that two tool calls in one turn cannot run
-   * two cells in one context at once — Pi runs a model's parallel tool calls
+   * two cells in one context at once — Engine runs a model's parallel tool calls
    * concurrently, and the failure mode there is two half-evaluated cells
    * sharing a global lexical scope.
    */

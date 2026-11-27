@@ -5,23 +5,23 @@
 // Lykos extension, so the only way to install one was in-process code calling
 // `LykosExtensionHost.install` directly.
 //
-// **Everything but the loader is the Pi list's.** `lykos_extensions:` is
+// **Everything but the loader is the Engine list's.** `lykos_extensions:` is
 // validated by `resolveExtensions` (same shape, exact versions, order is load
 // order), resolved per machine by `resolveHostExtensions` (the same
-// `<pi-host>/npm/node_modules/<name>`), reported missing by
+// `<lykos-home>/npm/node_modules/<name>`), reported missing by
 // `hostExtensionNotice`, reconciled by `lykos doctor`, and installed by
-// `installMissingHostExtensions`. Only this file is new, because Pi's loader
-// hands a module Pi's API and a Lykos extension wants Lykos's.
+// `installMissingHostExtensions`. Only this file is new, because Engine's loader
+// hands a module Engine's API and a Lykos extension wants Lykos's.
 //
-// **Entry resolution mirrors Pi's, read at source** (`pi-coding-agent`
+// **Entry resolution mirrors Engine's, read at source** (`lykos-coding-agent`
 // `dist/core/extensions/loader.js` `resolveExtensionEntries`): a
 // `package.json` manifest listing entry files, else `index.ts`, else
-// `index.js`. Pi's manifest key is `pi`; ours is `lykos`, so one package can
-// carry both halves without either loader picking up the other's entry. Pi's
+// `index.js`. Engine's manifest key is `engine`; ours is `lykos`, so one package can
+// carry both halves without either loader picking up the other's entry. Engine's
 // loader takes the module's default export as a factory; so does this one,
 // and it also accepts the `LykosExtension` object shape `api.ts` defines.
 //
-// **The import is native `import()`**, not Pi's jiti: jiti is Pi's
+// **The import is native `import()`**, not Engine's jiti: jiti is Engine's
 // dependency, not Lykos's. A `.js` entry loads everywhere; a `.ts` entry loads
 // where the running Node strips types (Node refuses to do that under
 // `node_modules`, so a published package should ship `.js`).
@@ -38,17 +38,17 @@ import { pathToFileURL } from "node:url";
 import type { HostExtension } from "../config/extensions.js";
 import type { LykosExtensionApi, LykosExtensionHost } from "./api.js";
 
-/** The `package.json` key a Lykos extension package lists its entry files under. Pi's is `pi`. */
+/** The `package.json` key a Lykos extension package lists its entry files under. Engine's is `engine`. */
 export const LYKOS_MANIFEST_KEY = "lykos";
 
 /**
  * The entry files of an installed extension package, or null when it has
  * none. `package.json` `lykos.extensions` first, then `index.ts`, then
- * `index.js` — Pi's order, with Pi's key swapped for ours.
+ * `index.js` — Engine's order, with Engine's key swapped for ours.
  */
 export function resolveLykosExtensionEntries(dir: string): string[] | null {
   // T149: a default extension (`extensions/defaults/`) resolves to its entry
-  // FILE inside Lykos's package, not to a package directory. Pi's loader takes
+  // FILE inside Lykos's package, not to a package directory. Engine's loader takes
   // a file path the same way (`resolveExtensionEntries` is only consulted for
   // a directory).
   try {
@@ -70,7 +70,7 @@ export function resolveLykosExtensionEntries(dir: string): string[] | null {
       }
     } catch {
       // A package.json that does not parse falls through to the index files,
-      // as Pi's loader does; if there are none the caller reports "no entry".
+      // as Engine's loader does; if there are none the caller reports "no entry".
     }
   }
   for (const index of ["index.ts", "index.js"]) {

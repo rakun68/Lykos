@@ -31,7 +31,7 @@ Output tokens decode serially (~124 tokens/sec on DeepSeek V4 Flash). Eliminatin
 ## 2. Token Reduction Levers as Speed Mechanisms
 
 - **Output Diet:** Eliminates conversational preamble and boilerplate, directly reducing output decode time by ~12–15%.
-- **Edit failures are a latency cost too, and Lykos's answer is a numbered `read` plus exact text replacement (T168, ADR-0031).** A failed edit pays for the patch, the retry and usually a re-read. The earlier lever, per-line content-hash anchoring (`pi-hashline-edit`), is no longer shipped; the seconds-per-avoided-failure figure it was credited with was never measured in this ledger.
+- **Edit failures are a latency cost too, and Lykos's answer is a numbered `read` plus exact text replacement (T168, ADR-0031).** A failed edit pays for the patch, the retry and usually a re-read. The earlier lever, per-line content-hash anchoring (`engine-hashline-edit`), is no longer shipped; the seconds-per-avoided-failure figure it was credited with was never measured in this ledger.
 - **Prompt Prefix Caching:** Maximizes cache hit ratio (>78%), slashing Time to First Token (TTFT) by bypassing prompt prefill processing.
 
 ---

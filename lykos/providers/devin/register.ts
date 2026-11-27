@@ -3,7 +3,7 @@
 // `devinProvider()` returns what `registerProvider` takes: api `devin-agent`, the base URL
 // and models from ticket 03's generated table (zero cost, rule 5), Lykos's own
 // `streamSimple`, and the OAuth login (there is no refresh, so an expired
-// credential asks for a new login). Pi is not patched.
+// credential asks for a new login). Engine is not patched.
 
 import { BUILTIN_PROVIDERS } from "../../config/provider-table.js";
 import type { ProviderConfigInput } from "../google-cca/types.js";

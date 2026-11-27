@@ -383,8 +383,8 @@ describe("P14.6 ticket 06: credential_rotated fires from the session's rotation 
     assert.ok((LYKOS_EVENTS as readonly string[]).includes("credential_rotated"));
     const server = await startFakeAnthropicServer();
     const dir = tempDir();
-    const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
-    process.env.PI_CODING_AGENT_DIR = join(dir, "agent");
+    const savedAgentDir = process.env.LYKOS_CODING_AGENT_DIR;
+    process.env.LYKOS_CODING_AGENT_DIR = join(dir, "agent");
     try {
       const secretA = "sk-ant-DISTINCTIVE-SECRET-aaaa-0001";
       const secretB = "sk-ant-DISTINCTIVE-SECRET-bbbb-0002";
@@ -438,8 +438,8 @@ describe("P14.6 ticket 06: credential_rotated fires from the session's rotation 
       const serialized = JSON.stringify(seen);
       assert.ok(!serialized.includes("DISTINCTIVE-SECRET"), "no key reaches an extension through the event");
     } finally {
-      if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-      else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+      if (savedAgentDir === undefined) delete process.env.LYKOS_CODING_AGENT_DIR;
+      else process.env.LYKOS_CODING_AGENT_DIR = savedAgentDir;
       await server.close();
       rmSync(dir, { recursive: true, force: true });
     }

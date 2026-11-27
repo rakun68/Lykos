@@ -29,8 +29,8 @@ afterEach(() => rmSync(userConfig(), { force: true }));
 
 const EXTENSIONS = [
   "extensions:",
-  "  - { name: pi-cache-optimizer, version: 2.8.6 }",
-  "  - { name: pi-hashline-edit, version: 0.8.3 }",
+  "  - { name: engine-cache-optimizer, version: 2.8.6 }",
+  "  - { name: engine-hashline-edit, version: 0.8.3 }",
   `  - { name: lykos-repo-map, version: ${defaultExtensionVersion()} }`,
   "",
 ].join("\n");

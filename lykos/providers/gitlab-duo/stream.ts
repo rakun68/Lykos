@@ -1,20 +1,20 @@
 // GitLab Duo streamSimple adapter.
 //
 // Receives the resolved GitLab token as options.apiKey, exchanges it for a direct access
-// gateway token plus headers (cached 25 min), and delegates to Pi's own streamSimple.
+// gateway token plus headers (cached 25 min), and delegates to Engine's own streamSimple.
 // Defaults to runtime.getProvider("anthropic")!.streamSimple for anthropic-messages,
 // or runtime.getProvider("openai")!.streamSimple for openai-responses.
 
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@lykos/coding-agent";
 import { BUILTIN_PROVIDERS } from "../../config/provider-table.js";
 import { CcaEventStream } from "../google-cca/stream.js";
 import type {
   AssistantMessage,
   AssistantMessageEvent,
-  PiTranscript,
-  PiEventStream,
-  PiModel,
-  PiSimpleStreamOptions,
+  EngineTranscript,
+  EngineEventStream,
+  EngineModel,
+  EngineSimpleStreamOptions,
   StreamSimpleFn,
 } from "../google-cca/types.js";
 import { getDirectAccessToken, GITLAB_DIRECT_ACCESS_URL } from "./oauth.js";
@@ -27,18 +27,18 @@ export interface GitLabDuoStreamSimpleDeps {
 }
 
 export function createGitLabDuoStreamSimple(deps: GitLabDuoStreamSimpleDeps): StreamSimpleFn {
-  return (model: PiModel, context: PiTranscript, options?: PiSimpleStreamOptions) => {
+  return (model: EngineModel, context: EngineTranscript, options?: EngineSimpleStreamOptions) => {
     const stream = new CcaEventStream();
     void run(stream, model, context, options, deps);
-    return stream as unknown as PiEventStream;
+    return stream as unknown as EngineEventStream;
   };
 }
 
 async function run(
   stream: CcaEventStream,
-  model: PiModel,
-  context: PiTranscript,
-  options: PiSimpleStreamOptions | undefined,
+  model: EngineModel,
+  context: EngineTranscript,
+  options: EngineSimpleStreamOptions | undefined,
   deps: GitLabDuoStreamSimpleDeps,
 ): Promise<void> {
   const output: AssistantMessage = {

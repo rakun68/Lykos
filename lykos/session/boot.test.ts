@@ -32,11 +32,11 @@ import { generateEd25519KeyPair, signPayload } from "../seal/crypto.js";
 import type { SealFile } from "../seal/types.js";
 import { withLedgerSync } from "../ledger/use.js";
 import { createSpecialistGuardHandler } from "../tools/specialist-guard-extension.js";
-import type { ModelRuntime, CreateAgentSessionOptions, ToolCallEvent, createAgentSession } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime, CreateAgentSessionOptions, ToolCallEvent, createAgentSession } from "@lykos/coding-agent";
 import type { ResolvedConfig } from "../config/types.js";
 
-// Ticket 08: boot resolves Pi's agent dir through piHostDir(); keep it off the real ~/.lykos/pi-host.
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+// Ticket 08: boot resolves Engine's agent dir through lykosHomeDir(); keep it off the real ~/.lykos/lykos-home.
+process.env.ENGINE_BUILTIN_TOOL_NAMESHOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 const FROZEN: BootArtifacts = {
   cwd: "/home/user/project",
@@ -448,7 +448,7 @@ describe("buildAppendSystemPromptOverride (T33.3 host injection site)", () => {
 
 // 2026-09-03 regression. `lykos` (fullscreen interactive) died on boot with
 // `TypeError: Cannot read properties of undefined (reading '_eventListeners')`
-// thrown inside Pi's `AgentSession.subscribe`. The cause was in
+// thrown inside Engine's `AgentSession.subscribe`. The cause was in
 // `startLiveCapture()` (T53): it lifted `subscribe` off the session object and
 // called it bare, so `this` was undefined inside a PROTOTYPE METHOD. The
 // existing T53 tests could not see it — their fake source is an object
@@ -460,7 +460,7 @@ describe("startLiveCapture (2026-09-03 boot regression)", () => {
       readonly sessionId = "sess-bind-1";
       private readonly _eventListeners: Array<(ev: unknown) => void> = [];
       subscribe(listener: (ev: unknown) => void): () => void {
-        // Identical to Pi's: an unbound call throws on this property access.
+        // Identical to Engine's: an unbound call throws on this property access.
         this._eventListeners.push(listener);
         return () => {
           const i = this._eventListeners.indexOf(listener);
@@ -728,16 +728,16 @@ describe("boot tools_mode and specialist guard enforcement (ticket 02)", () => {
   });
 });
 
-describe("T154: PI_BASE_TOOL_NAMES is Pi's own list", () => {
-  it("equals the keys of createAllToolDefinitions in the installed Pi", async () => {
-    // Not exported from Pi's package entry, so read from its file, as rule 1 asks.
+describe("T154: ENGINE_BUILTIN_TOOL_NAMES is Engine's own list", () => {
+  it("equals the keys of createAllToolDefinitions in the installed Engine", async () => {
+    // Not exported from Engine's package entry, so read from its file, as rule 1 asks.
     // The entry resolves to dist/index.js; its tools module sits beside it.
-    const entry = import.meta.resolve("@earendil-works/pi-coding-agent");
+    const entry = import.meta.resolve("@lykos/coding-agent");
     const toolsUrl = new URL("./core/tools/index.js", entry).href;
     const tools = (await import(toolsUrl)) as {
       createAllToolDefinitions: (cwd: string) => Record<string, unknown>;
     };
-    const { PI_BASE_TOOL_NAMES } = await import("./boot.js");
-    assert.deepEqual([...PI_BASE_TOOL_NAMES].sort(), Object.keys(tools.createAllToolDefinitions(process.cwd())).sort());
+    const { ENGINE_BUILTIN_TOOL_NAMES } = await import("./boot.js");
+    assert.deepEqual([...ENGINE_BUILTIN_TOOL_NAMES].sort(), Object.keys(tools.createAllToolDefinitions(process.cwd())).sort());
   });
 });

@@ -5,8 +5,8 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { isRiskTier } from './tool-risk.js';
 import {
-  PI_DEFAULT_PLUS_SUBAGENTS,
-  PI_DEFAULT_TOOLS,
+  ENGINE_DEFAULT_PLUS_SUBAGENTS,
+  ENGINE_DEFAULT_TOOLS,
   measureToolset,
   piDefaultBaseline,
   piDefaultPlusSubagentsBaseline,
@@ -16,7 +16,7 @@ import {
   MOUNTED_SUBAGENT_TOOLS,
   MOUNTED_TOOLS,
   REGISTRY_OFF_TOOLS,
-  PI_DELEGATE_OMIT_TOOLS,
+  ENGINE_DELEGATE_OMIT_TOOLS,
   SUBAGENT_WORKFLOW_TOOL,
   TOOL_REGISTRY,
   fullSubagentsMeasurement,
@@ -50,7 +50,7 @@ describe("T20.2 documented resident surface", () => {
   //                would make the cheaper of the two the harder to reach.
   //
   // `find` and `ls` stayed mounted for the mirror-image reason: `find` is
-  // `glob`'s implementation under Pi's name, so a resident `find` would be a
+  // `glob`'s implementation under Engine's name, so a resident `find` would be a
   // second schema for one tool, and `ls` is answerable by either of them.
   //
   // P10.7 (ticket 12, D10) widened it again, from seven names to nine, and
@@ -64,9 +64,9 @@ describe("T20.2 documented resident surface", () => {
   //   web_fetch  — the other half of the same pair. A search whose results
   //                cannot be read is a list of URLs, and a fetcher reached
   //                through tool_call puts a round trip in front of every page.
-  it("is the Pi four plus grep, powershell, glob and the web pair", () => {
+  it("is the Engine four plus grep, powershell, glob and the web pair", () => {
     assert.deepEqual([...DEFAULT_RESIDENT_TOOLS], ['read', 'bash', 'edit', 'write', 'commit', 'grep', 'powershell', 'glob', 'web_search', 'web_fetch']);
-    assert.deepEqual([...DEFAULT_RESIDENT_TOOLS].slice(0, 4), [...PI_DEFAULT_TOOLS]);
+    assert.deepEqual([...DEFAULT_RESIDENT_TOOLS].slice(0, 4), [...ENGINE_DEFAULT_TOOLS]);
     for (const name of DEFAULT_RESIDENT_TOOLS) {
       const entry = TOOL_REGISTRY.find((e) => e.name === name);
       assert.ok(entry, name + ' missing from registry');
@@ -92,13 +92,13 @@ describe("T20.2 documented resident surface", () => {
   // Lykos-owned wrappers does not move it. The constant's own comment carries
   // the full reasoning; this pins that it did not quietly change.
   it("the omit-tools default (read, grep, find, ls) is not the post-trim surface", () => {
-    assert.deepEqual([...PI_DELEGATE_OMIT_TOOLS], ['read', 'grep', 'find', 'ls']);
-    assert.equal(matchesDocumentedSurface(PI_DELEGATE_OMIT_TOOLS), false);
+    assert.deepEqual([...ENGINE_DELEGATE_OMIT_TOOLS], ['read', 'grep', 'find', 'ls']);
+    assert.equal(matchesDocumentedSurface(ENGINE_DELEGATE_OMIT_TOOLS), false);
     assert.equal(matchesDocumentedSurface(DEFAULT_RESIDENT_TOOLS), true);
   });
 });
 
-describe("T20.3 pi-subagents keep-or-reconsider", () => {
+describe("T20.3 engine-subagents keep-or-reconsider", () => {
   it("keeps the host trio and drops SubagentWorkflow from the resident allowlist", () => {
     const withHost = resolveResidentTools({ subagents: true });
     // P10.7 (ticket 12): the web pair sits where the registry puts it, which
@@ -188,7 +188,7 @@ describe("T20.3 pi-subagents keep-or-reconsider", () => {
     // trim did not make — the question here is what dropping one tool saves,
     // and it has to be asked with everything else held still.
     const withoutWorkflow = measureToolset(
-      PI_DEFAULT_PLUS_SUBAGENTS.filter((n) => n !== SUBAGENT_WORKFLOW_TOOL),
+      ENGINE_DEFAULT_PLUS_SUBAGENTS.filter((n) => n !== SUBAGENT_WORKFLOW_TOOL),
     );
     assert.ok(withoutWorkflow.complete && withoutWorkflow.tokens !== null);
     const savedByDroppingWorkflow = withExt.tokens - withoutWorkflow.tokens;
@@ -209,9 +209,9 @@ describe("T20.3 pi-subagents keep-or-reconsider", () => {
 
   // P10.3 moved these figures once and P10.4 moved them again. P10.3's move
   // was `edit`: the catalog row was Lykos's hash-anchored tool (replaced by T168's text replacement, +35 across edit and read), 129 tokens
-  // larger than Pi's, so the four-tool surface went 711 -> 840 and the
+  // larger than Engine's, so the four-tool surface went 711 -> 840 and the
   // eight-tool one 8164 -> 8293. P10.4's move is three more resident tools —
-  // grep, powershell and glob — so the resident surface is no longer the Pi
+  // grep, powershell and glob — so the resident surface is no longer the Engine
   // four at all and is priced accordingly. Nothing was backfilled: every
   // number here was re-measured from the catalog on 2026-09-21 with
   // `measureToolset`, the same way the originals were.
@@ -221,13 +221,13 @@ describe("T20.3 pi-subagents keep-or-reconsider", () => {
   // alone, 639 together once the array wrapping is counted once instead of
   // twice. Re-measured from the catalog on 2026-09-21 with `measureToolset`,
   // the same way every figure above it was.
-  it("the resident surface is the Pi four plus P10.4's three and P10.7's two, priced as nine", () => {
+  it("the resident surface is the Engine four plus P10.4's three and P10.7's two, priced as nine", () => {
     const worker = workerSurfaceMeasurement();
     const t41 = piDefaultBaseline();
     assert.equal(t41.tokens, 875);
     assert.equal(worker.count, 10);
     assert.equal(worker.tokens, 2255);
-    // The resident surface is a superset of Pi's default four, so it must
+    // The resident surface is a superset of Engine's default four, so it must
     // cost more than it; an assertion on the direction as well as the figure,
     // because a figure alone cannot say a swap went the wrong way.
     assert.ok(worker.tokens > t41.tokens);
@@ -255,7 +255,7 @@ describe("resolveSessionTools", () => {
 });
 
 describe("matchesDocumentedSurface", () => {
-  // P10.4: the documented surface is seven names now, so the Pi four on its
+  // P10.4: the documented surface is seven names now, so the Engine four on its
   // own no longer matches it. That is the point of the function — it answers
   // "is this session running the surface Lykos documents", and a session
   // still on the old four is not, however reasonable that list looks.
@@ -270,7 +270,7 @@ describe("matchesDocumentedSurface", () => {
     assert.equal(matchesDocumentedSurface(["read", "bash", "edit", "write"]), false);
     assert.equal(matchesDocumentedSurface(["bash", "read", "edit", "write", "commit", "grep", "powershell", "glob", "web_search", "web_fetch"]), false);
     // P10.7: the seven-name surface is not the documented one any more, for
-    // exactly the reason the Pi four stopped being it in P10.4.
+    // exactly the reason the Engine four stopped being it in P10.4.
     assert.equal(matchesDocumentedSurface(["read", "bash", "edit", "write", "commit", "grep", "powershell", "glob"]), false);
     assert.equal(matchesDocumentedSurface([...resident, SUBAGENT_WORKFLOW_TOOL]), false);
     assert.equal(matchesDocumentedSurface(["read", "grep", "find", "ls"]), false);
@@ -320,9 +320,9 @@ describe("catalog specialists used in DECISIONS.md T20", () => {
     // measure(B), which is why the surface is measured whole.
     //
     // `omit` moved by -4, and that one is a CORRECTION rather than a change:
-    // its `ls` row carried `"required": []`, and Pi's typebox schema emits no
+    // its `ls` row carried `"required": []`, and Engine's typebox schema emits no
     // `required` key when nothing is required, so 14 bytes of wire payload
-    // were being priced that Pi never sends. The parity test in
+    // were being priced that Engine never sends. The parity test in
     // `tools/search.test.ts` is what found it, and it is the reason that test
     // compares against the live definition instead of a transcription.
     //
@@ -331,7 +331,7 @@ describe("catalog specialists used in DECISIONS.md T20", () => {
     // one-token difference being the array wrapping paid across a different
     // number of siblings. `omit` and `full` did not move at all, and could
     // not: the first is a pinned third-party package's default and the second
-    // is Pi's own eight, neither of which has anything to do with what Lykos
+    // is Engine's own eight, neither of which has anything to do with what Lykos
     // makes resident.
     //
     // Ticket 24 (bfbf3cb) shortened web_search's description, 314 -> 309
@@ -341,14 +341,14 @@ describe("catalog specialists used in DECISIONS.md T20", () => {
     // either spelling.
     //
     // T179 (P15) made `commit` resident: `worker` 2092 -> 2255 (`commit` priced alone is
-    // 163 tokens), `host` 4232 -> 4395. `full` is Pi's
+    // 163 tokens), `host` 4232 -> 4395. `full` is Engine's
     // own eight and did not move.
     //
     // T168 (ADR-0031) re-measured them on 2026-10-05. `edit` gained `replaceAll`
     // and `read` gained a sentence about its line numbers: `worker` 2057 -> 2092,
-    // `host` 4197 -> 4232 and `full` 8294 -> 8329, +35 each, and the Pi four 840 ->
+    // `host` 4197 -> 4232 and `full` 8294 -> 8329, +35 each, and the Engine four 840 ->
     // 875. `omit` did NOT move, on purpose: it prices what the retired delegate server registered,
-    // with Pi's own `read` row, so its recorded 704 stays 704.
+    // with Engine's own `read` row, so its recorded 704 stays 704.
     assert.equal(omit.tokens, 704);
     assert.equal(worker.tokens, 2255);
     assert.equal(host.tokens, 4395);

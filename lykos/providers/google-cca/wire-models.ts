@@ -1,7 +1,7 @@
 // Per-model wire metadata for the Cloud Code Assist stream.
 //
 // For the two providers whose ids the built-in provider table (`BUILTIN_PROVIDERS`) lists. The model *ids* registered with
-// Pi come only from that table; this file only says how an id is sent on the
+// Engine come only from that table; this file only says how an id is sent on the
 // wire: the upstream wire id (`requestModelId`, and `thinking.effortRouting`
 // per effort), whether thinking is a token budget or a Gemini 3 level, and the
 // compat flags the request builder reads. A model absent here is sent under

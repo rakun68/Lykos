@@ -4,9 +4,9 @@
 // color based on effort too, off low high max is darker to brighter, the
 // color should be light blue like the theme of lykos."
 //
-// The ladder itself is Pi's, not Lykos's (`THINKING_LEVEL_OPTIONS`, read
+// The ladder itself is Engine's, not Lykos's (`THINKING_LEVEL_OPTIONS`, read
 // out of the bundled agent): the provider clamps to what the specific model
-// supports, and inventing a second vocabulary between the user and Pi would
+// supports, and inventing a second vocabulary between the user and Engine would
 // be one more thing to keep in sync. This module adds only the two things a
 // terminal needs on top of it — which token colours a level, and how the
 // composer's border rules read the current one.
@@ -48,7 +48,7 @@ export function effortToken(level: string | null | undefined): SemanticToken {
   return BUCKET[level.toLowerCase()] ?? "effortMid";
 }
 
-/** True when `level` names a rung of Pi's own ladder. */
+/** True when `level` names a rung of Engine's own ladder. */
 export function isEffortLevel(level: string): level is EffortLevel {
   return (EFFORT_LEVELS as readonly string[]).includes(level.toLowerCase());
 }

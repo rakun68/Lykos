@@ -1,10 +1,10 @@
-// LykosCredentialStore: Pi's `CredentialStore` over the Lykos credential db
+// LykosCredentialStore: Engine's `CredentialStore` over the Lykos credential db
 // (ADR-0025).
 //
-// Injected through `createLykosModelRuntime`, so Pi never reads `auth.json`.
-// `read` hands Pi exactly one credential, the one `selectCredential` picks (or,
+// Injected through `createLykosModelRuntime`, so Engine never reads `auth.json`.
+// `read` hands Engine exactly one credential, the one `selectCredential` picks (or,
 // inside a rotation attempt, the row the wrapper chose); no extension API can
-// list the pool. `modify` is Pi's refresh path and is
+// list the pool. `modify` is Engine's refresh path and is
 // serialised across processes by a lease row, because providers rotate the
 // refresh token and two parallel refreshes would log each other out.
 
@@ -57,7 +57,7 @@ export interface LykosCredentialStoreOptions {
   dbPath?: string;
   /**
    * Session id for selection when no request is in flight. Inside a
-   * `streamSimple` call the session id Pi passes there wins (`context.ts`).
+   * `streamSimple` call the session id Engine passes there wins (`context.ts`).
    */
   sessionId?: string;
   /** Environment for `$VAR` and `!command` key sources. Defaults to `process.env`. */
@@ -177,7 +177,7 @@ export class LykosCredentialStore implements CredentialStore {
   }
 
   /**
-   * The row Pi's call for `providerId` must use. Inside a rotation attempt it
+   * The row Engine's call for `providerId` must use. Inside a rotation attempt it
    * is the row the wrapper chose, and only while that row is enabled. Outside
    * one, `read` selects (persisting the session's sticky row), and `modify` /
    * `delete` act on whatever `read` last returned, else on a side-effect-free
@@ -211,7 +211,7 @@ export class LykosCredentialStore implements CredentialStore {
 
   /**
    * D27: one connection per burst of work, closed on the next turn of the
-   * event loop. Pi's availability refresh calls `read` once per provider, a
+   * event loop. Engine's availability refresh calls `read` once per provider, a
    * few hundred times per refresh and several refreshes per request, and a
    * fresh open-and-close costs about 6.5 ms against 0.04 ms for a query on an
    * open connection (measured 2026-09-26). Closing on the next turn rather
@@ -379,7 +379,7 @@ export class LykosCredentialStore implements CredentialStore {
 
   /**
    * Make an OAuth row's access token read as expired, under the row's refresh
-   * lease, so Pi's next auth resolution refreshes it through `modify` (plan
+   * lease, so Engine's next auth resolution refreshes it through `modify` (plan
    * D4: a 401 force-refreshes the same row once). Returns whether it did.
    */
   async expireAccessToken(credentialId: number, signal?: AbortSignal): Promise<boolean> {
@@ -403,7 +403,7 @@ export class LykosCredentialStore implements CredentialStore {
     }
   }
 
-  /** The Pi credential a row stands for; an `api_key` source that does not resolve reads as absent. */
+  /** The Engine credential a row stands for; an `api_key` source that does not resolve reads as absent. */
   private toCredential(row: CredentialRowWithData): Credential | undefined {
     let data: unknown;
     try {
@@ -483,7 +483,7 @@ export class LykosCredentialStore implements CredentialStore {
     try {
       return await withLease(db, active.id, signal, async () => {
         // Re-read inside the lease: a process that waited sees the token the
-        // lease holder just wrote, and Pi's refresh `fn` finds it still valid.
+        // lease holder just wrote, and Engine's refresh `fn` finds it still valid.
         const fresh = readCredentialById(db, active.id);
         const enabled = fresh !== undefined && fresh.disabledCause === null ? fresh : undefined;
         const current = enabled === undefined ? undefined : this.toCredential(enabled);
@@ -500,7 +500,7 @@ export class LykosCredentialStore implements CredentialStore {
   /**
    * Persist what `fn` returned. A refresh of the same account writes to the
    * same row id and never forks a new one. A credential for a different
-   * account or of a different type is a login (Pi's `/login` inside a session)
+   * account or of a different type is a login (Engine's `/login` inside a session)
    * and goes into the pool through `upsertCredential`, so it can neither
    * overwrite another account's row nor turn an `api_key` row into OAuth.
    */
@@ -536,7 +536,7 @@ export class LykosCredentialStore implements CredentialStore {
     upsertCredential(db, providerId, next);
   }
 
-  /** Pi's logout: soft-disable the active row with cause `logout`, serialised against `modify` by the lease. */
+  /** Engine's logout: soft-disable the active row with cause `logout`, serialised against `modify` by the lease. */
   async delete(providerId: string, options?: OperationOptions): Promise<void> {
     options?.signal?.throwIfAborted();
     const db = openCredentialDb(this.dbPath, { create: false });

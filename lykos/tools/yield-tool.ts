@@ -41,7 +41,7 @@
 
 import { Type, type TSchema } from "typebox";
 import { Compile } from "typebox/compile";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 
 export const YIELD_TOOL_NAME = "yield";
 

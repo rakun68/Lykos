@@ -1,5 +1,5 @@
 // T190: the handoff side call's request and the usage of a call that did not
-// become the compaction, with a fake provider standing where Pi's does. What
+// become the compaction, with a fake provider standing where Engine's does. What
 // the whole session records is proved in `cli/scripted-compaction-chain.test.ts`.
 
 import assert from "node:assert/strict";
@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, it } from "node:test";
-import { getCurrentSystemPrompt, getCurrentTools, type TranscriptMessages } from "@earendil-works/pi-ai";
+import { getCurrentSystemPrompt, getCurrentTools, type TranscriptMessages } from "@lykos/ai";
 import lykosSelfCompact from "./lykos-self-compact.js";
 import { AFFINITY_HEADERS_READ_FROM_PI, affinityHeaders, observeCacheKey, requestHandoffDocument, withLiveCacheKey } from "./self-compact-handoff.js";
 import { HANDOFF_USAGE_ENTRY_TYPE, SELF_COMPACT_ENTRY_TYPE, SELF_COMPACT_POLICY_ENV, encodeSelfCompactPolicyEnv, validateSelfCompactConfig } from "../../loop/self-compact.js";
@@ -35,13 +35,13 @@ describe("the live prompt-cache key", () => {
 });
 
 describe("the live session's routing headers", () => {
-  it("are written for a completions model that sets sendSessionAffinityHeaders, as Pi writes them", () => {
+  it("are written for a completions model that sets sendSessionAffinityHeaders, as Engine writes them", () => {
     const fireworks = { api: "openai-completions", provider: "fireworks", baseUrl: "https://api.fireworks.ai/inference/v1", compat: { sendSessionAffinityHeaders: true } };
     assert.deepEqual(affinityHeaders(fireworks, "live"), { session_id: "live", "x-client-request-id": "live", "x-session-affinity": "live" });
     assert.deepEqual(affinityHeaders({ ...fireworks, provider: "openrouter" }, "live"), { "x-session-id": "live" });
     assert.deepEqual(affinityHeaders({ ...fireworks, compat: { sendSessionAffinityHeaders: true, sessionAffinityFormat: "other" } }, "live"), { "x-client-request-id": "live", "x-session-affinity": "live" });
   });
-  it("are written for neither the copilot nor the OAuth path of anthropic-messages, as Pi writes none there", () => {
+  it("are written for neither the copilot nor the OAuth path of anthropic-messages, as Engine writes none there", () => {
     const flagged = { api: "anthropic-messages", provider: "anthropic", compat: { sendSessionAffinityHeaders: true } };
     assert.deepEqual(affinityHeaders(flagged, "live", { apiKey: "sk-ant-oat01-x" }), {});
     assert.deepEqual(affinityHeaders({ ...flagged, provider: "github-copilot" }, "live", { apiKey: "k" }), {});
@@ -51,14 +51,14 @@ describe("the live session's routing headers", () => {
     const flagged = { api: "openai-completions", provider: "fireworks", compat: { sendSessionAffinityHeaders: true } };
     assert.deepEqual(affinityHeaders(flagged, undefined), {});
   });
-  it("were copied from the pi-coding-agent that is installed", () => {
-    let dir = dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent")));
+  it("were copied from the lykos-coding-agent that is installed", () => {
+    let dir = dirname(fileURLToPath(import.meta.resolve("@lykos/coding-agent")));
     let version: string | undefined;
     for (;;) {
       const file = join(dir, "package.json");
       if (existsSync(file)) {
         const pkg = JSON.parse(readFileSync(file, "utf8")) as { name?: string; version?: string };
-        if (pkg.name === "@earendil-works/pi-coding-agent") {
+        if (pkg.name === "@lykos/coding-agent") {
           version = pkg.version;
           break;
         }
@@ -67,11 +67,11 @@ describe("the live session's routing headers", () => {
       if (parent === dir) break;
       dir = parent;
     }
-    assert.notEqual(version, undefined, "could not find the installed @earendil-works/pi-coding-agent package.json above its entry file");
+    assert.notEqual(version, undefined, "could not find the installed @lykos/coding-agent package.json above its entry file");
     assert.equal(
       version,
       AFFINITY_HEADERS_READ_FROM_PI,
-      `affinityHeaders copies the session-affinity header logic of the pi-ai bundled in pi-coding-agent ${AFFINITY_HEADERS_READ_FROM_PI} (openai-completions.js and anthropic-messages.js createClient); pi-coding-agent is now ${version}. Re-read those two functions, update affinityHeaders, then bump AFFINITY_HEADERS_READ_FROM_PI.`,
+      `affinityHeaders copies the session-affinity header logic of the lykos-ai bundled in lykos-coding-agent ${AFFINITY_HEADERS_READ_FROM_PI} (openai-completions.js and anthropic-messages.js createClient); lykos-coding-agent is now ${version}. Re-read those two functions, update affinityHeaders, then bump AFFINITY_HEADERS_READ_FROM_PI.`,
     );
   });
   it("are x-session-affinity alone for anthropic-messages, and nothing without the flag", () => {
@@ -79,7 +79,7 @@ describe("the live session's routing headers", () => {
     assert.deepEqual(affinityHeaders({ api: "anthropic-messages" }, "live"), {});
     assert.deepEqual(affinityHeaders({ api: "openai-completions", compat: {} }, "live"), {});
   });
-  it("are sent by an OpenRouter model without the flag, as x-session-id on both APIs (Pi 1.6.1)", () => {
+  it("are sent by an OpenRouter model without the flag, as x-session-id on both APIs (Engine 1.6.1)", () => {
     assert.deepEqual(affinityHeaders({ api: "anthropic-messages", provider: "openrouter" }, "live", { apiKey: "k" }), { "x-session-id": "live" });
     assert.deepEqual(affinityHeaders({ api: "openai-completions", baseUrl: "https://openrouter.ai/api/v1" }, "live"), { "x-session-id": "live" });
     assert.deepEqual(affinityHeaders({ api: "openai-completions", provider: "openrouter", compat: { sendSessionAffinityHeaders: false } }, "live"), {});
@@ -139,7 +139,7 @@ describe("requestHandoffDocument", () => {
     assert.equal(o.apiKey, "k");
     assert.deepEqual(o.thinkingBudgets, { high: 4096 });
     assert.equal(o.transport, "sse");
-    // Since Pi 1.6.1 the prompt and tools travel as system messages of the transcript.
+    // Since Engine 1.6.1 the prompt and tools travel as system messages of the transcript.
     assert.deepEqual(getCurrentTools(seen.context!.messages as TranscriptMessages), tools);
     assert.equal(getCurrentSystemPrompt(seen.context!.messages as TranscriptMessages), "SYSTEM");
     const payload = (o.onPayload as (p: unknown) => { prompt_cache_key: string })({ prompt_cache_key: "side" });
@@ -199,7 +199,7 @@ describe("a handoff whose compaction does not land (T190)", () => {
     const { handlers, appended } = load();
     const ctx = fakeCtx({ content: [{ type: "text", text: "## Goal\nx" }], stopReason: "stop" });
     const result = (await handlers.get("session_before_compact")!({ ...before, signal: new AbortController().signal }, ctx)) as { compaction: { usage: unknown } };
-    assert.deepEqual(result.compaction.usage, USAGE, "the compaction carries the call's usage: Pi's compaction_end reports it when it lands");
+    assert.deepEqual(result.compaction.usage, USAGE, "the compaction carries the call's usage: Engine's compaction_end reports it when it lands");
     handlers.get("session_compact_failed")!({ type: "session_compact_failed", reason: "threshold", aborted: false, willRetry: false, fromExtension: true, errorMessage: "disk full" }, ctx);
     const [row] = records(appended);
     assert.equal(row!.method, "handoff");
@@ -209,7 +209,7 @@ describe("a handoff whose compaction does not land (T190)", () => {
     assert.equal(usageEntries(appended).length, 1);
   });
 
-  it("when it lands, nothing is appended: Pi's compaction_end already reports the call", async () => {
+  it("when it lands, nothing is appended: Engine's compaction_end already reports the call", async () => {
     const { handlers, appended } = load();
     const ctx = fakeCtx({ content: [{ type: "text", text: "## Goal\nx" }], stopReason: "stop" });
     await handlers.get("session_before_compact")!({ ...before, signal: new AbortController().signal }, ctx);
@@ -218,11 +218,11 @@ describe("a handoff whose compaction does not land (T190)", () => {
     assert.equal(records(appended)[0]!.cache_read_tokens, 300);
   });
 
-  it("a side call that failed is appended once by the hook and not again when Pi's summary lands", async () => {
+  it("a side call that failed is appended once by the hook and not again when Engine's summary lands", async () => {
     const { handlers, appended } = load();
     const ctx = fakeCtx({ content: [], stopReason: "error", errorMessage: "outage" });
     const out = await handlers.get("session_before_compact")!({ ...before, signal: new AbortController().signal }, ctx);
-    assert.equal(out, undefined, "no document: Pi's summary runs");
+    assert.equal(out, undefined, "no document: Engine's summary runs");
     assert.equal(usageEntries(appended).length, 1);
     handlers.get("session_compact")!({ type: "session_compact", reason: "threshold", compactionEntry: { tokensBefore: 9_000, usage: USAGE }, fromExtension: false, willRetry: false }, ctx);
     assert.equal(usageEntries(appended).length, 1);

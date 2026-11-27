@@ -17,13 +17,13 @@
 // prevents.
 //
 // WHY THIS IS BUILT RATHER THAN ADOPTED. §2.1 gives two routes: adopt
-// `pi-lens` (five tool schemas resident forever, an unmeasured package, a
+// `engine-lens` (five tool schemas resident forever, an unmeasured package, a
 // third-party component sitting in the write path) or build the cheap half.
-// The recommendation was to build first and judge `pi-lens` against the
+// The recommendation was to build first and judge `engine-lens` against the
 // resulting number, for three reasons that all still hold: it keeps the
 // write path in Lykos's hands (rule 2 — never delegate what Lykos must own),
 // it registers **zero tool schemas** because it is not a tool the model
-// calls, and the intake bar for `pi-lens` would otherwise have no baseline
+// calls, and the intake bar for `engine-lens` would otherwise have no baseline
 // to measure against.
 //
 // ZERO SCHEMAS, and this is the load-bearing design fact. The check is not a
@@ -227,7 +227,7 @@ export interface CommandRun {
 export type CommandRunner = (command: string, cwd: string, timeoutMs: number) => Promise<CommandRun>;
 
 /**
- * The real runner. `spawn` rather than `spawnSync`: Pi's `tool_result`
+ * The real runner. `spawn` rather than `spawnSync`: Engine's `tool_result`
  * handler may return a promise (`ExtensionHandler<E, R> = ... Promise<R|void>`),
  * so there is no reason to block the event loop for the length of a
  * typecheck — the UI's spinner and the transcript writer both keep running.

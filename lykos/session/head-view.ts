@@ -17,8 +17,8 @@
 // was removed with the container (#47) because it had become a confidently
 // wrong answer for every session.
 //
-// **What cannot be shown, stated rather than guessed.** Pi's own base
-// system prompt is assembled inside the agent process from Pi's resources;
+// **What cannot be shown, stated rather than guessed.** Engine's own base
+// system prompt is assembled inside the agent process from Engine's resources;
 // the host has no copy of it. So `calls.prefix_fingerprint` — sha256 of the
 // FULL assembled prompt plus the active tool names — is not reproducible
 // here, and this module does not pretend otherwise (`fingerprints.note`).
@@ -52,7 +52,7 @@ import {
   type ContextFileKind,
 } from "../loop/prompt-diet.js";
 import { resolveSessionTools } from "../tools.js";
-import { piHostDir } from "../config/pi-host.js";
+import { lykosHomeDir } from "../config/home.js";
 import {
   buildMemoryHead,
   MEMORY_HEADING,
@@ -109,7 +109,7 @@ export interface HeadEnvironment {
 
 export interface HeadView {
   environment: HeadEnvironment;
-  /** In assembly order, after Pi's own base prompt (which is not visible here). */
+  /** In assembly order, after Engine's own base prompt (which is not visible here). */
   blocks: HeadBlock[];
   bootFields: Record<HeadField, string>;
   contextFiles: HeadContextFile[];
@@ -223,9 +223,9 @@ export function buildHeadView(opts: BuildHeadViewOpts): HeadView {
     project: basename(hostCwd),
     gitHead: opts.gitHead ?? gitHeadOnce(hostCwd),
     // T33: this must print the SAME value a session would actually run with,
-    // not a placeholder. ADR-0027: that is the generated pi-host
-    // `session/boot.ts` passes Pi, from the one resolver.
-    agentDir: piHostDir(env),
+    // not a placeholder. ADR-0027: that is the generated lykos-home
+    // `session/boot.ts` passes Engine, from the one resolver.
+    agentDir: lykosHomeDir(env),
   };
 
   const bootArtifacts = {
@@ -250,7 +250,7 @@ export function buildHeadView(opts: BuildHeadViewOpts): HeadView {
     : resolvePonytailAndSpecialistHeads(opts.specialistInstructions);
   // Specialists ticket 05: the roster the session offers the model, computed
   // from the same pieces `boot()` runs (loader discovery + roster filter +
-  // cap). Skills are a Pi-native prompt component (`<available_skills>`), not
+  // cap). Skills are a engine-native prompt component (`<available_skills>`), not
   // a Lykos append block — surfaced here so `lykos prompt` can finally say
   // which skills the active specialist loaded, rather than omitting them.
   const loadedSkills = resolveLoadedSkills(hostCwd, opts.skills);
@@ -269,7 +269,7 @@ export function buildHeadView(opts: BuildHeadViewOpts): HeadView {
 
   const blocks: HeadBlock[] = [
     block(BOOT_HEADING, "T17", `frozen environment: ${HEAD_FIELD_ORDER.join(", ")}`, true, null, bootHead),
-    block(IDENTITY_HEADING, "identity fix 2026-09-01", "answer as Lykos, not Pi", true, null, assembleIdentityHead()),
+    block(IDENTITY_HEADING, "identity fix 2026-09-01", "answer as Lykos, not Engine", true, null, assembleIdentityHead()),
     block(
       DIET_HEADING,
       "T21",
@@ -324,7 +324,7 @@ export function buildHeadView(opts: BuildHeadViewOpts): HeadView {
       heads.ponytail,
     ),
     // Specialists ticket 05: which skills the active specialist loaded. Skills sit
-    // in Pi's base prompt, not a Lykos append block, so this block documents
+    // in Engine's base prompt, not a Lykos append block, so this block documents
     // them.
     block(
       SKILLS_HEADING,
@@ -387,7 +387,7 @@ export function buildHeadView(opts: BuildHeadViewOpts): HeadView {
       outputStyleEnabled ? assembleOutputStyleHead(outputStyleText) : "",
     ),
     // T148: the repo map is the `lykos-repo-map` default extension now. It
-    // appends to the END of Pi's assembled prompt through `before_agent_start`,
+    // appends to the END of Engine's assembled prompt through `before_agent_start`,
     // after every Lykos block, so it is listed last.
     block(
       REPO_MAP_HEADING,
@@ -447,8 +447,8 @@ export function buildHeadView(opts: BuildHeadViewOpts): HeadView {
     fingerprints: {
       bootHead: fingerprintHead(bootHead, toolNames),
       note:
-        "boot-block scope only. calls.prefix_fingerprint hashes Pi's FULL assembled system prompt " +
-        "(Pi's own base included) plus the active tool names, and Pi's base is not readable from the " +
+        "boot-block scope only. calls.prefix_fingerprint hashes Engine's FULL assembled system prompt " +
+        "(Engine's own base included) plus the active tool names, and Engine's base is not readable from the " +
         "host — so the two values differ by construction and a difference between them is not drift. " +
         "What is checkable here is the block text T18 names when it does fire.",
     },

@@ -1,36 +1,36 @@
 // GitHub Copilot login and refresh.
 //
 // Every wire value (client id, device-flow headers, URLs, the
-// `copilot_internal/v2/token` exchange, `availableModelIds`) is Pi 0.84.3's
-// (`pi-ai/dist/auth/oauth/github-copilot.js`), the flow that produced every
-// Copilot row stored today. Pi's `toAuth` stays in charge and reads the Copilot
+// `copilot_internal/v2/token` exchange, `availableModelIds`) is Engine 0.84.3's
+// (`lykos-ai/dist/auth/oauth/github-copilot.js`), the flow that produced every
+// Copilot row stored today. Engine's `toAuth` stays in charge and reads the Copilot
 // token's `proxy-ep` for the base URL (plans D1 and D2). The enterprise-domain
 // prompt comes first, then the domain-dependent device flow and polling.
 //
-// Credential shape (plan D2), Pi 0.84.3's: `type`, `refresh` (the GitHub OAuth token),
+// Credential shape (plan D2), Engine 0.84.3's: `type`, `refresh` (the GitHub OAuth token),
 // `access` (the Copilot token), `expires` (`expires_at` less 5 minutes), `enterpriseUrl`
 // (the enterprise domain, absent for github.com), `availableModelIds`.
 
 import { type FetchLike, type LoginInteraction, type OAuthCredential, OAuthLoginError } from "../builtin-logins/code-flow.js";
 
-// Pi 0.84.3 github-copilot.js: `CLIENT_ID = decode("SXYxLmI1MDdhMDhjODdlY2ZlOTg=")`, stored base64 as there.
+// Engine 0.84.3 github-copilot.js: `CLIENT_ID = decode("SXYxLmI1MDdhMDhjODdlY2ZlOTg=")`, stored base64 as there.
 export const COPILOT_CLIENT_ID = Buffer.from("SXYxLmI1MDdhMDhjODdlY2ZlOTg=", "base64").toString("utf8");
-/** Pi 0.84.3 github-copilot.js `COPILOT_HEADERS`. */
+/** Engine 0.84.3 github-copilot.js `COPILOT_HEADERS`. */
 export const COPILOT_HEADERS = {
   "User-Agent": "GitHubCopilotChat/0.35.0",
   "Editor-Version": "vscode/1.107.0",
   "Editor-Plugin-Version": "copilot-chat/0.35.0",
   "Copilot-Integration-Id": "vscode-chat",
 } as const;
-/** Pi 0.84.3 github-copilot.js `COPILOT_API_VERSION`. */
+/** Engine 0.84.3 github-copilot.js `COPILOT_API_VERSION`. */
 export const COPILOT_API_VERSION = "2026-06-01";
-/** Pi 0.84.3 github-copilot.js device-flow `scope`. */
+/** Engine 0.84.3 github-copilot.js device-flow `scope`. */
 export const COPILOT_OAUTH_SCOPE = "read:user";
-/** Pi's `getGitHubCopilotBaseUrl` fallback for github.com. */
+/** Engine's `getGitHubCopilotBaseUrl` fallback for github.com. */
 export const COPILOT_INDIVIDUAL_BASE_URL = "https://api.individual.githubcopilot.com";
-/** Pi 0.84.3: `expires: expiresAt * 1000 - 5 * 60 * 1000`. */
+/** Engine 0.84.3: `expires: expiresAt * 1000 - 5 * 60 * 1000`. */
 export const COPILOT_EXPIRY_SKEW_MS = 5 * 60 * 1000;
-/** The prompt, as Pi asks it. */
+/** The prompt, as Engine asks it. */
 export const COPILOT_DOMAIN_PROMPT = "GitHub Enterprise URL/domain (blank for github.com)";
 
 export interface CopilotOAuthUrls {
@@ -52,7 +52,7 @@ export interface CopilotOAuthDeps {
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   now?: () => number;
   urls?: CopilotOAuthUrls;
-  /** The ids Pi's catalog knows for github-copilot (Pi's `GITHUB_COPILOT_MODELS` keys). */
+  /** The ids Engine's catalog knows for github-copilot (Engine's `GITHUB_COPILOT_MODELS` keys). */
   knownModelIds?: () => readonly string[];
 }
 
@@ -76,7 +76,7 @@ function urlsFor(domain: string, urls: CopilotOAuthUrls | undefined): Required<O
   };
 }
 
-/** Pi's `getGitHubCopilotBaseUrl`: the token's `proxy-ep` with `proxy.` made `api.`, else the enterprise or individual base. */
+/** Engine's `getGitHubCopilotBaseUrl`: the token's `proxy-ep` with `proxy.` made `api.`, else the enterprise or individual base. */
 export function copilotBaseUrl(token: string | undefined, enterpriseDomain: string | undefined): string {
   const match = token?.match(/proxy-ep=([^;]+)/);
   if (match) return `https://${match[1]!.replace(/^proxy\./, "api.")}`;
@@ -134,7 +134,7 @@ interface DeviceCode {
   expires_in: number;
 }
 
-/** Pi's `startDeviceFlow` (with Pi's URI scheme check). */
+/** Engine's `startDeviceFlow` (with Engine's URI scheme check). */
 async function startDeviceFlow(domain: string, deps: CopilotOAuthDeps, signal: AbortSignal): Promise<DeviceCode> {
   const data = await fetchJson(
     deps.fetch ?? globalThis.fetch,
@@ -180,9 +180,9 @@ async function startDeviceFlow(domain: string, deps: CopilotOAuthDeps, signal: A
 }
 
 /**
- * Pi's `pollForGitHubAccessToken` over `pollOAuthDeviceCodeFlow` (device-code.js): wait one
+ * Engine's `pollForGitHubAccessToken` over `pollOAuthDeviceCodeFlow` (device-code.js): wait one
  * interval first, `authorization_pending` keeps polling, `slow_down` takes GitHub's interval
- * (or adds 5 s), any other error fails. The 1-second floor is Pi's `MINIMUM_INTERVAL_MS`.
+ * (or adds 5 s), any other error fails. The 1-second floor is Engine's `MINIMUM_INTERVAL_MS`.
  */
 async function pollForGitHubToken(domain: string, device: DeviceCode, deps: CopilotOAuthDeps, signal: AbortSignal): Promise<string> {
   const sleep = deps.sleep ?? defaultSleep;
@@ -240,7 +240,7 @@ async function pollForGitHubToken(domain: string, device: DeviceCode, deps: Copi
   );
 }
 
-/** Pi's `refreshGitHubCopilotAccessToken`: exchange the GitHub token for a Copilot token. */
+/** Engine's `refreshGitHubCopilotAccessToken`: exchange the GitHub token for a Copilot token. */
 async function exchangeForCopilotToken(
   githubToken: string,
   enterpriseDomain: string | undefined,
@@ -271,7 +271,7 @@ async function exchangeForCopilotToken(
   return credential;
 }
 
-/** Pi's `fetchWithRateLimitRetry`: retry 429 per `retry-after` within a budget. */
+/** Engine's `fetchWithRateLimitRetry`: retry 429 per `retry-after` within a budget. */
 async function fetchWithRateLimitRetry(
   url: string,
   init: RequestInit,
@@ -311,7 +311,7 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
 }
 
-/** Pi's `fetchGitHubCopilotModels` with `parseGitHubCopilotModelCatalog`. */
+/** Engine's `fetchGitHubCopilotModels` with `parseGitHubCopilotModelCatalog`. */
 async function fetchCopilotModels(
   copilotToken: string,
   enterpriseDomain: string | undefined,
@@ -320,7 +320,7 @@ async function fetchCopilotModels(
   policy: { maxRetries: number; maxElapsedMs: number },
 ): Promise<{ availableModelIds: string[]; policyModelIds: string[] }> {
   const baseUrl = deps.urls?.apiBaseUrl ?? copilotBaseUrl(copilotToken, enterpriseDomain);
-  // Pi limits the policy fallback to the individual endpoint (github-copilot.js).
+  // Engine limits the policy fallback to the individual endpoint (github-copilot.js).
   const allowPolicyFallback = copilotBaseUrl(copilotToken, enterpriseDomain) === COPILOT_INDIVIDUAL_BASE_URL;
   const response = await fetchWithRateLimitRetry(
     `${baseUrl}/models`,
@@ -363,7 +363,7 @@ async function fetchCopilotModels(
   return { availableModelIds, policyModelIds };
 }
 
-/** Pi's `enableGitHubCopilotModels`: best effort, one POST per model; an exhausted 429 stops the batch. */
+/** Engine's `enableGitHubCopilotModels`: best effort, one POST per model; an exhausted 429 stops the batch. */
 async function enableCopilotModels(
   copilotToken: string,
   modelIds: readonly string[],
@@ -404,7 +404,7 @@ async function enableCopilotModels(
   return enabled;
 }
 
-/** The enterprise domain a stored credential names (Pi's `copilotEnterpriseDomain`). */
+/** The enterprise domain a stored credential names (Engine's `copilotEnterpriseDomain`). */
 function storedEnterpriseDomain(credential: OAuthCredential): string | undefined {
   const value = credential.enterpriseUrl;
   if (typeof value !== "string" || !value) return undefined;
@@ -444,7 +444,7 @@ export async function loginCopilot(interaction: LoginInteraction, deps: CopilotO
 
 /**
  * Refresh: re-exchange the stored GitHub token for a fresh Copilot token and re-read the
- * account's model list, as Pi's `refreshGitHubCopilotToken` does. Every stored field is kept.
+ * account's model list, as Engine's `refreshGitHubCopilotToken` does. Every stored field is kept.
  */
 export async function refreshCopilot(credential: OAuthCredential, deps: CopilotOAuthDeps = {}, signal?: AbortSignal): Promise<OAuthCredential> {
   const enterpriseDomain = storedEnterpriseDomain(credential);

@@ -16,7 +16,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "@lykos/coding-agent";
 import { TOOL_CATALOG } from "../ledger/tool-catalog.js";
 import { measureToolset } from "../ledger/tool-schema.js";
 import {
@@ -177,7 +177,7 @@ describe("P10.6 D2: retain proposes, and says so", () => {
   it("says, in the text the model reads, that the memory is not active yet", async () => {
     const h = harness();
     try {
-      const res = await call(h.retain, { memory: "Pi renders tools, then system, then messages." });
+      const res = await call(h.retain, { memory: "Engine renders tools, then system, then messages." });
       assert.ok(res.text.includes(PROPOSAL_NOTICE), "the notice is verbatim in the result");
       assert.match(res.text, /PROPOSAL, not an active memory/);
       assert.match(res.text, /only a human running `lykos memory accept <id>` can activate it/);

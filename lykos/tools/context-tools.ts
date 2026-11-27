@@ -44,7 +44,7 @@
 // rather than passing silently.
 
 import { Type } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 
 export const CONTEXT_NOTES_TOOL_NAME = "context_notes";
 export const GOAL_TOOL_NAME = "goal";

@@ -3,7 +3,7 @@
 // `googleCcaProviders()` returns what `createLykosModelRuntime` hands to
 // `ModelRuntime.registerProvider`: api `google-gemini-cli`, the base URL and
 // model ids from ticket 03's generated table, Lykos's own `streamSimple`, and
-// the OAuth login/refresh. Pi is not patched (AGENTS.md rule 7).
+// the OAuth login/refresh. Engine is not patched (AGENTS.md rule 7).
 
 import { BUILTIN_PROVIDERS } from "../../config/provider-table.js";
 import { type GoogleOAuthDeps, loginGoogle, refreshGoogle, structuredApiKey } from "./oauth.js";

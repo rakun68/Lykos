@@ -2,7 +2,7 @@
 // §2.10, `docs/27-phase12-tasks.md`).
 //
 // WHAT IS MISSING, and the premise holds. Lykos can steer — human → agent,
-// through `session.steer()`, which is the reason Pi was chosen as the base
+// through `session.steer()`, which is the reason Engine was chosen as the base
 // runtime — and has no channel in the other direction. There is no agent →
 // human question that blocks and returns an answer. The approval gate
 // (`gate/approval.ts`) is close and is not the same thing: it asks "may I do
@@ -90,7 +90,7 @@
 //     session is the trade this project has already refused once.
 
 import { Type } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 
 export interface AskRequest {
   question: string;
@@ -295,7 +295,7 @@ export function buildAskTool(opts: AskToolOpts): ToolDefinition {
 
 /**
  * The terminal channel. Serialized onto one outstanding read, for exactly the
- * reason `TerminalApprovalGate` documents at length: Pi runs a model's
+ * reason `TerminalApprovalGate` documents at length: Engine runs a model's
  * parallel tool calls concurrently, and two questions each registering their
  * own `once("line")` on a shared readline would both be resolved by one typed
  * answer — the second question silently "answered" by a line meant for the

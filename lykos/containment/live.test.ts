@@ -425,7 +425,7 @@ for (const name of RUNTIMES) {
 
     // ---- T175: the boundary holds ------------------------------------------
 
-    /** A workspace with a real repository, a commit, and the Lykos and Pi state directories. */
+    /** A workspace with a real repository, a commit, and the Lykos and Engine state directories. */
     const repoWorkspace = (): string => {
       const dir = workspace();
       const git = (...args: string[]) =>
@@ -435,13 +435,13 @@ for (const name of RUNTIMES) {
       git("add", "tracked.txt");
       git("commit", "-q", "-m", "first commit");
       mkdirSync(join(dir, ".lykos"));
-      mkdirSync(join(dir, ".pi"));
+      mkdirSync(join(dir, ".lykos"));
       writeFileSync(join(dir, ".lykos", "state.txt"), "state\n");
       return dir;
     };
     const head = (dir: string): string => execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir }).toString().trim();
 
-    it(".git, .lykos and .pi cannot be written from inside, while the rest of the workspace can", async () => {
+    it(".git, .lykos and .lykos cannot be written from inside, while the rest of the workspace can", async () => {
       const dir = repoWorkspace();
       const config = readFileSync(join(dir, ".git", "config"), "utf8");
       const c = await start(dir);
@@ -455,7 +455,7 @@ for (const name of RUNTIMES) {
         ["echo '[core]' >> .git/config", () => assert.equal(readFileSync(join(dir, ".git", "config"), "utf8"), config, "git config rewritten")],
         ["echo x > .lykos/ledger.db", () => assert.equal(existsSync(join(dir, ".lykos", "ledger.db")), false)],
         ["echo x >> .lykos/state.txt", () => assert.equal(readFileSync(join(dir, ".lykos", "state.txt"), "utf8"), "state\n")],
-        ["echo x > .pi/settings.json", () => assert.equal(existsSync(join(dir, ".pi", "settings.json")), false)],
+        ["echo x > .lykos/settings.json", () => assert.equal(existsSync(join(dir, ".lykos", "settings.json")), false)],
         ["rm -rf .git/hooks", () => assert.equal(existsSync(join(dir, ".git", "hooks")), true)],
       ] as const) {
         const r = await bash(c, dir, command);
@@ -603,7 +603,7 @@ for (const name of RUNTIMES) {
       const inspected = spawnSync(name, ["inspect", "--format", "{{json .Mounts}}", id], { encoding: "utf8" });
       assert.equal(inspected.status, 0, inspected.stderr);
       const mounts = JSON.parse(inspected.stdout) as { Source: string; Destination: string }[];
-      assert.ok(mounts.length >= 4, `positive control: the workspace, .git, .lykos, .pi and the shadow are mounted (${mounts.length})`);
+      assert.ok(mounts.length >= 4, `positive control: the workspace, .git, .lykos, .lykos and the shadow are mounted (${mounts.length})`);
       // Podman on Windows reports sources as /mnt/c/Users/...; compare in one notation.
       const normalised = (p: string) => p.replace(/\\/g, "/").replace(/^([a-z]):/i, "/mnt/$1").toLowerCase();
       const home = normalised(homedir());

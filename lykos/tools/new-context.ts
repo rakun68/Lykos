@@ -46,7 +46,7 @@
 // `new-context.test.ts`.
 
 import { Type } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import { runChildSession, type ChildRunOutcome, type ChildRunRequest, type SpawnContext } from "./spawn.js";
 
 export const NEW_CONTEXT_TOOL_NAME = "new_context";

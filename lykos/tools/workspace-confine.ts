@@ -17,7 +17,7 @@
 // `linkdir/*.ts` is judged by `linkdir`.
 //
 // **Where it sits.** One wrapper around a tool's `execute`, applied to the
-// definitions `loadTools()` returns, so the tools themselves stay Pi's. The
+// definitions `loadTools()` returns, so the tools themselves stay Engine's. The
 // wrapper throws before the inner `execute` runs, which is before the approval
 // gate is asked: a call that is going to be refused never reaches the human as
 // a question.
@@ -29,7 +29,7 @@
 
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "@lykos/coding-agent";
 import {
   ApprovalDeniedError,
   folderOfPath,

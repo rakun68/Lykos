@@ -40,7 +40,7 @@ let server: FakeAnthropicServer;
 const saved: Record<string, string | undefined> = {};
 before(async () => {
   server = await startFakeAnthropicServer();
-  for (const k of ["HOME", "USERPROFILE", "LYKOS_TRUST_WORKSPACE", "NODE_TEST_CONTEXT", "LYKOS_CREDENTIALS_DB", "PI_CODING_AGENT_DIR"]) saved[k] = process.env[k];
+  for (const k of ["HOME", "USERPROFILE", "LYKOS_TRUST_WORKSPACE", "NODE_TEST_CONTEXT", "LYKOS_CREDENTIALS_DB", "LYKOS_CODING_AGENT_DIR"]) saved[k] = process.env[k];
 });
 after(async () => {
   for (const [k, v] of Object.entries(saved)) {
@@ -126,7 +126,7 @@ describe("T236 ACCEPTANCE (G10): the `lykos cycle` process killed while its fixe
     } finally {
       db.close();
     }
-    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, ".pi", "agent"), LYKOS_CREDENTIALS_DB: dbPath, LYKOS_SESSION_PROGRESS_MS: "200" };
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, LYKOS_CODING_AGENT_DIR: join(home, ".lykos", "agent"), LYKOS_CREDENTIALS_DB: dbPath, LYKOS_SESSION_PROGRESS_MS: "200" };
     delete env["LYKOS_TRUST_WORKSPACE"];
     delete env["NODE_TEST_CONTEXT"];
     Object.assign(process.env, env);

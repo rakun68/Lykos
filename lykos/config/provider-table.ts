@@ -1,6 +1,6 @@
-// The built-in provider table: providers Pi does not ship, with their endpoints and models.
+// The built-in provider table: providers Engine does not ship, with their endpoints and models.
 
-export const PI_NATIVE_PROVIDERS: readonly string[] = [
+export const ENGINE_NATIVE_PROVIDERS: readonly string[] = [
   "amazon-bedrock",
   "ant-ling",
   "anthropic",
@@ -13201,7 +13201,7 @@ export const BUILTIN_PROVIDERS: Record<string, BuiltinProvider> = {
       },
       {
         "id": "inflection/inflection-3-pi",
-        "name": "Inflection 3 Pi",
+        "name": "Inflection 3 Engine",
         "reasoning": false,
         "input": [
           "text"

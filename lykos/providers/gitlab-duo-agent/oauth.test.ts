@@ -22,7 +22,7 @@ import {
   refreshGitLabDuoAgent,
 } from "./oauth.js";
 
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 process.env.LYKOS_CREDENTIALS_DB = join(mkdtempSync(join(tmpdir(), "lykos-duo-agent-oauth-")), "absent.db");
 
 type Route = (req: IncomingMessage, body: string, res: ServerResponse) => void;

@@ -2,8 +2,8 @@
 // plan D5; P14.1 ticket 02 wrote it inside `cli/login.ts`).
 //
 // Login puts a credential into the provider's pool in the Lykos credential db:
-// an API key source (`--api-key`), or the result of Pi's own OAuth flow, run
-// against an in-memory capture store so Pi cannot write it anywhere else. The
+// an API key source (`--api-key`), or the result of Engine's own OAuth flow, run
+// against an in-memory capture store so Engine cannot write it anywhere else. The
 // caller supplies the surface: where lines go, how an answer is read (a secret
 // is read masked), and how a URL is opened. Output names labels only: no key,
 // token, or resolved key source reaches either line sink or a thrown message.
@@ -12,7 +12,7 @@
 // (`rearchitecture/dependency-scan.ts`, rule `no-domain-imports-cli`).
 
 import { spawn } from "node:child_process";
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@lykos/coding-agent";
 import type { CredentialStore, LykosModelRuntimeOptions } from "../session/model-runtime.js";
 import { openCredentialDb } from "./db.js";
 import { type Credential, listEnabled, upsertCredential } from "./pool.js";
@@ -100,7 +100,7 @@ export function anthropicProhibitionWarning(): string {
 }
 
 /**
- * Masks anything shaped like a token in a message from Pi before it is
+ * Masks anything shaped like a token in a message from Engine before it is
  * printed: a JWT, or an unbroken run of 32+ token characters.
  */
 export function redactTokens(message: string): string {
@@ -136,7 +136,7 @@ function storeCredential(surface: LoginSurface, provider: string, credential: Cr
   surface.out(addToPool(surface.dbPath, provider, credential));
 }
 
-/** An in-memory store for Pi's login flow: whatever Pi persists lands here and nowhere else. */
+/** An in-memory store for Engine's login flow: whatever Engine persists lands here and nowhere else. */
 function captureStore(): { store: CredentialStore; captured: () => Credential | undefined } {
   const held = new Map<string, Credential>();
   let last: Credential | undefined;

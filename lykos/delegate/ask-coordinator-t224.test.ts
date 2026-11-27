@@ -15,7 +15,7 @@
 // is T223's steer line, which the child routes to the pending question.
 //
 // The later describes go through the real process runner (a tiny child script,
-// no model) and the real `lykos session-child` against Pi's scripted model,
+// no model) and the real `lykos session-child` against Engine's scripted model,
 // proving both tools are on a delegated session's wire and work there.
 //
 // Rulings these tests hold the implementation to (t224-rulings.txt):
@@ -564,7 +564,7 @@ describe("T224 ACCEPTANCE: the question frame and the process runner", () => {
 });
 
 // ---------------------------------------------------------------------------
-// The real child: `lykos session-child` (runSessionChild + runStandaloneTask) on Pi's scripted model.
+// The real child: `lykos session-child` (runSessionChild + runStandaloneTask) on Engine's scripted model.
 
 function childRequest(workspace: string): SessionRequest {
   return { version: PROTOCOL_VERSION, tool: "lykos_implement", workspace, prompt: "do it", label: "lykos_implement", containment: "off", model: SCRIPTED_MODEL };

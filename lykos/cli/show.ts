@@ -6,7 +6,7 @@
 // session/transcript.ts are the whole contract, reused verbatim.
 //
 // T28.4: this is host-side only. It never runs inside a delegate session,
-// registers no Pi tool, and touches no head — showing a transcript is a
+// registers no Engine tool, and touches no head — showing a transcript is a
 // question a human asks the ledger, not something the model is ever asked.
 //
 // Judgement calls:

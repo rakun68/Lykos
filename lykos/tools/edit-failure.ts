@@ -9,7 +9,7 @@
 //
 // The matching is against the strings the tools throw, imported rather than
 // retyped: the not-found, not-unique and overlap sentences are `edit-match.ts`'s
-// (Pi's wording), and the unread and stale tails are `read-record.ts`'s. The
+// (Engine's wording), and the unread and stale tails are `read-record.ts`'s. The
 // tests also drive the real errors through the real functions, so a reworded
 // error fails a test instead of silently landing in `other`.
 //

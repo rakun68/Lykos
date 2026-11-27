@@ -2,11 +2,11 @@
 // Devin.
 //
 // Exports `loginProviders(opts)` returning ProviderConfigInput for the seven providers.
-// For Z.ai (a Pi builtin) only `oauth` is registered, keeping Pi's native stream and models.
+// For Z.ai (a Engine builtin) only `oauth` is registered, keeping Engine's native stream and models.
 // For Kilo, GitLab Duo, and Muse, the registration carries api, baseUrl, models (unpriced, rule 5),
 // and oauth. GitLab Duo also carries Lykos's own `streamSimple` delegating to Anthropic.
 
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@lykos/coding-agent";
 import { BUILTIN_PROVIDERS } from "../config/provider-table.js";
 import type { ProviderConfigInput } from "../session/model-runtime.js";
 import { type CursorProviderOptions, cursorProvider } from "./cursor/register.js";
@@ -69,7 +69,7 @@ function makeNoRefreshHandler(providerName: string) {
 
 /**
  * Returns the login providers' ProviderConfigInputs for `registerProvider`:
- * - `zai`: Pi builtin, registers only `oauth`.
+ * - `zai`: Engine builtin, registers only `oauth`.
  * - `kilo`: carries `api`, `baseUrl`, `models`, `oauth`.
  * - `gitlab-duo`: carries `api`, `baseUrl`, `models`, `streamSimple`, `oauth`.
  * - `muse-code`: carries `api`, `baseUrl`, `headers`, `models`, `oauth`.
@@ -83,7 +83,7 @@ export function loginProviders(opts: LoginProvidersOptions = {}): Record<string,
   const museTable = BUILTIN_PROVIDERS["muse-code"];
 
   const out: Record<string, ProviderConfigInput> = {
-    // 1. Z.ai (Pi builtin, register only oauth)
+    // 1. Z.ai (Engine builtin, register only oauth)
     zai: {
       oauth: {
         name: "Z.AI (GLM Coding Plan · Sign in)",

@@ -375,7 +375,7 @@ function reservedKeyProblem(layer: ConfigLayer): string | undefined {
 }
 
 /**
- * T168 (ADR-0031): `edit.mode` chose between Lykos's anchored editor and Pi's
+ * T168 (ADR-0031): `edit.mode` chose between Lykos's anchored editor and Engine's
  * text-replacement one. There is one editor now, so a layer that still sets it
  * is refused rather than ignored: a silently ignored `mode: anchored` would
  * leave a project believing it still had line-anchored editing.
