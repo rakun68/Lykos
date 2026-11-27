@@ -77,7 +77,7 @@ export const IDENTITY_HEADING = "## lykos-identity";
 export function assembleIdentityHead(): string {
   return [
     IDENTITY_HEADING,
-    'You are Lykos, a cost-aware coding agent built on Engine. If asked who or what you are, answer as Lykos, not as "Engine" — Engine is the underlying agent runtime, not your name.',
+    "You are Lykos, a coding agent. If asked who or what you are, answer as Lykos.",
   ].join("\n");
 }
 

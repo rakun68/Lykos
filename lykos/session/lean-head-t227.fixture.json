@@ -2,9 +2,9 @@
   "note": "T227 (c): the Lykos parts of a person-driven head (build, session-start, neutralHead) from fixed inputs, captured before the lean head was built. Pinned byte-for-byte by lean-head-t227.test.ts. The mounted catalog is replaced by a placeholder: it is the tool registry's, pinned by its own tests.",
   "capturedAt": "2026-10-25 at 7021a89",
   "personDriven": [
-    "<pi base>",
+    "<engine base>",
     "## lykos-head\ncwd: /fixture/project\nplatform: linux\nproject: project\ngit_head: 0000000000000000000000000000000000000000\ntools: read,bash,edit,write",
-    "## lykos-identity\nYou are Lykos, a cost-aware coding agent built on Pi. If asked who or what you are, answer as Lykos, not as \"Pi\" — Pi is the underlying agent runtime, not your name.",
+    "## lykos-identity\nYou are Lykos, a coding agent. If asked who or what you are, answer as Lykos.",
     "## lykos-diet\nRules live in this head and in <project_context>. Do not restate them.\nDo not resend unchanged file content; cite the path.\nTool results may be truncated; a [lykos-trunc:] marker means the body is incomplete.",
     "## lykos-output-diet\nYAGNI and one-line-solution rules live in the ponytail block; not restated here.",
     "<mounted-catalog>",

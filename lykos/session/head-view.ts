@@ -269,7 +269,7 @@ export function buildHeadView(opts: BuildHeadViewOpts): HeadView {
 
   const blocks: HeadBlock[] = [
     block(BOOT_HEADING, "T17", `frozen environment: ${HEAD_FIELD_ORDER.join(", ")}`, true, null, bootHead),
-    block(IDENTITY_HEADING, "identity fix 2026-09-01", "answer as Lykos, not Engine", true, null, assembleIdentityHead()),
+    block(IDENTITY_HEADING, "identity fix 2026-09-01", "answer as Lykos", true, null, assembleIdentityHead()),
     block(
       DIET_HEADING,
       "T21",
