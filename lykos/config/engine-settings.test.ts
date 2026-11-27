@@ -167,6 +167,41 @@ describe("config.yaml feeds every engine setting group (#66)", () => {
     }
   });
 
+  it("keeps untrusted project engine settings and resources out of a booted session", async () => {
+    const root = mkdtempSync(join(tmpdir(), "lykos-untrusted-engine-settings-"));
+    try {
+      const globalDir = join(root, "home");
+      const cwd = join(root, "project");
+      const projectDir = join(cwd, ".lykos");
+      mkdirSync(globalDir, { recursive: true });
+      mkdirSync(join(projectDir, "prompts"), { recursive: true });
+      writeFileSync(join(globalDir, "config.yaml"), "engine:\n  transport: sse\n");
+      writeFileSync(join(projectDir, "config.yaml"), "engine:\n  transport: websocket\n");
+      writeFileSync(join(projectDir, "prompts", "project-only.md"), "project-only prompt\n");
+      const modelRuntime = await ModelRuntime.create({ authPath: join(root, "auth.json"), modelsPath: null });
+      const { session } = await boot({
+        cwd,
+        globalDir,
+        config: loadConfig({ cwd, globalDir }).resolved,
+        model: { provider: "test", id: "stub" } as BootConfig["model"],
+        modelRuntime,
+        gate: new AutoApproveGate(),
+        ledgerPath: ":memory:",
+        modelSpec: "test/stub",
+        piProjectTrusted: false,
+      });
+      try {
+        assert.equal(session.settingsManager.isProjectTrusted(), false);
+        assert.equal(session.settingsManager.getTransport(), "sse");
+        assert.ok(!session.promptTemplates.some((prompt) => prompt.name === "project-only"));
+      } finally {
+        session.dispose();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("saves runtime engine changes to the right config.yaml layer without touching settings.json", async () => {
     const root = mkdtempSync(join(tmpdir(), "lykos-settings-save-"));
     try {

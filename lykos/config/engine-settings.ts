@@ -635,5 +635,5 @@ export class ConfigYamlSettingsStorage implements SettingsStorage {
 /** Build a `SettingsManager` backed solely by Lykos's `config.yaml` layers. */
 export function createEngineSettingsManager(opts: ConfigYamlSettingsStorageOptions): SettingsManager {
   const storage = new ConfigYamlSettingsStorage(opts);
-  return SettingsManager.fromStorage(storage);
+  return SettingsManager.fromStorage(storage, { projectTrusted: opts.projectTrusted ?? true });
 }

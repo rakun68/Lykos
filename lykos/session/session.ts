@@ -1367,8 +1367,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
     config = containment.config;
     layers = containment.layers;
     const skippedItems = [...narrowed.skipped, ...commands.skipped, ...hostCommands.skipped, ...containment.skipped];
-    // Engine reads the project's own `.lykos/settings.json`, and a `packages` entry there is installed on the host. An
-    // untrusted project is hidden from Engine, and what it declared there is named as skipped like the rest.
+    // Project engine packages can install on the host. Name the declarations withheld from the untrusted project.
     if (!projectTrusted) {
       piProjectTrusted = false;
       skippedItems.push(...projectEnginePackages(cwd));

@@ -653,9 +653,8 @@ export interface BootConfig {
    */
   trustSource?: TrustSource;
   /**
-   * T183: false tells Engine the project is not trusted, so it reads no project `.lykos/settings.json` and a `packages`
-   * entry there can neither be resolved nor installed (`package-manager.js` runs `npm install` or `git clone`
-   * for a listed package, even under `noExtensions`). Absent means Engine's default, trusted.
+   * T183: false withholds the project's engine settings and resource discovery.
+   * Package resolution can install a declared package even with extensions disabled.
    */
   piProjectTrusted?: boolean;
   /** T217: output style text override. Absent derives from config.output_style. */
@@ -739,7 +738,7 @@ interface AssembleOpts {
   lspServers?: Record<string, LspServerDecl>;
   /** T171: whether the project is trusted; gates a workspace-local language server. */
   workspaceTrusted?: boolean;
-  /** T183: false makes Engine ignore the project's `.lykos/settings.json`. See `BootConfig.piProjectTrusted`. */
+  /** T183: false withholds project engine settings and resource discovery. */
   piProjectTrusted?: boolean;
   /** P10.6 (ticket 19, D6): the resolved `eval.python` interpreter. Absent or empty means Python is unconfigured, which is the shipped default. */
   evalPython?: string;
@@ -1305,9 +1304,9 @@ ${note}
       : {}),
   });
   await resourceLoader.reload();
-  // P23 (#66): apply resolved non-file layers (specialist, env, flags) on top of
-  // the reloaded config.yaml settings so they are never bypassed.
-  if (opts.resolvedConfig !== undefined) {
+  // The merged config includes project values. Untrusted delegates use the
+  // engine settings loaded from the trusted global layer instead.
+  if (opts.resolvedConfig !== undefined && opts.piProjectTrusted !== false) {
     const resolvedEngineOverrides = configYamlToEngineSettings(opts.resolvedConfig as unknown as Record<string, unknown>);
     if (Object.keys(resolvedEngineOverrides).length > 0) {
       settingsManager.applyOverrides(resolvedEngineOverrides);
