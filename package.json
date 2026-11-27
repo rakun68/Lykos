@@ -16,7 +16,7 @@
     "build:engine": "node scripts/build-engine.mjs",
     "dev": "tsx lykos/cli.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test --test-timeout=600000 --test-force-exit \"lykos/**/*.test.ts\"",
+    "test": "tsx --test --test-timeout=600000 \"lykos/**/*.test.ts\"",
     "test:full": "tsx scripts/test-run.ts",
     "test:engine": "node scripts/test-engine.mjs",
     "postinstall": "node scripts/tui/install.mjs"

@@ -3,7 +3,8 @@
 //   - the whole run: a cap, after which the run's whole process tree is killed and the test files still
 //     running are named. This catches what no per-test timeout reaches: a test file whose process hangs
 //     outside any test, or a child it left behind.
-// `--test-force-exit` ends each file once its tests finish, even if a handle is still open.
+// Force-exit can abort a Windows worker during libuv shutdown after every assertion passed.
+// Keep the whole-run cap on Windows and let workers shut down normally.
 //
 // `npm test` stays one plain `tsx --test` call so the gate can derive its flaky-test rerun from it;
 // this script is `npm run test:full`.
@@ -27,7 +28,7 @@ const args = [
   tsxCli,
   "--test",
   `--test-timeout=${TEST_TIMEOUT_MS}`,
-  "--test-force-exit",
+  ...(process.platform === "win32" ? [] : ["--test-force-exit"]),
   ...(patterns.length > 0 ? patterns : ["lykos/**/*.test.ts"]),
 ];
 

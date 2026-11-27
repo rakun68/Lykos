@@ -27,7 +27,7 @@ for (const dir of packages) {
 		const testFiles = globSync("test/*.test.ts", { cwd: pkgDir }).sort();
 		result = spawnSync(
 			process.execPath,
-			["--test", "--test-reporter=dot", "--test-reporter-destination=stdout", ...testFiles],
+			["--test", "--test-timeout=600000", "--test-reporter=spec", ...testFiles],
 			{ cwd: pkgDir, stdio: "inherit" },
 		);
 	} else {
