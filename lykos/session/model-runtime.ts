@@ -7,6 +7,8 @@
 // (ticket 04), and credential rotation around `streamSimple` (ticket 05).
 
 import { join } from "node:path";
+import { azureProvider } from "@lykos/ai/providers/azure";
+import { deepseekProvider } from "@lykos/ai/providers/deepseek";
 import { type CreateModelRuntimeOptions, ModelRuntime } from "@lykos/coding-agent";
 import { lykosHomeDir } from "../config/home.js";
 import type { ProvidersConfig } from "../config/types.js";
@@ -105,6 +107,34 @@ export function forwardRotationsToSink(relay: RotationRelay, sink: LykosEventSin
   );
 }
 
+/** Keep existing provider and model selections usable without changing their stored IDs. */
+function registerLegacyCatalogNames(runtime: ModelRuntime): void {
+  const azure = azureProvider();
+  const legacyAzure = "azure-openai-responses";
+  const azureModels = azure.getModels().map((model) => ({ ...model, provider: legacyAzure }));
+  runtime.registerNativeProvider({
+    ...azure,
+    id: legacyAzure,
+    getModels: () => azureModels,
+    getAllModels: () => azureModels,
+  });
+
+  const deepseek = deepseekProvider();
+  const models = deepseek.getModels();
+  const flash = models.find((model) => model.id === "deepseek-flash");
+  const legacyFlash = "deepseek-v4-flash";
+  if (flash && !models.some((model) => model.id === legacyFlash)) {
+    // DeepSeek still accepts this wire ID and routes it to Flash.
+    // https://api-docs.deepseek.com/quick_start/pricing/
+    const alias = { ...flash, id: legacyFlash };
+    runtime.registerNativeProvider({
+      ...deepseek,
+      getModels: () => [...deepseek.getModels(), alias],
+      getAllModels: () => [...(deepseek.getAllModels?.() ?? deepseek.getModels()), alias],
+    });
+  }
+}
+
 /** The only place in Lykos that builds Engine's model runtime. */
 export async function createLykosModelRuntime(opts: LykosModelRuntimeOptions = {}): Promise<ModelRuntime> {
   const providerConfig = opts.providerConfig;
@@ -122,6 +152,8 @@ export async function createLykosModelRuntime(opts: LykosModelRuntimeOptions = {
     ...(opts.modelsPath === undefined ? { modelsStorePath: join(lykosHomeDir(), "models-store.json") } : {}),
     credentials,
   });
+
+  if (opts.providers === undefined) registerLegacyCatalogNames(runtime);
 
   const defaultProviders = () => ({
     ...googleCcaProviders(),

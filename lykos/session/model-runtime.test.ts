@@ -105,6 +105,19 @@ describe("createLykosModelRuntime (Ticket 01)", () => {
     }
   });
 
+  it("keeps old Azure provider and DeepSeek Flash model references usable", async () => {
+    const runtime = await createLykosModelRuntime();
+    const azure = runtime.getModels("azure")[0];
+    assert.ok(azure);
+    const legacyAzure = runtime.getModel("azure-openai-responses", azure.id);
+    assert.equal(legacyAzure?.provider, "azure-openai-responses");
+    assert.equal(legacyAzure?.api, azure.api);
+    const flash = runtime.getModel("deepseek", "deepseek-flash");
+    assert.ok(flash);
+    const legacyFlash = runtime.getModel("deepseek", "deepseek-v4-flash");
+    assert.deepEqual(legacyFlash, { ...flash, id: "deepseek-v4-flash" });
+  });
+
   it("registers nativeProviders and makes them retrievable", async () => {
     // Constructing a full native Provider with stream/complete functions is impractical and unnecessary
     // here because getRegisteredNativeProvider only indexes by provider id in the runtime.
