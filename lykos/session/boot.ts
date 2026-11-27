@@ -847,7 +847,7 @@ export function specialistGuardExtensionPath(): string {
  * assembly those flags selected.
  */
 async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSession> {
-  installPiExtensionCompat();
+  await installPiExtensionCompat();
   const { cwd, model, modelRuntime, toolNames, gate } = opts;
   const startedAt = new Date().toISOString();
   // P10.9 (ticket 21): the extension host is built FIRST, because its sink is

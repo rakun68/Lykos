@@ -7,26 +7,39 @@
 //    `.lykos/` equivalents.
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import {
-  createAgentSession,
-  DefaultResourceLoader,
-  ModelRuntime,
-  SettingsManager,
-} from "@lykos/coding-agent";
-import type { AgentSession, CreateAgentSessionOptions, CreateAgentSessionResult } from "@lykos/coding-agent";
+import { fileURLToPath } from "node:url";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@lykos/ai/providers/faux";
+import { ModelRuntime } from "@lykos/coding-agent";
 import { Type } from "typebox";
-import { installPiExtensionCompat } from "./pi-extensions.js";
 import { SHIPPED_DEFAULTS } from "../config/defaults.js";
 import { AutoApproveGate } from "../gate/approval.js";
 import { boot, type BootConfig } from "../session/boot.js";
 
 describe("Pi community extension compatibility (#65)", () => {
+  it("does not load the engine when resolving shipped configuration defaults", () => {
+    const probe = `
+      import { registerHooks } from "node:module";
+      registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (specifier === "@lykos/coding-agent") throw new Error("Defaults tried to load the engine");
+          return nextResolve(specifier, context);
+        },
+      });
+      await import("./lykos/config/defaults.ts");
+    `;
+    execFileSync(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "--eval", probe], {
+      cwd: fileURLToPath(new URL("../..", import.meta.url)),
+      stdio: "pipe",
+      timeout: 30_000,
+    });
+  });
+
   it("loads a fixture package with a 'pi' manifest importing @earendil-works/pi-coding-agent and @mariozechner/pi-coding-agent (including UI exports) and runs its tool in a booted Lykos session", async () => {
-    installPiExtensionCompat();
     const root = mkdtempSync(join(tmpdir(), "lykos-compat-ext-"));
     const prevHome = process.env.LYKOS_HOME_DIR;
     try {
@@ -78,15 +91,15 @@ describe("Pi community extension compatibility (#65)", () => {
         "utf8",
       );
 
+      const faux = fauxProvider();
+      faux.setResponses([
+        fauxAssistantMessage(fauxToolCall("community_ping", { message: "hello" }), { stopReason: "toolUse" }),
+        fauxAssistantMessage("done"),
+      ]);
       const modelRuntime = await ModelRuntime.create({ authPath: join(root, "auth.json"), modelsPath: null });
-      let captured: { session: AgentSession; options: CreateAgentSessionOptions } | undefined;
-      const createSession = (async (options: CreateAgentSessionOptions): Promise<CreateAgentSessionResult> => {
-        const result = await createAgentSession(options);
-        captured = { session: result.session, options };
-        return result;
-      }) as typeof createAgentSession;
-
-      await boot(
+      modelRuntime.registerNativeProvider(faux.provider);
+      const model = faux.getModel();
+      const { session } = await boot(
         {
           cwd,
           globalDir: homeDir,
@@ -94,35 +107,25 @@ describe("Pi community extension compatibility (#65)", () => {
             ...SHIPPED_DEFAULTS,
             extensions: [{ name: "sample-pi-community-ext", version: "1.0.0" }],
           },
-          model: { provider: "test", id: "stub" } as BootConfig["model"],
+          model,
           modelRuntime,
           gate: new AutoApproveGate(),
           ledgerPath: ":memory:",
-          modelSpec: "test/stub",
+          modelSpec: `${model.provider}/${model.id}`,
         },
-        { createSession },
       );
 
-      assert.ok(captured, "expected boot() to create a session");
       try {
-        const extResult = captured.options.resourceLoader?.getExtensions();
-        assert.ok(extResult, "expected booted session to have a resourceLoader");
-        assert.equal(extResult.errors.length, 0, `extension load errors: ${JSON.stringify(extResult.errors)}`);
-        const loaded = extResult.extensions.find((e) => e.tools.has("community_ping"));
-        assert.ok(loaded, "expected community_ping tool to be registered from 'pi' manifest inside boot()");
-
-        const tool = loaded.tools.get("community_ping")!.definition;
-        const result = await tool.execute(
-          "call-1",
-          { message: "hello" },
-          new AbortController().signal,
-          undefined,
-          {} as never,
-        );
-        const firstText = result.content.find((c): c is { type: "text"; text: string } => c.type === "text")?.text;
-        assert.equal(firstText, "pong:hello:.lykos:function,function,function,function,function");
+        assert.ok(session.getActiveToolNames().includes("community_ping"));
+        await session.prompt("Call community_ping with hello.");
+        const result = session.messages.find((m) => m.role === "toolResult" && m.toolName === "community_ping");
+        assert.ok(result?.role === "toolResult");
+        assert.equal(result.isError, false);
+        assert.deepEqual(result.content, [
+          { type: "text", text: "pong:hello:.lykos:function,function,function,function,function" },
+        ]);
       } finally {
-        captured.session.dispose();
+        session.dispose();
       }
     } finally {
       if (prevHome === undefined) delete process.env.LYKOS_HOME_DIR;
@@ -158,6 +161,7 @@ describe("Project .pi/ isolation vs .lykos/ (#65)", () => {
       // Seed valid .lykos/ equivalents
       mkdirSync(join(cwd, ".lykos", "skills", "lykos-skill"), { recursive: true });
       mkdirSync(join(cwd, ".lykos", "prompts"), { recursive: true });
+      writeFileSync(join(cwd, ".lykos", "config.yaml"), "engine:\n  thinking_level: low\n", "utf8");
       writeFileSync(
         join(cwd, ".lykos", "skills", "lykos-skill", "SKILL.md"),
         "---\nname: lykos-skill\ndescription: Valid Lykos skill\n---\nLYKOS_SKILL_MARKER\n",
@@ -166,55 +170,27 @@ describe("Project .pi/ isolation vs .lykos/ (#65)", () => {
       writeFileSync(join(cwd, ".lykos", "prompts", "lykos-prompt.md"), "LYKOS_PROMPT_MARKER\n", "utf8");
       writeFileSync(join(cwd, ".lykos", "SYSTEM.md"), "LYKOS_SYSTEM_MARKER\n", "utf8");
 
-      const loader = new DefaultResourceLoader({
-        cwd,
-        agentDir: homeDir,
-        settingsManager: SettingsManager.inMemory(),
-        noExtensions: true,
-        noThemes: true,
-      });
-      await loader.reload();
-
-      const skillNames = loader.getSkills().skills.map((s) => s.name);
-      assert.ok(skillNames.includes("lykos-skill"), `expected lykos-skill in ${JSON.stringify(skillNames)}`);
-      assert.equal(skillNames.includes("pi-only-skill"), false, "must not load .pi/skills/");
-
-      const promptNames = loader.getPrompts().prompts.map((p) => p.name);
-      assert.ok(promptNames.includes("lykos-prompt"), `expected lykos-prompt in ${JSON.stringify(promptNames)}`);
-      assert.equal(promptNames.includes("pi-only-prompt"), false, "must not load .pi/prompts/");
-
-      const systemPrompt = loader.getSystemPrompt() ?? "";
-      assert.ok(systemPrompt.includes("LYKOS_SYSTEM_MARKER"), "expected .lykos/SYSTEM.md to load");
-      assert.equal(systemPrompt.includes("PI_SYSTEM_MARKER"), false, "must not load .pi/SYSTEM.md");
-
-      // Also verify a full booted Lykos session sees no .pi/ resources.
       const modelRuntime = await ModelRuntime.create({ authPath: join(root, "auth.json"), modelsPath: null });
-      let captured: { session: AgentSession; options: CreateAgentSessionOptions } | undefined;
-      const createSession = (async (options: CreateAgentSessionOptions): Promise<CreateAgentSessionResult> => {
-        const result = await createAgentSession(options);
-        captured = { session: result.session, options };
-        return result;
-      }) as typeof createAgentSession;
-
-      await boot(
-        {
-          cwd,
-          config: SHIPPED_DEFAULTS,
-          model: { provider: "test", id: "stub" } as BootConfig["model"],
-          modelRuntime,
-          gate: new AutoApproveGate(),
-          ledgerPath: ":memory:",
-          modelSpec: "test/stub",
-        },
-        { createSession },
-      );
-
-      assert.ok(captured);
+      const { session, skillNames } = await boot({
+        cwd,
+        config: SHIPPED_DEFAULTS,
+        model: { provider: "test", id: "stub" } as BootConfig["model"],
+        modelRuntime,
+        gate: new AutoApproveGate(),
+        ledgerPath: ":memory:",
+        modelSpec: "test/stub",
+      });
       try {
-        const bootedSkills = captured.options.resourceLoader?.getSkills().skills.map((s) => s.name) ?? [];
-        assert.equal(bootedSkills.includes("pi-only-skill"), false, "booted session must not load .pi/skills/");
+        assert.equal(session.settingsManager.getDefaultThinkingLevel(), "low");
+        assert.ok(skillNames.includes("lykos-skill"));
+        assert.ok(!skillNames.includes("pi-only-skill"));
+        const promptNames = session.promptTemplates.map((p) => p.name);
+        assert.ok(promptNames.includes("lykos-prompt"));
+        assert.ok(!promptNames.includes("pi-only-prompt"));
+        assert.match(session.systemPrompt, /LYKOS_SYSTEM_MARKER/);
+        assert.doesNotMatch(session.systemPrompt, /PI_SYSTEM_MARKER/);
       } finally {
-        captured.session.dispose();
+        session.dispose();
       }
     } finally {
       if (prevHome === undefined) delete process.env.LYKOS_HOME_DIR;

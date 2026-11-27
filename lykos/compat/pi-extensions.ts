@@ -7,11 +7,7 @@
 //   2. Registers loader import aliases for `@earendil-works/pi-*` and
 //      `@mariozechner/pi-*` pointing at Lykos's own `@lykos/*` entrypoints.
 
-import {
-  registerExtensionImportAliasProvider,
-  registerExtraManifestKeys,
-  type ExtensionAliasTargets,
-} from "@lykos/coding-agent";
+import type { ExtensionAliasTargets } from "@lykos/coding-agent";
 
 export const PI_MANIFEST_KEY = "pi";
 export const PI_PACKAGE_KEYWORD = "pi-package";
@@ -30,7 +26,7 @@ export const LEGACY_COMPACTION_TRIGGER_THRESHOLD = "pi-threshold" as const;
 export const LEGACY_COMPACTION_TRIGGER_OVERFLOW = "pi-overflow" as const;
 export const LEGACY_PREFIX_FINGERPRINT_SOURCE = "pi_delegate_mcp_worker_host_state" as const;
 
-let installed = false;
+let installation: Promise<void> | undefined;
 
 export function piExtensionImportAliases(targets: ExtensionAliasTargets): Record<string, string> {
   return {
@@ -59,9 +55,11 @@ export function piExtensionImportAliases(targets: ExtensionAliasTargets): Record
  * Install Pi community extension compatibility into the forked engine loader
  * and manifest reader. Safe to call more than once (idempotent).
  */
-export function installPiExtensionCompat(): void {
-  if (installed) return;
-  installed = true;
-  registerExtraManifestKeys([PI_MANIFEST_KEY]);
-  registerExtensionImportAliasProvider(piExtensionImportAliases);
+export function installPiExtensionCompat(): Promise<void> {
+  // Config and ledger code also import the constants above without starting a session.
+  installation ??= import("@lykos/coding-agent").then(({ registerExtraManifestKeys, registerExtensionImportAliasProvider }) => {
+    registerExtraManifestKeys([PI_MANIFEST_KEY]);
+    registerExtensionImportAliasProvider(piExtensionImportAliases);
+  });
+  return installation;
 }
