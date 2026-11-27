@@ -1,0 +1,15 @@
+diff --git a/packages/ai/test/radius-provider.test.ts b/packages/ai/test/radius-provider.test.ts
+--- a/packages/ai/test/radius-provider.test.ts
++++ b/packages/ai/test/radius-provider.test.ts
+@@ -1,9 +1,10 @@
+-import { afterEach, describe, expect, it, vi } from "vitest";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+ import { InMemoryCredentialStore } from "../src/auth/credential-store.ts";
+ import { createModels } from "../src/models.ts";
+ import { InMemoryModelsStore } from "../src/models-store.ts";
+ import { radiusProvider } from "../src/providers/radius.ts";
+ import {
++	DEFAULT_RADIUS_GATEWAY,
+ 	getRadiusAllModelsFromConfig,
+ 	getRadiusModelsFromConfig,
+ 	type RadiusGatewayConfig,

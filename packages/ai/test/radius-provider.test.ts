@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InMemoryCredentialStore } from "../src/auth/credential-store.ts";
 import { createModels } from "../src/models.ts";
 import { InMemoryModelsStore } from "../src/models-store.ts";
 import { radiusProvider } from "../src/providers/radius.ts";
 import {
+	DEFAULT_RADIUS_GATEWAY,
 	getRadiusAllModelsFromConfig,
 	getRadiusModelsFromConfig,
 	type RadiusGatewayConfig,
@@ -35,12 +36,17 @@ function radiusConfig(): RadiusGatewayConfig {
 	};
 }
 
+beforeEach(() => {
+	vi.stubEnv("LYKOS_RADIUS_GATEWAY", DEFAULT_RADIUS_GATEWAY);
+});
+
 afterEach(() => {
 	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
 });
 
 describe("Radius provider catalogs", () => {
-	it("ships a static public catalog for the default gateway", () => {
+	it("ships a static public catalog when the public gateway is explicitly selected", () => {
 		const provider = radiusProvider();
 		expect(provider.getModels().length).toBeGreaterThan(0);
 		expect(provider.getModels()).toContainEqual(

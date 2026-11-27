@@ -1,0 +1,22 @@
+diff --git a/packages/ai/test/radius-provider.test.ts b/packages/ai/test/radius-provider.test.ts
+--- a/packages/ai/test/radius-provider.test.ts
++++ b/packages/ai/test/radius-provider.test.ts
+@@ -35,12 +35,17 @@ function radiusConfig(): RadiusGatewayConfig {
+ 	};
+ }
+ 
++beforeEach(() => {
++	vi.stubEnv("LYKOS_RADIUS_GATEWAY", DEFAULT_RADIUS_GATEWAY);
++});
++
+ afterEach(() => {
+ 	vi.restoreAllMocks();
++	vi.unstubAllEnvs();
+ });
+ 
+ describe("Radius provider catalogs", () => {
+-	it("ships a static public catalog for the default gateway", () => {
++	it("ships a static public catalog when the public gateway is explicitly selected", () => {
+ 		const provider = radiusProvider();
+ 		expect(provider.getModels().length).toBeGreaterThan(0);
+ 		expect(provider.getModels()).toContainEqual(
