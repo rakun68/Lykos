@@ -1,0 +1,35 @@
+diff --git a/packages/ai/src/providers/radius.ts b/packages/ai/src/providers/radius.ts
+--- a/packages/ai/src/providers/radius.ts
++++ b/packages/ai/src/providers/radius.ts
+@@ -42,12 +42,19 @@ export function radiusProvider(options: RadiusProviderOptions = {}): Provider<"l
+ 		name,
+ 		auth: {
+ 			apiKey: envApiKeyAuth("Radius API key", ["RADIUS_API_KEY"]),
+-			oauth: lazyOAuth({ name, load: () => loadRadiusOAuth({ name, gateway }) }),
++			oauth: lazyOAuth({
++				name,
++				load: async () => {
++					if (!gateway) throw new Error("Configure a Radius gateway with LYKOS_RADIUS_GATEWAY before signing in.");
++					return loadRadiusOAuth({ name, gateway });
++				},
++			}),
+ 		},
+ 		getModels: () =>
+ 			(dynamicModels ?? baselineModels).filter((model): model is Model<"lykos-messages"> => isModelType(model, "chat")),
+ 		getAllModels: () => dynamicModels ?? baselineModels,
+ 		refreshModels: async (context) => {
++			if (!gateway) return;
+ 			const stored = context.stored;
+ 			if (stored) {
+ 				const restored = stored.models.filter(
+diff --git a/packages/coding-agent/test/radius.test.ts b/packages/coding-agent/test/radius.test.ts
+--- a/packages/coding-agent/test/radius.test.ts
++++ b/packages/coding-agent/test/radius.test.ts
+@@ -39,6 +39,7 @@ let tempDir: string;
+ 
+ beforeEach(() => {
+ 	allowNetwork();
++	vi.stubEnv("LYKOS_RADIUS_GATEWAY", "https://radius.example.com");
+ 	tempDir = join(tmpdir(), `lykos-test-radius-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+ 	mkdirSync(tempDir, { recursive: true });
+ });

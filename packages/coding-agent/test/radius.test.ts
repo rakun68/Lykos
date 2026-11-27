@@ -39,16 +39,31 @@ let tempDir: string;
 
 beforeEach(() => {
 	allowNetwork();
+	vi.stubEnv("LYKOS_RADIUS_GATEWAY", "https://radius.example.com");
 	tempDir = join(tmpdir(), `lykos-test-radius-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 	mkdirSync(tempDir, { recursive: true });
 });
 
 afterEach(() => {
 	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
 	if (tempDir && existsSync(tempDir)) rmSync(tempDir, { recursive: true });
 });
 
 describe("Radius provider", () => {
+	it("makes no network request without an explicitly configured gateway", async () => {
+		vi.stubEnv("LYKOS_RADIUS_GATEWAY", undefined);
+		const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected fetch"));
+		const runtime = await ModelRuntime.create({
+			credentials: AuthStorage.inMemory({
+				[RADIUS_PROVIDER_ID]: radiusOAuthCredential("https://radius.example.com/v1"),
+			}),
+			modelsPath: null,
+			allowModelNetwork: true,
+		});
+		expect(runtime.getModels(RADIUS_PROVIDER_ID)).toEqual([]);
+		expect(fetchSpy).not.toHaveBeenCalled();
+	});
 	it("restores the legacy credential catalog without network access", async () => {
 		const runtime = await ModelRuntime.create({
 			credentials: AuthStorage.inMemory({
@@ -93,7 +108,7 @@ describe("Radius provider", () => {
 		expect((await modelsStore.read(RADIUS_PROVIDER_ID))?.models).toHaveLength(1);
 		const radiusRequest = vi
 			.mocked(fetch)
-			.mock.calls.find(([url]) => String(url) === "https://lykos.local/v1/config");
+			.mock.calls.find(([url]) => String(url) === "https://radius.example.com/v1/config");
 		expect(radiusRequest?.[1]?.headers).toMatchObject({ authorization: "Bearer access-token" });
 	});
 

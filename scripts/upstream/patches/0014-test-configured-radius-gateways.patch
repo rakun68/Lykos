@@ -1,0 +1,28 @@
+diff --git a/packages/coding-agent/test/radius.test.ts b/packages/coding-agent/test/radius.test.ts
+--- a/packages/coding-agent/test/radius.test.ts
++++ b/packages/coding-agent/test/radius.test.ts
+@@ -45,10 +45,24 @@ beforeEach(() => {
+ 
+ afterEach(() => {
+ 	vi.restoreAllMocks();
++	vi.unstubAllEnvs();
+ 	if (tempDir && existsSync(tempDir)) rmSync(tempDir, { recursive: true });
+ });
+ 
+ describe("Radius provider", () => {
++	it("makes no network request without an explicitly configured gateway", async () => {
++		vi.stubEnv("LYKOS_RADIUS_GATEWAY", undefined);
++		const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected fetch"));
++		const runtime = await ModelRuntime.create({
++			credentials: AuthStorage.inMemory({
++				[RADIUS_PROVIDER_ID]: radiusOAuthCredential("https://radius.example.com/v1"),
++			}),
++			modelsPath: null,
++			allowModelNetwork: true,
++		});
++		expect(runtime.getModels(RADIUS_PROVIDER_ID)).toEqual([]);
++		expect(fetchSpy).not.toHaveBeenCalled();
++	});
+ 	it("restores the legacy credential catalog without network access", async () => {
+ 		const runtime = await ModelRuntime.create({
+ 			credentials: AuthStorage.inMemory({

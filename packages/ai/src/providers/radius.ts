@@ -26,9 +26,10 @@ type RadiusModel = Model<"lykos-messages"> | ClassifierModel<"lykos-decision">;
 export function radiusProvider(options: RadiusProviderOptions = {}): Provider<"lykos-messages"> {
 	const id = options.id ?? "radius";
 	const name = options.name ?? "Radius";
-	const gateway = normalizeRadiusGatewayUrl(options.gateway ?? DEFAULT_RADIUS_GATEWAY);
+	const configuredGateway = (options.gateway ?? process.env.LYKOS_RADIUS_GATEWAY)?.trim();
+	const gateway = configuredGateway ? normalizeRadiusGatewayUrl(configuredGateway) : undefined;
 	const baselineModels: RadiusModel[] =
-		gateway === normalizeRadiusGatewayUrl(DEFAULT_RADIUS_GATEWAY)
+		gateway && gateway === normalizeRadiusGatewayUrl(DEFAULT_RADIUS_GATEWAY)
 			? (Object.values(RADIUS_MODELS) as RadiusModel[]).map((model) => ({ ...model, provider: id }))
 			: [];
 	// Gateway catalog for this account. Radius org owners can disable models, so once known it replaces
@@ -42,12 +43,19 @@ export function radiusProvider(options: RadiusProviderOptions = {}): Provider<"l
 		name,
 		auth: {
 			apiKey: envApiKeyAuth("Radius API key", ["RADIUS_API_KEY"]),
-			oauth: lazyOAuth({ name, load: () => loadRadiusOAuth({ name, gateway }) }),
+			oauth: lazyOAuth({
+				name,
+				load: async () => {
+					if (!gateway) throw new Error("Configure a Radius gateway with LYKOS_RADIUS_GATEWAY before signing in.");
+					return loadRadiusOAuth({ name, gateway });
+				},
+			}),
 		},
 		getModels: () =>
 			(dynamicModels ?? baselineModels).filter((model): model is Model<"lykos-messages"> => isModelType(model, "chat")),
 		getAllModels: () => dynamicModels ?? baselineModels,
 		refreshModels: async (context) => {
+			if (!gateway) return;
 			const stored = context.stored;
 			if (stored) {
 				const restored = stored.models.filter(

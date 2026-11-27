@@ -1,0 +1,12 @@
+diff --git a/packages/coding-agent/test/radius.test.ts b/packages/coding-agent/test/radius.test.ts
+--- a/packages/coding-agent/test/radius.test.ts
++++ b/packages/coding-agent/test/radius.test.ts
+@@ -93,7 +93,7 @@ describe("Radius provider", () => {
+ 		expect((await modelsStore.read(RADIUS_PROVIDER_ID))?.models).toHaveLength(1);
+ 		const radiusRequest = vi
+ 			.mocked(fetch)
+-			.mock.calls.find(([url]) => String(url) === "https://lykos.local/v1/config");
++			.mock.calls.find(([url]) => String(url) === "https://radius.example.com/v1/config");
+ 		expect(radiusRequest?.[1]?.headers).toMatchObject({ authorization: "Bearer access-token" });
+ 	});
+ 

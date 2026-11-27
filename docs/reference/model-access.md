@@ -20,7 +20,7 @@ Every model call records its exact route in `calls.auth_mode`:
 | Route | `auth_mode` | Mechanism |
 |---|---|---|
 | **R1 — Metered Credentials** | `api_key`, `cloud_provider`, `gateway` | User-supplied API keys (Anthropic, DeepSeek, OpenAI) or cloud credentials (Bedrock, Vertex). Billed at published token rates. |
-| **R2 — Delegated Authentication** | `oauth_subscription` | `lykos login` OAuth flows where credentials mint via vendor pages and are stored in Lykos's credential store. Honored for every provider Lykos ships a login for, plus Radius through Engine. Where a vendor's sanction for third-party use is unverified, `lykos login` warns before the first login. |
+| **R2 — Delegated Authentication** | `oauth_subscription` | `lykos login` OAuth flows where credentials mint via vendor pages and are stored in Lykos's credential store. Honored for every provider Lykos ships a login for, plus Radius through Engine when `LYKOS_RADIUS_GATEWAY` names the gateway. Where a vendor's sanction for third-party use is unverified, `lykos login` warns before the first login. |
 | **R3 — Vendor CLI Adapter** | `vendor_cli` | Driving the vendor's unmodified CLI (e.g. its MCP server mode) as an external process. |
 
 ---
