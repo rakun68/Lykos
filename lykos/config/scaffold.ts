@@ -5,6 +5,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { UPSTREAM_CACHE_OPTIMIZER_PACKAGE } from "../compat/pi-extensions.js";
 
 export const CONFIG_YAML = `version: 1
 
@@ -278,7 +279,7 @@ retrieval:
 # A default extension (lykos-*) ships inside Lykos and takes no version: it is
 # always the build that came with this Lykos.
 extensions:
-  - name: engine-cache-optimizer
+  - name: ${UPSTREAM_CACHE_OPTIMIZER_PACKAGE}
     version: 2.8.6
     scope: [hop0]
   # - name: lykos-repo-map   # ADR-0028: off unless listed; uncomment to turn on

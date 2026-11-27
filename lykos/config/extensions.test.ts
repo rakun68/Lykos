@@ -265,6 +265,6 @@ describe("a default extension may omit its version (the build shipped with this 
     const { parse } = await import("yaml");
     const { CONFIG_YAML } = await import("./scaffold.js");
     const names = resolveExtensions((parse(CONFIG_YAML) as { extensions: unknown }).extensions).extensions.map((e) => e.name);
-    assert.deepEqual(names, ["engine-cache-optimizer", "lykos-continuation", "lykos-self-compact", "lykos-prune"]);
+    assert.deepEqual(names, SHIPPED_DEFAULTS.extensions.map((extension) => extension.name));
   });
 });
