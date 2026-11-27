@@ -1,7 +1,7 @@
 // T157: `self_compact.keep_recent_tokens` sets how much recent context a
 // compaction keeps. The same self-compact cycle runs twice — Engine's default of
 // 20000, and 1000 — and what the model is sent right after the compaction is
-// compared. Nothing is written under `.lykos/`.
+// compared. Nothing is written under `.pi/`.
 
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
@@ -61,8 +61,8 @@ describe("self_compact.keep_recent_tokens (T157)", () => {
     assert.ok(sent(small.after).includes(LAST.slice(0, 2000)), "1000 keeps the last call");
     assert.ok(!sent(small.after).includes(RECENT.slice(0, 2000)), "but not the recent one before it");
     assert.ok(sent(small.after).length < sent(byDefault.after).length);
-    for (const w of [byDefault.workspace, small.workspace]) assert.equal(existsSync(join(w, ".lykos")), false, "nothing under .lykos/");
-    assert.equal(existsSync(join(scriptedPiHost(), "..", "..", ".lykos")), false);
+    for (const w of [byDefault.workspace, small.workspace]) assert.equal(existsSync(join(w, ".pi")), false, "nothing under .pi/");
+    assert.equal(existsSync(join(scriptedPiHost(), "..", "..", ".pi")), false);
   });
 
   it("is validated as a positive token count, with a default of 20000", () => {
