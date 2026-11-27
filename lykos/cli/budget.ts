@@ -8,6 +8,7 @@
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { loadConfig, projectConfigPath } from "../config/load.js";
+import { setSectionScalarInConfig } from "../config/yaml-file.js";
 import { defaultLedgerPath } from "../ledger/ledger.js";
 import { readTodayRollup } from "../ledger/live.js";
 import { stdoutWrite } from "../io-mode.js";
@@ -68,37 +69,7 @@ export function parseBudgetValue(key: BudgetKey, raw: string): ParsedBudgetValue
  * applied to agent frontmatter: a targeted edit, not a round trip.
  */
 export function setBudgetValueInConfig(raw: string, key: BudgetKey, value: string): string {
-  const lines = raw.split(/\r?\n/);
-  const blockStart = lines.findIndex((l) => /^budget:\s*$/.test(l));
-  if (blockStart === -1) {
-    const sep = raw.length > 0 && !raw.endsWith("\n") ? "\n" : "";
-    return `${raw}${sep}\nbudget:\n  ${key}: ${value}\n`;
-  }
-
-  let blockEnd = lines.length;
-  for (let i = blockStart + 1; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (line.trim() === "") continue;
-    if (/^\S/.test(line)) {
-      blockEnd = i;
-      break;
-    }
-  }
-
-  const keyLineRe = new RegExp(
-    `^(?<indent>\\s*)${key}:(?<afterColon>\\s*)(?<value>\\S+)(?<beforeComment>\\s*)(?<comment>#.*)?$`,
-  );
-  for (let i = blockStart + 1; i < blockEnd; i++) {
-    const m = keyLineRe.exec(lines[i]!);
-    if (m?.groups) {
-      const { indent, afterColon, beforeComment, comment } = m.groups;
-      lines[i] = `${indent}${key}:${afterColon}${value}${beforeComment ?? ""}${comment ?? ""}`;
-      return lines.join("\n");
-    }
-  }
-
-  lines.splice(blockStart + 1, 0, `  ${key}: ${value}`);
-  return lines.join("\n");
+  return setSectionScalarInConfig(raw, "budget", key, value);
 }
 
 export function runBudgetShow(cwd: string): number {

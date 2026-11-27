@@ -326,8 +326,11 @@ export {
 	type PackageSource,
 	type QuietStartup,
 	type RetrySettings,
+	type Settings,
 	SettingsManager,
 	type SettingsManagerCreateOptions,
+	type SettingsScope,
+	type SettingsStorage,
 	type TuiMode,
 } from "./core/settings-manager.ts";
 // Skills

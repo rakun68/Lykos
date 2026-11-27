@@ -8,17 +8,19 @@
 // Where Lykos already owns a key (`models.default`, `compaction.*`, `retry.*`),
 // Lykos's key is the only one and maps bidirectionally to the engine setting.
 
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { SettingsManager } from "@lykos/coding-agent";
-import { readYamlObjectFile } from "./yaml-file.js";
-
-type Settings = ReturnType<SettingsManager["getGlobalSettings"]>;
-type SettingsStorage = Parameters<typeof SettingsManager.fromStorage>[0];
-type SettingsScope = Parameters<SettingsStorage["withLock"]>[0];
-
-const require = createRequire(import.meta.url);
+import {
+  SettingsManager,
+  type CompactionModelOverride,
+  type Settings,
+  type SettingsScope,
+  type SettingsStorage,
+} from "@lykos/coding-agent";
+import { lockSync } from "proper-lockfile";
+import { parseDocument } from "yaml";
+import { stderrWrite } from "../io-mode.js";
+import { readYamlObjectFile, setSectionScalarInConfig } from "./yaml-file.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -373,6 +375,198 @@ export function applyEngineSettingsToConfigYaml(
   return out;
 }
 
+interface YamlPatchOp {
+  path: readonly string[];
+  value: unknown;
+}
+
+function isSimpleInlineScalar(value: unknown): value is string | number | boolean {
+  if (typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value === "string") {
+    return (
+      value.length > 0 &&
+      /^[A-Za-z0-9_./:-]+$/.test(value) &&
+      !/^(true|false|null|yes|no|on|off|~)$/i.test(value)
+    );
+  }
+  return false;
+}
+
+function collectYamlDiffOps(prev: Settings, next: Settings): YamlPatchOp[] {
+  const ops: YamlPatchOp[] = [];
+  const pushIfChanged = (path: readonly string[], before: unknown, after: unknown): void => {
+    if (JSON.stringify(before) !== JSON.stringify(after)) {
+      ops.push({ path, value: after });
+    }
+  };
+
+  // Model changes -> `models.default`
+  if (next.defaultProvider !== prev.defaultProvider || next.defaultModel !== prev.defaultModel) {
+    const val =
+      next.defaultProvider && next.defaultModel
+        ? `${next.defaultProvider}/${next.defaultModel}`
+        : next.defaultModel;
+    ops.push({ path: ["models", "default"], value: val });
+  }
+
+  // Compaction changes -> `compaction.*`
+  if (JSON.stringify(next.compaction) !== JSON.stringify(prev.compaction)) {
+    pushIfChanged(["compaction", "enabled"], prev.compaction?.enabled, next.compaction?.enabled);
+    pushIfChanged(["compaction", "reserve_tokens"], prev.compaction?.reserveTokens, next.compaction?.reserveTokens);
+    pushIfChanged(
+      ["compaction", "keep_recent_tokens"],
+      prev.compaction?.keepRecentTokens,
+      next.compaction?.keepRecentTokens,
+    );
+    const toOverrides = (
+      m: Record<string, CompactionModelOverride> | undefined,
+    ): Record<string, Record<string, number>> | undefined => {
+      if (!m || typeof m !== "object") return undefined;
+      const out: Record<string, Record<string, number>> = {};
+      for (const [k, v] of Object.entries(m)) {
+        const entry: Record<string, number> = {};
+        if (v.reserveTokens !== undefined) entry.reserve_tokens = v.reserveTokens;
+        if (v.keepRecentTokens !== undefined) entry.keep_recent_tokens = v.keepRecentTokens;
+        if (Object.keys(entry).length > 0) out[k] = entry;
+      }
+      return Object.keys(out).length > 0 ? out : undefined;
+    };
+    pushIfChanged(
+      ["compaction", "model_overrides"],
+      toOverrides(prev.compaction?.modelOverrides),
+      toOverrides(next.compaction?.modelOverrides),
+    );
+  }
+
+  // Retry changes -> `retry.*`
+  if (JSON.stringify(next.retry) !== JSON.stringify(prev.retry)) {
+    if (!next.retry) {
+      ops.push({ path: ["retry"], value: undefined });
+    } else {
+      pushIfChanged(["retry", "enabled"], prev.retry?.enabled, next.retry.enabled);
+      pushIfChanged(["retry", "max_retries"], prev.retry?.maxRetries, next.retry.maxRetries);
+      pushIfChanged(["retry", "base_delay_ms"], prev.retry?.baseDelayMs, next.retry.baseDelayMs);
+      pushIfChanged(["retry", "max_agent_delay_ms"], prev.retry?.maxAgentDelayMs, next.retry.maxAgentDelayMs);
+      if (JSON.stringify(next.retry.provider) !== JSON.stringify(prev.retry?.provider)) {
+        if (!next.retry.provider) {
+          ops.push({ path: ["retry", "provider"], value: undefined });
+        } else {
+          pushIfChanged(["retry", "provider", "timeout_ms"], prev.retry?.provider?.timeoutMs, next.retry.provider.timeoutMs);
+          pushIfChanged(["retry", "provider", "max_retries"], prev.retry?.provider?.maxRetries, next.retry.provider.maxRetries);
+          pushIfChanged(
+            ["retry", "provider", "max_retry_delay_ms"],
+            prev.retry?.provider?.maxRetryDelayMs,
+            next.retry.provider.maxRetryDelayMs,
+          );
+        }
+      }
+    }
+  }
+
+  // Engine-specific scalar fields -> `engine.*`
+  const scalarMap: Array<[keyof Settings, string]> = [
+    ["defaultThinkingLevel", "thinking_level"],
+    ["modelThinkingLevels", "model_thinking_levels"],
+    ["thinkingBudgets", "thinking_budgets"],
+    ["transport", "transport"],
+    ["enabledModels", "enabled_models"],
+    ["shellPath", "shell_path"],
+    ["shellCommandPrefix", "shell_command_prefix"],
+    ["steeringMode", "steering_mode"],
+    ["followUpMode", "follow_up_mode"],
+    ["cacheWarming", "cache_warming"],
+    ["deviceId", "device_id"],
+    ["httpIdleTimeoutMs", "http_idle_timeout_ms"],
+  ];
+  for (const [engineKey, yamlKey] of scalarMap) {
+    pushIfChanged(["engine", yamlKey], prev[engineKey], next[engineKey]);
+  }
+
+  // Nested engine groups
+  if (JSON.stringify(next.branchSummary) !== JSON.stringify(prev.branchSummary)) {
+    if (!next.branchSummary) ops.push({ path: ["engine", "branch_summary"], value: undefined });
+    else {
+      pushIfChanged(["engine", "branch_summary", "reserve_tokens"], prev.branchSummary?.reserveTokens, next.branchSummary.reserveTokens);
+      pushIfChanged(["engine", "branch_summary", "skip_prompt"], prev.branchSummary?.skipPrompt, next.branchSummary.skipPrompt);
+    }
+  }
+  if (JSON.stringify(next.images) !== JSON.stringify(prev.images)) {
+    if (!next.images) ops.push({ path: ["engine", "images"], value: undefined });
+    else {
+      pushIfChanged(["engine", "images", "auto_resize"], prev.images?.autoResize, next.images.autoResize);
+      pushIfChanged(["engine", "images", "block_images"], prev.images?.blockImages, next.images.blockImages);
+    }
+  }
+  if (JSON.stringify(next.terminal) !== JSON.stringify(prev.terminal)) {
+    if (!next.terminal) ops.push({ path: ["engine", "terminal"], value: undefined });
+    else {
+      pushIfChanged(["engine", "terminal", "show_images"], prev.terminal?.showImages, next.terminal.showImages);
+      pushIfChanged(["engine", "terminal", "image_width_cells"], prev.terminal?.imageWidthCells, next.terminal.imageWidthCells);
+      pushIfChanged(["engine", "terminal", "clear_on_shrink"], prev.terminal?.clearOnShrink, next.terminal.clearOnShrink);
+      pushIfChanged(
+        ["engine", "terminal", "show_terminal_progress"],
+        prev.terminal?.showTerminalProgress,
+        next.terminal.showTerminalProgress,
+      );
+      pushIfChanged(["engine", "terminal", "hyperlinks"], prev.terminal?.hyperlinks, next.terminal.hyperlinks);
+      pushIfChanged(["engine", "terminal", "images"], prev.terminal?.images, next.terminal.images);
+      pushIfChanged(["engine", "terminal", "true_color"], prev.terminal?.trueColor, next.terminal.trueColor);
+    }
+  }
+  if (JSON.stringify(next.markdown) !== JSON.stringify(prev.markdown)) {
+    if (!next.markdown) ops.push({ path: ["engine", "markdown"], value: undefined });
+    else {
+      pushIfChanged(["engine", "markdown", "code_block_indent"], prev.markdown?.codeBlockIndent, next.markdown.codeBlockIndent);
+      pushIfChanged(["engine", "markdown", "mermaid"], prev.markdown?.mermaid, next.markdown.mermaid);
+    }
+  }
+  if (JSON.stringify(next.notices) !== JSON.stringify(prev.notices)) {
+    if (!next.notices) ops.push({ path: ["engine", "notices"], value: undefined });
+    else {
+      pushIfChanged(["engine", "notices", "cache_misses"], prev.notices?.cacheMisses, next.notices.cacheMisses);
+      pushIfChanged(["engine", "notices", "cache_warming"], prev.notices?.cacheWarming, next.notices.cacheWarming);
+      pushIfChanged(["engine", "notices", "compaction_costs"], prev.notices?.compactionCosts, next.notices.compactionCosts);
+      pushIfChanged(["engine", "notices", "reasoning_drops"], prev.notices?.reasoningDrops, next.notices.reasoningDrops);
+    }
+  }
+  if (JSON.stringify(next.codemode) !== JSON.stringify(prev.codemode)) {
+    if (!next.codemode) ops.push({ path: ["engine", "codemode"], value: undefined });
+    else {
+      pushIfChanged(["engine", "codemode", "mode"], prev.codemode?.mode, next.codemode.mode);
+      pushIfChanged(["engine", "codemode", "inline_budget"], prev.codemode?.inlineBudget, next.codemode.inlineBudget);
+    }
+  }
+
+  return ops;
+}
+
+/**
+ * Apply runtime `Settings` changes onto raw `config.yaml` text while preserving
+ * comments and untouched lines. Simple 2-level scalar edits use the shared
+ * line-preserving `setSectionScalarInConfig` helper; nested/complex edits and
+ * deletions go through `yaml.parseDocument()` AST manipulation.
+ */
+export function applyEngineSettingsToConfigYamlText(rawText: string, prev: Settings, next: Settings): string {
+  const ops = collectYamlDiffOps(prev, next);
+  if (ops.length === 0) return rawText;
+  let text = rawText;
+  for (const op of ops) {
+    if (op.value !== undefined && op.path.length === 2 && isSimpleInlineScalar(op.value)) {
+      text = setSectionScalarInConfig(text, op.path[0]!, op.path[1]!, String(op.value));
+    } else {
+      const doc = parseDocument(text);
+      if (op.value === undefined) {
+        doc.deleteIn(op.path);
+      } else {
+        doc.setIn(op.path, op.value);
+      }
+      text = doc.toString();
+    }
+  }
+  return text;
+}
+
 export interface ConfigYamlSettingsStorageOptions {
   cwd: string;
   globalDir: string;
@@ -402,25 +596,27 @@ export class ConfigYamlSettingsStorage implements SettingsStorage {
     const filePath = scope === "global" ? this.globalConfigPath : this.projectConfigPath;
     const dir = dirname(filePath);
     let release: (() => void) | undefined;
-    try {
-      if (existsSync(dir)) {
-        const lockfile = require("proper-lockfile") as typeof import("proper-lockfile");
-        release = lockfile.lockSync(dir, { realpath: false });
+    if (existsSync(dir)) {
+      try {
+        release = lockSync(dir, { realpath: false });
+      } catch (err) {
+        // Proceed unlocked rather than dropping a settings read/write (e.g. read-only dir
+        // or stale lock contention), but report the failure so it is never silent.
+        stderrWrite(`lykos: could not lock ${dir} for config.yaml: ${err instanceof Error ? err.message : String(err)}\n`);
       }
-    } catch {
-      // Directory does not exist yet or lock cannot be acquired; proceed best-effort.
     }
     try {
-      const raw = existsSync(filePath) ? readYamlObjectFile(filePath) : {};
+      const hasFile = existsSync(filePath);
+      const rawText = hasFile ? readFileSync(filePath, "utf8") : "";
+      const raw = hasFile ? readYamlObjectFile(filePath) : {};
       const prevSettings = configYamlToEngineSettings(raw);
       const current = Object.keys(prevSettings).length > 0 ? JSON.stringify(prevSettings) : undefined;
       const next = fn(current);
       if (next !== undefined && next !== current) {
         const nextSettings = JSON.parse(next) as Settings;
-        const updatedYaml = applyEngineSettingsToConfigYaml(raw, prevSettings, nextSettings);
-        const { stringify } = require("yaml") as typeof import("yaml");
+        const updatedText = applyEngineSettingsToConfigYamlText(rawText, prevSettings, nextSettings);
         mkdirSync(dir, { recursive: true });
-        writeFileSync(filePath, stringify(updatedYaml), "utf8");
+        writeFileSync(filePath, updatedText, "utf8");
       }
     } finally {
       release?.();

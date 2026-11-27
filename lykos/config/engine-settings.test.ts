@@ -194,6 +194,46 @@ describe("config.yaml feeds every engine setting group (#66)", () => {
     }
   });
 
+  it("preserves every comment and untouched line byte-for-byte when saving an engine setting (B3)", async () => {
+    const root = mkdtempSync(join(tmpdir(), "lykos-settings-comments-"));
+    try {
+      const globalDir = join(root, "home");
+      const cwd = join(root, "project");
+      mkdirSync(globalDir, { recursive: true });
+      mkdirSync(join(cwd, ".lykos"), { recursive: true });
+
+      const original = [
+        "# my notes",
+        "models:",
+        "  default: deepseek/deepseek-chat # cheap one",
+        "# gate settings",
+        "gate:",
+        "  enabled: true",
+        "",
+      ].join("\n");
+      const globalYaml = join(globalDir, "config.yaml");
+      writeFileSync(globalYaml, original, "utf8");
+
+      const sm = createEngineSettingsManager({ cwd, globalDir });
+      sm.setDefaultThinkingLevel("high");
+      await sm.flush();
+
+      const saved = readFileSync(globalYaml, "utf8");
+      assert.equal(saved, `${original}\nengine:\n  thinking_level: high\n`);
+
+      // Updating an existing commented scalar keeps its inline comment intact too.
+      sm.setDefaultModelAndProvider("anthropic", "claude-sonnet-4-5");
+      await sm.flush();
+      const savedAfterModel = readFileSync(globalYaml, "utf8");
+      assert.equal(
+        savedAfterModel,
+        `${original.replace("deepseek/deepseek-chat", "anthropic/claude-sonnet-4-5")}\nengine:\n  thinking_level: high\n`,
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("never reads or writes settings.json, mcp.json, or keybindings.json during a real session", async () => {
     const root = mkdtempSync(join(tmpdir(), "lykos-settings-fswatch-"));
     const homeDir = join(root, "home");

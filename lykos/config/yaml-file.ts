@@ -37,3 +37,46 @@ export function readYamlObjectFile(path: string): Record<string, unknown> {
   }
   return parsed as Record<string, unknown>;
 }
+
+/**
+ * Rewrites or inserts one scalar key inside a top-level YAML mapping section
+ * (`<section>:\n  <key>: <value>`), touching only that single line so every
+ * other line, comment, alignment, and flow collection stays byte-identical.
+ */
+export function setSectionScalarInConfig(raw: string, section: string, key: string, value: string): string {
+  const escapedSection = section.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const lines = raw.split(/\r?\n/);
+  const sectionRe = new RegExp(`^${escapedSection}:\\s*(?:#.*)?$`);
+  const blockStart = lines.findIndex((l) => sectionRe.test(l));
+  if (blockStart === -1) {
+    if (raw.length === 0) return `${section}:\n  ${key}: ${value}\n`;
+    const sep = !raw.endsWith("\n") ? "\n" : "";
+    return `${raw}${sep}\n${section}:\n  ${key}: ${value}\n`;
+  }
+
+  let blockEnd = lines.length;
+  for (let i = blockStart + 1; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (line.trim() === "" || /^\s*#/.test(line)) continue;
+    if (/^\S/.test(line)) {
+      blockEnd = i;
+      break;
+    }
+  }
+
+  const keyLineRe = new RegExp(
+    `^(?<indent>\\s+)${escapedKey}:(?<afterColon>\\s*)(?<value>[^#\\s][^#]*?)(?<beforeComment>\\s*)(?<comment>#.*)?$`,
+  );
+  for (let i = blockStart + 1; i < blockEnd; i++) {
+    const m = keyLineRe.exec(lines[i]!);
+    if (m?.groups) {
+      const { indent, afterColon, beforeComment, comment } = m.groups;
+      lines[i] = `${indent}${key}:${afterColon}${value}${beforeComment ?? ""}${comment ?? ""}`;
+      return lines.join("\n");
+    }
+  }
+
+  lines.splice(blockStart + 1, 0, `  ${key}: ${value}`);
+  return lines.join("\n");
+}
