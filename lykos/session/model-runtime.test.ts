@@ -22,8 +22,7 @@ import { createLykosModelRuntime, type Provider } from "./model-runtime.js";
 // it at a tmp path that is never created so no test reads the real home.
 process.env.LYKOS_CREDENTIALS_DB = join(mkdtempSync(join(tmpdir(), "lykos-model-runtime-creds-")), "absent.db");
 
-// Ticket 08: the factory keeps models.json and models-store.json under the
-// lykos-home, so point it at a tmp dir rather than the real ~/.lykos/lykos-home.
+// Keep the dynamic model catalog and planted legacy settings under a temporary home.
 process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 describe("createLykosModelRuntime (Ticket 01)", () => {
@@ -82,6 +81,27 @@ describe("createLykosModelRuntime (Ticket 01)", () => {
       assert.equal(model.provider, "test-provider");
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("loads custom models only from the generated config path", async () => {
+    const modelsPath = join(process.env.LYKOS_HOME_DIR!, "models.json");
+    const legacy = {
+      providers: {
+        "legacy-provider": {
+          baseUrl: "http://127.0.0.1:9/v1",
+          api: "openai-completions",
+          models: [{ id: "legacy-model" }],
+        },
+      },
+    };
+    writeFileSync(modelsPath, JSON.stringify(legacy));
+    try {
+      const runtime = await createLykosModelRuntime();
+      assert.equal(runtime.getModel("legacy-provider", "legacy-model"), undefined);
+      assert.deepEqual(JSON.parse(readFileSync(modelsPath, "utf8")), legacy);
+    } finally {
+      rmSync(modelsPath, { force: true });
     }
   });
 

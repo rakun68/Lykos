@@ -115,12 +115,11 @@ export async function createLykosModelRuntime(opts: LykosModelRuntimeOptions = {
       ...(opts.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
       fallbackToApiKey: (provider) => providerConfig?.[provider]?.fallbackToApiKey === true,
     });
-  // Ticket 08 (ADR-0027): Engine defaults an omitted modelsPath to
-  // getAgentDir()/models.json and keeps models-store.json beside it
-  // (`@lykos/coding-agent` dist/core/model-runtime.js create()). Name the lykos-home
-  // here so no caller depends on LYKOS_CODING_AGENT_DIR having been set.
+  // The YAML translator supplies generated provider settings. Dynamic model
+  // catalogs still have a persistent cache when no provider file was generated.
   const runtime = await ModelRuntime.create({
-    modelsPath: opts.modelsPath ?? join(lykosHomeDir(), "models.json"),
+    modelsPath: opts.modelsPath ?? null,
+    ...(opts.modelsPath === undefined ? { modelsStorePath: join(lykosHomeDir(), "models-store.json") } : {}),
     credentials,
   });
 

@@ -220,11 +220,8 @@ export class ModelRuntime implements Models {
 		const modelsPath =
 			options.modelsPath === null ? undefined : (options.modelsPath ?? join(getAgentDir(), "models.json"));
 		const config = await ModelConfig.load(modelsPath);
-		const modelsStore =
-			options.modelsStore ??
-			(modelsPath
-				? new FileModelsStore(options.modelsStorePath ?? join(dirname(modelsPath), "models-store.json"))
-				: new InMemoryCodingAgentModelsStore());
+		const storePath = options.modelsStorePath ?? (modelsPath ? join(dirname(modelsPath), "models-store.json") : undefined);
+		const modelsStore = options.modelsStore ?? (storePath ? new FileModelsStore(storePath) : new InMemoryCodingAgentModelsStore());
 		const builtinModelDataGeneratedAt = builtinProviderCatalog.getBuiltinModelDataGeneratedAt();
 		const providers = builtinProviderCatalog.builtinProviders().map((provider) => {
 			if (provider.id === "radius") return provider;
