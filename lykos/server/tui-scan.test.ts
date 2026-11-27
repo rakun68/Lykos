@@ -7,7 +7,11 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 
-const LEDGER = /\b(rusqlite|sqlite|ledger\.db)\b/i;
+/** A SQLite crate, named in code. Matched outside string literals: `"sqlite"` as a highlighting language is not one. */
+const LEDGER_CRATE = /\b(rusqlite|sqlite)\b/i;
+/** The ledger's file, matched anywhere on the line: it is opened by a path in a string. */
+const LEDGER_FILE = /\bledger\.db\b/i;
+const STRING_LITERAL = /"(?:[^"\\]|\\.)*"/g;
 /** The usage fields the server sends (`UsageData` in `crates/client/src/protocol.rs`). */
 const FIELDS = "run_usd|today_usd|cache_hit_ratio|context_tokens|context_window|context_percent|fresh|cache_read|cache_write|output|reasoning|calls";
 /** One usage field combined with another by arithmetic: a derived number. */
@@ -18,7 +22,7 @@ export function findInterfaceViolations(files: Map<string, string>): string[] {
   for (const [path, src] of files) {
     src.split("\n").forEach((line, i) => {
       if (line.trim().startsWith("//")) return;
-      if (LEDGER.test(line)) hits.push(`${path}:${i + 1}: opens the ledger: ${line.trim()}`);
+      if (LEDGER_CRATE.test(line.replace(STRING_LITERAL, '""')) || LEDGER_FILE.test(line)) hits.push(`${path}:${i + 1}: opens the ledger: ${line.trim()}`);
       if (DERIVED.test(line)) hits.push(`${path}:${i + 1}: derives a number: ${line.trim()}`);
     });
   }
@@ -49,11 +53,13 @@ describe("P5 #53: lykos-tui neither writes the ledger nor derives a number", () 
         ["a.rs", "use rusqlite::Connection;\n// rusqlite in a comment\n"],
         ["b.rs", "let pct = u.context_tokens.unwrap() / u.context_window.unwrap();\nlet hit = t.cache_read / (t.fresh + t.cache_read);\n"],
         ["c.rs", "format!(\"{}%\", (u.cache_hit_ratio.unwrap() * 100.0).round())\nformat!(\"{:.1}k\", t.fresh / 1_000.0)\n"],
+        ["d.rs", "\"sql\" | \"sqlite\" => Family::Sql,\nlet db = Connection::open(\"ledger.db\")?;\n"],
       ]),
     );
-    assert.equal(hits.length, 3, hits.join("\n"));
+    assert.equal(hits.length, 4, hits.join("\n"));
     assert.match(hits[0]!, /a\.rs:1: opens the ledger/);
     assert.match(hits[1]!, /b\.rs:1: derives/);
     assert.match(hits[2]!, /b\.rs:2: derives/);
+    assert.match(hits[3]!, /d\.rs:2: opens the ledger/);
   });
 });

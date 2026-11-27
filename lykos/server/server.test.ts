@@ -192,7 +192,8 @@ describe("engine server", () => {
       a.close();
     } finally {
       await server.stop("test");
-      rmSync(work, { recursive: true, force: true });
+      // Windows: a stopped job's process can still hold `work` as its cwd for a moment (EPERM); Node retries that.
+      rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
       rmSync(dir, { recursive: true, force: true });
     }
   });
