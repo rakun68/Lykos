@@ -8,6 +8,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { UPSTREAM_HASHLINE_EDIT_PACKAGE } from "../compat/pi-extensions.js";
 import { call, lastToolResult, reply, runScriptedSession, say } from "./scripted-session.js";
 import { READ_MIN_LINES } from "../tools/read.js";
 
@@ -199,15 +200,15 @@ describe("T168: the removed editor is refused loudly", () => {
     assert.equal(run.modelCalls, 0, "refused before the model was asked anything");
   });
 
-  it("a config that still declares engine-hashline-edit boots, drops it, and says so on stderr", async () => {
+  it("a config that still declares the hashline edit package boots, drops it, and says so on stderr", async () => {
     const run = await runScriptedSession({
       files: { "a.ts": "x\n" },
-      config: "extensions:\n  - { name: engine-hashline-edit, version: 0.8.3 }\n",
+      config: `extensions:\n  - { name: ${UPSTREAM_HASHLINE_EDIT_PACKAGE}, version: 0.8.3 }\n`,
       script: [reply(say("hi"))],
     });
     assert.equal(run.result.status, "ok", JSON.stringify(run.result));
-    assert.match(run.stderr, /lykos: engine-hashline-edit was not loaded: .*\(ADR-0031\)/);
+    assert.match(run.stderr, new RegExp(`lykos: ${UPSTREAM_HASHLINE_EDIT_PACKAGE} was not loaded: .*\\(ADR-0031\\)`));
     // Not loaded, so not recorded as loaded.
-    assert.doesNotMatch(String(run.session().extensions ?? ""), /engine-hashline-edit/);
+    assert.doesNotMatch(String(run.session().extensions ?? ""), new RegExp(UPSTREAM_HASHLINE_EDIT_PACKAGE));
   });
 });
