@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +14,7 @@ import { EngineServer } from "./server.js";
 import { PROTOCOL_VERSION, type Event, type KeybindsResult, type ProvidersResult, type SessionOptions, type SessionSummary } from "./protocol.js";
 import { WorkspaceTrustError } from "../gate/trust.js";
 import { Ledger } from "../ledger/ledger.js";
+import { osProcessAlive } from "../tools/process-probe.js";
 
 const fixture = fileURLToPath(new URL("./scripted-child.fixture.ts", import.meta.url));
 const child = { command: process.execPath, args: ["--import", import.meta.resolve("tsx"), fixture] };
@@ -168,15 +170,20 @@ describe("engine server", () => {
       const started = jobsWhere((j) => j.jobs.some((x) => x.status === "running"));
       await a.request("session.prompt", { session: s.id, text: "job" });
       const id = (await started).jobs[0]!.id;
-      let log = "";
-      for (let i = 0; i < 100 && !log.includes("tick"); i++) {
-        log = (await a.request<{ text: string }>("session.job.logs", { session: s.id, jobId: id })).text;
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      assert.match(log, /tick 1/);
+      const readTickerPid = async (jobId: string): Promise<number> => {
+        for (let i = 0; i < 100; i++) {
+          const { text } = await a.request<{ text: string }>("session.job.logs", { session: s.id, jobId });
+          const pid = /tick \d+ pid (\d+)/.exec(text)?.[1];
+          if (pid !== undefined) return Number(pid);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        assert.fail(`job ${jobId} did not print its workload PID`);
+      };
+      const backgroundPid = await readTickerPid(id);
       const stopped = jobsWhere((j) => j.jobs.some((x) => x.id === id && x.status === "stopped"));
       assert.deepEqual(await a.request("session.job.stop", { session: s.id, jobId: id }), { status: "stopped" });
       await stopped;
+      assert.equal(await osProcessAlive(backgroundPid), false, "the stopped job's workload must be gone");
       await assert.rejects(a.request("session.job.stop", { session: s.id, jobId: "job-none" }), /no job job-none/);
       const holding = jobsWhere((j) => j.foreground.length === 1);
       await a.request("session.prompt", { session: s.id, text: "shell" });
@@ -186,14 +193,15 @@ describe("engine server", () => {
       assert.equal(moved.jobs.length, 1);
       const end = (await back).find((e) => e.event === "tool.end")!.data as { preview: string };
       assert.match(end.preview, new RegExp(`moved this command to the background as ${moved.jobs[0]}`));
+      const movedPid = await readTickerPid(moved.jobs[0]!);
       const gone = jobsWhere((j) => j.jobs.some((x) => x.id === moved.jobs[0] && x.status === "stopped"));
       await a.request("session.job.stop", { session: s.id, jobId: moved.jobs[0] });
       await gone;
+      assert.equal(await osProcessAlive(movedPid), false, "the stopped shell workload must be gone");
       a.close();
     } finally {
       await server.stop("test");
-      // Windows: a stopped job's process can still hold `work` as its cwd for a moment (EPERM); Node retries that.
-      rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      await rm(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
       rmSync(dir, { recursive: true, force: true });
     }
   });
