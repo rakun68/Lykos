@@ -58,9 +58,9 @@ function walk(dir: string, out: string[] = []): string[] {
 
 describe("T32.2: no direct process.stdout.write outside io-mode.ts", () => {
   it("the real package tree has zero violations", () => {
-    const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-    const files = walk(packageRoot);
-    const contents = new Map(files.map((f) => [relative(packageRoot, f), readFileSync(f, "utf8")]));
+    const lykosRoot = dirname(fileURLToPath(import.meta.url));
+    const files = walk(lykosRoot);
+    const contents = new Map(files.map((f) => [relative(lykosRoot, f), readFileSync(f, "utf8")]));
     const violations = findStdoutWriteViolations(contents);
     assert.deepEqual(violations, [], `found direct process.stdout.write calls:\n${violations.join("\n")}`);
   });
