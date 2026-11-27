@@ -160,12 +160,12 @@ describe("P10.9 D7 the host install path", () => {
     );
   });
 
-  it("ADR-0027: the agent directory is the Lykos lykos-home, never ~/.lykos, and LYKOS_CODING_AGENT_DIR is not an override", () => {
+  it("ADR-0065 decision 7: the agent directory is ~/.lykos (overridable via LYKOS_HOME_DIR), and LYKOS_CODING_AGENT_DIR is not an override", () => {
     const override = join(tmpdir(), "lykos-lykos-home-override");
     assert.equal(hostAgentDir({ LYKOS_HOME_DIR: override }), override);
     assert.equal(hostAgentDir({ LYKOS_HOME_DIR: override }), lykosHomeDir({ LYKOS_HOME_DIR: override }));
     const fallback = hostAgentDir({ LYKOS_CODING_AGENT_DIR: "/custom/agent" });
-    assert.equal(fallback, join(homedir(), ".lykos", "lykos-home"));
+    assert.equal(fallback, join(homedir(), ".lykos"));
     assert.ok(!fallback.endsWith(join(".lykos", "agent")), fallback);
   });
 
