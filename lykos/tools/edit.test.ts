@@ -12,7 +12,7 @@ import { createEditToolDefinition } from "@lykos/coding-agent";
 import { AutoApproveGate, DenialLog, type ApprovalDecision, type ApprovalRequest } from "../gate/approval.js";
 import { TOOL_CATALOG } from "../ledger/tool-catalog.js";
 import { measureToolset } from "../ledger/tool-schema.js";
-import { EDIT_DESCRIPTION, EDIT_PARAMETERS, buildEditTool, resolveEditPath, successText } from "./edit.js";
+import { EDIT_DESCRIPTION, EDIT_PARAMETERS, buildEditTool, preloadEditRenderers, resolveEditPath, successText } from "./edit.js";
 import { loadTools } from "./session-tools.js";
 
 interface ExecResult {
@@ -344,6 +344,7 @@ describe("edit's call renderer (T168 R5)", () => {
 
   /** Renders the call as Engine's interactive mode would once the arguments are complete, and lets any preview settle. */
   async function renderCall(args: unknown): Promise<{ preview: Rendered["preview"]; invalidated: number }> {
+    await preloadEditRenderers();
     const f = fixture("let a = 1;\nlet b = a;\n");
     const tool = buildEditTool({ cwd: f.dir, gate: f.gate, denials: f.denials }) as unknown as {
       renderCall: (args: unknown, theme: unknown, context: unknown) => unknown;

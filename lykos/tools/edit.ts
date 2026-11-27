@@ -184,6 +184,25 @@ export function successText(path: string, edits: number, replacements: number, a
   return `Successfully replaced ${replacements} ${noun} across ${edits} edits in ${path}.`;
 }
 
+type EditRenderCall = (args: unknown, theme: unknown, context: unknown) => unknown;
+
+let cachedEditRenderCall: EditRenderCall | undefined;
+let loadingEditRenderCall: Promise<EditRenderCall | undefined> | undefined;
+
+/**
+ * Lazily loads Engine's interactive edit call renderer (`@lykos/coding-agent/interactive`)
+ * on demand so headless sessions never import `@lykos/tui` (#67).
+ */
+export function preloadEditRenderers(): Promise<EditRenderCall | undefined> {
+  if (!loadingEditRenderCall) {
+    loadingEditRenderCall = import("@lykos/coding-agent/interactive").then((m) => {
+      cachedEditRenderCall = m.editRenderers.renderCall as EditRenderCall | undefined;
+      return cachedEditRenderCall;
+    });
+  }
+  return loadingEditRenderCall;
+}
+
 export function buildEditTool(opts: EditToolOpts): ToolDefinition {
   // The same operations object Engine's gated edit was built with: one approval
   // path, one scope clamp, one place that records a denial.
@@ -201,8 +220,14 @@ export function buildEditTool(opts: EditToolOpts): ToolDefinition {
     parameters: EDIT_PARAMETERS,
     prepareArguments: prepareEditArguments,
     renderCall(args: unknown, theme: unknown, context: { argsComplete: boolean }) {
-      const render = base.renderCall as (args: unknown, theme: unknown, context: unknown) => unknown;
-      return render(args, theme, hasReplaceAll(args) ? { ...context, argsComplete: false } : context);
+      const adjusted = hasReplaceAll(args) ? { ...context, argsComplete: false } : context;
+      if (cachedEditRenderCall) {
+        return cachedEditRenderCall(args, theme, adjusted);
+      }
+      void preloadEditRenderers().then((render) => {
+        if (render) render(args, theme, adjusted);
+      });
+      return undefined as never;
     },
     async execute(_toolCallId: string, input: { path: string; edits?: unknown }, signal?: AbortSignal) {
       const { path, edits } = validateEditInput(input);

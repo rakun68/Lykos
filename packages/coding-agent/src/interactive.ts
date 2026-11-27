@@ -55,3 +55,4 @@ export {
 	type ThemeStyle,
 	type ThemeToken,
 } from "./modes/interactive/theme/theme.ts";
+export { editRenderers } from "./core/tools/renderers/index.ts";
