@@ -863,3 +863,41 @@ These environment variables participate in the standard config precedence hierar
 - `DEEPSEEK_API_KEY`: API credential for DeepSeek provider.
 - `ANTHROPIC_API_KEY`: API credential for Anthropic provider.
 - `TERM`: Terminal capability detection.
+
+---
+
+## 5. Engine Settings in `config.yaml` (ADR-0065, #66)
+
+`config.yaml` (`~/.lykos/config.yaml` global, `<cwd>/.lykos/config.yaml` project) is the **only** settings file. `settings.json`, `mcp.json`, and `keybindings.json` are never read or written. Lykos feeds the engine through `SettingsManager.fromStorage(new ConfigYamlSettingsStorage(...))`. Where Lykos already owns a key, Lykos's key is the only one and maps bidirectionally to the engine.
+
+| `config.yaml` key | Engine setting | Notes |
+| --- | --- | --- |
+| `models.default` (`provider/model`) | `defaultProvider`, `defaultModel` | Lykos key wins |
+| `compaction.enabled` | `compaction.enabled` | Lykos key wins |
+| `compaction.reserve_tokens` | `compaction.reserveTokens` | Reserve tokens for compaction |
+| `compaction.keep_recent_tokens` | `compaction.keepRecentTokens` | Lykos key wins |
+| `compaction.model_overrides.<provider/model>` | `compaction.modelOverrides` | `{ reserve_tokens?, keep_recent_tokens? }` |
+| `retry.enabled` | `retry.enabled` | Transient-failure retry toggle |
+| `retry.max_retries` | `retry.maxRetries` | Maximum agent retry attempts |
+| `retry.base_delay_ms` | `retry.baseDelayMs` | Exponential backoff base delay (ms) |
+| `retry.max_agent_delay_ms` | `retry.maxAgentDelayMs` | Maximum agent backoff delay (ms) |
+| `retry.provider.{timeout_ms, max_retries, max_retry_delay_ms}` | `retry.provider.*` | Provider-level retry limits |
+| `engine.thinking_level` | `defaultThinkingLevel` | `off \| minimal \| low \| medium \| high \| xhigh` |
+| `engine.model_thinking_levels` | `modelThinkingLevels` | Per-model thinking level map |
+| `engine.thinking_budgets.{minimal, low, medium, high}` | `thinkingBudgets.*` | Token budgets per thinking level |
+| `engine.transport` | `transport` | `sse \| websocket \| auto` |
+| `engine.enabled_models` | `enabledModels` | Model cycling allowlist |
+| `engine.shell_path` | `shellPath` | Custom shell executable |
+| `engine.shell_command_prefix` | `shellCommandPrefix` | Prefix prepended to shell commands |
+| `engine.steering_mode` | `steeringMode` | `all \| one-at-a-time` |
+| `engine.follow_up_mode` | `followUpMode` | `all \| one-at-a-time` |
+| `engine.cache_warming` | `cacheWarming` | `off \| streaming \| idle` |
+| `engine.http_idle_timeout_ms` | `httpIdleTimeoutMs` | Idle socket timeout (ms) or `"disabled"` |
+| `engine.branch_summary.{reserve_tokens, skip_prompt}` | `branchSummary.*` | Branch summarization settings |
+| `engine.images.{auto_resize, block_images}` | `images.*` | Image handling settings |
+| `engine.terminal.{show_images, image_width_cells, clear_on_shrink, show_terminal_progress, hyperlinks, images, true_color}` | `terminal.*` | Terminal rendering capabilities |
+| `engine.markdown.{code_block_indent, mermaid}` | `markdown.*` | Markdown rendering settings |
+| `engine.notices.{cache_misses, cache_warming, compaction_costs, reasoning_drops}` | `notices.*` | Runtime notice toggles |
+| `engine.codemode.{mode, inline_budget}` | `codemode.*` | Codemode settings |
+| `keybindings` | Keybinding overrides | Replaces `keybindings.json` |
+| `mcp_servers` | MCP client server map | Replaces `mcp.json` |

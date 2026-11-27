@@ -605,6 +605,68 @@ export interface ContainmentConfig {
   global_image?: string;
 }
 
+export interface RetryConfig {
+  enabled?: boolean;
+  max_retries?: number;
+  base_delay_ms?: number;
+  max_agent_delay_ms?: number;
+  provider?: {
+    timeout_ms?: number;
+    max_retries?: number;
+    max_retry_delay_ms?: number;
+  };
+}
+
+export interface EngineSettingsConfig {
+  thinking_level?: ThinkingLevel;
+  model_thinking_levels?: Record<string, ThinkingLevel>;
+  thinking_budgets?: {
+    minimal?: number;
+    low?: number;
+    medium?: number;
+    high?: number;
+  };
+  transport?: "sse" | "websocket" | "auto";
+  enabled_models?: string[];
+  shell_path?: string;
+  shell_command_prefix?: string;
+  steering_mode?: "all" | "one-at-a-time";
+  follow_up_mode?: "all" | "one-at-a-time";
+  cache_warming?: "off" | "streaming" | "idle";
+  http_idle_timeout_ms?: number | "disabled";
+  branch_summary?: {
+    reserve_tokens?: number;
+    skip_prompt?: boolean;
+  };
+  images?: {
+    auto_resize?: boolean;
+    block_images?: boolean;
+  };
+  terminal?: {
+    show_images?: boolean;
+    image_width_cells?: number;
+    clear_on_shrink?: boolean;
+    show_terminal_progress?: boolean;
+    hyperlinks?: boolean | "auto";
+    images?: "kitty" | "iterm2" | "auto" | false;
+    true_color?: boolean | "auto";
+  };
+  markdown?: {
+    code_block_indent?: string;
+    mermaid?: "off" | "final" | "streaming";
+  };
+  notices?: {
+    cache_misses?: boolean;
+    cache_warming?: boolean;
+    compaction_costs?: boolean;
+    reasoning_drops?: boolean;
+  };
+  codemode?: {
+    mode?: "on" | "only";
+    inline_budget?: number;
+  };
+}
+
 export interface ConfigFile {
   version?: number;
   /**
@@ -665,6 +727,14 @@ export interface ConfigFile {
   reviewer?: ReviewerConfig;
   /** T173: where the session's commands run. Off by default. */
   containment?: ContainmentConfig;
+  /** P23 (#66): transient-failure retry policy, mapped to the engine's `retry` group. */
+  retry?: RetryConfig;
+  /** P23 (#66): engine-specific settings (thinking, transport, shell, queue, images, terminal, markdown, notices, codemode, branch_summary). */
+  engine?: EngineSettingsConfig;
+  /** P23 (#66): keybinding overrides (replaces `keybindings.json`). */
+  keybindings?: Record<string, string | string[]>;
+  /** P23 (#66): MCP client server definitions (replaces `mcp.json`). */
+  mcp_servers?: Record<string, Record<string, unknown>>;
   /** T223: MCP worker settings. */
   mcp?: McpConfig;
   /** P5 #35: the new TUI and its engine server. */

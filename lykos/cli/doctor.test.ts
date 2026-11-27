@@ -249,18 +249,18 @@ describe("ADR-0065: lykos home directory", () => {
     assert.ok(checks[0]!.label.includes("engine-cache-optimizer@1.2.3"), checks[0]!.label);
   });
 
-  it("the retry check reads the engine host's settings.json, and the generated one keeps Engine's defaults", () => {
+  it("the retry check reads config.yaml and keeps Engine's defaults when unset", () => {
     const root = mkdtempSync(join(tmpdir(), "lykos-doctor-retry-"));
     try {
-      const pihost = join(root, "lykos-home");
-      mkdirSync(pihost);
-      writeFileSync(join(pihost, "settings.json"), "{}\n");
-      const ok = checkRetryPolicy({ LYKOS_HOME_DIR: pihost, LYKOS_CODING_AGENT_DIR: join(root, "elsewhere") });
+      const lykosHome = join(root, "lykos-home");
+      mkdirSync(lykosHome);
+      writeFileSync(join(lykosHome, "config.yaml"), "{}\n");
+      const ok = checkRetryPolicy({ LYKOS_HOME_DIR: lykosHome, LYKOS_CODING_AGENT_DIR: join(root, "elsewhere") });
       assert.equal(ok.status, "ok");
-      writeFileSync(join(pihost, "settings.json"), JSON.stringify({ retry: { enabled: false } }));
-      const off = checkRetryPolicy({ LYKOS_HOME_DIR: pihost });
+      writeFileSync(join(lykosHome, "config.yaml"), "retry:\n  enabled: false\n");
+      const off = checkRetryPolicy({ LYKOS_HOME_DIR: lykosHome });
       assert.equal(off.status, "warn");
-      assert.ok(off.label.includes(join(pihost, "settings.json")), off.label);
+      assert.ok(off.label.includes(join(lykosHome, "config.yaml")), off.label);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

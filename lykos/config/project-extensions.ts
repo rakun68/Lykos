@@ -132,19 +132,12 @@ export function withoutUntrustedProjectExtensions(input: ProjectExtensionsInput)
  * The packages a project's own `.lykos/settings.json` lists, as written. Engine installs a listed package on the host, so
  * for an untrusted project they are named as skipped (the session hides the file from Engine, see `piProjectTrusted`).
  */
-export function projectEnginePackages(cwd: string): SkippedItem[] {
-  const path = join(cwd, ".lykos", "settings.json");
-  if (!existsSync(path)) return [];
-  try {
-    const packages = (JSON.parse(readFileSync(path, "utf8")) as { packages?: unknown }).packages;
-    if (!Array.isArray(packages)) return [];
-    return packages.flatMap((p): SkippedItem[] => {
-      const source = typeof p === "string" ? p : (p as { source?: unknown } | null)?.source;
-      return typeof source === "string" && source.length > 0 ? [{ kind: "engine-package", source }] : [];
-    });
-  } catch {
-    return [];
-  }
+/**
+ * ADR-0065 decision 8 (#66): `config.yaml` is the only settings file, so no
+ * project `settings.json` is ever read. Kept as a no-op export for callers.
+ */
+export function projectEnginePackages(_cwd: string): SkippedItem[] {
+  return [];
 }
 
 /**

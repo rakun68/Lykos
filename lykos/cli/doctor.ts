@@ -28,7 +28,9 @@ import {
   renderInstallCommand,
 } from "../extensions/host-install.js";
 import { gitStateReason, gitVersion } from "../git/host-git.js";
+import { configYamlToEngineSettings } from "../config/engine-settings.js";
 import { lykosHomeDir } from "../config/home.js";
+import { readYamlObjectFile } from "../config/yaml-file.js";
 import { defaultCredentialDbPath } from "../credentials/db.js";
 import { poolSummary, summaryPoolSizes } from "../credentials/presence.js";
 import type { ProvidersConfig } from "../config/types.js";
@@ -352,25 +354,20 @@ export function checkHostBash(shellPath: string | undefined, resolve: typeof res
 }
 
 export function checkRetryPolicy(env: NodeJS.ProcessEnv): Check {
-  // P10.9 (ticket 21, D7): one resolver, shared with the host install path.
-  // Two answers to "which directory does a declaration resolve against" is two
-  // directories a person could be told about.
   const agentDir = hostAgentDir(env);
-  const settingsPath = join(agentDir, "settings.json");
+  const configPath = join(agentDir, "config.yaml");
   let configured: { enabled?: unknown; maxRetries?: unknown; baseDelayMs?: unknown } | undefined;
-  if (existsSync(settingsPath)) {
+  if (existsSync(configPath)) {
     try {
-      const parsed = JSON.parse(readFileSync(settingsPath, "utf8")) as { retry?: Record<string, unknown> };
-      configured = parsed?.retry;
+      const parsed = configYamlToEngineSettings(readYamlObjectFile(configPath));
+      configured = parsed.retry as { enabled?: unknown; maxRetries?: unknown; baseDelayMs?: unknown } | undefined;
     } catch {
       return {
         status: "warn",
-        label: `engine settings at ${settingsPath} could not be parsed — transient-failure retry policy unknown`,
+        label: `config at ${configPath} could not be parsed — transient-failure retry policy unknown`,
       };
     }
   }
-  // No `retry` block is the overwhelmingly common case and is NOT a warning:
-  // Engine's own defaults are good, and reporting them is the point.
   const view = readRetryPolicy(
     configured === undefined ? undefined : { getRetrySettings: () => configured as Record<string, unknown> },
   );
@@ -378,7 +375,7 @@ export function checkRetryPolicy(env: NodeJS.ProcessEnv): Check {
     status: view.enabled ? "ok" : "warn",
     label: view.enabled
       ? describeRetryPolicy(view)
-      : `${describeRetryPolicy(view)} — a session will now die on a rate limit instead of waiting it out; re-enable it in ${settingsPath}`,
+      : `${describeRetryPolicy(view)} — a session will now die on a rate limit instead of waiting it out; re-enable it in ${configPath}`,
   };
 }
 

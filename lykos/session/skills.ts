@@ -390,13 +390,14 @@ export interface ListedSkill {
 export async function listSkills(cwd: string, config?: SkillsConfig): Promise<ListedSkill[]> {
   const policy = resolveSkillsPolicy(cwd, config);
   if (!policy.enabled) return [];
-  const { DefaultResourceLoader, SettingsManager } = await import("@lykos/coding-agent");
+  const { DefaultResourceLoader } = await import("@lykos/coding-agent");
+  const { createEngineSettingsManager } = await import("../config/engine-settings.js");
   const { lykosHomeDir } = await import("../config/home.js");
   const agentDir = lykosHomeDir();
   const loader = new DefaultResourceLoader({
     cwd,
     agentDir,
-    settingsManager: SettingsManager.create(cwd, agentDir),
+    settingsManager: createEngineSettingsManager({ cwd, globalDir: agentDir }),
     noExtensions: true,
     ...(policy.paths.length > 0 ? { additionalSkillPaths: policy.paths } : {}),
   });

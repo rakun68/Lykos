@@ -159,6 +159,7 @@ import {
   DEFAULT_REGISTRY_OFF_TOOLS,
 } from "../config/extensions.js";
 import { installPiExtensionCompat } from "../compat/pi-extensions.js";
+import { createEngineSettingsManager } from "../config/engine-settings.js";
 import { lykosHomeDir } from "../config/home.js";
 import { gitHeadOnce } from "./head-view.js";
 import { buildMemoryHead, resolveMemoryPolicy, type MemoryHead, type MemoryHeadPolicy } from "./memory-head.js";
@@ -1007,7 +1008,11 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
   // Engine's own `~/.lykos` default. `cli.ts` also sets `LYKOS_CODING_AGENT_DIR` to
   // the same value for the process so an extension's `getAgentDir()` agrees.
   const agentDir = lykosHomeDir();
-  const settingsManager = SettingsManager.create(cwd, agentDir, opts.piProjectTrusted === false ? { projectTrusted: false } : {});
+  const settingsManager = createEngineSettingsManager({
+    cwd,
+    globalDir: agentDir,
+    projectTrusted: opts.piProjectTrusted !== false,
+  });
   // T190: the handoff side call repeats the live turn's `thinkingBudgets` and `transport`, which only the
   // settings manager holds; the extension reads the policy, so they join it here, before the extensions load.
   const thinkingBudgets = settingsManager.getThinkingBudgets();
