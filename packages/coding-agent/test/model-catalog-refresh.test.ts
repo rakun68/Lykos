@@ -1,6 +1,30 @@
-import type { ModelsRefreshOptions, ModelsRefreshResult } from "@lykos/ai";
+import type { AnyModel, ModelsRefreshOptions, ModelsRefreshResult } from "@lykos/ai";
+import { openrouterProvider } from "@lykos/ai/providers/openrouter";
 import { describe, expect, it, vi } from "vitest";
+import { withPersonalizedCatalog } from "../src/core/remote-catalog-provider.ts";
 import { refreshModelCatalogs } from "../src/modes/interactive/model-catalog-refresh.ts";
+
+it("personalizes the built-in catalog when the remote catalog is disabled", async () => {
+	const builtin = openrouterProvider();
+	const personalize = vi.fn(async (catalog: readonly AnyModel[]) => catalog);
+	const provider = withPersonalizedCatalog(builtin, personalize);
+	const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected fetch"));
+	try {
+		await provider.refreshModels?.({
+			allowNetwork: true,
+			signal: new AbortController().signal,
+			async publish({ update }) {
+				update?.();
+				return true;
+			},
+		});
+		expect(fetchSpy).not.toHaveBeenCalled();
+		expect(personalize).toHaveBeenCalledOnce();
+		expect(personalize.mock.calls[0]?.[0]).toEqual(builtin.getAllModels?.() ?? builtin.getModels());
+	} finally {
+		fetchSpy.mockRestore();
+	}
+});
 
 interface Deferred<T> {
 	promise: Promise<T>;
