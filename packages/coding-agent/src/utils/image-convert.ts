@@ -1,4 +1,4 @@
-import { getCapabilities, type ImageTranscoder, setImageTranscoder } from "@lykos/tui";
+import type { ImageTranscoder } from "@lykos/tui";
 import { applyExifOrientation } from "./exif-orientation.ts";
 import { loadPhoton } from "./photon.ts";
 
@@ -76,8 +76,10 @@ let pngTranscoderRegistered = false;
  * showed text fallbacks; it is not called if the transcoder was already registered or cannot load.
  */
 export function ensurePngTranscoder(onRegistered: () => void): void {
-	if (pngTranscoderRegistered || getCapabilities().images !== "kitty") return;
-	pngTranscoderLoad ??= loadPngTranscoder().then((transcoder) => {
+	if (pngTranscoderRegistered) return;
+	pngTranscoderLoad ??= import("@lykos/tui").then(async ({ getCapabilities, setImageTranscoder }) => {
+		if (getCapabilities().images !== "kitty") return false;
+		const transcoder = await loadPngTranscoder();
 		if (!transcoder) return false;
 		setImageTranscoder(transcoder);
 		pngTranscoderRegistered = true;

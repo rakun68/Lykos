@@ -1,9 +1,9 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { detectCapabilities, getTerminalColorMode, type TerminalColorMode } from "@lykos/tui";
+import type { TerminalColorMode } from "@lykos/tui";
 import chalk from "chalk";
 import { APP_NAME, CONFIG_DIR_NAME } from "../config.ts";
-import { loadThemeFromPath, type Theme } from "../modes/interactive/theme/theme.ts";
+import type { Theme } from "../modes/interactive/theme/theme.ts";
 import type { ResourceDiagnostic } from "./diagnostics.ts";
 
 export type { ResourceCollision, ResourceDiagnostic } from "./diagnostics.ts";
@@ -529,12 +529,12 @@ export class DefaultResourceLoader implements ResourceLoader {
 			this.updatePromptsFromPaths(this.lastPromptPaths, this.resourceMetadataByPath);
 		}
 
-		if (themePaths.length > 0) {
+		if (themePaths.length > 0 && !this.noThemes) {
 			this.lastThemePaths = this.mergePaths(
 				this.lastThemePaths,
 				themePaths.map((entry) => entry.path),
 			);
-			this.updateThemesFromPaths(this.lastThemePaths, this.resourceMetadataByPath);
+			void this.updateThemesFromPaths(this.lastThemePaths, this.resourceMetadataByPath);
 		}
 	}
 
@@ -675,7 +675,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 			: this.mergePaths([...cliEnabledThemes, ...enabledThemes], this.additionalThemePaths);
 
 		this.lastThemePaths = themePaths;
-		this.updateThemesFromPaths(themePaths, metadataByPath);
+		await this.updateThemesFromPaths(themePaths, metadataByPath);
 		for (const p of this.additionalThemePaths) {
 			const resolved = this.resolveResourcePath(p);
 			if (!existsSync(resolved) && !this.themeDiagnostics.some((d) => d.path === resolved)) {
@@ -936,17 +936,21 @@ export class DefaultResourceLoader implements ResourceLoader {
 		this.promptDiagnostics = resolvedPrompts.diagnostics;
 	}
 
-	private updateThemesFromPaths(themePaths: string[], metadataByPath?: Map<string, PathMetadata>): void {
+	private async updateThemesFromPaths(themePaths: string[], metadataByPath?: Map<string, PathMetadata>): Promise<void> {
 		let themesResult: { themes: Theme[]; diagnostics: ResourceDiagnostic[] };
 		if (this.noThemes && themePaths.length === 0) {
 			themesResult = { themes: [], diagnostics: [] };
 		} else {
 			// Theme construction only needs trueColor, so skip the unrelated tmux hyperlink probe.
+			const [{ detectCapabilities, getTerminalColorMode }, { loadThemeFromPath }] = await Promise.all([
+				import("@lykos/tui"),
+				import("../modes/interactive/theme/theme.ts"),
+			]);
 			const colorMode = getTerminalColorMode({
 				...detectCapabilities(() => false),
 				...this.settingsManager.getTerminalCapabilityOverrides(),
 			});
-			const loaded = this.loadThemes(themePaths, false, colorMode);
+			const loaded = this.loadThemes(themePaths, false, colorMode, loadThemeFromPath);
 			const deduped = this.dedupeThemes(loaded.themes);
 			themesResult = { themes: deduped.themes, diagnostics: [...loaded.diagnostics, ...deduped.diagnostics] };
 		}
@@ -1084,6 +1088,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		paths: string[],
 		includeDefaults: boolean,
 		colorMode: TerminalColorMode,
+		loadTheme: (filePath: string, colorMode: TerminalColorMode) => Theme,
 	): {
 		themes: Theme[];
 		diagnostics: ResourceDiagnostic[];
@@ -1094,7 +1099,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 			const defaultDirs = [join(this.agentDir, "themes"), join(this.cwd, CONFIG_DIR_NAME, "themes")];
 
 			for (const dir of defaultDirs) {
-				this.loadThemesFromDir(dir, themes, diagnostics, colorMode);
+				this.loadThemesFromDir(dir, themes, diagnostics, colorMode, loadTheme);
 			}
 		}
 
@@ -1108,9 +1113,9 @@ export class DefaultResourceLoader implements ResourceLoader {
 			try {
 				const stats = statSync(resolved);
 				if (stats.isDirectory()) {
-					this.loadThemesFromDir(resolved, themes, diagnostics, colorMode);
+					this.loadThemesFromDir(resolved, themes, diagnostics, colorMode, loadTheme);
 				} else if (stats.isFile() && resolved.endsWith(".json")) {
-					this.loadThemeFromFile(resolved, themes, diagnostics, colorMode);
+					this.loadThemeFromFile(resolved, themes, diagnostics, colorMode, loadTheme);
 				} else {
 					diagnostics.push({ type: "warning", message: "theme path is not a json file", path: resolved });
 				}
@@ -1128,6 +1133,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		themes: Theme[],
 		diagnostics: ResourceDiagnostic[],
 		colorMode: TerminalColorMode,
+		loadTheme: (filePath: string, colorMode: TerminalColorMode) => Theme,
 	): void {
 		if (!existsSync(dir)) {
 			return;
@@ -1150,7 +1156,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 				if (!entry.name.endsWith(".json")) {
 					continue;
 				}
-				this.loadThemeFromFile(join(dir, entry.name), themes, diagnostics, colorMode);
+				this.loadThemeFromFile(join(dir, entry.name), themes, diagnostics, colorMode, loadTheme);
 			}
 		} catch (error) {
 			const message = error instanceof Error ? error.message : "failed to read theme directory";
@@ -1163,9 +1169,10 @@ export class DefaultResourceLoader implements ResourceLoader {
 		themes: Theme[],
 		diagnostics: ResourceDiagnostic[],
 		colorMode: TerminalColorMode,
+		loadTheme: (filePath: string, colorMode: TerminalColorMode) => Theme,
 	): void {
 		try {
-			themes.push(loadThemeFromPath(filePath, colorMode));
+			themes.push(loadTheme(filePath, colorMode));
 		} catch (error) {
 			const message = error instanceof Error ? error.message : "failed to load theme";
 			diagnostics.push({ type: "warning", message, path: filePath });

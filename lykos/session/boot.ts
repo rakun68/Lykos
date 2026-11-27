@@ -1277,6 +1277,7 @@ ${note}
     settingsManager,
     extensionFactories: [harnessExtension],
     noExtensions: true,
+    noThemes: true,
     additionalExtensionPaths: [...hostExtensions.paths, specialistGuardExtensionPath()],
     ...(skillsPolicy.paths.length > 0 ? { additionalSkillPaths: skillsPolicy.paths } : {}),
     ...(skillsPolicy.enabled

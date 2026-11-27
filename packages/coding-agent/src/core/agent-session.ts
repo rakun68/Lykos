@@ -57,7 +57,6 @@ import {
 	resetApiProviders,
 	streamSimple,
 } from "@lykos/ai/compat";
-import { getThemeByName, theme } from "../modes/interactive/theme/theme.ts";
 import { stripFrontmatter } from "../utils/frontmatter.ts";
 import { processImage } from "../utils/image-process.ts";
 import { sleep } from "../utils/sleep.ts";
@@ -80,8 +79,7 @@ import {
 	shouldCompact,
 } from "./compaction/index.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "./defaults.ts";
-import { exportSessionToHtml, type ToolHtmlRenderer } from "./export-html/index.ts";
-import { createToolHtmlRenderer } from "./export-html/tool-renderer.ts";
+import type { ToolHtmlRenderer } from "./export-html/index.ts";
 import {
 	type AgentActivityOutcome,
 	type BoundaryContextPreview,
@@ -4466,6 +4464,13 @@ export class AgentSession {
 	 * @returns Path to exported file
 	 */
 	async exportToHtml(outputPath?: string, options: { themeName?: string } = {}): Promise<string> {
+		const [{ getThemeByName, theme }, { exportSessionToHtml }, { createToolHtmlRenderer }, { withBuiltInRenderers }] =
+			await Promise.all([
+				import("../modes/interactive/theme/theme.ts"),
+				import("./export-html/index.ts"),
+				import("./export-html/tool-renderer.ts"),
+				import("./tools/renderers/index.ts"),
+			]);
 		const themeName = [options.themeName, this.settingsManager.getTheme()].find(
 			(candidate) => candidate !== undefined && getThemeByName(candidate) !== undefined,
 		);
@@ -4473,7 +4478,10 @@ export class AgentSession {
 		// Create tool renderer if we have an extension runner (for custom tool HTML rendering)
 		const toolRenderer: ToolHtmlRenderer = createToolHtmlRenderer({
 			getToolRenderers: (name) =>
-				this._extensionRunner.resolveToolRenderers(name, () => this.getToolDefinition(name)),
+				withBuiltInRenderers(
+					name,
+					this._extensionRunner.resolveToolRenderers(name, () => this.getToolDefinition(name)),
+				),
 			theme,
 			cwd: this.sessionManager.getCwd(),
 		});

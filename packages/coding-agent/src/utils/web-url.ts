@@ -1,4 +1,8 @@
-import { replaceControlCharacters } from "@lykos/tui";
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]+/g;
+
+function replaceControlCharacters(str: string): string {
+	return str.replace(CONTROL_CHARACTERS, " ");
+}
 
 /**
  * The `http:` or `https:` URL `value` names, normalized, or undefined. The shared launcher also opens files and custom

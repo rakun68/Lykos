@@ -2,9 +2,13 @@ import { randomUUID } from "node:crypto";
 import { unlinkSync, writeFileSync } from "node:fs";
 import { platform, tmpdir } from "node:os";
 import { join } from "node:path";
-import { getNativeClipboard } from "@lykos/tui";
 import { runClipboardCommand } from "./clipboard-command.ts";
 import { isWSL } from "./wsl.ts";
+
+async function loadNativeClipboard() {
+	const { getNativeClipboard } = await import("@lykos/tui");
+	return getNativeClipboard();
+}
 
 const MAX_OSC52_ENCODED_LENGTH = 100_000;
 
@@ -71,7 +75,7 @@ export async function readClipboardText(): Promise<string | null> {
 		if (bytes !== undefined) return bytes.toString("utf8") || null;
 	}
 	try {
-		return (await getNativeClipboard()?.getText()) || null;
+		return (await (await loadNativeClipboard())?.getText()) || null;
 	} catch {
 		return null;
 	}
@@ -79,7 +83,7 @@ export async function readClipboardText(): Promise<string | null> {
 
 /** Read file paths, such as Finder file copies, from the native clipboard. */
 export async function readClipboardFilePaths(): Promise<string[] | null> {
-	const paths = await getNativeClipboard()?.getFilePaths?.();
+	const paths = await (await loadNativeClipboard())?.getFilePaths?.();
 	return paths?.length ? paths : null;
 }
 
@@ -91,7 +95,7 @@ export async function copyToClipboard(text: string): Promise<void> {
 	// Linux tools retain clipboard selection ownership after this call returns.
 	if (p !== "linux") {
 		try {
-			const clipboard = getNativeClipboard();
+			const clipboard = await loadNativeClipboard();
 			if (clipboard?.setText) {
 				await clipboard.setText(text);
 				copied = true;

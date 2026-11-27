@@ -37,6 +37,7 @@ import type {
 	ExtensionContext,
 	ExtensionFactory,
 	ToolDefinition,
+	ToolRenderers,
 } from "../../core/extensions/types.ts";
 import type { ModelRegistry } from "../../core/model-registry.ts";
 import { sliceHead } from "../../core/tools/truncate.ts";
@@ -62,8 +63,8 @@ import {
 import { loadMcpRuntime } from "./runtime.lazy.ts";
 import type * as McpRuntime from "./runtime.ts";
 import type { McpServerConnection, McpServerLog, McpTransportFactory } from "./runtime.ts";
-import { createMcpToolDefinition, createMcpToolRenderers, type McpToolDetails } from "./tools.ts";
-import { type McpMenu, type McpUi, showMcpManager } from "./ui.ts";
+import { createMcpToolDefinition, type McpToolDetails } from "./tools.ts";
+import type { McpMenu, McpUi } from "./ui.ts";
 
 export type { McpTransportFactory } from "./runtime.ts";
 
@@ -377,9 +378,16 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		const definitions = new Map<string, ToolDefinition<TSchema, McpToolDetails>>();
 
 		// A resumed session renders calls to MCP tools before their server connected, if it ever does.
+		let mcpToolRendererFactory: ((label: string) => ToolRenderers) | undefined;
+		lykos.on("session_start", async (_event, ctx) => {
+			if (ctx.mode === "tui" && !mcpToolRendererFactory) {
+				const { createMcpToolRenderers } = await import("./renderers.ts");
+				mcpToolRendererFactory = createMcpToolRenderers;
+			}
+		});
 		lykos.registerToolRenderer((toolName, next) => {
 			const match = /^mcp__(.+?)__(.+)$/.exec(toolName);
-			return next() ?? (match ? createMcpToolRenderers(`${match[1]}/${match[2]}`) : undefined);
+			return next() ?? (match && mcpToolRendererFactory ? mcpToolRendererFactory(`${match[1]}/${match[2]}`) : undefined);
 		});
 
 		const registerTools = (connection: McpServerConnection) => {
@@ -1082,6 +1090,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const { signal } = session;
 			let failure: string | undefined;
 			if (ctx.mode === "tui") {
+				const { showMcpManager } = await import("./ui.ts");
 				await showMcpManager(ctx, async (ui) => {
 					failure = await signInWithUi(ui, server);
 				});
@@ -1281,8 +1290,10 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			handler: async (args, ctx) => {
 				const [action, name, ...extra] = args.trim().split(/\s+/).filter(Boolean);
 				if (action === undefined) {
-					if (ctx.mode === "tui") await showMcpManager(ctx, (ui) => manage(ui, ctx));
-					else {
+					if (ctx.mode === "tui") {
+						const { showMcpManager } = await import("./ui.ts");
+						await showMcpManager(ctx, (ui) => manage(ui, ctx));
+					} else {
 						await pending;
 						ctx.ui.notify(formatStatus(), "info");
 					}

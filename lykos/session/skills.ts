@@ -399,6 +399,7 @@ export async function listSkills(cwd: string, config?: SkillsConfig): Promise<Li
     agentDir,
     settingsManager: createEngineSettingsManager({ cwd, globalDir: agentDir }),
     noExtensions: true,
+    noThemes: true,
     ...(policy.paths.length > 0 ? { additionalSkillPaths: policy.paths } : {}),
   });
   await loader.reload();

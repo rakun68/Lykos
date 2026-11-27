@@ -11,7 +11,7 @@ import {
 	type ProviderHeaders,
 } from "@lykos/ai";
 import type { KeyId } from "@lykos/tui";
-import { type Theme, theme } from "../../modes/interactive/theme/theme.ts";
+import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import type { CacheWarmingAction } from "../cache-warmer.ts";
 import type { ResourceDiagnostic } from "../diagnostics.ts";
 import type { KeybindingsConfig } from "../keybindings.ts";
@@ -329,6 +329,29 @@ export async function emitProjectTrustEvent(
 	return { errors };
 }
 
+export const noOpTheme = new Proxy(
+	{
+		fg: (_color: string, text: string) => text,
+		bg: (_color: string, text: string) => text,
+		bold: (text: string) => text,
+		italic: (text: string) => text,
+		underline: (text: string) => text,
+		inverse: (text: string) => text,
+		strikethrough: (text: string) => text,
+		getFgAnsi: () => "",
+		getBgAnsi: () => "",
+		getColorMode: () => "256color",
+		getThinkingBorderColor: () => (text: string) => text,
+		getBashModeBorderColor: () => (text: string) => text,
+	},
+	{
+		get(target, prop, receiver) {
+			if (prop in target) return Reflect.get(target, prop, receiver);
+			return (text: string) => text;
+		},
+	},
+) as unknown as Theme;
+
 const noOpUIContext: ExtensionUIContext = {
 	select: async () => undefined,
 	confirm: async () => false,
@@ -353,7 +376,7 @@ const noOpUIContext: ExtensionUIContext = {
 	setEditorComponent: () => {},
 	getEditorComponent: () => undefined,
 	get theme() {
-		return theme;
+		return noOpTheme;
 	},
 	getAllThemes: () => [],
 	getTheme: () => undefined,
