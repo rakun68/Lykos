@@ -31,6 +31,6 @@ export const VIRTUAL_MODULES: Record<string, unknown> = {
 	"@lykos/ai/models": bundledPiAiModels,
 	"@lykos/ai/oauth": bundledPiAiOauth,
 	"@lykos/ai/providers/all": bundledPiAiProviders,
-	"@lykos/coding-agent": bundledPiCodingAgent,
+	"@lykos/coding-agent": { ...bundledPiCodingAgent, ...bundledPiCodingAgentInteractive },
 	"@lykos/coding-agent/interactive": bundledPiCodingAgentInteractive,
 };

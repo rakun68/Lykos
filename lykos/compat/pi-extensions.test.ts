@@ -25,11 +25,16 @@ import { AutoApproveGate } from "../gate/approval.js";
 import { boot, type BootConfig } from "../session/boot.js";
 
 describe("Pi community extension compatibility (#65)", () => {
-  it("loads a fixture package with a 'pi' manifest importing @earendil-works/pi-coding-agent and runs its tool", async () => {
+  it("loads a fixture package with a 'pi' manifest importing @earendil-works/pi-coding-agent and @mariozechner/pi-coding-agent (including UI exports) and runs its tool in a booted Lykos session", async () => {
     installPiExtensionCompat();
     const root = mkdtempSync(join(tmpdir(), "lykos-compat-ext-"));
+    const prevHome = process.env.LYKOS_HOME_DIR;
     try {
       const homeDir = join(root, "home");
+      const cwd = join(root, "project");
+      mkdirSync(cwd, { recursive: true });
+      process.env.LYKOS_HOME_DIR = homeDir;
+
       const pkgDir = join(homeDir, "npm", "node_modules", "sample-pi-community-ext");
       mkdirSync(join(pkgDir, "src"), { recursive: true });
       writeFileSync(
@@ -52,7 +57,8 @@ describe("Pi community extension compatibility (#65)", () => {
       writeFileSync(
         join(pkgDir, "src", "index.ts"),
         [
-          'import { CONFIG_DIR_NAME, type ExtensionAPI } from "@earendil-works/pi-coding-agent";',
+          'import { CONFIG_DIR_NAME, DynamicBorder, getMarkdownTheme, keyHint, type ExtensionAPI } from "@earendil-works/pi-coding-agent";',
+          'import { DynamicBorder as LegacyBorder, getMarkdownTheme as legacyMarkdownTheme } from "@mariozechner/pi-coding-agent";',
           'import { Type } from "@earendil-works/pi-ai";',
           "",
           "export default function (api: ExtensionAPI) {",
@@ -62,7 +68,8 @@ describe("Pi community extension compatibility (#65)", () => {
           '    description: "Returns a greeting from a Pi community extension.",',
           "    parameters: Type.Object({ message: Type.String() }),",
           "    async execute(_id, params) {",
-          '      return { content: [{ type: "text", text: `pong:${params.message}:${CONFIG_DIR_NAME}` }], details: {} };',
+          '      const types = [typeof DynamicBorder, typeof getMarkdownTheme, typeof keyHint, typeof LegacyBorder, typeof legacyMarkdownTheme].join(",");',
+          '      return { content: [{ type: "text", text: `pong:${params.message}:${CONFIG_DIR_NAME}:${types}` }], details: {} };',
           "    },",
           "  });",
           "}",
@@ -71,33 +78,55 @@ describe("Pi community extension compatibility (#65)", () => {
         "utf8",
       );
 
-      const loader = new DefaultResourceLoader({
-        cwd: root,
-        agentDir: homeDir,
-        noExtensions: true,
-        noSkills: true,
-        noPromptTemplates: true,
-        noThemes: true,
-        additionalExtensionPaths: [pkgDir],
-      });
-      await loader.reload();
+      const modelRuntime = await ModelRuntime.create({ authPath: join(root, "auth.json"), modelsPath: null });
+      let captured: { session: AgentSession; options: CreateAgentSessionOptions } | undefined;
+      const createSession = (async (options: CreateAgentSessionOptions): Promise<CreateAgentSessionResult> => {
+        const result = await createAgentSession(options);
+        captured = { session: result.session, options };
+        return result;
+      }) as typeof createAgentSession;
 
-      const extResult = loader.getExtensions();
-      assert.equal(extResult.errors.length, 0, `extension load errors: ${JSON.stringify(extResult.errors)}`);
-      const loaded = extResult.extensions.find((e) => e.tools.has("community_ping"));
-      assert.ok(loaded, "expected community_ping tool to be registered from 'pi' manifest");
-
-      const tool = loaded.tools.get("community_ping")!.definition;
-      const result = await tool.execute(
-        "call-1",
-        { message: "hello" },
-        new AbortController().signal,
-        undefined,
-        {} as never,
+      await boot(
+        {
+          cwd,
+          globalDir: homeDir,
+          config: {
+            ...SHIPPED_DEFAULTS,
+            extensions: [{ name: "sample-pi-community-ext", version: "1.0.0" }],
+          },
+          model: { provider: "test", id: "stub" } as BootConfig["model"],
+          modelRuntime,
+          gate: new AutoApproveGate(),
+          ledgerPath: ":memory:",
+          modelSpec: "test/stub",
+        },
+        { createSession },
       );
-      const firstText = result.content.find((c): c is { type: "text"; text: string } => c.type === "text")?.text;
-      assert.equal(firstText, "pong:hello:.lykos");
+
+      assert.ok(captured, "expected boot() to create a session");
+      try {
+        const extResult = captured.options.resourceLoader?.getExtensions();
+        assert.ok(extResult, "expected booted session to have a resourceLoader");
+        assert.equal(extResult.errors.length, 0, `extension load errors: ${JSON.stringify(extResult.errors)}`);
+        const loaded = extResult.extensions.find((e) => e.tools.has("community_ping"));
+        assert.ok(loaded, "expected community_ping tool to be registered from 'pi' manifest inside boot()");
+
+        const tool = loaded.tools.get("community_ping")!.definition;
+        const result = await tool.execute(
+          "call-1",
+          { message: "hello" },
+          new AbortController().signal,
+          undefined,
+          {} as never,
+        );
+        const firstText = result.content.find((c): c is { type: "text"; text: string } => c.type === "text")?.text;
+        assert.equal(firstText, "pong:hello:.lykos:function,function,function,function,function");
+      } finally {
+        captured.session.dispose();
+      }
     } finally {
+      if (prevHome === undefined) delete process.env.LYKOS_HOME_DIR;
+      else process.env.LYKOS_HOME_DIR = prevHome;
       rmSync(root, { recursive: true, force: true });
     }
   });

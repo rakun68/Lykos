@@ -116,7 +116,6 @@ function getAliases(): Record<string, string> {
 	if (_aliases) return _aliases;
 
 	const __dirname = path.dirname(fileURLToPath(import.meta.url));
-	const packageIndex = path.resolve(__dirname, "../..", "index.js");
 
 	const typeboxEntry = require.resolve("typebox");
 	const typeboxCompileEntry = require.resolve("typebox/compile");
@@ -131,7 +130,7 @@ function getAliases(): Record<string, string> {
 		return fileURLToPath(import.meta.resolve(specifier));
 	};
 
-	const piCodingAgentEntry = packageIndex;
+	const piCodingAgentEntry = path.resolve(__dirname, "coding-agent-extension-view.js");
 	const piCodingAgentInteractiveEntry = path.resolve(__dirname, "../..", "interactive.js");
 	const piAgentCoreEntry = resolveWorkspaceOrImport("agent/dist/index.js", "@lykos/agent-core");
 	const piTuiEntry = resolveWorkspaceOrImport("tui/dist/index.js", "@lykos/tui");
