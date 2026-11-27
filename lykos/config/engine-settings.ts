@@ -9,7 +9,7 @@
 // Lykos's key is the only one and maps bidirectionally to the engine setting.
 
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   SettingsManager,
@@ -19,7 +19,7 @@ import {
   type SettingsStorage,
 } from "@lykos/coding-agent";
 import { lockSync } from "proper-lockfile";
-import { isMap, isScalar, parseDocument, stringify } from "yaml";
+import { isAlias, isMap, isScalar, parseDocument, stringify } from "yaml";
 import { parseYaml, setSectionScalarInConfig } from "./yaml-file.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -562,7 +562,7 @@ export function applyEngineSettingsToConfigYamlText(rawText: string, prev: Setti
   for (const op of ops) {
     const doc = parseDocument(text);
     if (doc.errors.length > 0) throw doc.errors[0];
-    const scalar = isSimpleInlineScalar(op.value) ? stringify(op.value).trimEnd() : undefined;
+    const scalar = isSimpleInlineScalar(op.value) ? stringify(op.value, { schema: doc.schema }).trimEnd() : undefined;
     const node = doc.getIn(op.path, true);
     if (scalar !== undefined && isScalar(node) && node.range && !text.slice(node.range[0], node.range[1]).includes("\n")) {
       text = text.slice(0, node.range[0]) + scalar + text.slice(node.range[1]);
@@ -571,6 +571,17 @@ export function applyEngineSettingsToConfigYamlText(rawText: string, prev: Setti
     if (scalar !== undefined && op.path.length === 2 && !doc.has(op.path[0]) && (doc.contents === null || (isMap(doc.contents) && !doc.contents.flow))) {
       text = setSectionScalarInConfig(text, op.path[0]!, op.path[1]!, scalar).replace(/\r?\n/g, lineEnding);
       continue;
+    }
+    // Editing through an alias must not change its anchor or other references.
+    for (let depth = 1; depth < op.path.length; depth++) {
+      const parentPath = op.path.slice(0, depth);
+      const parent = doc.getIn(parentPath, true);
+      if (isAlias(parent)) {
+        const resolved = parentPath.reduce<unknown>((value, key) => isRecord(value) ? value[key] : undefined, doc.toJS());
+        doc.setIn(parentPath, doc.createNode(isRecord(resolved) ? resolved : {}));
+      } else if (isScalar(parent) && parent.value === null && op.value !== undefined) {
+        doc.setIn(parentPath, doc.createNode({}));
+      }
     }
     if (op.value === undefined) doc.deleteIn(op.path);
     else doc.setIn(op.path, op.value);
@@ -605,7 +616,9 @@ export class ConfigYamlSettingsStorage implements SettingsStorage {
       fn(undefined);
       return;
     }
-    const filePath = scope === "global" ? this.globalConfigPath : this.projectConfigPath;
+    const path = scope === "global" ? this.globalConfigPath : this.projectConfigPath;
+    // Replace the target atomically while preserving a symlink at the config path.
+    const filePath = lstatSync(path, { throwIfNoEntry: false }) ? realpathSync(path) : path;
     const dir = dirname(filePath);
     let release: (() => void) | undefined;
     let lockError: unknown;

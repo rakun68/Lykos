@@ -12,7 +12,7 @@
 //    `settings.json`.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -241,6 +241,36 @@ describe("config.yaml feeds every engine setting group (#66)", () => {
     assert.deepEqual(parseYaml(saved), { engine: { transport: "websocket", shell_command_prefix: "001" } });
     assert.match(saved, /# keep line endings\r\n/);
     assert.match(saved, /# keep\r\n$/);
+  });
+
+  it("honors the document schema and copies aliased settings before modifying them", () => {
+    const original = "%YAML 1.1\n---\ndefaults: &defaults { shell_command_prefix: echo }\nengine: *defaults\n";
+    const saved = applyEngineSettingsToConfigYamlText(original, { shellCommandPrefix: "echo" }, { shellCommandPrefix: "n" });
+    assert.deepEqual(parseYaml(saved), { defaults: { shell_command_prefix: "echo" }, engine: { shell_command_prefix: "n" } });
+    const savedScalar = applyEngineSettingsToConfigYamlText(saved, { shellCommandPrefix: "n" }, { shellCommandPrefix: "y" });
+    assert.deepEqual(parseYaml(savedScalar), { defaults: { shell_command_prefix: "echo" }, engine: { shell_command_prefix: "y" } });
+  });
+
+  it("keeps a symlinked configuration file linked during saves", async (test) => {
+    const globalDir = mkdtempSync(join(tmpdir(), "lykos-settings-link-"));
+    try {
+      const configPath = join(globalDir, "config.yaml");
+      const targetPath = join(globalDir, "settings-target.yaml");
+      writeFileSync(targetPath, "engine:\n  thinking_level: low\n");
+      try {
+        symlinkSync(targetPath, configPath, "file");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+        return test.skip("File symlinks require Developer Mode or administrator privileges on Windows");
+      }
+      const manager = createEngineSettingsManager({ cwd: globalDir, globalDir });
+      manager.setDefaultThinkingLevel("high");
+      await manager.flush();
+      assert.ok(lstatSync(configPath).isSymbolicLink());
+      assert.deepEqual(parseYaml(readFileSync(targetPath, "utf8")), { engine: { thinking_level: "high" } });
+    } finally {
+      rmSync(globalDir, { recursive: true, force: true });
+    }
   });
 
   it("refuses to overwrite YAML held by another writer", () => {
