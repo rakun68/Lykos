@@ -20,6 +20,7 @@ export const workspaceSourcePaths = {
 	codemodeDeclarations: fileURLToPath(new URL("./packages/codemode/src/declarations.ts", import.meta.url)),
 	codemodeSource: fileURLToPath(new URL("./packages/codemode/src/source.ts", import.meta.url)),
 	codingAgentIndex: fileURLToPath(new URL("./packages/coding-agent/src/index.ts", import.meta.url)),
+	codingAgentInteractive: fileURLToPath(new URL("./packages/coding-agent/src/interactive.ts", import.meta.url)),
 	tuiIndex: fileURLToPath(new URL("./packages/tui/src/index.ts", import.meta.url)),
 } as const;
 
@@ -52,6 +53,8 @@ export default defineConfig({
 			{ find: /^@lykos\/codemode$/, replacement: workspaceSourcePaths.codemodeIndex },
 			{ find: /^@lykos\/codemode\/declarations$/, replacement: workspaceSourcePaths.codemodeDeclarations },
 			{ find: /^@lykos\/codemode\/source$/, replacement: workspaceSourcePaths.codemodeSource },
+			{ find: /^@lykos\/coding-agent$/, replacement: workspaceSourcePaths.codingAgentIndex },
+			{ find: /^@lykos\/coding-agent\/interactive$/, replacement: workspaceSourcePaths.codingAgentInteractive },
 			{ find: /^@lykos\/tui$/, replacement: workspaceSourcePaths.tuiIndex },
 		],
 	},

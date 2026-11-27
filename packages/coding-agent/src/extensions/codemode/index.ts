@@ -6,10 +6,10 @@
  * `setActiveTools()`; the MCP extension activates it when MCP tools are only reachable from scripts.
  */
 
-import type { ExtensionAPI, ExtensionFactory } from "../../core/extensions/types.ts";
+import type { ExtensionAPI, ExtensionFactory, ToolRenderers } from "../../core/extensions/types.ts";
 import { SETTINGS_DEFAULTS } from "../../core/settings-defaults.ts";
 import type { CodemodeMode } from "../../core/settings-manager.ts";
-import { createCodemodeToolDefinition } from "./tool.ts";
+import { CODEMODE_TOOL_NAME, createCodemodeToolDefinition } from "./tool.ts";
 
 export interface CodemodeExtensionOptions {
 	/** Overrides the `codemode.mode` setting. */
@@ -31,6 +31,17 @@ function readInlineBudget(lykos: ExtensionAPI): number | undefined {
 
 export function createCodemodeExtension(options: CodemodeExtensionOptions = {}): ExtensionFactory {
 	return (lykos) => {
+		let codemodeToolRenderers: ToolRenderers | undefined;
+		lykos.on("session_start", async (_event, ctx) => {
+			if (ctx.mode === "tui" && !codemodeToolRenderers) {
+				const { codemodeRenderers } = await import("./renderer.ts");
+				codemodeToolRenderers = codemodeRenderers;
+			}
+		});
+		lykos.registerToolRenderer((toolName, next) => {
+			if (toolName !== CODEMODE_TOOL_NAME) return next();
+			return next() ?? codemodeToolRenderers;
+		});
 		lykos.registerTool({
 			...createCodemodeToolDefinition({
 				appendEntry: (customType, data) => lykos.appendEntry(customType, data),

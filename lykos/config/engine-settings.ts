@@ -107,11 +107,17 @@ export function configYamlToEngineSettings(raw: Record<string, unknown>): Settin
     if (asString(engine.transport)) out.transport = engine.transport;
     if (Array.isArray(engine.enabled_models)) out.enabledModels = [...engine.enabled_models];
     if (asString(engine.shell_path)) out.shellPath = engine.shell_path;
-    if (asString(engine.shell_command_prefix)) out.shellCommandPrefix = engine.shell_command_prefix;
+    if (typeof engine.shell_command_prefix === "string") out.shellCommandPrefix = engine.shell_command_prefix;
     if (asString(engine.steering_mode)) out.steeringMode = engine.steering_mode;
     if (asString(engine.follow_up_mode)) out.followUpMode = engine.follow_up_mode;
     if (asString(engine.cache_warming)) out.cacheWarming = engine.cache_warming;
-    if (engine.http_idle_timeout_ms !== undefined) out.httpIdleTimeoutMs = engine.http_idle_timeout_ms;
+    if (asString(engine.device_id)) out.deviceId = engine.device_id;
+    if (
+      (typeof engine.http_idle_timeout_ms === "number" && Number.isFinite(engine.http_idle_timeout_ms)) ||
+      engine.http_idle_timeout_ms === "disabled"
+    ) {
+      out.httpIdleTimeoutMs = engine.http_idle_timeout_ms;
+    }
 
     if (isRecord(engine.branch_summary)) {
       const bs: Record<string, unknown> = {};
@@ -133,9 +139,9 @@ export function configYamlToEngineSettings(raw: Record<string, unknown>): Settin
       if (asNumber(engine.terminal.image_width_cells) !== undefined) t.imageWidthCells = engine.terminal.image_width_cells;
       if (asBoolean(engine.terminal.clear_on_shrink) !== undefined) t.clearOnShrink = engine.terminal.clear_on_shrink;
       if (asBoolean(engine.terminal.show_terminal_progress) !== undefined) t.showTerminalProgress = engine.terminal.show_terminal_progress;
-      if (engine.terminal.hyperlinks !== undefined) t.hyperlinks = engine.terminal.hyperlinks;
-      if (engine.terminal.images !== undefined) t.images = engine.terminal.images;
-      if (engine.terminal.true_color !== undefined) t.trueColor = engine.terminal.true_color;
+      if (engine.terminal.hyperlinks != null) t.hyperlinks = engine.terminal.hyperlinks;
+      if (engine.terminal.images != null) t.images = engine.terminal.images;
+      if (engine.terminal.true_color != null) t.trueColor = engine.terminal.true_color;
       if (Object.keys(t).length > 0) out.terminal = t;
     }
 
@@ -193,25 +199,63 @@ export function applyEngineSettingsToConfigYaml(
   }
 
   // Compaction changes -> `compaction.*`
-  if (JSON.stringify(next.compaction) !== JSON.stringify(prev.compaction) && next.compaction) {
-    const c = ensureSection(out, "compaction");
-    if (next.compaction.enabled !== undefined) c.enabled = next.compaction.enabled;
-    if (next.compaction.reserveTokens !== undefined) c.reserve_tokens = next.compaction.reserveTokens;
-    if (next.compaction.keepRecentTokens !== undefined) c.keep_recent_tokens = next.compaction.keepRecentTokens;
+  if (JSON.stringify(next.compaction) !== JSON.stringify(prev.compaction)) {
+    if (!next.compaction) {
+      if (isRecord(out.compaction)) {
+        delete out.compaction.enabled;
+        delete out.compaction.reserve_tokens;
+        delete out.compaction.keep_recent_tokens;
+        delete out.compaction.model_overrides;
+      }
+    } else {
+      const c = ensureSection(out, "compaction");
+      if (next.compaction.enabled !== undefined) c.enabled = next.compaction.enabled;
+      else delete c.enabled;
+      if (next.compaction.reserveTokens !== undefined) c.reserve_tokens = next.compaction.reserveTokens;
+      else delete c.reserve_tokens;
+      if (next.compaction.keepRecentTokens !== undefined) c.keep_recent_tokens = next.compaction.keepRecentTokens;
+      else delete c.keep_recent_tokens;
+      if (next.compaction.modelOverrides !== undefined) {
+        const overrides: Record<string, Record<string, number>> = {};
+        for (const [k, v] of Object.entries(next.compaction.modelOverrides)) {
+          const entry: Record<string, number> = {};
+          if (v.reserveTokens !== undefined) entry.reserve_tokens = v.reserveTokens;
+          if (v.keepRecentTokens !== undefined) entry.keep_recent_tokens = v.keepRecentTokens;
+          if (Object.keys(entry).length > 0) overrides[k] = entry;
+        }
+        if (Object.keys(overrides).length > 0) c.model_overrides = overrides;
+        else delete c.model_overrides;
+      } else {
+        delete c.model_overrides;
+      }
+    }
   }
 
   // Retry changes -> `retry.*`
-  if (JSON.stringify(next.retry) !== JSON.stringify(prev.retry) && next.retry) {
-    const r = ensureSection(out, "retry");
-    if (next.retry.enabled !== undefined) r.enabled = next.retry.enabled;
-    if (next.retry.maxRetries !== undefined) r.max_retries = next.retry.maxRetries;
-    if (next.retry.baseDelayMs !== undefined) r.base_delay_ms = next.retry.baseDelayMs;
-    if (next.retry.maxAgentDelayMs !== undefined) r.max_agent_delay_ms = next.retry.maxAgentDelayMs;
-    if (next.retry.provider) {
-      const p = ensureSection(r, "provider");
-      if (next.retry.provider.timeoutMs !== undefined) p.timeout_ms = next.retry.provider.timeoutMs;
-      if (next.retry.provider.maxRetries !== undefined) p.max_retries = next.retry.provider.maxRetries;
-      if (next.retry.provider.maxRetryDelayMs !== undefined) p.max_retry_delay_ms = next.retry.provider.maxRetryDelayMs;
+  if (JSON.stringify(next.retry) !== JSON.stringify(prev.retry)) {
+    if (!next.retry) {
+      delete out.retry;
+    } else {
+      const r = ensureSection(out, "retry");
+      if (next.retry.enabled !== undefined) r.enabled = next.retry.enabled;
+      else delete r.enabled;
+      if (next.retry.maxRetries !== undefined) r.max_retries = next.retry.maxRetries;
+      else delete r.max_retries;
+      if (next.retry.baseDelayMs !== undefined) r.base_delay_ms = next.retry.baseDelayMs;
+      else delete r.base_delay_ms;
+      if (next.retry.maxAgentDelayMs !== undefined) r.max_agent_delay_ms = next.retry.maxAgentDelayMs;
+      else delete r.max_agent_delay_ms;
+      if (next.retry.provider) {
+        const p = ensureSection(r, "provider");
+        if (next.retry.provider.timeoutMs !== undefined) p.timeout_ms = next.retry.provider.timeoutMs;
+        else delete p.timeout_ms;
+        if (next.retry.provider.maxRetries !== undefined) p.max_retries = next.retry.provider.maxRetries;
+        else delete p.max_retries;
+        if (next.retry.provider.maxRetryDelayMs !== undefined) p.max_retry_delay_ms = next.retry.provider.maxRetryDelayMs;
+        else delete p.max_retry_delay_ms;
+      } else {
+        delete r.provider;
+      }
     }
   }
 
@@ -227,6 +271,7 @@ export function applyEngineSettingsToConfigYaml(
     ["steeringMode", "steering_mode"],
     ["followUpMode", "follow_up_mode"],
     ["cacheWarming", "cache_warming"],
+    ["deviceId", "device_id"],
     ["httpIdleTimeoutMs", "http_idle_timeout_ms"],
   ];
   for (const [engineKey, yamlKey] of scalarMap) {
@@ -238,42 +283,91 @@ export function applyEngineSettingsToConfigYaml(
   }
 
   // Nested engine groups
-  if (JSON.stringify(next.branchSummary) !== JSON.stringify(prev.branchSummary) && next.branchSummary) {
-    const bs = ensureSection(ensureSection(out, "engine"), "branch_summary");
-    if (next.branchSummary.reserveTokens !== undefined) bs.reserve_tokens = next.branchSummary.reserveTokens;
-    if (next.branchSummary.skipPrompt !== undefined) bs.skip_prompt = next.branchSummary.skipPrompt;
+  if (JSON.stringify(next.branchSummary) !== JSON.stringify(prev.branchSummary)) {
+    const engine = ensureSection(out, "engine");
+    if (!next.branchSummary) {
+      delete engine.branch_summary;
+    } else {
+      const bs = ensureSection(engine, "branch_summary");
+      if (next.branchSummary.reserveTokens !== undefined) bs.reserve_tokens = next.branchSummary.reserveTokens;
+      else delete bs.reserve_tokens;
+      if (next.branchSummary.skipPrompt !== undefined) bs.skip_prompt = next.branchSummary.skipPrompt;
+      else delete bs.skip_prompt;
+    }
   }
-  if (JSON.stringify(next.images) !== JSON.stringify(prev.images) && next.images) {
-    const im = ensureSection(ensureSection(out, "engine"), "images");
-    if (next.images.autoResize !== undefined) im.auto_resize = next.images.autoResize;
-    if (next.images.blockImages !== undefined) im.block_images = next.images.blockImages;
+  if (JSON.stringify(next.images) !== JSON.stringify(prev.images)) {
+    const engine = ensureSection(out, "engine");
+    if (!next.images) {
+      delete engine.images;
+    } else {
+      const im = ensureSection(engine, "images");
+      if (next.images.autoResize !== undefined) im.auto_resize = next.images.autoResize;
+      else delete im.auto_resize;
+      if (next.images.blockImages !== undefined) im.block_images = next.images.blockImages;
+      else delete im.block_images;
+    }
   }
-  if (JSON.stringify(next.terminal) !== JSON.stringify(prev.terminal) && next.terminal) {
-    const t = ensureSection(ensureSection(out, "engine"), "terminal");
-    if (next.terminal.showImages !== undefined) t.show_images = next.terminal.showImages;
-    if (next.terminal.imageWidthCells !== undefined) t.image_width_cells = next.terminal.imageWidthCells;
-    if (next.terminal.clearOnShrink !== undefined) t.clear_on_shrink = next.terminal.clearOnShrink;
-    if (next.terminal.showTerminalProgress !== undefined) t.show_terminal_progress = next.terminal.showTerminalProgress;
-    if (next.terminal.hyperlinks !== undefined) t.hyperlinks = next.terminal.hyperlinks;
-    if (next.terminal.images !== undefined) t.images = next.terminal.images;
-    if (next.terminal.trueColor !== undefined) t.true_color = next.terminal.trueColor;
+  if (JSON.stringify(next.terminal) !== JSON.stringify(prev.terminal)) {
+    const engine = ensureSection(out, "engine");
+    if (!next.terminal) {
+      delete engine.terminal;
+    } else {
+      const t = ensureSection(engine, "terminal");
+      if (next.terminal.showImages !== undefined) t.show_images = next.terminal.showImages;
+      else delete t.show_images;
+      if (next.terminal.imageWidthCells !== undefined) t.image_width_cells = next.terminal.imageWidthCells;
+      else delete t.image_width_cells;
+      if (next.terminal.clearOnShrink !== undefined) t.clear_on_shrink = next.terminal.clearOnShrink;
+      else delete t.clear_on_shrink;
+      if (next.terminal.showTerminalProgress !== undefined) t.show_terminal_progress = next.terminal.showTerminalProgress;
+      else delete t.show_terminal_progress;
+      if (next.terminal.hyperlinks !== undefined) t.hyperlinks = next.terminal.hyperlinks;
+      else delete t.hyperlinks;
+      if (next.terminal.images !== undefined) t.images = next.terminal.images;
+      else delete t.images;
+      if (next.terminal.trueColor !== undefined) t.true_color = next.terminal.trueColor;
+      else delete t.true_color;
+    }
   }
-  if (JSON.stringify(next.markdown) !== JSON.stringify(prev.markdown) && next.markdown) {
-    const md = ensureSection(ensureSection(out, "engine"), "markdown");
-    if (next.markdown.codeBlockIndent !== undefined) md.code_block_indent = next.markdown.codeBlockIndent;
-    if (next.markdown.mermaid !== undefined) md.mermaid = next.markdown.mermaid;
+  if (JSON.stringify(next.markdown) !== JSON.stringify(prev.markdown)) {
+    const engine = ensureSection(out, "engine");
+    if (!next.markdown) {
+      delete engine.markdown;
+    } else {
+      const md = ensureSection(engine, "markdown");
+      if (next.markdown.codeBlockIndent !== undefined) md.code_block_indent = next.markdown.codeBlockIndent;
+      else delete md.code_block_indent;
+      if (next.markdown.mermaid !== undefined) md.mermaid = next.markdown.mermaid;
+      else delete md.mermaid;
+    }
   }
-  if (JSON.stringify(next.notices) !== JSON.stringify(prev.notices) && next.notices) {
-    const n = ensureSection(ensureSection(out, "engine"), "notices");
-    if (next.notices.cacheMisses !== undefined) n.cache_misses = next.notices.cacheMisses;
-    if (next.notices.cacheWarming !== undefined) n.cache_warming = next.notices.cacheWarming;
-    if (next.notices.compactionCosts !== undefined) n.compaction_costs = next.notices.compactionCosts;
-    if (next.notices.reasoningDrops !== undefined) n.reasoning_drops = next.notices.reasoningDrops;
+  if (JSON.stringify(next.notices) !== JSON.stringify(prev.notices)) {
+    const engine = ensureSection(out, "engine");
+    if (!next.notices) {
+      delete engine.notices;
+    } else {
+      const n = ensureSection(engine, "notices");
+      if (next.notices.cacheMisses !== undefined) n.cache_misses = next.notices.cacheMisses;
+      else delete n.cache_misses;
+      if (next.notices.cacheWarming !== undefined) n.cache_warming = next.notices.cacheWarming;
+      else delete n.cache_warming;
+      if (next.notices.compactionCosts !== undefined) n.compaction_costs = next.notices.compactionCosts;
+      else delete n.compaction_costs;
+      if (next.notices.reasoningDrops !== undefined) n.reasoning_drops = next.notices.reasoningDrops;
+      else delete n.reasoning_drops;
+    }
   }
-  if (JSON.stringify(next.codemode) !== JSON.stringify(prev.codemode) && next.codemode) {
-    const cm = ensureSection(ensureSection(out, "engine"), "codemode");
-    if (next.codemode.mode !== undefined) cm.mode = next.codemode.mode;
-    if (next.codemode.inlineBudget !== undefined) cm.inline_budget = next.codemode.inlineBudget;
+  if (JSON.stringify(next.codemode) !== JSON.stringify(prev.codemode)) {
+    const engine = ensureSection(out, "engine");
+    if (!next.codemode) {
+      delete engine.codemode;
+    } else {
+      const cm = ensureSection(engine, "codemode");
+      if (next.codemode.mode !== undefined) cm.mode = next.codemode.mode;
+      else delete cm.mode;
+      if (next.codemode.inlineBudget !== undefined) cm.inline_budget = next.codemode.inlineBudget;
+      else delete cm.inline_budget;
+    }
   }
 
   return out;
@@ -306,16 +400,30 @@ export class ConfigYamlSettingsStorage implements SettingsStorage {
       return;
     }
     const filePath = scope === "global" ? this.globalConfigPath : this.projectConfigPath;
-    const raw = existsSync(filePath) ? readYamlObjectFile(filePath) : {};
-    const prevSettings = configYamlToEngineSettings(raw);
-    const current = Object.keys(prevSettings).length > 0 ? JSON.stringify(prevSettings) : undefined;
-    const next = fn(current);
-    if (next !== undefined && next !== current) {
-      const nextSettings = JSON.parse(next) as Settings;
-      const updatedYaml = applyEngineSettingsToConfigYaml(raw, prevSettings, nextSettings);
-      const { stringify } = require("yaml") as typeof import("yaml");
-      mkdirSync(dirname(filePath), { recursive: true });
-      writeFileSync(filePath, stringify(updatedYaml), "utf8");
+    const dir = dirname(filePath);
+    let release: (() => void) | undefined;
+    try {
+      if (existsSync(dir)) {
+        const lockfile = require("proper-lockfile") as typeof import("proper-lockfile");
+        release = lockfile.lockSync(dir, { realpath: false });
+      }
+    } catch {
+      // Directory does not exist yet or lock cannot be acquired; proceed best-effort.
+    }
+    try {
+      const raw = existsSync(filePath) ? readYamlObjectFile(filePath) : {};
+      const prevSettings = configYamlToEngineSettings(raw);
+      const current = Object.keys(prevSettings).length > 0 ? JSON.stringify(prevSettings) : undefined;
+      const next = fn(current);
+      if (next !== undefined && next !== current) {
+        const nextSettings = JSON.parse(next) as Settings;
+        const updatedYaml = applyEngineSettingsToConfigYaml(raw, prevSettings, nextSettings);
+        const { stringify } = require("yaml") as typeof import("yaml");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(filePath, stringify(updatedYaml), "utf8");
+      }
+    } finally {
+      release?.();
     }
   }
 }

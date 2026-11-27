@@ -23,8 +23,8 @@ import { createLykosModelRuntime } from "../../session/model-runtime.js";
 import { jwt, startFakeAuthServer } from "./fake-auth.js";
 import { BUILTIN_LOGIN_PROVIDERS } from "./register.js";
 
-process.env.ENGINE_BUILTIN_LOGINSHOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
-process.env.ENGINE_BUILTIN_LOGINSCREDENTIALS_DB = join(mkdtempSync(join(tmpdir(), "lykos-builtin-logins-")), "absent.db");
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
+process.env.LYKOS_CREDENTIALS_DB = join(mkdtempSync(join(tmpdir(), "lykos-builtin-logins-")), "absent.db");
 
 /** D27: the credential store's burst connection closes on the next turn; Windows cannot delete an open db. */
 const afterBurst = (): Promise<void> => new Promise((r) => setImmediate(r));

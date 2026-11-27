@@ -205,7 +205,7 @@ export const KNOWN_STREAMABLE_APIS: ReadonlySet<string> = new Set([
   "bedrock-converse-stream",
   "google-generative-ai",
   "google-vertex",
-  "engine-messages",
+  "lykos-messages",
 ]);
 
 /**

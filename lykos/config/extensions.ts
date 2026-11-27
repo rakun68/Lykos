@@ -31,6 +31,7 @@
 // point at.
 
 import { createHash } from "node:crypto";
+import { UPSTREAM_HASHLINE_EDIT_PACKAGE } from "../compat/pi-extensions.js";
 import { REGISTRY_OFF_TOOLS } from "../tools/tool-surface.js";
 import {
   defaultExtensionPath,
@@ -180,7 +181,7 @@ export function hop0Extensions(extensions: readonly ResolvedExtension[]): Resolv
  * T97.1 activated it as a default; T168 (ADR-0031) took it out of the defaults
  * and the scaffold, and boot drops it if a config still declares it.
  */
-export const HASHLINE_EDIT_EXTENSION = "engine-hashline-edit";
+export const HASHLINE_EDIT_EXTENSION = UPSTREAM_HASHLINE_EDIT_PACKAGE;
 
 /**
  * T168 (ADR-0031) — one editor, so `engine-hashline-edit` is never loaded.

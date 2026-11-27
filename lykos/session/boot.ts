@@ -159,7 +159,7 @@ import {
   DEFAULT_REGISTRY_OFF_TOOLS,
 } from "../config/extensions.js";
 import { installPiExtensionCompat } from "../compat/pi-extensions.js";
-import { createEngineSettingsManager } from "../config/engine-settings.js";
+import { configYamlToEngineSettings, createEngineSettingsManager } from "../config/engine-settings.js";
 import { lykosHomeDir } from "../config/home.js";
 import { gitHeadOnce } from "./head-view.js";
 import { buildMemoryHead, resolveMemoryPolicy, type MemoryHead, type MemoryHeadPolicy } from "./memory-head.js";
@@ -824,6 +824,10 @@ interface AssembleOpts {
   withheld?: readonly string[];
   /** Spec story 47: whether the session is delegated. */
   delegated?: boolean;
+  /** P23 (#66): global directory override (defaults to ~/.lykos). */
+  globalDir?: string;
+  /** P23 (#66): resolved config across all layers so non-file overrides reach SettingsManager. */
+  resolvedConfig?: ResolvedConfig;
 }
 
 export function specialistGuardExtensionPath(): string {
@@ -1007,7 +1011,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
   // through one explicit `SettingsManager` both share — rather than left to
   // Engine's own `~/.lykos` default. `cli.ts` also sets `LYKOS_CODING_AGENT_DIR` to
   // the same value for the process so an extension's `getAgentDir()` agrees.
-  const agentDir = lykosHomeDir();
+  const agentDir = opts.globalDir ?? lykosHomeDir();
   const settingsManager = createEngineSettingsManager({
     cwd,
     globalDir: agentDir,
@@ -1301,6 +1305,14 @@ ${note}
       : {}),
   });
   await resourceLoader.reload();
+  // P23 (#66): apply resolved non-file layers (specialist, env, flags) on top of
+  // the reloaded config.yaml settings so they are never bypassed.
+  if (opts.resolvedConfig !== undefined) {
+    const resolvedEngineOverrides = configYamlToEngineSettings(opts.resolvedConfig as unknown as Record<string, unknown>);
+    if (Object.keys(resolvedEngineOverrides).length > 0) {
+      settingsManager.applyOverrides(resolvedEngineOverrides);
+    }
+  }
   // T157: how much recent context a compaction keeps. Engine reads it from its
   // settings on every `compact()`; there is no per-call option, so it is an
   // override on this session's settings manager — never a `.lykos/` file. Applied
@@ -1694,6 +1706,8 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
 
   return assembleSession({
     cwd,
+    ...(input.globalDir !== undefined ? { globalDir: input.globalDir } : {}),
+    resolvedConfig: config,
     ...(input.stateRoot !== undefined ? { stateRoot: input.stateRoot } : {}),
     ledgerPath: input.ledgerPath,
     model: input.model,

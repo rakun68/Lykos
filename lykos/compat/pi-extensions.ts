@@ -15,11 +15,17 @@ import {
 
 export const PI_MANIFEST_KEY = "pi";
 export const PI_PACKAGE_KEYWORD = "pi-package";
+/** Upstream npm package names that remain published under their original Pi names. */
+export const UPSTREAM_CACHE_OPTIMIZER_PACKAGE = "pi-cache-optimizer";
+export const UPSTREAM_HASHLINE_EDIT_PACKAGE = "pi-hashline-edit";
+/** OpenAI Codex OAuth allowlisted client originator. */
+export const UPSTREAM_CODEX_ORIGINATOR = "pi";
 
 let installed = false;
 
 export function piExtensionImportAliases(targets: ExtensionAliasTargets): Record<string, string> {
   return {
+    "@earendil-works/pi-coding-agent/interactive": targets.codingAgentInteractive,
     "@earendil-works/pi-coding-agent": targets.codingAgent,
     "@earendil-works/pi-agent-core": targets.agentCore,
     "@earendil-works/pi-tui": targets.tui,
@@ -28,6 +34,7 @@ export function piExtensionImportAliases(targets: ExtensionAliasTargets): Record
     "@earendil-works/pi-ai/models": targets.aiModels,
     "@earendil-works/pi-ai/oauth": targets.aiOauth,
     "@earendil-works/pi-ai": targets.aiCompat,
+    "@mariozechner/pi-coding-agent/interactive": targets.codingAgentInteractive,
     "@mariozechner/pi-coding-agent": targets.codingAgent,
     "@mariozechner/pi-agent-core": targets.agentCore,
     "@mariozechner/pi-tui": targets.tui,

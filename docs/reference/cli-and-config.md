@@ -899,5 +899,5 @@ These environment variables participate in the standard config precedence hierar
 | `engine.markdown.{code_block_indent, mermaid}` | `markdown.*` | Markdown rendering settings |
 | `engine.notices.{cache_misses, cache_warming, compaction_costs, reasoning_drops}` | `notices.*` | Runtime notice toggles |
 | `engine.codemode.{mode, inline_budget}` | `codemode.*` | Codemode settings |
-| `keybindings` | Keybinding overrides | Replaces `keybindings.json` |
-| `mcp_servers` | MCP client server map | Replaces `mcp.json` |
+
+Lykos does not read or write the engine's `settings.json`, `keybindings.json`, or `mcp.json`; all runtime settings live in `config.yaml`.

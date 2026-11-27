@@ -318,6 +318,25 @@ function applyLayer(current: ResolvedConfig, layer: ConfigFile): ResolvedConfig 
     reviewer: mergeSection(current.reviewer, layer.reviewer as Required<ReviewerConfig> | undefined),
     // T173: scalars; a layer that sets only `level` keeps the shipped caps.
     containment: mergeSection(current.containment, layer.containment as Required<ContainmentConfig> | undefined),
+    ...(layer.retry !== undefined || current.retry !== undefined
+      ? {
+          retry: {
+            ...(current.retry ?? {}),
+            ...(layer.retry ?? {}),
+            ...(current.retry?.provider !== undefined || layer.retry?.provider !== undefined
+              ? { provider: { ...(current.retry?.provider ?? {}), ...(layer.retry?.provider ?? {}) } }
+              : {}),
+          },
+        }
+      : {}),
+    ...(layer.engine !== undefined || current.engine !== undefined
+      ? {
+          engine: {
+            ...(current.engine ?? {}),
+            ...(layer.engine ?? {}),
+          },
+        }
+      : {}),
     // T223: MCP worker settings.
     mcp: mergeSection(current.mcp, layer.mcp as Required<McpConfig> | undefined),
     tui: mergeSection(current.tui, layer.tui as Required<TuiConfig> | undefined),

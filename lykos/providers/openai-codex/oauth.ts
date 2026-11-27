@@ -17,6 +17,7 @@
 //   exact allowlisted `http://localhost:1455/auth/callback`, and a busy port fails plainly.
 // - The device flow's sleep is injectable, and its errors name a status, never a body.
 
+import { UPSTREAM_CODEX_ORIGINATOR } from "../../compat/pi-extensions.js";
 import {
   type FetchLike,
   type LoginInteraction,
@@ -39,8 +40,8 @@ export const CODEX_CALLBACK_PORT = 1455;
 export const CODEX_CALLBACK_PATH = "/auth/callback";
 /** OpenAI allowlists only this exact URI, so a busy port fails rather than falls back. */
 export const CODEX_REDIRECT_URI = "http://localhost:1455/auth/callback";
-/** Engine 0.84.3's originator (see the header comment). */
-export const CODEX_ORIGINATOR = "engine";
+/** OpenAI Codex OAuth allowlisted client originator. */
+export const CODEX_ORIGINATOR = UPSTREAM_CODEX_ORIGINATOR;
 export const CODEX_INSTRUCTIONS = "A browser window should open. Complete login to finish.";
 /** Per-request token timeout. */
 export const CODEX_TOKEN_TIMEOUT_MS = 15_000;

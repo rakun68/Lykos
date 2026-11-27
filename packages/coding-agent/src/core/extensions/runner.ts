@@ -347,6 +347,16 @@ export const noOpTheme = new Proxy(
 	{
 		get(target, prop, receiver) {
 			if (prop in target) return Reflect.get(target, prop, receiver);
+			if (
+				typeof prop === "symbol" ||
+				prop === "then" ||
+				prop === "name" ||
+				prop === "sourcePath" ||
+				prop === "appearance" ||
+				prop === "colors"
+			) {
+				return undefined;
+			}
 			return (text: string) => text;
 		},
 	},

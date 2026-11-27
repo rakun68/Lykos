@@ -1,18 +1,788 @@
 diff --git a/packages/coding-agent/package.json b/packages/coding-agent/package.json
-index fd119dd..27c08af 100644
+index fd119dd..1b7b730 100644
 --- a/packages/coding-agent/package.json
 +++ b/packages/coding-agent/package.json
-@@ -13,6 +13,10 @@
+@@ -12,7 +12,13 @@
+ 	"exports": {
  		".": {
  			"types": "./dist/index.d.ts",
- 			"import": "./dist/index.js"
+-			"import": "./dist/index.js"
++			"import": "./dist/index.js",
++			"default": "./dist/index.js"
 +		},
 +		"./interactive": {
 +			"types": "./dist/interactive.d.ts",
-+			"import": "./dist/interactive.js"
++			"import": "./dist/interactive.js",
++			"default": "./dist/interactive.js"
  		}
  	},
  	"files": [
+diff --git a/packages/coding-agent/src/core/agent-session.ts b/packages/coding-agent/src/core/agent-session.ts
+index f5f8a31..01457fd 100644
+--- a/packages/coding-agent/src/core/agent-session.ts
++++ b/packages/coding-agent/src/core/agent-session.ts
+@@ -57,7 +57,6 @@ import {
+ 	resetApiProviders,
+ 	streamSimple,
+ } from "@lykos/ai/compat";
+-import { getThemeByName, theme } from "../modes/interactive/theme/theme.ts";
+ import { stripFrontmatter } from "../utils/frontmatter.ts";
+ import { processImage } from "../utils/image-process.ts";
+ import { sleep } from "../utils/sleep.ts";
+@@ -80,8 +79,7 @@ import {
+ 	shouldCompact,
+ } from "./compaction/index.ts";
+ import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "./defaults.ts";
+-import { exportSessionToHtml, type ToolHtmlRenderer } from "./export-html/index.ts";
+-import { createToolHtmlRenderer } from "./export-html/tool-renderer.ts";
++import type { ToolHtmlRenderer } from "./export-html/index.ts";
+ import {
+ 	type AgentActivityOutcome,
+ 	type BoundaryContextPreview,
+@@ -4466,14 +4464,37 @@ export class AgentSession {
+ 	 * @returns Path to exported file
+ 	 */
+ 	async exportToHtml(outputPath?: string, options: { themeName?: string } = {}): Promise<string> {
++		const [
++			{ getThemeByName, theme },
++			{ exportSessionToHtml },
++			{ createToolHtmlRenderer },
++			{ withBuiltInRenderers },
++			{ codemodeRenderers },
++			{ createMcpToolRenderers },
++		] = await Promise.all([
++			import("../modes/interactive/theme/theme.ts"),
++			import("./export-html/index.ts"),
++			import("./export-html/tool-renderer.ts"),
++			import("./tools/renderers/index.ts"),
++			import("../extensions/codemode/renderer.ts"),
++			import("../extensions/mcp/renderers.ts"),
++		]);
+ 		const themeName = [options.themeName, this.settingsManager.getTheme()].find(
+ 			(candidate) => candidate !== undefined && getThemeByName(candidate) !== undefined,
+ 		);
+ 
+ 		// Create tool renderer if we have an extension runner (for custom tool HTML rendering)
+ 		const toolRenderer: ToolHtmlRenderer = createToolHtmlRenderer({
+-			getToolRenderers: (name) =>
+-				this._extensionRunner.resolveToolRenderers(name, () => this.getToolDefinition(name)),
++			getToolRenderers: (name) => {
++				const resolved = withBuiltInRenderers(
++					name,
++					this._extensionRunner.resolveToolRenderers(name, () => this.getToolDefinition(name)),
++				);
++				if (resolved) return resolved;
++				if (name === "codemode") return codemodeRenderers;
++				const mcpMatch = /^mcp__(.+?)__(.+)$/.exec(name);
++				return mcpMatch ? createMcpToolRenderers(`${mcpMatch[1]}/${mcpMatch[2]}`) : undefined;
++			},
+ 			theme,
+ 			cwd: this.sessionManager.getCwd(),
+ 		});
+diff --git a/packages/coding-agent/src/core/extensions/runner.ts b/packages/coding-agent/src/core/extensions/runner.ts
+index 6639197..1f60bf6 100644
+--- a/packages/coding-agent/src/core/extensions/runner.ts
++++ b/packages/coding-agent/src/core/extensions/runner.ts
+@@ -11,7 +11,7 @@ import {
+ 	type ProviderHeaders,
+ } from "@lykos/ai";
+ import type { KeyId } from "@lykos/tui";
+-import { type Theme, theme } from "../../modes/interactive/theme/theme.ts";
++import type { Theme } from "../../modes/interactive/theme/theme.ts";
+ import type { CacheWarmingAction } from "../cache-warmer.ts";
+ import type { ResourceDiagnostic } from "../diagnostics.ts";
+ import type { KeybindingsConfig } from "../keybindings.ts";
+@@ -329,6 +329,39 @@ export async function emitProjectTrustEvent(
+ 	return { errors };
+ }
+ 
++export const noOpTheme = new Proxy(
++	{
++		fg: (_color: string, text: string) => text,
++		bg: (_color: string, text: string) => text,
++		bold: (text: string) => text,
++		italic: (text: string) => text,
++		underline: (text: string) => text,
++		inverse: (text: string) => text,
++		strikethrough: (text: string) => text,
++		getFgAnsi: () => "",
++		getBgAnsi: () => "",
++		getColorMode: () => "256color",
++		getThinkingBorderColor: () => (text: string) => text,
++		getBashModeBorderColor: () => (text: string) => text,
++	},
++	{
++		get(target, prop, receiver) {
++			if (prop in target) return Reflect.get(target, prop, receiver);
++			if (
++				typeof prop === "symbol" ||
++				prop === "then" ||
++				prop === "name" ||
++				prop === "sourcePath" ||
++				prop === "appearance" ||
++				prop === "colors"
++			) {
++				return undefined;
++			}
++			return (text: string) => text;
++		},
++	},
++) as unknown as Theme;
++
+ const noOpUIContext: ExtensionUIContext = {
+ 	select: async () => undefined,
+ 	confirm: async () => false,
+@@ -353,7 +386,7 @@ const noOpUIContext: ExtensionUIContext = {
+ 	setEditorComponent: () => {},
+ 	getEditorComponent: () => undefined,
+ 	get theme() {
+-		return theme;
++		return noOpTheme;
+ 	},
+ 	getAllThemes: () => [],
+ 	getTheme: () => undefined,
+diff --git a/packages/coding-agent/src/core/extensions/virtual-modules.ts b/packages/coding-agent/src/core/extensions/virtual-modules.ts
+index 8c71c8c..5af4318 100644
+--- a/packages/coding-agent/src/core/extensions/virtual-modules.ts
++++ b/packages/coding-agent/src/core/extensions/virtual-modules.ts
+@@ -9,6 +9,7 @@ import * as bundledTypeboxValue from "typebox/value";
+ // This import is safe because loader.ts exports are not re-exported from index.ts.
+ // Extensions can therefore import from @lykos/coding-agent.
+ import * as bundledPiCodingAgent from "../../index.ts";
++import * as bundledPiCodingAgentInteractive from "../../interactive.ts";
+ import * as bundledPiAiExtensionView from "./lykos-ai-extension-view.ts";
+ 
+ /** Modules available to extensions in source and compiled binary runtimes. */
+@@ -31,4 +32,5 @@ export const VIRTUAL_MODULES: Record<string, unknown> = {
+ 	"@lykos/ai/oauth": bundledPiAiOauth,
+ 	"@lykos/ai/providers/all": bundledPiAiProviders,
+ 	"@lykos/coding-agent": bundledPiCodingAgent,
++	"@lykos/coding-agent/interactive": bundledPiCodingAgentInteractive,
+ };
+diff --git a/packages/coding-agent/src/core/resource-loader.ts b/packages/coding-agent/src/core/resource-loader.ts
+index fa64848..d822abf 100644
+--- a/packages/coding-agent/src/core/resource-loader.ts
++++ b/packages/coding-agent/src/core/resource-loader.ts
+@@ -1,9 +1,9 @@
+ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+ import { basename, dirname, join, resolve, sep } from "node:path";
+-import { detectCapabilities, getTerminalColorMode, type TerminalColorMode } from "@lykos/tui";
++import type { TerminalColorMode } from "@lykos/tui";
+ import chalk from "chalk";
+ import { APP_NAME, CONFIG_DIR_NAME } from "../config.ts";
+-import { loadThemeFromPath, type Theme } from "../modes/interactive/theme/theme.ts";
++import type { Theme } from "../modes/interactive/theme/theme.ts";
+ import type { ResourceDiagnostic } from "./diagnostics.ts";
+ 
+ export type { ResourceCollision, ResourceDiagnostic } from "./diagnostics.ts";
+@@ -529,12 +529,12 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 			this.updatePromptsFromPaths(this.lastPromptPaths, this.resourceMetadataByPath);
+ 		}
+ 
+-		if (themePaths.length > 0) {
++		if (themePaths.length > 0 && !this.noThemes) {
+ 			this.lastThemePaths = this.mergePaths(
+ 				this.lastThemePaths,
+ 				themePaths.map((entry) => entry.path),
+ 			);
+-			this.updateThemesFromPaths(this.lastThemePaths, this.resourceMetadataByPath);
++			void this.updateThemesFromPaths(this.lastThemePaths, this.resourceMetadataByPath);
+ 		}
+ 	}
+ 
+@@ -671,11 +671,11 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 		}
+ 
+ 		const themePaths = this.noThemes
+-			? this.mergePaths(cliEnabledThemes, this.additionalThemePaths)
++			? []
+ 			: this.mergePaths([...cliEnabledThemes, ...enabledThemes], this.additionalThemePaths);
+ 
+ 		this.lastThemePaths = themePaths;
+-		this.updateThemesFromPaths(themePaths, metadataByPath);
++		await this.updateThemesFromPaths(themePaths, metadataByPath);
+ 		for (const p of this.additionalThemePaths) {
+ 			const resolved = this.resolveResourcePath(p);
+ 			if (!existsSync(resolved) && !this.themeDiagnostics.some((d) => d.path === resolved)) {
+@@ -936,17 +936,29 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 		this.promptDiagnostics = resolvedPrompts.diagnostics;
+ 	}
+ 
+-	private updateThemesFromPaths(themePaths: string[], metadataByPath?: Map<string, PathMetadata>): void {
++	private themeUpdateGeneration = 0;
++
++	private async updateThemesFromPaths(themePaths: string[], metadataByPath?: Map<string, PathMetadata>): Promise<void> {
++		const generation = ++this.themeUpdateGeneration;
+ 		let themesResult: { themes: Theme[]; diagnostics: ResourceDiagnostic[] };
+-		if (this.noThemes && themePaths.length === 0) {
++		if (this.noThemes) {
++			themesResult = { themes: [], diagnostics: [] };
++		} else if (themePaths.length === 0) {
+ 			themesResult = { themes: [], diagnostics: [] };
+ 		} else {
+ 			// Theme construction only needs trueColor, so skip the unrelated tmux hyperlink probe.
++			const [{ detectCapabilities, getTerminalColorMode }, { loadThemeFromPath }] = await Promise.all([
++				import("@lykos/tui"),
++				import("../modes/interactive/theme/theme.ts"),
++			]);
++			if (generation !== this.themeUpdateGeneration) {
++				return;
++			}
+ 			const colorMode = getTerminalColorMode({
+ 				...detectCapabilities(() => false),
+ 				...this.settingsManager.getTerminalCapabilityOverrides(),
+ 			});
+-			const loaded = this.loadThemes(themePaths, false, colorMode);
++			const loaded = this.loadThemes(themePaths, false, colorMode, loadThemeFromPath);
+ 			const deduped = this.dedupeThemes(loaded.themes);
+ 			themesResult = { themes: deduped.themes, diagnostics: [...loaded.diagnostics, ...deduped.diagnostics] };
+ 		}
+@@ -1084,6 +1096,7 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 		paths: string[],
+ 		includeDefaults: boolean,
+ 		colorMode: TerminalColorMode,
++		loadTheme: (filePath: string, colorMode: TerminalColorMode) => Theme,
+ 	): {
+ 		themes: Theme[];
+ 		diagnostics: ResourceDiagnostic[];
+@@ -1094,7 +1107,7 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 			const defaultDirs = [join(this.agentDir, "themes"), join(this.cwd, CONFIG_DIR_NAME, "themes")];
+ 
+ 			for (const dir of defaultDirs) {
+-				this.loadThemesFromDir(dir, themes, diagnostics, colorMode);
++				this.loadThemesFromDir(dir, themes, diagnostics, colorMode, loadTheme);
+ 			}
+ 		}
+ 
+@@ -1108,9 +1121,9 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 			try {
+ 				const stats = statSync(resolved);
+ 				if (stats.isDirectory()) {
+-					this.loadThemesFromDir(resolved, themes, diagnostics, colorMode);
++					this.loadThemesFromDir(resolved, themes, diagnostics, colorMode, loadTheme);
+ 				} else if (stats.isFile() && resolved.endsWith(".json")) {
+-					this.loadThemeFromFile(resolved, themes, diagnostics, colorMode);
++					this.loadThemeFromFile(resolved, themes, diagnostics, colorMode, loadTheme);
+ 				} else {
+ 					diagnostics.push({ type: "warning", message: "theme path is not a json file", path: resolved });
+ 				}
+@@ -1128,6 +1141,7 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 		themes: Theme[],
+ 		diagnostics: ResourceDiagnostic[],
+ 		colorMode: TerminalColorMode,
++		loadTheme: (filePath: string, colorMode: TerminalColorMode) => Theme,
+ 	): void {
+ 		if (!existsSync(dir)) {
+ 			return;
+@@ -1150,7 +1164,7 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 				if (!entry.name.endsWith(".json")) {
+ 					continue;
+ 				}
+-				this.loadThemeFromFile(join(dir, entry.name), themes, diagnostics, colorMode);
++				this.loadThemeFromFile(join(dir, entry.name), themes, diagnostics, colorMode, loadTheme);
+ 			}
+ 		} catch (error) {
+ 			const message = error instanceof Error ? error.message : "failed to read theme directory";
+@@ -1163,9 +1177,10 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 		themes: Theme[],
+ 		diagnostics: ResourceDiagnostic[],
+ 		colorMode: TerminalColorMode,
++		loadTheme: (filePath: string, colorMode: TerminalColorMode) => Theme,
+ 	): void {
+ 		try {
+-			themes.push(loadThemeFromPath(filePath, colorMode));
++			themes.push(loadTheme(filePath, colorMode));
+ 		} catch (error) {
+ 			const message = error instanceof Error ? error.message : "failed to load theme";
+ 			diagnostics.push({ type: "warning", message, path: filePath });
+diff --git a/packages/coding-agent/src/core/tools/bash.ts b/packages/coding-agent/src/core/tools/bash.ts
+index d55ecc1..a6174ef 100644
+--- a/packages/coding-agent/src/core/tools/bash.ts
++++ b/packages/coding-agent/src/core/tools/bash.ts
+@@ -14,10 +14,11 @@ import {
+ } from "../../utils/shell.ts";
+ import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
+ import { OutputAccumulator, type OutputSnapshot } from "./output-accumulator.ts";
+-import { BASH_UPDATE_THROTTLE_MS, createShellRenderers } from "./renderers/bash.ts";
+ import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
+ import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult } from "./truncate.ts";
+ 
++const BASH_UPDATE_THROTTLE_MS = 100;
++
+ const MAX_TIMEOUT_MS = 2_147_483_647;
+ /** Output limit of `structuredContent.output`, which programmatic callers such as codemode scripts receive. */
+ const STRUCTURED_OUTPUT_MAX_BYTES = 1024 * 1024;
+@@ -457,7 +458,6 @@ export function createShellToolDefinition(
+ 				clearUpdateTimer();
+ 			}
+ 		},
+-		...createShellRenderers(config.prompt),
+ 	};
+ }
+ 
+diff --git a/packages/coding-agent/src/core/tools/edit.ts b/packages/coding-agent/src/core/tools/edit.ts
+index 1223ebc..c10fce1 100644
+--- a/packages/coding-agent/src/core/tools/edit.ts
++++ b/packages/coding-agent/src/core/tools/edit.ts
+@@ -12,7 +12,7 @@ import {
+ } from "./edit-diff.ts";
+ import { withFileMutationQueue } from "./file-mutation-queue.ts";
+ import { resolveToCwd } from "./path-utils.ts";
+-import { type EditRenderState, editRenderers } from "./renderers/edit.ts";
++import type { EditRenderState } from "./renderers/edit.ts";
+ import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
+ 
+ const replaceEditSchema = Type.Object(
+@@ -149,7 +149,6 @@ export function createEditToolDefinition(
+ 		promptGuidelines: [...editToolSystemPromptContribution.guidelines],
+ 		parameters: editSchema,
+ 		constrainedSampling: { type: "json_schema", strict: "prefer" },
+-		renderShell: "self",
+ 		prepareArguments: prepareEditArguments,
+ 		async execute(_toolCallId, input: EditToolInput, signal?: AbortSignal, _onUpdate?, ctx?: ExtensionContext) {
+ 			const { path, edits } = validateEditInput(input);
+@@ -212,7 +211,6 @@ export function createEditToolDefinition(
+ 				};
+ 			});
+ 		},
+-		...editRenderers,
+ 	};
+ }
+ 
+diff --git a/packages/coding-agent/src/core/tools/find.ts b/packages/coding-agent/src/core/tools/find.ts
+index 3058696..d077b63 100644
+--- a/packages/coding-agent/src/core/tools/find.ts
++++ b/packages/coding-agent/src/core/tools/find.ts
+@@ -6,7 +6,6 @@ import { type Static, Type } from "typebox";
+ import { ensureTool } from "../../utils/tools-manager.ts";
+ import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
+ import { pathExists, resolveToCwd } from "./path-utils.ts";
+-import { findRenderers } from "./renderers/find.ts";
+ import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
+ import { DEFAULT_MAX_BYTES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
+ 
+@@ -359,7 +358,6 @@ export function createFindToolDefinition(
+ 				})();
+ 			});
+ 		},
+-		...findRenderers,
+ 	};
+ }
+ 
+diff --git a/packages/coding-agent/src/core/tools/grep.ts b/packages/coding-agent/src/core/tools/grep.ts
+index defc63b..0bf2444 100644
+--- a/packages/coding-agent/src/core/tools/grep.ts
++++ b/packages/coding-agent/src/core/tools/grep.ts
+@@ -6,7 +6,6 @@ import { type Static, Type } from "typebox";
+ import { ensureTool } from "../../utils/tools-manager.ts";
+ import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
+ import { resolveToCwd } from "./path-utils.ts";
+-import { grepRenderers } from "./renderers/grep.ts";
+ import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
+ import {
+ 	DEFAULT_MAX_BYTES,
+@@ -328,7 +327,6 @@ export function createGrepToolDefinition(
+ 				})();
+ 			});
+ 		},
+-		...grepRenderers,
+ 	};
+ }
+ 
+diff --git a/packages/coding-agent/src/core/tools/ls.ts b/packages/coding-agent/src/core/tools/ls.ts
+index a06a508..d0c2842 100644
+--- a/packages/coding-agent/src/core/tools/ls.ts
++++ b/packages/coding-agent/src/core/tools/ls.ts
+@@ -3,7 +3,6 @@ import nodePath from "path";
+ import { type Static, Type } from "typebox";
+ import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
+ import { pathExists, resolveToCwd } from "./path-utils.ts";
+-import { lsRenderers } from "./renderers/ls.ts";
+ import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
+ import { DEFAULT_MAX_BYTES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
+ 
+@@ -166,7 +165,6 @@ export function createLsToolDefinition(
+ 				})();
+ 			});
+ 		},
+-		...lsRenderers,
+ 	};
+ }
+ 
+diff --git a/packages/coding-agent/src/core/tools/read-range.ts b/packages/coding-agent/src/core/tools/read-range.ts
+new file mode 100644
+index 0000000..9c2709d
+--- /dev/null
++++ b/packages/coding-agent/src/core/tools/read-range.ts
+@@ -0,0 +1,17 @@
++function parseLineNumber(value: unknown): number | undefined {
++	if (typeof value === "string" && value.trim() !== "") value = Number(value);
++	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
++}
++
++/** Format finite numbers or numeric strings as a read line range, omitting malformed ranges. */
++export function formatReadLineRange(offset: unknown, limit: unknown): string {
++	// Strict schemas represent omitted optional arguments as null.
++	if (offset == null && limit == null) return "";
++	const start = offset == null ? 1 : parseLineNumber(offset);
++	if (start === undefined) return "";
++	if (limit == null) return `:${start}`;
++	const count = parseLineNumber(limit);
++	if (count === undefined) return "";
++	const end = start + count - 1;
++	return `:${start}${end ? `-${end}` : ""}`;
++}
+diff --git a/packages/coding-agent/src/core/tools/read.ts b/packages/coding-agent/src/core/tools/read.ts
+index c530593..2599443 100644
+--- a/packages/coding-agent/src/core/tools/read.ts
++++ b/packages/coding-agent/src/core/tools/read.ts
+@@ -7,7 +7,6 @@ import { processImage } from "../../utils/image-process.ts";
+ import { detectSupportedImageMimeTypeFromFile } from "../../utils/mime.ts";
+ import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
+ import { resolveReadPathAsync } from "./path-utils.ts";
+-import { readRenderers } from "./renderers/read.ts";
+ import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
+ import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
+ 
+@@ -354,7 +353,6 @@ export function createReadToolDefinition(
+ 				},
+ 			).then((result) => ({ ...result, structuredContent: toReadOutput(result.content) }));
+ 		},
+-		...readRenderers,
+ 	};
+ }
+ 
+diff --git a/packages/coding-agent/src/core/tools/render-utils.ts b/packages/coding-agent/src/core/tools/render-utils.ts
+index 83615bc..7d12445 100644
+--- a/packages/coding-agent/src/core/tools/render-utils.ts
++++ b/packages/coding-agent/src/core/tools/render-utils.ts
+@@ -24,23 +24,7 @@ export function str(value: unknown): string | null {
+ 	return null;
+ }
+ 
+-function parseLineNumber(value: unknown): number | undefined {
+-	if (typeof value === "string" && value.trim() !== "") value = Number(value);
+-	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+-}
+-
+-/** Format finite numbers or numeric strings as a read line range, omitting malformed ranges. */
+-export function formatReadLineRange(offset: unknown, limit: unknown): string {
+-	// Strict schemas represent omitted optional arguments as null.
+-	if (offset == null && limit == null) return "";
+-	const start = offset == null ? 1 : parseLineNumber(offset);
+-	if (start === undefined) return "";
+-	if (limit == null) return `:${start}`;
+-	const count = parseLineNumber(limit);
+-	if (count === undefined) return "";
+-	const end = start + count - 1;
+-	return `:${start}${end ? `-${end}` : ""}`;
+-}
++export { formatReadLineRange } from "./read-range.ts";
+ 
+ export function replaceTabs(text: string): string {
+ 	return text.replace(/\t/g, "   ");
+diff --git a/packages/coding-agent/src/core/tools/renderers/edit.ts b/packages/coding-agent/src/core/tools/renderers/edit.ts
+index 50bab38..0e2e41c 100644
+--- a/packages/coding-agent/src/core/tools/renderers/edit.ts
++++ b/packages/coding-agent/src/core/tools/renderers/edit.ts
+@@ -170,7 +170,8 @@ function setEditPreview(
+ 	return changed;
+ }
+ 
+-export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "renderResult"> = {
++export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "renderResult" | "renderShell"> = {
++	renderShell: "self",
+ 	renderCall(args, theme, context) {
+ 		const component = getEditCallRenderComponent(context.state, context.lastComponent);
+ 		const previewInput = getRenderablePreviewInput(args as RenderableEditArgs | undefined);
+diff --git a/packages/coding-agent/src/core/tools/renderers/index.ts b/packages/coding-agent/src/core/tools/renderers/index.ts
+index bd15d01..f7206eb 100644
+--- a/packages/coding-agent/src/core/tools/renderers/index.ts
++++ b/packages/coding-agent/src/core/tools/renderers/index.ts
+@@ -59,5 +59,6 @@ export function withBuiltInRenderers<TDefinition extends ToolRenderers>(
+ 		...definition,
+ 		renderCall: definition.renderCall ?? builtIn.renderCall,
+ 		renderResult: definition.renderResult ?? builtIn.renderResult,
++		renderShell: definition.renderShell ?? builtIn.renderShell,
+ 	};
+ }
+diff --git a/packages/coding-agent/src/core/tools/write.ts b/packages/coding-agent/src/core/tools/write.ts
+index 9e6b296..2cc0b4a 100644
+--- a/packages/coding-agent/src/core/tools/write.ts
++++ b/packages/coding-agent/src/core/tools/write.ts
+@@ -4,7 +4,6 @@ import { type Static, Type } from "typebox";
+ import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
+ import { withFileMutationQueue } from "./file-mutation-queue.ts";
+ import { resolveToCwd } from "./path-utils.ts";
+-import { writeRenderers } from "./renderers/write.ts";
+ import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
+ 
+ const writeSchema = Type.Object({
+@@ -87,7 +86,6 @@ export function createWriteToolDefinition(
+ 				};
+ 			});
+ 		},
+-		...writeRenderers,
+ 	};
+ }
+ 
+diff --git a/packages/coding-agent/src/extensions/codemode/index.ts b/packages/coding-agent/src/extensions/codemode/index.ts
+index bcd485a..0cae90a 100644
+--- a/packages/coding-agent/src/extensions/codemode/index.ts
++++ b/packages/coding-agent/src/extensions/codemode/index.ts
+@@ -6,10 +6,10 @@
+  * `setActiveTools()`; the MCP extension activates it when MCP tools are only reachable from scripts.
+  */
+ 
+-import type { ExtensionAPI, ExtensionFactory } from "../../core/extensions/types.ts";
++import type { ExtensionAPI, ExtensionFactory, ToolRenderers } from "../../core/extensions/types.ts";
+ import { SETTINGS_DEFAULTS } from "../../core/settings-defaults.ts";
+ import type { CodemodeMode } from "../../core/settings-manager.ts";
+-import { createCodemodeToolDefinition } from "./tool.ts";
++import { CODEMODE_TOOL_NAME, createCodemodeToolDefinition } from "./tool.ts";
+ 
+ export interface CodemodeExtensionOptions {
+ 	/** Overrides the `codemode.mode` setting. */
+@@ -31,6 +31,17 @@ function readInlineBudget(lykos: ExtensionAPI): number | undefined {
+ 
+ export function createCodemodeExtension(options: CodemodeExtensionOptions = {}): ExtensionFactory {
+ 	return (lykos) => {
++		let codemodeToolRenderers: ToolRenderers | undefined;
++		lykos.on("session_start", async (_event, ctx) => {
++			if (ctx.mode === "tui" && !codemodeToolRenderers) {
++				const { codemodeRenderers } = await import("./renderer.ts");
++				codemodeToolRenderers = codemodeRenderers;
++			}
++		});
++		lykos.registerToolRenderer((toolName, next) => {
++			if (toolName !== CODEMODE_TOOL_NAME) return next();
++			return next() ?? codemodeToolRenderers;
++		});
+ 		lykos.registerTool({
+ 			...createCodemodeToolDefinition({
+ 				appendEntry: (customType, data) => lykos.appendEntry(customType, data),
+diff --git a/packages/coding-agent/src/extensions/codemode/tool.ts b/packages/coding-agent/src/extensions/codemode/tool.ts
+index 0dfe902..9b6d792 100644
+--- a/packages/coding-agent/src/extensions/codemode/tool.ts
++++ b/packages/coding-agent/src/extensions/codemode/tool.ts
+@@ -39,7 +39,6 @@ import { SETTINGS_DEFAULTS } from "../../core/settings-defaults.ts";
+ import type { CodemodeMode } from "../../core/settings-manager.ts";
+ import { type TypeBoxAgentTool, wrapToolDefinition } from "../../core/tools/tool-definition-wrapper.ts";
+ import { loadCodemodeExecutor } from "./execute.lazy.ts";
+-import { codemodeRenderers } from "./renderer.ts";
+ 
+ export const CODEMODE_TOOL_NAME = "codemode";
+ 
+@@ -438,7 +437,6 @@ export function createCodemodeToolDefinition(
+ 		// The sandbox (worker, QuickJS wasm) loads on the first call, not at startup.
+ 		execute: async (toolCallId, params, signal, onUpdate, ctx) =>
+ 			(await loadCodemodeExecutor()).executeCodemode(toolCallId, params, signal, onUpdate, ctx, options),
+-		...codemodeRenderers,
+ 	};
+ }
+ 
+diff --git a/packages/coding-agent/src/extensions/mcp/index.ts b/packages/coding-agent/src/extensions/mcp/index.ts
+index a3cb630..a037e85 100644
+--- a/packages/coding-agent/src/extensions/mcp/index.ts
++++ b/packages/coding-agent/src/extensions/mcp/index.ts
+@@ -37,6 +37,7 @@ import type {
+ 	ExtensionContext,
+ 	ExtensionFactory,
+ 	ToolDefinition,
++	ToolRenderers,
+ } from "../../core/extensions/types.ts";
+ import type { ModelRegistry } from "../../core/model-registry.ts";
+ import { sliceHead } from "../../core/tools/truncate.ts";
+@@ -62,8 +63,8 @@ import {
+ import { loadMcpRuntime } from "./runtime.lazy.ts";
+ import type * as McpRuntime from "./runtime.ts";
+ import type { McpServerConnection, McpServerLog, McpTransportFactory } from "./runtime.ts";
+-import { createMcpToolDefinition, createMcpToolRenderers, type McpToolDetails } from "./tools.ts";
+-import { type McpMenu, type McpUi, showMcpManager } from "./ui.ts";
++import { createMcpToolDefinition, type McpToolDetails } from "./tools.ts";
++import type { McpMenu, McpUi } from "./ui.ts";
+ 
+ export type { McpTransportFactory } from "./runtime.ts";
+ 
+@@ -377,9 +378,16 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
+ 		const definitions = new Map<string, ToolDefinition<TSchema, McpToolDetails>>();
+ 
+ 		// A resumed session renders calls to MCP tools before their server connected, if it ever does.
++		let mcpToolRendererFactory: ((label: string) => ToolRenderers) | undefined;
++		lykos.on("session_start", async (_event, ctx) => {
++			if (ctx.mode === "tui" && !mcpToolRendererFactory) {
++				const { createMcpToolRenderers } = await import("./renderers.ts");
++				mcpToolRendererFactory = createMcpToolRenderers;
++			}
++		});
+ 		lykos.registerToolRenderer((toolName, next) => {
+ 			const match = /^mcp__(.+?)__(.+)$/.exec(toolName);
+-			return next() ?? (match ? createMcpToolRenderers(`${match[1]}/${match[2]}`) : undefined);
++			return next() ?? (match && mcpToolRendererFactory ? mcpToolRendererFactory(`${match[1]}/${match[2]}`) : undefined);
+ 		});
+ 
+ 		const registerTools = (connection: McpServerConnection) => {
+@@ -1082,6 +1090,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
+ 			const { signal } = session;
+ 			let failure: string | undefined;
+ 			if (ctx.mode === "tui") {
++				const { showMcpManager } = await import("./ui.ts");
+ 				await showMcpManager(ctx, async (ui) => {
+ 					failure = await signInWithUi(ui, server);
+ 				});
+@@ -1281,8 +1290,10 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
+ 			handler: async (args, ctx) => {
+ 				const [action, name, ...extra] = args.trim().split(/\s+/).filter(Boolean);
+ 				if (action === undefined) {
+-					if (ctx.mode === "tui") await showMcpManager(ctx, (ui) => manage(ui, ctx));
+-					else {
++					if (ctx.mode === "tui") {
++						const { showMcpManager } = await import("./ui.ts");
++						await showMcpManager(ctx, (ui) => manage(ui, ctx));
++					} else {
+ 						await pending;
+ 						ctx.ui.notify(formatStatus(), "info");
+ 					}
+diff --git a/packages/coding-agent/src/extensions/mcp/renderers.ts b/packages/coding-agent/src/extensions/mcp/renderers.ts
+new file mode 100644
+index 0000000..400048f
+--- /dev/null
++++ b/packages/coding-agent/src/extensions/mcp/renderers.ts
+@@ -0,0 +1,49 @@
++import { Container, Spacer, Text } from "@lykos/tui";
++import type { ToolRenderers } from "../../core/extensions/types.ts";
++import { formatToolCallWithArgs, getTextOutput, replaceTabs } from "../../core/tools/render-utils.ts";
++import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
++import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
++import type { McpToolDetails } from "./tools.ts";
++
++/** Visual (wrapped) result lines shown before the output is expanded. */
++const OUTPUT_PREVIEW_LINES = 5;
++
++/** Renderers of calls to an MCP tool, labeled `server/tool`, also used before the tool is registered. */
++export function createMcpToolRenderers(label: string): ToolRenderers {
++	return {
++		renderCall(args, theme, context) {
++			const component = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
++			component.setText(formatToolCallWithArgs(label, args, theme, context.expanded));
++			return component;
++		},
++		renderResult(result, options, theme, context) {
++			const component = (context.lastComponent as Container | undefined) ?? new Container();
++			component.clear();
++			const output = getTextOutput(result, context.showImages).trim();
++			if (!output) return component;
++			const color = context.isError ? "error" : "toolOutput";
++			const styled = replaceTabs(output)
++				.split("\n")
++				.map((line) => theme.fg(color, line))
++				.join("\n");
++			component.addChild(new Spacer(1));
++			if (options.expanded) {
++				component.addChild(new Text(styled, 0, 0));
++			} else {
++				// Limit wrapped lines, not logical ones: MCP results are often one long JSON line.
++				component.addChild(
++					new VisualLinePreview({
++						text: styled,
++						maxVisualLines: OUTPUT_PREVIEW_LINES,
++						keep: "start",
++						formatHint: (hidden) =>
++							`${theme.fg("muted", `... (${hidden} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
++					}),
++				);
++				const fullOutputPath = (result.details as McpToolDetails | undefined)?.fullOutputPath;
++				if (fullOutputPath) component.addChild(new Text(theme.fg("muted", `Full output: ${fullOutputPath}`), 0, 0));
++			}
++			return component;
++		},
++	};
++}
+diff --git a/packages/coding-agent/src/extensions/mcp/tools.ts b/packages/coding-agent/src/extensions/mcp/tools.ts
+index 75831ed..240abf9 100644
+--- a/packages/coding-agent/src/extensions/mcp/tools.ts
++++ b/packages/coding-agent/src/extensions/mcp/tools.ts
+@@ -22,19 +22,14 @@ import {
+ 	normalizeMcpInputSchema,
+ 	toMcpModelContent,
+ } from "@lykos/mcp";
+-import { Container, Spacer, Text } from "@lykos/tui";
+ import type { TSchema } from "typebox";
+ import type {
+ 	ToolAnnotations,
+ 	ToolDefinition,
+ 	ToolExposure,
+ 	ToolNamespace,
+-	ToolRenderers,
+ } from "../../core/extensions/types.ts";
+ import { READ_MCP_RESOURCE_TOOL } from "../../core/mcp-servers.ts";
+-import { formatToolCallWithArgs, getTextOutput, replaceTabs } from "../../core/tools/render-utils.ts";
+-import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
+-import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
+ import { writeOutputFile } from "../../utils/output-files.ts";
+ import type { McpExposure } from "./config.ts";
+ 
+@@ -46,8 +41,6 @@ export function toToolExposure(exposure: McpExposure): ToolExposure {
+ 	return exposure === "codemode" ? "deferred" : exposure;
+ }
+ 
+-/** Visual (wrapped) result lines shown before the output is expanded. */
+-const OUTPUT_PREVIEW_LINES = 5;
+ /** Tool that reads the resources named by resource links. */
+ export { READ_MCP_RESOURCE_TOOL };
+ 
+@@ -144,7 +137,6 @@ export function createMcpToolDefinition(options: {
+ 		exposure: toToolExposure(options.exposure),
+ 		namespace: options.namespace,
+ 		...(annotations ? { annotations } : {}),
+-		...createMcpToolRenderers(label),
+ 		async execute(_toolCallId, params, signal, onUpdate) {
+ 			const client = await options.getClient();
+ 			const result = await client.callTool(tool.name, (params ?? {}) as Record<string, unknown>, {
+@@ -160,43 +152,3 @@ export function createMcpToolDefinition(options: {
+ 		},
+ 	};
+ }
+-
+-/** Renderers of calls to an MCP tool, labeled `server/tool`, also used before the tool is registered. */
+-export function createMcpToolRenderers(label: string): ToolRenderers {
+-	return {
+-		renderCall(args, theme, context) {
+-			const component = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
+-			component.setText(formatToolCallWithArgs(label, args, theme, context.expanded));
+-			return component;
+-		},
+-		renderResult(result, options, theme, context) {
+-			const component = (context.lastComponent as Container | undefined) ?? new Container();
+-			component.clear();
+-			const output = getTextOutput(result, context.showImages).trim();
+-			if (!output) return component;
+-			const color = context.isError ? "error" : "toolOutput";
+-			const styled = replaceTabs(output)
+-				.split("\n")
+-				.map((line) => theme.fg(color, line))
+-				.join("\n");
+-			component.addChild(new Spacer(1));
+-			if (options.expanded) {
+-				component.addChild(new Text(styled, 0, 0));
+-			} else {
+-				// Limit wrapped lines, not logical ones: MCP results are often one long JSON line.
+-				component.addChild(
+-					new VisualLinePreview({
+-						text: styled,
+-						maxVisualLines: OUTPUT_PREVIEW_LINES,
+-						keep: "start",
+-						formatHint: (hidden) =>
+-							`${theme.fg("muted", `... (${hidden} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
+-					}),
+-				);
+-				const fullOutputPath = (result.details as McpToolDetails | undefined)?.fullOutputPath;
+-				if (fullOutputPath) component.addChild(new Text(theme.fg("muted", `Full output: ${fullOutputPath}`), 0, 0));
+-			}
+-			return component;
+-		},
+-	};
+-}
 diff --git a/packages/coding-agent/src/index.ts b/packages/coding-agent/src/index.ts
 index 0599947..aa98045 100644
 --- a/packages/coding-agent/src/index.ts
@@ -112,691 +882,6 @@ index 0599947..aa98045 100644
  } from "./modes/interactive/theme/theme.ts";
  // Clipboard utilities
  export { copyToClipboard } from "./utils/clipboard.ts";
-diff --git a/packages/coding-agent/src/modes/index.ts b/packages/coding-agent/src/modes/index.ts
-index ce860b0..9d907fb 100644
---- a/packages/coding-agent/src/modes/index.ts
-+++ b/packages/coding-agent/src/modes/index.ts
-@@ -2,7 +2,7 @@
-  * Run modes for the coding agent.
-  */
- 
--export { InteractiveMode, type InteractiveModeOptions } from "./interactive/interactive-mode.ts";
-+export type { InteractiveModeOptions } from "./interactive/interactive-mode.ts";
- export type { JsonAgentSessionEvent } from "./json-event.ts";
- export { type PrintModeOptions, runPrintMode } from "./print-mode.ts";
- export { type ModelInfo, RpcClient, type RpcClientOptions, type RpcEventListener } from "./rpc/rpc-client.ts";
-diff --git a/packages/coding-agent/src/modes/rpc/rpc-mode.ts b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
-index 213ce42..ad98251 100644
---- a/packages/coding-agent/src/modes/rpc/rpc-mode.ts
-+++ b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
-@@ -26,8 +26,9 @@ import {
- 	writeRawStdout,
- } from "../../core/output-guard.ts";
- import { killTrackedDetachedChildren } from "../../utils/shell.ts";
-+import { noOpTheme } from "../../core/extensions/runner.ts";
- import { writeDiagnosticsToStderr } from "../diagnostics-stderr.ts";
--import { type Theme, theme } from "../interactive/theme/theme.ts";
-+import type { Theme } from "../interactive/theme/theme.ts";
- import { toJsonEvent } from "../json-event.ts";
- import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
- import type {
-@@ -289,7 +290,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
- 		},
- 
- 		get theme() {
--			return theme;
-+			return noOpTheme;
- 		},
- 
- 		getAllThemes() {
-diff --git a/packages/coding-agent/src/core/agent-session.ts b/packages/coding-agent/src/core/agent-session.ts
-index f5f8a31..444648f 100644
---- a/packages/coding-agent/src/core/agent-session.ts
-+++ b/packages/coding-agent/src/core/agent-session.ts
-@@ -57,7 +57,6 @@ import {
- 	resetApiProviders,
- 	streamSimple,
- } from "@lykos/ai/compat";
--import { getThemeByName, theme } from "../modes/interactive/theme/theme.ts";
- import { stripFrontmatter } from "../utils/frontmatter.ts";
- import { processImage } from "../utils/image-process.ts";
- import { sleep } from "../utils/sleep.ts";
-@@ -80,8 +79,7 @@ import {
- 	shouldCompact,
- } from "./compaction/index.ts";
- import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "./defaults.ts";
--import { exportSessionToHtml, type ToolHtmlRenderer } from "./export-html/index.ts";
--import { createToolHtmlRenderer } from "./export-html/tool-renderer.ts";
-+import type { ToolHtmlRenderer } from "./export-html/index.ts";
- import {
- 	type AgentActivityOutcome,
- 	type BoundaryContextPreview,
-@@ -4466,6 +4464,13 @@ export class AgentSession {
- 	 * @returns Path to exported file
- 	 */
- 	async exportToHtml(outputPath?: string, options: { themeName?: string } = {}): Promise<string> {
-+		const [{ getThemeByName, theme }, { exportSessionToHtml }, { createToolHtmlRenderer }, { withBuiltInRenderers }] =
-+			await Promise.all([
-+				import("../modes/interactive/theme/theme.ts"),
-+				import("./export-html/index.ts"),
-+				import("./export-html/tool-renderer.ts"),
-+				import("./tools/renderers/index.ts"),
-+			]);
- 		const themeName = [options.themeName, this.settingsManager.getTheme()].find(
- 			(candidate) => candidate !== undefined && getThemeByName(candidate) !== undefined,
- 		);
-@@ -4473,7 +4478,10 @@ export class AgentSession {
- 		// Create tool renderer if we have an extension runner (for custom tool HTML rendering)
- 		const toolRenderer: ToolHtmlRenderer = createToolHtmlRenderer({
- 			getToolRenderers: (name) =>
--				this._extensionRunner.resolveToolRenderers(name, () => this.getToolDefinition(name)),
-+				withBuiltInRenderers(
-+					name,
-+					this._extensionRunner.resolveToolRenderers(name, () => this.getToolDefinition(name)),
-+				),
- 			theme,
- 			cwd: this.sessionManager.getCwd(),
- 		});
-diff --git a/packages/coding-agent/src/core/resource-loader.ts b/packages/coding-agent/src/core/resource-loader.ts
-index fa64848..946aa98 100644
---- a/packages/coding-agent/src/core/resource-loader.ts
-+++ b/packages/coding-agent/src/core/resource-loader.ts
-@@ -1,9 +1,9 @@
- import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
- import { basename, dirname, join, resolve, sep } from "node:path";
--import { detectCapabilities, getTerminalColorMode, type TerminalColorMode } from "@lykos/tui";
-+import type { TerminalColorMode } from "@lykos/tui";
- import chalk from "chalk";
- import { APP_NAME, CONFIG_DIR_NAME } from "../config.ts";
--import { loadThemeFromPath, type Theme } from "../modes/interactive/theme/theme.ts";
-+import type { Theme } from "../modes/interactive/theme/theme.ts";
- import type { ResourceDiagnostic } from "./diagnostics.ts";
- 
- export type { ResourceCollision, ResourceDiagnostic } from "./diagnostics.ts";
-@@ -529,12 +529,12 @@ export class DefaultResourceLoader implements ResourceLoader {
- 			this.updatePromptsFromPaths(this.lastPromptPaths, this.resourceMetadataByPath);
- 		}
- 
--		if (themePaths.length > 0) {
-+		if (themePaths.length > 0 && !this.noThemes) {
- 			this.lastThemePaths = this.mergePaths(
- 				this.lastThemePaths,
- 				themePaths.map((entry) => entry.path),
- 			);
--			this.updateThemesFromPaths(this.lastThemePaths, this.resourceMetadataByPath);
-+			void this.updateThemesFromPaths(this.lastThemePaths, this.resourceMetadataByPath);
- 		}
- 	}
- 
-@@ -675,7 +675,7 @@ export class DefaultResourceLoader implements ResourceLoader {
- 			: this.mergePaths([...cliEnabledThemes, ...enabledThemes], this.additionalThemePaths);
- 
- 		this.lastThemePaths = themePaths;
--		this.updateThemesFromPaths(themePaths, metadataByPath);
-+		await this.updateThemesFromPaths(themePaths, metadataByPath);
- 		for (const p of this.additionalThemePaths) {
- 			const resolved = this.resolveResourcePath(p);
- 			if (!existsSync(resolved) && !this.themeDiagnostics.some((d) => d.path === resolved)) {
-@@ -936,17 +936,21 @@ export class DefaultResourceLoader implements ResourceLoader {
- 		this.promptDiagnostics = resolvedPrompts.diagnostics;
- 	}
- 
--	private updateThemesFromPaths(themePaths: string[], metadataByPath?: Map<string, PathMetadata>): void {
-+	private async updateThemesFromPaths(themePaths: string[], metadataByPath?: Map<string, PathMetadata>): Promise<void> {
- 		let themesResult: { themes: Theme[]; diagnostics: ResourceDiagnostic[] };
- 		if (this.noThemes && themePaths.length === 0) {
- 			themesResult = { themes: [], diagnostics: [] };
- 		} else {
- 			// Theme construction only needs trueColor, so skip the unrelated tmux hyperlink probe.
-+			const [{ detectCapabilities, getTerminalColorMode }, { loadThemeFromPath }] = await Promise.all([
-+				import("@lykos/tui"),
-+				import("../modes/interactive/theme/theme.ts"),
-+			]);
- 			const colorMode = getTerminalColorMode({
- 				...detectCapabilities(() => false),
- 				...this.settingsManager.getTerminalCapabilityOverrides(),
- 			});
--			const loaded = this.loadThemes(themePaths, false, colorMode);
-+			const loaded = this.loadThemes(themePaths, false, colorMode, loadThemeFromPath);
- 			const deduped = this.dedupeThemes(loaded.themes);
- 			themesResult = { themes: deduped.themes, diagnostics: [...loaded.diagnostics, ...deduped.diagnostics] };
- 		}
-@@ -1084,6 +1088,7 @@ export class DefaultResourceLoader implements ResourceLoader {
- 		paths: string[],
- 		includeDefaults: boolean,
- 		colorMode: TerminalColorMode,
-+		loadTheme: (filePath: string, colorMode: TerminalColorMode) => Theme,
- 	): {
- 		themes: Theme[];
- 		diagnostics: ResourceDiagnostic[];
-@@ -1094,7 +1099,7 @@ export class DefaultResourceLoader implements ResourceLoader {
- 			const defaultDirs = [join(this.agentDir, "themes"), join(this.cwd, CONFIG_DIR_NAME, "themes")];
- 
- 			for (const dir of defaultDirs) {
--				this.loadThemesFromDir(dir, themes, diagnostics, colorMode);
-+				this.loadThemesFromDir(dir, themes, diagnostics, colorMode, loadTheme);
- 			}
- 		}
- 
-@@ -1108,9 +1113,9 @@ export class DefaultResourceLoader implements ResourceLoader {
- 			try {
- 				const stats = statSync(resolved);
- 				if (stats.isDirectory()) {
--					this.loadThemesFromDir(resolved, themes, diagnostics, colorMode);
-+					this.loadThemesFromDir(resolved, themes, diagnostics, colorMode, loadTheme);
- 				} else if (stats.isFile() && resolved.endsWith(".json")) {
--					this.loadThemeFromFile(resolved, themes, diagnostics, colorMode);
-+					this.loadThemeFromFile(resolved, themes, diagnostics, colorMode, loadTheme);
- 				} else {
- 					diagnostics.push({ type: "warning", message: "theme path is not a json file", path: resolved });
- 				}
-@@ -1128,6 +1133,7 @@ export class DefaultResourceLoader implements ResourceLoader {
- 		themes: Theme[],
- 		diagnostics: ResourceDiagnostic[],
- 		colorMode: TerminalColorMode,
-+		loadTheme: (filePath: string, colorMode: TerminalColorMode) => Theme,
- 	): void {
- 		if (!existsSync(dir)) {
- 			return;
-@@ -1150,7 +1156,7 @@ export class DefaultResourceLoader implements ResourceLoader {
- 				if (!entry.name.endsWith(".json")) {
- 					continue;
- 				}
--				this.loadThemeFromFile(join(dir, entry.name), themes, diagnostics, colorMode);
-+				this.loadThemeFromFile(join(dir, entry.name), themes, diagnostics, colorMode, loadTheme);
- 			}
- 		} catch (error) {
- 			const message = error instanceof Error ? error.message : "failed to read theme directory";
-@@ -1163,9 +1169,10 @@ export class DefaultResourceLoader implements ResourceLoader {
- 		themes: Theme[],
- 		diagnostics: ResourceDiagnostic[],
- 		colorMode: TerminalColorMode,
-+		loadTheme: (filePath: string, colorMode: TerminalColorMode) => Theme,
- 	): void {
- 		try {
--			themes.push(loadThemeFromPath(filePath, colorMode));
-+			themes.push(loadTheme(filePath, colorMode));
- 		} catch (error) {
- 			const message = error instanceof Error ? error.message : "failed to load theme";
- 			diagnostics.push({ type: "warning", message, path: filePath });
-diff --git a/packages/coding-agent/src/core/extensions/runner.ts b/packages/coding-agent/src/core/extensions/runner.ts
-index 6639197..8776a6f 100644
---- a/packages/coding-agent/src/core/extensions/runner.ts
-+++ b/packages/coding-agent/src/core/extensions/runner.ts
-@@ -11,7 +11,7 @@ import {
- 	type ProviderHeaders,
- } from "@lykos/ai";
- import type { KeyId } from "@lykos/tui";
--import { type Theme, theme } from "../../modes/interactive/theme/theme.ts";
-+import type { Theme } from "../../modes/interactive/theme/theme.ts";
- import type { CacheWarmingAction } from "../cache-warmer.ts";
- import type { ResourceDiagnostic } from "../diagnostics.ts";
- import type { KeybindingsConfig } from "../keybindings.ts";
-@@ -329,6 +329,29 @@ export async function emitProjectTrustEvent(
- 	return { errors };
- }
- 
-+export const noOpTheme = new Proxy(
-+	{
-+		fg: (_color: string, text: string) => text,
-+		bg: (_color: string, text: string) => text,
-+		bold: (text: string) => text,
-+		italic: (text: string) => text,
-+		underline: (text: string) => text,
-+		inverse: (text: string) => text,
-+		strikethrough: (text: string) => text,
-+		getFgAnsi: () => "",
-+		getBgAnsi: () => "",
-+		getColorMode: () => "256color",
-+		getThinkingBorderColor: () => (text: string) => text,
-+		getBashModeBorderColor: () => (text: string) => text,
-+	},
-+	{
-+		get(target, prop, receiver) {
-+			if (prop in target) return Reflect.get(target, prop, receiver);
-+			return (text: string) => text;
-+		},
-+	},
-+) as unknown as Theme;
-+
- const noOpUIContext: ExtensionUIContext = {
- 	select: async () => undefined,
- 	confirm: async () => false,
-@@ -353,7 +376,7 @@ const noOpUIContext: ExtensionUIContext = {
- 	setEditorComponent: () => {},
- 	getEditorComponent: () => undefined,
- 	get theme() {
--		return theme;
-+		return noOpTheme;
- 	},
- 	getAllThemes: () => [],
- 	getTheme: () => undefined,
-diff --git a/packages/coding-agent/src/core/tools/render-utils.ts b/packages/coding-agent/src/core/tools/render-utils.ts
-index 83615bc..7d12445 100644
---- a/packages/coding-agent/src/core/tools/render-utils.ts
-+++ b/packages/coding-agent/src/core/tools/render-utils.ts
-@@ -24,23 +24,7 @@ export function str(value: unknown): string | null {
- 	return null;
- }
- 
--function parseLineNumber(value: unknown): number | undefined {
--	if (typeof value === "string" && value.trim() !== "") value = Number(value);
--	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
--}
--
--/** Format finite numbers or numeric strings as a read line range, omitting malformed ranges. */
--export function formatReadLineRange(offset: unknown, limit: unknown): string {
--	// Strict schemas represent omitted optional arguments as null.
--	if (offset == null && limit == null) return "";
--	const start = offset == null ? 1 : parseLineNumber(offset);
--	if (start === undefined) return "";
--	if (limit == null) return `:${start}`;
--	const count = parseLineNumber(limit);
--	if (count === undefined) return "";
--	const end = start + count - 1;
--	return `:${start}${end ? `-${end}` : ""}`;
--}
-+export { formatReadLineRange } from "./read-range.ts";
- 
- export function replaceTabs(text: string): string {
- 	return text.replace(/\t/g, "   ");
-diff --git a/packages/coding-agent/src/core/tools/bash.ts b/packages/coding-agent/src/core/tools/bash.ts
-index d55ecc1..a6174ef 100644
---- a/packages/coding-agent/src/core/tools/bash.ts
-+++ b/packages/coding-agent/src/core/tools/bash.ts
-@@ -14,10 +14,11 @@ import {
- } from "../../utils/shell.ts";
- import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
- import { OutputAccumulator, type OutputSnapshot } from "./output-accumulator.ts";
--import { BASH_UPDATE_THROTTLE_MS, createShellRenderers } from "./renderers/bash.ts";
- import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
- import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult } from "./truncate.ts";
- 
-+const BASH_UPDATE_THROTTLE_MS = 100;
-+
- const MAX_TIMEOUT_MS = 2_147_483_647;
- /** Output limit of `structuredContent.output`, which programmatic callers such as codemode scripts receive. */
- const STRUCTURED_OUTPUT_MAX_BYTES = 1024 * 1024;
-@@ -457,7 +458,6 @@ export function createShellToolDefinition(
- 				clearUpdateTimer();
- 			}
- 		},
--		...createShellRenderers(config.prompt),
- 	};
- }
- 
-diff --git a/packages/coding-agent/src/core/tools/edit.ts b/packages/coding-agent/src/core/tools/edit.ts
-index 1223ebc..9cd5fbc 100644
---- a/packages/coding-agent/src/core/tools/edit.ts
-+++ b/packages/coding-agent/src/core/tools/edit.ts
-@@ -12,7 +12,7 @@ import {
- } from "./edit-diff.ts";
- import { withFileMutationQueue } from "./file-mutation-queue.ts";
- import { resolveToCwd } from "./path-utils.ts";
--import { type EditRenderState, editRenderers } from "./renderers/edit.ts";
-+import type { EditRenderState } from "./renderers/edit.ts";
- import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
- 
- const replaceEditSchema = Type.Object(
-@@ -212,7 +212,6 @@ export function createEditToolDefinition(
- 				};
- 			});
- 		},
--		...editRenderers,
- 	};
- }
- 
-diff --git a/packages/coding-agent/src/core/tools/find.ts b/packages/coding-agent/src/core/tools/find.ts
-index 3058696..d077b63 100644
---- a/packages/coding-agent/src/core/tools/find.ts
-+++ b/packages/coding-agent/src/core/tools/find.ts
-@@ -6,7 +6,6 @@ import { type Static, Type } from "typebox";
- import { ensureTool } from "../../utils/tools-manager.ts";
- import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
- import { pathExists, resolveToCwd } from "./path-utils.ts";
--import { findRenderers } from "./renderers/find.ts";
- import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
- import { DEFAULT_MAX_BYTES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
- 
-@@ -359,7 +358,6 @@ export function createFindToolDefinition(
- 				})();
- 			});
- 		},
--		...findRenderers,
- 	};
- }
- 
-diff --git a/packages/coding-agent/src/core/tools/grep.ts b/packages/coding-agent/src/core/tools/grep.ts
-index defc63b..0bf2444 100644
---- a/packages/coding-agent/src/core/tools/grep.ts
-+++ b/packages/coding-agent/src/core/tools/grep.ts
-@@ -6,7 +6,6 @@ import { type Static, Type } from "typebox";
- import { ensureTool } from "../../utils/tools-manager.ts";
- import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
- import { resolveToCwd } from "./path-utils.ts";
--import { grepRenderers } from "./renderers/grep.ts";
- import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
- import {
- 	DEFAULT_MAX_BYTES,
-@@ -328,7 +327,6 @@ export function createGrepToolDefinition(
- 				})();
- 			});
- 		},
--		...grepRenderers,
- 	};
- }
- 
-diff --git a/packages/coding-agent/src/core/tools/ls.ts b/packages/coding-agent/src/core/tools/ls.ts
-index a06a508..d0c2842 100644
---- a/packages/coding-agent/src/core/tools/ls.ts
-+++ b/packages/coding-agent/src/core/tools/ls.ts
-@@ -3,7 +3,6 @@ import nodePath from "path";
- import { type Static, Type } from "typebox";
- import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
- import { pathExists, resolveToCwd } from "./path-utils.ts";
--import { lsRenderers } from "./renderers/ls.ts";
- import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
- import { DEFAULT_MAX_BYTES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
- 
-@@ -166,7 +165,6 @@ export function createLsToolDefinition(
- 				})();
- 			});
- 		},
--		...lsRenderers,
- 	};
- }
- 
-diff --git a/packages/coding-agent/src/core/tools/read.ts b/packages/coding-agent/src/core/tools/read.ts
-index c530593..2599443 100644
---- a/packages/coding-agent/src/core/tools/read.ts
-+++ b/packages/coding-agent/src/core/tools/read.ts
-@@ -7,7 +7,6 @@ import { processImage } from "../../utils/image-process.ts";
- import { detectSupportedImageMimeTypeFromFile } from "../../utils/mime.ts";
- import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
- import { resolveReadPathAsync } from "./path-utils.ts";
--import { readRenderers } from "./renderers/read.ts";
- import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
- import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
- 
-@@ -354,7 +353,6 @@ export function createReadToolDefinition(
- 				},
- 			).then((result) => ({ ...result, structuredContent: toReadOutput(result.content) }));
- 		},
--		...readRenderers,
- 	};
- }
- 
-diff --git a/packages/coding-agent/src/core/tools/write.ts b/packages/coding-agent/src/core/tools/write.ts
-index 9e6b296..2cc0b4a 100644
---- a/packages/coding-agent/src/core/tools/write.ts
-+++ b/packages/coding-agent/src/core/tools/write.ts
-@@ -4,7 +4,6 @@ import { type Static, Type } from "typebox";
- import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
- import { withFileMutationQueue } from "./file-mutation-queue.ts";
- import { resolveToCwd } from "./path-utils.ts";
--import { writeRenderers } from "./renderers/write.ts";
- import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
- 
- const writeSchema = Type.Object({
-@@ -87,7 +86,6 @@ export function createWriteToolDefinition(
- 				};
- 			});
- 		},
--		...writeRenderers,
- 	};
- }
- 
-diff --git a/packages/coding-agent/src/utils/clipboard.ts b/packages/coding-agent/src/utils/clipboard.ts
-index e3983d6..5189000 100644
---- a/packages/coding-agent/src/utils/clipboard.ts
-+++ b/packages/coding-agent/src/utils/clipboard.ts
-@@ -2,10 +2,14 @@ import { randomUUID } from "node:crypto";
- import { unlinkSync, writeFileSync } from "node:fs";
- import { platform, tmpdir } from "node:os";
- import { join } from "node:path";
--import { getNativeClipboard } from "@lykos/tui";
- import { runClipboardCommand } from "./clipboard-command.ts";
- import { isWSL } from "./wsl.ts";
- 
-+async function loadNativeClipboard() {
-+	const { getNativeClipboard } = await import("@lykos/tui");
-+	return getNativeClipboard();
-+}
-+
- const MAX_OSC52_ENCODED_LENGTH = 100_000;
- 
- /**
-@@ -71,7 +75,7 @@ export async function readClipboardText(): Promise<string | null> {
- 		if (bytes !== undefined) return bytes.toString("utf8") || null;
- 	}
- 	try {
--		return (await getNativeClipboard()?.getText()) || null;
-+		return (await (await loadNativeClipboard())?.getText()) || null;
- 	} catch {
- 		return null;
- 	}
-@@ -79,7 +83,7 @@ export async function readClipboardText(): Promise<string | null> {
- 
- /** Read file paths, such as Finder file copies, from the native clipboard. */
- export async function readClipboardFilePaths(): Promise<string[] | null> {
--	const paths = await getNativeClipboard()?.getFilePaths?.();
-+	const paths = await (await loadNativeClipboard())?.getFilePaths?.();
- 	return paths?.length ? paths : null;
- }
- 
-@@ -91,7 +95,7 @@ export async function copyToClipboard(text: string): Promise<void> {
- 	// Linux tools retain clipboard selection ownership after this call returns.
- 	if (p !== "linux") {
- 		try {
--			const clipboard = getNativeClipboard();
-+			const clipboard = await loadNativeClipboard();
- 			if (clipboard?.setText) {
- 				await clipboard.setText(text);
- 				copied = true;
-diff --git a/packages/coding-agent/src/utils/image-convert.ts b/packages/coding-agent/src/utils/image-convert.ts
-index b439820..e4e9cfd 100644
---- a/packages/coding-agent/src/utils/image-convert.ts
-+++ b/packages/coding-agent/src/utils/image-convert.ts
-@@ -1,4 +1,4 @@
--import { getCapabilities, type ImageTranscoder, setImageTranscoder } from "@lykos/tui";
-+import type { ImageTranscoder } from "@lykos/tui";
- import { applyExifOrientation } from "./exif-orientation.ts";
- import { loadPhoton } from "./photon.ts";
- 
-@@ -76,8 +76,10 @@ let pngTranscoderRegistered = false;
-  * showed text fallbacks; it is not called if the transcoder was already registered or cannot load.
-  */
- export function ensurePngTranscoder(onRegistered: () => void): void {
--	if (pngTranscoderRegistered || getCapabilities().images !== "kitty") return;
--	pngTranscoderLoad ??= loadPngTranscoder().then((transcoder) => {
-+	if (pngTranscoderRegistered) return;
-+	pngTranscoderLoad ??= import("@lykos/tui").then(async ({ getCapabilities, setImageTranscoder }) => {
-+		if (getCapabilities().images !== "kitty") return false;
-+		const transcoder = await loadPngTranscoder();
- 		if (!transcoder) return false;
- 		setImageTranscoder(transcoder);
- 		pngTranscoderRegistered = true;
-diff --git a/packages/coding-agent/src/utils/web-url.ts b/packages/coding-agent/src/utils/web-url.ts
-index a4a46ae..d4dfedc 100644
---- a/packages/coding-agent/src/utils/web-url.ts
-+++ b/packages/coding-agent/src/utils/web-url.ts
-@@ -1,4 +1,8 @@
--import { replaceControlCharacters } from "@lykos/tui";
-+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]+/g;
-+
-+function replaceControlCharacters(str: string): string {
-+	return str.replace(CONTROL_CHARACTERS, " ");
-+}
- 
- /**
-  * The `http:` or `https:` URL `value` names, normalized, or undefined. The shared launcher also opens files and custom
-diff --git a/packages/coding-agent/src/extensions/codemode/tool.ts b/packages/coding-agent/src/extensions/codemode/tool.ts
-index 0dfe902..9b6d792 100644
---- a/packages/coding-agent/src/extensions/codemode/tool.ts
-+++ b/packages/coding-agent/src/extensions/codemode/tool.ts
-@@ -39,7 +39,6 @@ import { SETTINGS_DEFAULTS } from "../../core/settings-defaults.ts";
- import type { CodemodeMode } from "../../core/settings-manager.ts";
- import { type TypeBoxAgentTool, wrapToolDefinition } from "../../core/tools/tool-definition-wrapper.ts";
- import { loadCodemodeExecutor } from "./execute.lazy.ts";
--import { codemodeRenderers } from "./renderer.ts";
- 
- export const CODEMODE_TOOL_NAME = "codemode";
- 
-@@ -438,7 +437,6 @@ export function createCodemodeToolDefinition(
- 		// The sandbox (worker, QuickJS wasm) loads on the first call, not at startup.
- 		execute: async (toolCallId, params, signal, onUpdate, ctx) =>
- 			(await loadCodemodeExecutor()).executeCodemode(toolCallId, params, signal, onUpdate, ctx, options),
--		...codemodeRenderers,
- 	};
- }
- 
-diff --git a/packages/coding-agent/src/extensions/mcp/index.ts b/packages/coding-agent/src/extensions/mcp/index.ts
-index a3cb630..a037e85 100644
---- a/packages/coding-agent/src/extensions/mcp/index.ts
-+++ b/packages/coding-agent/src/extensions/mcp/index.ts
-@@ -37,6 +37,7 @@ import type {
- 	ExtensionContext,
- 	ExtensionFactory,
- 	ToolDefinition,
-+	ToolRenderers,
- } from "../../core/extensions/types.ts";
- import type { ModelRegistry } from "../../core/model-registry.ts";
- import { sliceHead } from "../../core/tools/truncate.ts";
-@@ -62,8 +63,8 @@ import {
- import { loadMcpRuntime } from "./runtime.lazy.ts";
- import type * as McpRuntime from "./runtime.ts";
- import type { McpServerConnection, McpServerLog, McpTransportFactory } from "./runtime.ts";
--import { createMcpToolDefinition, createMcpToolRenderers, type McpToolDetails } from "./tools.ts";
--import { type McpMenu, type McpUi, showMcpManager } from "./ui.ts";
-+import { createMcpToolDefinition, type McpToolDetails } from "./tools.ts";
-+import type { McpMenu, McpUi } from "./ui.ts";
- 
- export type { McpTransportFactory } from "./runtime.ts";
- 
-@@ -377,9 +378,16 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
- 		const definitions = new Map<string, ToolDefinition<TSchema, McpToolDetails>>();
- 
- 		// A resumed session renders calls to MCP tools before their server connected, if it ever does.
-+		let mcpToolRendererFactory: ((label: string) => ToolRenderers) | undefined;
-+		lykos.on("session_start", async (_event, ctx) => {
-+			if (ctx.mode === "tui" && !mcpToolRendererFactory) {
-+				const { createMcpToolRenderers } = await import("./renderers.ts");
-+				mcpToolRendererFactory = createMcpToolRenderers;
-+			}
-+		});
- 		lykos.registerToolRenderer((toolName, next) => {
- 			const match = /^mcp__(.+?)__(.+)$/.exec(toolName);
--			return next() ?? (match ? createMcpToolRenderers(`${match[1]}/${match[2]}`) : undefined);
-+			return next() ?? (match && mcpToolRendererFactory ? mcpToolRendererFactory(`${match[1]}/${match[2]}`) : undefined);
- 		});
- 
- 		const registerTools = (connection: McpServerConnection) => {
-@@ -1082,6 +1090,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
- 			const { signal } = session;
- 			let failure: string | undefined;
- 			if (ctx.mode === "tui") {
-+				const { showMcpManager } = await import("./ui.ts");
- 				await showMcpManager(ctx, async (ui) => {
- 					failure = await signInWithUi(ui, server);
- 				});
-@@ -1281,8 +1290,10 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
- 			handler: async (args, ctx) => {
- 				const [action, name, ...extra] = args.trim().split(/\s+/).filter(Boolean);
- 				if (action === undefined) {
--					if (ctx.mode === "tui") await showMcpManager(ctx, (ui) => manage(ui, ctx));
--					else {
-+					if (ctx.mode === "tui") {
-+						const { showMcpManager } = await import("./ui.ts");
-+						await showMcpManager(ctx, (ui) => manage(ui, ctx));
-+					} else {
- 						await pending;
- 						ctx.ui.notify(formatStatus(), "info");
- 					}
-diff --git a/packages/coding-agent/src/extensions/mcp/tools.ts b/packages/coding-agent/src/extensions/mcp/tools.ts
-index 75831ed..240abf9 100644
---- a/packages/coding-agent/src/extensions/mcp/tools.ts
-+++ b/packages/coding-agent/src/extensions/mcp/tools.ts
-@@ -22,19 +22,14 @@ import {
- 	normalizeMcpInputSchema,
- 	toMcpModelContent,
- } from "@lykos/mcp";
--import { Container, Spacer, Text } from "@lykos/tui";
- import type { TSchema } from "typebox";
- import type {
- 	ToolAnnotations,
- 	ToolDefinition,
- 	ToolExposure,
- 	ToolNamespace,
--	ToolRenderers,
- } from "../../core/extensions/types.ts";
- import { READ_MCP_RESOURCE_TOOL } from "../../core/mcp-servers.ts";
--import { formatToolCallWithArgs, getTextOutput, replaceTabs } from "../../core/tools/render-utils.ts";
--import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
--import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
- import { writeOutputFile } from "../../utils/output-files.ts";
- import type { McpExposure } from "./config.ts";
- 
-@@ -46,8 +41,6 @@ export function toToolExposure(exposure: McpExposure): ToolExposure {
- 	return exposure === "codemode" ? "deferred" : exposure;
- }
- 
--/** Visual (wrapped) result lines shown before the output is expanded. */
--const OUTPUT_PREVIEW_LINES = 5;
- /** Tool that reads the resources named by resource links. */
- export { READ_MCP_RESOURCE_TOOL };
- 
-@@ -144,7 +137,6 @@ export function createMcpToolDefinition(options: {
- 		exposure: toToolExposure(options.exposure),
- 		namespace: options.namespace,
- 		...(annotations ? { annotations } : {}),
--		...createMcpToolRenderers(label),
- 		async execute(_toolCallId, params, signal, onUpdate) {
- 			const client = await options.getClient();
- 			const result = await client.callTool(tool.name, (params ?? {}) as Record<string, unknown>, {
-@@ -160,43 +152,3 @@ export function createMcpToolDefinition(options: {
- 		},
- 	};
- }
--
--/** Renderers of calls to an MCP tool, labeled `server/tool`, also used before the tool is registered. */
--export function createMcpToolRenderers(label: string): ToolRenderers {
--	return {
--		renderCall(args, theme, context) {
--			const component = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
--			component.setText(formatToolCallWithArgs(label, args, theme, context.expanded));
--			return component;
--		},
--		renderResult(result, options, theme, context) {
--			const component = (context.lastComponent as Container | undefined) ?? new Container();
--			component.clear();
--			const output = getTextOutput(result, context.showImages).trim();
--			if (!output) return component;
--			const color = context.isError ? "error" : "toolOutput";
--			const styled = replaceTabs(output)
--				.split("\n")
--				.map((line) => theme.fg(color, line))
--				.join("\n");
--			component.addChild(new Spacer(1));
--			if (options.expanded) {
--				component.addChild(new Text(styled, 0, 0));
--			} else {
--				// Limit wrapped lines, not logical ones: MCP results are often one long JSON line.
--				component.addChild(
--					new VisualLinePreview({
--						text: styled,
--						maxVisualLines: OUTPUT_PREVIEW_LINES,
--						keep: "start",
--						formatHint: (hidden) =>
--							`${theme.fg("muted", `... (${hidden} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
--					}),
--				);
--				const fullOutputPath = (result.details as McpToolDetails | undefined)?.fullOutputPath;
--				if (fullOutputPath) component.addChild(new Text(theme.fg("muted", `Full output: ${fullOutputPath}`), 0, 0));
--			}
--			return component;
--		},
--	};
--}
 diff --git a/packages/coding-agent/src/interactive.ts b/packages/coding-agent/src/interactive.ts
 new file mode 100644
 index 0000000..772c7b2
@@ -860,81 +945,139 @@ index 0000000..772c7b2
 +	type ThemeStyle,
 +	type ThemeToken,
 +} from "./modes/interactive/theme/theme.ts";
-diff --git a/packages/coding-agent/src/core/tools/read-range.ts b/packages/coding-agent/src/core/tools/read-range.ts
-new file mode 100644
-index 0000000..9c2709d
---- /dev/null
-+++ b/packages/coding-agent/src/core/tools/read-range.ts
-@@ -0,0 +1,17 @@
-+function parseLineNumber(value: unknown): number | undefined {
-+	if (typeof value === "string" && value.trim() !== "") value = Number(value);
-+	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+diff --git a/packages/coding-agent/src/modes/index.ts b/packages/coding-agent/src/modes/index.ts
+index ce860b0..9d907fb 100644
+--- a/packages/coding-agent/src/modes/index.ts
++++ b/packages/coding-agent/src/modes/index.ts
+@@ -2,7 +2,7 @@
+  * Run modes for the coding agent.
+  */
+ 
+-export { InteractiveMode, type InteractiveModeOptions } from "./interactive/interactive-mode.ts";
++export type { InteractiveModeOptions } from "./interactive/interactive-mode.ts";
+ export type { JsonAgentSessionEvent } from "./json-event.ts";
+ export { type PrintModeOptions, runPrintMode } from "./print-mode.ts";
+ export { type ModelInfo, RpcClient, type RpcClientOptions, type RpcEventListener } from "./rpc/rpc-client.ts";
+diff --git a/packages/coding-agent/src/modes/rpc/rpc-mode.ts b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+index 213ce42..ad98251 100644
+--- a/packages/coding-agent/src/modes/rpc/rpc-mode.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+@@ -26,8 +26,9 @@ import {
+ 	writeRawStdout,
+ } from "../../core/output-guard.ts";
+ import { killTrackedDetachedChildren } from "../../utils/shell.ts";
++import { noOpTheme } from "../../core/extensions/runner.ts";
+ import { writeDiagnosticsToStderr } from "../diagnostics-stderr.ts";
+-import { type Theme, theme } from "../interactive/theme/theme.ts";
++import type { Theme } from "../interactive/theme/theme.ts";
+ import { toJsonEvent } from "../json-event.ts";
+ import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
+ import type {
+@@ -289,7 +290,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
+ 		},
+ 
+ 		get theme() {
+-			return theme;
++			return noOpTheme;
+ 		},
+ 
+ 		getAllThemes() {
+diff --git a/packages/coding-agent/src/utils/clipboard.ts b/packages/coding-agent/src/utils/clipboard.ts
+index e3983d6..5189000 100644
+--- a/packages/coding-agent/src/utils/clipboard.ts
++++ b/packages/coding-agent/src/utils/clipboard.ts
+@@ -2,10 +2,14 @@ import { randomUUID } from "node:crypto";
+ import { unlinkSync, writeFileSync } from "node:fs";
+ import { platform, tmpdir } from "node:os";
+ import { join } from "node:path";
+-import { getNativeClipboard } from "@lykos/tui";
+ import { runClipboardCommand } from "./clipboard-command.ts";
+ import { isWSL } from "./wsl.ts";
+ 
++async function loadNativeClipboard() {
++	const { getNativeClipboard } = await import("@lykos/tui");
++	return getNativeClipboard();
 +}
 +
-+/** Format finite numbers or numeric strings as a read line range, omitting malformed ranges. */
-+export function formatReadLineRange(offset: unknown, limit: unknown): string {
-+	// Strict schemas represent omitted optional arguments as null.
-+	if (offset == null && limit == null) return "";
-+	const start = offset == null ? 1 : parseLineNumber(offset);
-+	if (start === undefined) return "";
-+	if (limit == null) return `:${start}`;
-+	const count = parseLineNumber(limit);
-+	if (count === undefined) return "";
-+	const end = start + count - 1;
-+	return `:${start}${end ? `-${end}` : ""}`;
-+}
-diff --git a/packages/coding-agent/src/extensions/mcp/renderers.ts b/packages/coding-agent/src/extensions/mcp/renderers.ts
-new file mode 100644
-index 0000000..400048f
---- /dev/null
-+++ b/packages/coding-agent/src/extensions/mcp/renderers.ts
-@@ -0,0 +1,49 @@
-+import { Container, Spacer, Text } from "@lykos/tui";
-+import type { ToolRenderers } from "../../core/extensions/types.ts";
-+import { formatToolCallWithArgs, getTextOutput, replaceTabs } from "../../core/tools/render-utils.ts";
-+import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
-+import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
-+import type { McpToolDetails } from "./tools.ts";
+ const MAX_OSC52_ENCODED_LENGTH = 100_000;
+ 
+ /**
+@@ -71,7 +75,7 @@ export async function readClipboardText(): Promise<string | null> {
+ 		if (bytes !== undefined) return bytes.toString("utf8") || null;
+ 	}
+ 	try {
+-		return (await getNativeClipboard()?.getText()) || null;
++		return (await (await loadNativeClipboard())?.getText()) || null;
+ 	} catch {
+ 		return null;
+ 	}
+@@ -79,7 +83,7 @@ export async function readClipboardText(): Promise<string | null> {
+ 
+ /** Read file paths, such as Finder file copies, from the native clipboard. */
+ export async function readClipboardFilePaths(): Promise<string[] | null> {
+-	const paths = await getNativeClipboard()?.getFilePaths?.();
++	const paths = await (await loadNativeClipboard())?.getFilePaths?.();
+ 	return paths?.length ? paths : null;
+ }
+ 
+@@ -91,7 +95,7 @@ export async function copyToClipboard(text: string): Promise<void> {
+ 	// Linux tools retain clipboard selection ownership after this call returns.
+ 	if (p !== "linux") {
+ 		try {
+-			const clipboard = getNativeClipboard();
++			const clipboard = await loadNativeClipboard();
+ 			if (clipboard?.setText) {
+ 				await clipboard.setText(text);
+ 				copied = true;
+diff --git a/packages/coding-agent/src/utils/image-convert.ts b/packages/coding-agent/src/utils/image-convert.ts
+index b439820..2e12fc6 100644
+--- a/packages/coding-agent/src/utils/image-convert.ts
++++ b/packages/coding-agent/src/utils/image-convert.ts
+@@ -1,4 +1,4 @@
+-import { getCapabilities, type ImageTranscoder, setImageTranscoder } from "@lykos/tui";
++import type { ImageTranscoder } from "@lykos/tui";
+ import { applyExifOrientation } from "./exif-orientation.ts";
+ import { loadPhoton } from "./photon.ts";
+ 
+@@ -76,13 +76,20 @@ let pngTranscoderRegistered = false;
+  * showed text fallbacks; it is not called if the transcoder was already registered or cannot load.
+  */
+ export function ensurePngTranscoder(onRegistered: () => void): void {
+-	if (pngTranscoderRegistered || getCapabilities().images !== "kitty") return;
+-	pngTranscoderLoad ??= loadPngTranscoder().then((transcoder) => {
+-		if (!transcoder) return false;
+-		setImageTranscoder(transcoder);
+-		pngTranscoderRegistered = true;
+-		return true;
+-	});
++	if (pngTranscoderRegistered) return;
++	pngTranscoderLoad ??= import("@lykos/tui")
++		.then(async ({ getCapabilities, setImageTranscoder }) => {
++			if (getCapabilities().images !== "kitty") return false;
++			const transcoder = await loadPngTranscoder();
++			if (!transcoder) return false;
++			setImageTranscoder(transcoder);
++			pngTranscoderRegistered = true;
++			return true;
++		})
++		.catch(() => {
++			pngTranscoderLoad = undefined;
++			return false;
++		});
+ 	void pngTranscoderLoad.then((registered) => {
+ 		if (registered) onRegistered();
+ 	});
+diff --git a/packages/coding-agent/src/utils/web-url.ts b/packages/coding-agent/src/utils/web-url.ts
+index a4a46ae..d4dfedc 100644
+--- a/packages/coding-agent/src/utils/web-url.ts
++++ b/packages/coding-agent/src/utils/web-url.ts
+@@ -1,4 +1,8 @@
+-import { replaceControlCharacters } from "@lykos/tui";
++const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]+/g;
 +
-+/** Visual (wrapped) result lines shown before the output is expanded. */
-+const OUTPUT_PREVIEW_LINES = 5;
-+
-+/** Renderers of calls to an MCP tool, labeled `server/tool`, also used before the tool is registered. */
-+export function createMcpToolRenderers(label: string): ToolRenderers {
-+	return {
-+		renderCall(args, theme, context) {
-+			const component = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
-+			component.setText(formatToolCallWithArgs(label, args, theme, context.expanded));
-+			return component;
-+		},
-+		renderResult(result, options, theme, context) {
-+			const component = (context.lastComponent as Container | undefined) ?? new Container();
-+			component.clear();
-+			const output = getTextOutput(result, context.showImages).trim();
-+			if (!output) return component;
-+			const color = context.isError ? "error" : "toolOutput";
-+			const styled = replaceTabs(output)
-+				.split("\n")
-+				.map((line) => theme.fg(color, line))
-+				.join("\n");
-+			component.addChild(new Spacer(1));
-+			if (options.expanded) {
-+				component.addChild(new Text(styled, 0, 0));
-+			} else {
-+				// Limit wrapped lines, not logical ones: MCP results are often one long JSON line.
-+				component.addChild(
-+					new VisualLinePreview({
-+						text: styled,
-+						maxVisualLines: OUTPUT_PREVIEW_LINES,
-+						keep: "start",
-+						formatHint: (hidden) =>
-+							`${theme.fg("muted", `... (${hidden} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
-+					}),
-+				);
-+				const fullOutputPath = (result.details as McpToolDetails | undefined)?.fullOutputPath;
-+				if (fullOutputPath) component.addChild(new Text(theme.fg("muted", `Full output: ${fullOutputPath}`), 0, 0));
-+			}
-+			return component;
-+		},
-+	};
++function replaceControlCharacters(str: string): string {
++	return str.replace(CONTROL_CHARACTERS, " ");
 +}
+ 
+ /**
+  * The `http:` or `https:` URL `value` names, normalized, or undefined. The shared launcher also opens files and custom

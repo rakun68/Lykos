@@ -59,5 +59,6 @@ export function withBuiltInRenderers<TDefinition extends ToolRenderers>(
 		...definition,
 		renderCall: definition.renderCall ?? builtIn.renderCall,
 		renderResult: definition.renderResult ?? builtIn.renderResult,
+		renderShell: definition.renderShell ?? builtIn.renderShell,
 	};
 }

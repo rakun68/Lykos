@@ -731,10 +731,6 @@ export interface ConfigFile {
   retry?: RetryConfig;
   /** P23 (#66): engine-specific settings (thinking, transport, shell, queue, images, terminal, markdown, notices, codemode, branch_summary). */
   engine?: EngineSettingsConfig;
-  /** P23 (#66): keybinding overrides (replaces `keybindings.json`). */
-  keybindings?: Record<string, string | string[]>;
-  /** P23 (#66): MCP client server definitions (replaces `mcp.json`). */
-  mcp_servers?: Record<string, Record<string, unknown>>;
   /** T223: MCP worker settings. */
   mcp?: McpConfig;
   /** P5 #35: the new TUI and its engine server. */
@@ -853,6 +849,10 @@ export interface ResolvedConfig {
   reviewer: Required<ReviewerConfig>;
   /** T173. Always resolved; the shipped level is `off`. */
   containment: Required<ContainmentConfig>;
+  /** P23 (#66): optional retry policy carried through specialist/env/flag layers. */
+  retry?: RetryConfig;
+  /** P23 (#66): optional engine-specific settings carried through specialist/env/flag layers. */
+  engine?: EngineSettingsConfig;
   /** T223. MCP worker settings. Always resolved. */
   mcp: Required<McpConfig>;
   tui: Required<TuiConfig>;

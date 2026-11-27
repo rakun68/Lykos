@@ -671,7 +671,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		}
 
 		const themePaths = this.noThemes
-			? this.mergePaths(cliEnabledThemes, this.additionalThemePaths)
+			? []
 			: this.mergePaths([...cliEnabledThemes, ...enabledThemes], this.additionalThemePaths);
 
 		this.lastThemePaths = themePaths;
@@ -936,9 +936,14 @@ export class DefaultResourceLoader implements ResourceLoader {
 		this.promptDiagnostics = resolvedPrompts.diagnostics;
 	}
 
+	private themeUpdateGeneration = 0;
+
 	private async updateThemesFromPaths(themePaths: string[], metadataByPath?: Map<string, PathMetadata>): Promise<void> {
+		const generation = ++this.themeUpdateGeneration;
 		let themesResult: { themes: Theme[]; diagnostics: ResourceDiagnostic[] };
-		if (this.noThemes && themePaths.length === 0) {
+		if (this.noThemes) {
+			themesResult = { themes: [], diagnostics: [] };
+		} else if (themePaths.length === 0) {
 			themesResult = { themes: [], diagnostics: [] };
 		} else {
 			// Theme construction only needs trueColor, so skip the unrelated tmux hyperlink probe.
@@ -946,6 +951,9 @@ export class DefaultResourceLoader implements ResourceLoader {
 				import("@lykos/tui"),
 				import("../modes/interactive/theme/theme.ts"),
 			]);
+			if (generation !== this.themeUpdateGeneration) {
+				return;
+			}
 			const colorMode = getTerminalColorMode({
 				...detectCapabilities(() => false),
 				...this.settingsManager.getTerminalCapabilityOverrides(),

@@ -51,19 +51,19 @@ async function commitIn(cwd: string, params: Record<string, unknown>, git: Commi
 }
 
 describe("commit: protected directories in any case, 'every change' (T179)", () => {
-  it("never commits .Lykos or .ENGINE, however they are spelled", async () => {
+  it("never commits .Lykos or .PI, however they are spelled", async () => {
     const { root, sh } = repo();
     mkdirSync(join(root, ".Lykos"), { recursive: true });
-    mkdirSync(join(root, ".ENGINE"), { recursive: true });
+    mkdirSync(join(root, ".PI"), { recursive: true });
     writeFileSync(join(root, ".Lykos", "x"), "state\n");
-    writeFileSync(join(root, ".ENGINE", "y"), "tool config\n");
+    writeFileSync(join(root, ".PI", "y"), "tool config\n");
     writeFileSync(join(root, "kept.txt"), "two\n");
     const out = await commitIn(root, { message: "Work" });
     assert.equal(out.isError, false, out.text);
     assert.equal(sh("show", "--name-only", "--format=", "HEAD"), "kept.txt");
     const left = sh("status", "--porcelain", "--untracked-files=all");
     assert.match(left, /\.Lykos\/x/);
-    assert.match(left, /\.ENGINE\/y/);
+    assert.match(left, /\.PI\/y/);
   });
 });
 

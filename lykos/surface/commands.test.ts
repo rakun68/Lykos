@@ -207,7 +207,7 @@ describe("T163: every registered command is completable, or its conflict is repo
       const registered = [
         ...skills.map((s) => ["skill", s.name] as const),
         ...lykos.map((c) => ["Lykos extension", c.name] as const),
-        ...lykos.map((c) => ["Engine extension", c.name] as const),
+        ...engine.map((c) => ["Engine extension", c.name] as const),
       ];
       for (const [source, name] of registered) {
         const reported = new RegExp(`/${name.replace(/[:]/g, "\\$&")} from the ${source}`).test(conflicts);

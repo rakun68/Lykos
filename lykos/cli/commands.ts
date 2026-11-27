@@ -308,7 +308,7 @@ export const COMMANDS: readonly Command[] = [
           ...(contextRaw !== undefined ? { context: contextRaw } : {}),
         });
       }
-      process.stderr.write(`lykos specialist: unknown subcommand "${sub}". Use "list", "show <name>", or "export-engine".\n`);
+      process.stderr.write(`lykos specialist: unknown subcommand "${sub}". Use "list" or "show <name>".\n`);
       return 1;
     },
   },

@@ -4464,24 +4464,37 @@ export class AgentSession {
 	 * @returns Path to exported file
 	 */
 	async exportToHtml(outputPath?: string, options: { themeName?: string } = {}): Promise<string> {
-		const [{ getThemeByName, theme }, { exportSessionToHtml }, { createToolHtmlRenderer }, { withBuiltInRenderers }] =
-			await Promise.all([
-				import("../modes/interactive/theme/theme.ts"),
-				import("./export-html/index.ts"),
-				import("./export-html/tool-renderer.ts"),
-				import("./tools/renderers/index.ts"),
-			]);
+		const [
+			{ getThemeByName, theme },
+			{ exportSessionToHtml },
+			{ createToolHtmlRenderer },
+			{ withBuiltInRenderers },
+			{ codemodeRenderers },
+			{ createMcpToolRenderers },
+		] = await Promise.all([
+			import("../modes/interactive/theme/theme.ts"),
+			import("./export-html/index.ts"),
+			import("./export-html/tool-renderer.ts"),
+			import("./tools/renderers/index.ts"),
+			import("../extensions/codemode/renderer.ts"),
+			import("../extensions/mcp/renderers.ts"),
+		]);
 		const themeName = [options.themeName, this.settingsManager.getTheme()].find(
 			(candidate) => candidate !== undefined && getThemeByName(candidate) !== undefined,
 		);
 
 		// Create tool renderer if we have an extension runner (for custom tool HTML rendering)
 		const toolRenderer: ToolHtmlRenderer = createToolHtmlRenderer({
-			getToolRenderers: (name) =>
-				withBuiltInRenderers(
+			getToolRenderers: (name) => {
+				const resolved = withBuiltInRenderers(
 					name,
 					this._extensionRunner.resolveToolRenderers(name, () => this.getToolDefinition(name)),
-				),
+				);
+				if (resolved) return resolved;
+				if (name === "codemode") return codemodeRenderers;
+				const mcpMatch = /^mcp__(.+?)__(.+)$/.exec(name);
+				return mcpMatch ? createMcpToolRenderers(`${mcpMatch[1]}/${mcpMatch[2]}`) : undefined;
+			},
 			theme,
 			cwd: this.sessionManager.getCwd(),
 		});

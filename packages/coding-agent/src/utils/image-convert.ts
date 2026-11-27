@@ -77,14 +77,19 @@ let pngTranscoderRegistered = false;
  */
 export function ensurePngTranscoder(onRegistered: () => void): void {
 	if (pngTranscoderRegistered) return;
-	pngTranscoderLoad ??= import("@lykos/tui").then(async ({ getCapabilities, setImageTranscoder }) => {
-		if (getCapabilities().images !== "kitty") return false;
-		const transcoder = await loadPngTranscoder();
-		if (!transcoder) return false;
-		setImageTranscoder(transcoder);
-		pngTranscoderRegistered = true;
-		return true;
-	});
+	pngTranscoderLoad ??= import("@lykos/tui")
+		.then(async ({ getCapabilities, setImageTranscoder }) => {
+			if (getCapabilities().images !== "kitty") return false;
+			const transcoder = await loadPngTranscoder();
+			if (!transcoder) return false;
+			setImageTranscoder(transcoder);
+			pngTranscoderRegistered = true;
+			return true;
+		})
+		.catch(() => {
+			pngTranscoderLoad = undefined;
+			return false;
+		});
 	void pngTranscoderLoad.then((registered) => {
 		if (registered) onRegistered();
 	});

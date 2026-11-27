@@ -36,7 +36,7 @@ import type { ModelRuntime, CreateAgentSessionOptions, ToolCallEvent, createAgen
 import type { ResolvedConfig } from "../config/types.js";
 
 // Ticket 08: boot resolves Engine's agent dir through lykosHomeDir(); keep it off the real ~/.lykos/lykos-home.
-process.env.ENGINE_BUILTIN_TOOL_NAMESHOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 const FROZEN: BootArtifacts = {
   cwd: "/home/user/project",

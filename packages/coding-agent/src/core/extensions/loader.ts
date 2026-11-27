@@ -59,7 +59,27 @@ function getCreateJiti(): Promise<typeof createJiti> {
 let virtualModulesPromise: Promise<Record<string, unknown>> | undefined;
 
 function getVirtualModules(): Promise<Record<string, unknown>> {
-	virtualModulesPromise ??= import("./virtual-modules.ts").then((module) => module.VIRTUAL_MODULES);
+	virtualModulesPromise ??= import("./virtual-modules.ts").then((module) => {
+		const base = { ...module.VIRTUAL_MODULES };
+		const virtualTargets: ExtensionAliasTargets = {
+			codingAgent: "@lykos/coding-agent",
+			codingAgentInteractive: "@lykos/coding-agent/interactive",
+			agentCore: "@lykos/agent-core",
+			tui: "@lykos/tui",
+			aiCompat: "@lykos/ai/compat",
+			aiModels: "@lykos/ai/models",
+			aiOauth: "@lykos/ai/oauth",
+			aiProviders: "@lykos/ai/providers/all",
+		};
+		for (const provider of extraAliasProviders) {
+			for (const [alias, target] of Object.entries(provider(virtualTargets))) {
+				if (target in base) {
+					base[alias] = base[target];
+				}
+			}
+		}
+		return base;
+	});
 	return virtualModulesPromise;
 }
 
@@ -71,6 +91,7 @@ let _aliases: Record<string, string> | null = null;
 
 export interface ExtensionAliasTargets {
 	codingAgent: string;
+	codingAgentInteractive: string;
 	agentCore: string;
 	tui: string;
 	aiCompat: string;
@@ -87,6 +108,7 @@ export function registerExtensionImportAliasProvider(provider: ExtensionImportAl
 	if (!extraAliasProviders.includes(provider)) {
 		extraAliasProviders.push(provider);
 		_aliases = null;
+		virtualModulesPromise = undefined;
 	}
 }
 
@@ -110,6 +132,7 @@ function getAliases(): Record<string, string> {
 	};
 
 	const piCodingAgentEntry = packageIndex;
+	const piCodingAgentInteractiveEntry = path.resolve(__dirname, "../..", "interactive.js");
 	const piAgentCoreEntry = resolveWorkspaceOrImport("agent/dist/index.js", "@lykos/agent-core");
 	const piTuiEntry = resolveWorkspaceOrImport("tui/dist/index.js", "@lykos/tui");
 	// Extensions resolve the lykos-ai root to the extension view: the compat
@@ -126,6 +149,7 @@ function getAliases(): Record<string, string> {
 
 	const targets: ExtensionAliasTargets = {
 		codingAgent: piCodingAgentEntry,
+		codingAgentInteractive: piCodingAgentInteractiveEntry,
 		agentCore: piAgentCoreEntry,
 		tui: piTuiEntry,
 		aiCompat: piAiCompatEntry,
@@ -140,6 +164,7 @@ function getAliases(): Record<string, string> {
 
 	_aliases = {
 		...extraAliases,
+		"@lykos/coding-agent/interactive": piCodingAgentInteractiveEntry,
 		"@lykos/coding-agent": piCodingAgentEntry,
 		"@lykos/agent-core": piAgentCoreEntry,
 		"@lykos/tui": piTuiEntry,

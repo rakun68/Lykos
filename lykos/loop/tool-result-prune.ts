@@ -80,7 +80,7 @@ export function isUselessResult(details: unknown): boolean {
 }
 
 /** The two rule switches `lykos-prune` reads at load: `compaction.supersede_reads` and `compaction.drop_useless`. */
-export const PRUNE_POLICY_ENV = "LYKOS_CACHE_RETENTIONPRUNE_POLICY";
+export const PRUNE_POLICY_ENV = "LYKOS_PRUNE_POLICY";
 
 export interface PrunePolicyEnv {
   supersedeReads: boolean;

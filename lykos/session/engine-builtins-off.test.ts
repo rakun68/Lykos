@@ -21,15 +21,15 @@ const ENGINE_BUILTIN_EXTENSIONS = ["codemode", "tool-search", "mcp", "llama.cpp"
 
 async function bootReal(): Promise<{ session: AgentSession; options: CreateAgentSessionOptions; cleanup: () => void }> {
   const cwd = mkdtempSync(join(tmpdir(), "lykos-engine-builtins-"));
-  const prevAgentDir = process.env.ENGINE_BUILTIN_EXTENSIONSCODING_AGENT_DIR;
-  const prevPiHost = process.env.ENGINE_BUILTIN_EXTENSIONSHOME_DIR;
-  process.env.ENGINE_BUILTIN_EXTENSIONSCODING_AGENT_DIR = join(cwd, "engine-agent");
-  process.env.ENGINE_BUILTIN_EXTENSIONSHOME_DIR = join(cwd, "engine-agent");
+  const prevAgentDir = process.env.LYKOS_CODING_AGENT_DIR;
+  const prevPiHost = process.env.LYKOS_HOME_DIR;
+  process.env.LYKOS_CODING_AGENT_DIR = join(cwd, "engine-agent");
+  process.env.LYKOS_HOME_DIR = join(cwd, "engine-agent");
   const restore = (): void => {
-    if (prevAgentDir === undefined) delete process.env.ENGINE_BUILTIN_EXTENSIONSCODING_AGENT_DIR;
-    else process.env.ENGINE_BUILTIN_EXTENSIONSCODING_AGENT_DIR = prevAgentDir;
-    if (prevPiHost === undefined) delete process.env.ENGINE_BUILTIN_EXTENSIONSHOME_DIR;
-    else process.env.ENGINE_BUILTIN_EXTENSIONSHOME_DIR = prevPiHost;
+    if (prevAgentDir === undefined) delete process.env.LYKOS_CODING_AGENT_DIR;
+    else process.env.LYKOS_CODING_AGENT_DIR = prevAgentDir;
+    if (prevPiHost === undefined) delete process.env.LYKOS_HOME_DIR;
+    else process.env.LYKOS_HOME_DIR = prevPiHost;
   };
   try {
     const modelRuntime = await ModelRuntime.create({ authPath: join(cwd, "auth.json"), modelsPath: null });

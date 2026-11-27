@@ -3,6 +3,7 @@
 // .lykos/config.yaml -> env -> flags. Every field here is required so
 // resolveConfig() never has to guess a missing value.
 
+import { UPSTREAM_CACHE_OPTIMIZER_PACKAGE } from "../compat/pi-extensions.js";
 import type { ResolvedConfig } from "./types.js";
 import {
   CONTINUATION_EXTENSION,
@@ -98,7 +99,7 @@ export const SHIPPED_DEFAULTS: ResolvedConfig = {
   // is one editor now. `config/extensions.ts` drops it if a config still
   // declares it.
   extensions: [
-    { name: "engine-cache-optimizer", version: "2.8.6", scope: ["hop0"] },
+    { name: UPSTREAM_CACHE_OPTIMIZER_PACKAGE, version: "2.8.6", scope: ["hop0"] },
     // T158 (ADR-0028): `lykos-repo-map`, the first default extension, ships
     // OFF — it is not in this list. Its entry in a project's `extensions:` is
     // its only switch: listed, it loads and adds the map; unlisted, it does not.

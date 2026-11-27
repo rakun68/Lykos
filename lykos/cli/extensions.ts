@@ -70,7 +70,7 @@ export interface DeclaredExtensions {
 export function declaredExtensions(raw: { extensions?: unknown; lykos_extensions?: unknown }): DeclaredExtensions {
   const engine = resolveExtensions(raw.extensions);
   const lykos = resolveExtensions(raw.lykos_extensions, LYKOS_EXTENSIONS_KEY);
-  return { extensions: engine.extensions, lykosExtensions: lykos.extensions, errors: [...lykos.errors, ...lykos.errors] };
+  return { extensions: engine.extensions, lykosExtensions: lykos.extensions, errors: [...engine.errors, ...lykos.errors] };
 }
 
 /** Every declared extension, in declaration order, Engine list first. Pure but for `exists`. */
