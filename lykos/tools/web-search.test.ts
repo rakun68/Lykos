@@ -233,16 +233,16 @@ describe("P10.7 D10: the catalog prices what web_search sends", () => {
     assert.equal(alone.tokens, 309);
     assert.equal(alone.bytes, 1237);
     const resident = measureToolset(DEFAULT_RESIDENT_TOOLS);
-    assert.equal(resident.tokens, 2255);
-    assert.equal(resident.bytes, 9027);
+    assert.equal(resident.tokens, 2285);
+    assert.equal(resident.bytes, 9146);
     // What the surface cost before this ticket, measured the same way, so the
     // move is a subtraction anyone can repeat rather than a recollection.
-    assert.equal(measureToolset(["read", "bash", "edit", "write", "grep", "powershell", "glob"]).tokens, 1458);
+    assert.equal(measureToolset(["read", "bash", "edit", "write", "grep", "powershell", "glob"]).tokens, 1488);
     assert.equal(DEFAULT_RESIDENT_TOOLS.includes(WEB_SEARCH_TOOL_NAME), true);
     assert.equal(MOUNTED_TOOLS.includes(WEB_SEARCH_TOOL_NAME), false);
     // The mounted set did not move at all: nothing about this ticket touches
     // the twenty-five tools reached through `tool_call`.
-    assert.equal(measureToolset(MOUNTED_TOOLS).tokens, 9023);
+    assert.equal(measureToolset(MOUNTED_TOOLS).tokens, 9035);
   });
 
   it("is declared read-tier and open-world", () => {

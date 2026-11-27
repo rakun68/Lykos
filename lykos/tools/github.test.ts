@@ -160,7 +160,7 @@ describe("P10.6 D10: the catalog prices what github would send", () => {
     // rather than mounted — 639 together, since array wrapping means the pair
     // is not the sum of the two. Nothing about this file's tool moved; this
     // line prices the surface it is being compared against.
-    assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2255);
+    assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2285);
     assert.equal(DEFAULT_RESIDENT_TOOLS.includes(GITHUB_TOOL_NAME), false);
     // The mounted set is what moved: 5322 tokens after P10.6's memory five,
     // 6430 once `eval` (376) and `github` (734) joined it, 8605 once
@@ -168,7 +168,7 @@ describe("P10.6 D10: the catalog prices what github would send", () => {
     // once P10.8 mounted `security_scan`. None of it rides a
     // request — `tool_call` fetches one schema at a time — but an unpriced
     // tool makes the whole toolset NULL rather than a silent undercount.
-    assert.equal(measureToolset(MOUNTED_TOOLS).tokens, 9023);
+    assert.equal(measureToolset(MOUNTED_TOOLS).tokens, 9035);
     assert.equal(MOUNTED_TOOLS.includes(GITHUB_TOOL_NAME), true);
   });
 

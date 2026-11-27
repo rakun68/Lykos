@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
+import { UPSTREAM_HASHLINE_EDIT_PACKAGE, UPSTREAM_SUBAGENTS_PACKAGE } from "../compat/pi-extensions.js";
 import { TOOL_CATALOG } from "./tool-catalog.js";
 import {
   ENGINE_DEFAULT_PLUS_SUBAGENTS,
@@ -140,7 +141,7 @@ describe("T4.1 baselines: with vs without engine-subagents", () => {
       // customTool; the assertion is that a tool names a source at all, not
       // that Engine is the only thing allowed to register one.
       assert.ok(
-        ["engine-builtin", "engine-subagents", "engine-hashline-edit", "lykos"].includes(tool.source),
+        ["engine-builtin", UPSTREAM_SUBAGENTS_PACKAGE, UPSTREAM_HASHLINE_EDIT_PACKAGE, "lykos"].includes(tool.source),
         `${key} has an unknown source ${tool.source}`,
       );
     }

@@ -775,7 +775,7 @@ describe("P10.6 D8: the registry, the catalog and the measured tax", () => {
     // rather than mounted — 639 together, since array wrapping means the pair
     // is not the sum of the two. Nothing about this file's tool moved; this
     // line prices the surface it is being compared against.
-    assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2255);
+    assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2285);
     // The mounted set is what moved: 4065 tokens / 16297 bytes before this
     // ticket, 5322 / 21337 after it, and 6430 / 25773 once ticket 19 mounted
     // `eval` and `github` too. None of it rides a request — `tool_call`
@@ -788,8 +788,8 @@ describe("P10.6 D8: the registry, the catalog and the measured tax", () => {
     // and context tools, 8605 / 34500 after them. The five figures this test
     // OWNS are unchanged.
     const mounted = measureToolset(MOUNTED_TOOLS);
-    assert.equal(mounted.tokens, 9023);
-    assert.equal(mounted.bytes, 36175);
+    assert.equal(mounted.tokens, 9035);
+    assert.equal(mounted.bytes, 36226);
   });
 
   it("registers all five through loadTools, so tool_call can reach them", async () => {

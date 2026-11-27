@@ -161,7 +161,7 @@ describe("P10.4 D9: the catalog prices what lsp would send", () => {
     // rather than mounted — 639 together, since array wrapping means the pair
     // is not the sum of the two. Nothing about this file's tool moved; this
     // line prices the surface it is being compared against.
-    assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2255);
+    assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2285);
     assert.equal(DEFAULT_RESIDENT_TOOLS.includes(LSP_TOOL_NAME), false);
     // The mounted set is what moved: 3049 tokens before this ticket, 3434
     // after. None of it rides a request — `tool_call` fetches one schema at a
@@ -181,7 +181,7 @@ describe("P10.4 D9: the catalog prices what lsp would send", () => {
     // P10.8's `security_scan` took it to 9027,
     // when the nine session and context tools shipped. `lsp`'s own 386 is
     // unchanged; this line is the shared total every mounted tool moves.
-    assert.equal(measureToolset(MOUNTED_TOOLS).tokens, 9023);
+    assert.equal(measureToolset(MOUNTED_TOOLS).tokens, 9035);
     assert.equal(MOUNTED_TOOLS.includes(LSP_TOOL_NAME), true);
   });
 });

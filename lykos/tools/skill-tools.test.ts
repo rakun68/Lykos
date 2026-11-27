@@ -390,7 +390,7 @@ describe("P10.6 D9: the registry, the catalog and the measured tax", () => {
     // rather than mounted — 639 together, since array wrapping means the pair
     // is not the sum of the two. Nothing about this file's tool moved; this
     // line prices the surface it is being compared against.
-    assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2255);
+    assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2285);
   });
 
   it("registers both through loadTools, so tool_call can reach them", async () => {

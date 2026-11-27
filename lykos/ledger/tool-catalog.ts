@@ -12,6 +12,14 @@
 // live schema when those flags are off, and including them would overstate
 // the default sandbox tax.
 
+import {
+  UPSTREAM_HASHLINE_EDIT_PACKAGE,
+  UPSTREAM_PI_DIR,
+  UPSTREAM_PI_NAME,
+  UPSTREAM_PI_USER_AGENT_DIR,
+  UPSTREAM_SUBAGENTS_PACKAGE,
+} from "../compat/pi-extensions.js";
+
 export const CATALOG_META = {
   version: "2026-08-29",
   piVersion: "0.84.3",
@@ -19,20 +27,24 @@ export const CATALOG_META = {
   sourceChecked: "2026-08-29",
   wireFormat: "openai_function_tools",
   agentDescriptionBasis:
-    "engine-subagents 0.19.0 fullAgentToolDescription with representative roster (general-purpose, Explore, Plan, scout, watcher); isolation/schedule guidelines empty",
+    `${UPSTREAM_SUBAGENTS_PACKAGE} 0.19.0 fullAgentToolDescription with representative roster (general-purpose, Explore, Plan, scout, watcher); isolation/schedule guidelines empty`,
 } as const;
 
 export interface CatalogTool {
   name: string;
   // T24: a third-party extension that swaps a built-in tool is a valid source
-  // too, not just Engine's own bundle (`engine-hashline-edit` was the case; T168
+  // too, not just Engine's own bundle (the hashline editor was the case; T168
   // stopped shipping it).
   // T98: a Lykos-owned customTool is a fourth legitimate source. `todo` is
   // registered by `tools/task-list.ts`, not by Engine or an extension, and it
   // still rides every request for the session — so it is measured here or it
   // is not measured at all, and an unmeasured tool makes the whole toolset
   // NULL rather than a silent undercount.
-  source: "engine-builtin" | "engine-subagents" | "engine-hashline-edit" | "lykos";
+  source:
+    | "engine-builtin"
+    | typeof UPSTREAM_SUBAGENTS_PACKAGE
+    | typeof UPSTREAM_HASHLINE_EDIT_PACKAGE
+    | "lykos";
   description: string;
   parameters: Record<string, unknown>;
 }
@@ -72,7 +84,7 @@ const AGENT_DESCRIPTION = `Launch a new agent to handle complex, multi-step task
 Available agent types and the tools they have access to:
 ${TYPE_LIST}
 
-Custom agents can be defined in .lykos/agents/<name>.md (project) or ~/.lykos/agents/<name>.md (global) — they are picked up automatically. Project-level agents override global ones. Creating a .md file with the same name as a default agent overrides it.
+Custom agents can be defined in ${UPSTREAM_PI_DIR}/agents/<name>.md (project) or ${UPSTREAM_PI_USER_AGENT_DIR}/agents/<name>.md (global) — they are picked up automatically. Project-level agents override global ones. Creating a .md file with the same name as a default agent overrides it.
 
 When using the Agent tool, specify a subagent_type parameter to select which agent type to use.
 
@@ -135,7 +147,7 @@ Common single-phase workflows you can chain across turns:
 
 For larger work, run several in sequence — read each result before deciding the next phase. You stay in the loop; each workflow is one well-scoped fan-out.
 
-Pass the script inline via \`script\` — do not Write it to a file first. Every invocation automatically persists its script to a file under the session directory and returns the path in the tool result. To iterate on a workflow, edit that file with Write/Edit and re-invoke SubagentWorkflow with \`{scriptPath: "<path>"}\` instead of resending the full script. A script you will run more than once belongs in \`.lykos/workflows/<name>.js\` (or \`.agents/workflows/\`, or \`<agent dir>/workflows/\` for one that follows the user everywhere); call it with \`name: "<name>"\` instead of re-sending the source.
+Pass the script inline via \`script\` — do not Write it to a file first. Every invocation automatically persists its script to a file under the session directory and returns the path in the tool result. To iterate on a workflow, edit that file with Write/Edit and re-invoke SubagentWorkflow with \`{scriptPath: "<path>"}\` instead of resending the full script. A script you will run more than once belongs in \`${UPSTREAM_PI_DIR}/workflows/<name>.js\` (or \`.agents/workflows/\`, or \`<agent dir>/workflows/\` for one that follows the user everywhere); call it with \`name: "<name>"\` instead of re-sending the source.
 
 Every script must begin with \`export const meta = {...}\`:
   export const meta = {
@@ -161,7 +173,7 @@ ${TYPE_LIST}
 - log(message: string): void — emit a progress message to the user (shown as a narrator line above the progress tree)
 - phase(title: string): void — start a new phase; subsequent agent() calls are grouped under this title in the progress display
 - args: any — the value passed as SubagentWorkflow's \`args\` input, verbatim (undefined if not provided). Pass arrays/objects as actual JSON values in the tool call, NOT as a JSON-encoded string — \`args: ["a.ts", "b.ts"]\`, not \`args: "[\\"a.ts\\", ...]"\` (a stringified list reaches the script as one string, so \`args.filter\`/\`args.map\` throw). Use this to parameterize named workflows — e.g. pass a research question, target path, or config object directly instead of via a side-channel file.
-- budget: {total: number|null, spent(): number, remaining(): number} — \`budget.total\` is always null here: it comes from a token-target directive engine does not have, so guards like \`while (budget.total && budget.remaining() > 50_000) { ... }\` correctly do not fire rather than throwing on a missing global. \`budget.spent()\` returns output tokens spent by this run's agents. \`budget.remaining()\` returns \`Infinity\` with no target.
+- budget: {total: number|null, spent(): number, remaining(): number} — \`budget.total\` is always null here: it comes from a token-target directive ${UPSTREAM_PI_NAME} does not have, so guards like \`while (budget.total && budget.remaining() > 50_000) { ... }\` correctly do not fire rather than throwing on a missing global. \`budget.spent()\` returns output tokens spent by this run's agents. \`budget.remaining()\` returns \`Infinity\` with no target.
 - workflow(nameOrRef: string | {scriptPath: string}, args?: any): Promise<any> — run another workflow inline as a sub-step and return whatever it returns. Pass a name to invoke a saved workflow (same registry as {name: "..."}), or {scriptPath} to run a script file you Wrote earlier. The child shares this run's concurrency cap, agent counter, abort signal, and token budget — its agents appear under a "▸ name" group in /agents → Workflows and its tokens count toward budget.spent(). The args param becomes the child's \`args\` global. Nesting is one level only: workflow() inside a child throws. Throws on unknown name / unreadable scriptPath / child syntax error; catch to handle gracefully.
 
 Any agent() option not listed above is rejected by name at the call.
@@ -1168,7 +1180,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
   },
   agent: {
     name: "agent",
-    source: "engine-subagents",
+    source: UPSTREAM_SUBAGENTS_PACKAGE,
     description: AGENT_DESCRIPTION,
     parameters: objectSchema(
       {
@@ -1178,7 +1190,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
           'Optional memorable name for this agent, e.g. "auth-audit", so it can be addressed as `@name` at the prompt and by steer_subagent / get_subagent_result. Letters, digits, `_` and `-`. Worth setting when several agents of the same type run at once; omit for one-off work. The agent stays reachable by its type either way.',
         ),
         subagent_type: str(
-          "The type of specialized agent to use. Available types: general-purpose, Explore, Plan, scout, watcher. Custom agents from .lykos/agents/*.md (project) or ~/.lykos/agents/*.md (global) are also available.",
+          `The type of specialized agent to use. Available types: general-purpose, Explore, Plan, scout, watcher. Custom agents from ${UPSTREAM_PI_DIR}/agents/*.md (project) or ${UPSTREAM_PI_USER_AGENT_DIR}/agents/*.md (global) are also available.`,
         ),
         model: str(
           'Optional model override. Accepts "provider/modelId" or fuzzy name (e.g. "haiku", "sonnet"). Omit to use the agent type\'s default.',
@@ -1201,7 +1213,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
   },
   get_subagent_result: {
     name: "get_subagent_result",
-    source: "engine-subagents",
+    source: UPSTREAM_SUBAGENTS_PACKAGE,
     description:
       "Check status and retrieve a background agent's full result — its completion notification carries only a preview. Use the agent ID returned by Agent.",
     parameters: objectSchema(
@@ -1217,7 +1229,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
   },
   steer_subagent: {
     name: "steer_subagent",
-    source: "engine-subagents",
+    source: UPSTREAM_SUBAGENTS_PACKAGE,
     description:
       "Send a steering message to a running agent. The message will interrupt the agent after its current tool execution and be injected into its conversation, allowing you to redirect its work mid-run. Only works on running agents.",
     parameters: objectSchema(
@@ -1234,7 +1246,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
   },
   subagent_workflow: {
     name: "subagent_workflow",
-    source: "engine-subagents",
+    source: UPSTREAM_SUBAGENTS_PACKAGE,
     description: SUBAGENT_WORKFLOW_DESCRIPTION,
     parameters: objectSchema(
       {
@@ -1245,7 +1257,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
           "Path to a workflow script file, absolute or relative to the project. Takes precedence over `script` — this is how you re-run an edited workflow.",
         ),
         name: str(
-          "Name of a saved workflow — `<name>.js` in .lykos/workflows/, .agents/workflows/ or the user's agent dir. Lowest precedence: `scriptPath` and `script` both win over it.",
+          `Name of a saved workflow — \`<name>.js\` in ${UPSTREAM_PI_DIR}/workflows/, .agents/workflows/ or the user's agent dir. Lowest precedence: \`scriptPath\` and \`script\` both win over it.`,
         ),
         args: { description: "Exposed to the script as the global `args`, verbatim. Must be JSON-shaped." },
         resumeFromRunId: str(

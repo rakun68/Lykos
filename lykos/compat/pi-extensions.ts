@@ -18,6 +18,11 @@ export const PI_PACKAGE_KEYWORD = "pi-package";
 /** Upstream npm package names that remain published under their original Pi names. */
 export const UPSTREAM_CACHE_OPTIMIZER_PACKAGE = "pi-cache-optimizer";
 export const UPSTREAM_HASHLINE_EDIT_PACKAGE = "pi-hashline-edit";
+export const UPSTREAM_SUBAGENTS_PACKAGE = "pi-subagents";
+/** Original Pi wire tokens embedded in third-party `pi-subagents@0.19.0` tool descriptions. */
+export const UPSTREAM_PI_NAME = "pi";
+export const UPSTREAM_PI_DIR = ".pi";
+export const UPSTREAM_PI_USER_AGENT_DIR = "~/.pi/agent";
 /** OpenAI Codex OAuth allowlisted client originator. */
 export const UPSTREAM_CODEX_ORIGINATOR = "pi";
 /** Stored ledger values kept under their original Pi spellings so existing ledgers stay comparable (no backfill). */

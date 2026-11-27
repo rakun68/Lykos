@@ -226,7 +226,7 @@ describe("T20.3 engine-subagents keep-or-reconsider", () => {
     const t41 = piDefaultBaseline();
     assert.equal(t41.tokens, 875);
     assert.equal(worker.count, 10);
-    assert.equal(worker.tokens, 2255);
+    assert.equal(worker.tokens, 2285);
     // The resident surface is a superset of Engine's default four, so it must
     // cost more than it; an assertion on the direction as well as the figure,
     // because a figure alone cannot say a swap went the wrong way.
@@ -349,9 +349,11 @@ describe("catalog specialists used in DECISIONS.md T20", () => {
     // `host` 4197 -> 4232 and `full` 8294 -> 8329, +35 each, and the Engine four 840 ->
     // 875. `omit` did NOT move, on purpose: it prices what the retired delegate server registered,
     // with Engine's own `read` row, so its recorded 704 stays 704.
-    assert.equal(omit.tokens, 704);
-    assert.equal(worker.tokens, 2255);
-    assert.equal(host.tokens, 4395);
+    // Engine v1.6.1 (#62) expanded `grep.glob` (+62 chars) and `find.pattern` / `glob.pattern` (+51 chars):
+    // `omit` 704 -> 734 (+30), `worker` 2255 -> 2285 (+30), `host` 4395 -> 4425 (+30); `full` stays 8329.
+    assert.equal(omit.tokens, 734);
+    assert.equal(worker.tokens, 2285);
+    assert.equal(host.tokens, 4425);
     assert.equal(full.tokens, 8329);
   });
 });
