@@ -11,7 +11,7 @@
 // so when it falls back. What was asked and what happened are both returned as
 // a `ContainmentRecord`, which the ledger keeps.
 //
-// The boundary: inside the container `.git`, `.lykos/` and `.lykos/` are
+// The boundary: inside the container `.git`, `.lykos/` and `.pi/` are
 // read-only in every mode (a command cannot plant a hook or rewrite Lykos's own
 // state that the host would later run or trust), files matching
 // the shipped secret patterns plus `containment.secret_paths` read as empty, and a command's environment is a

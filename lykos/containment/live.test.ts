@@ -435,13 +435,13 @@ for (const name of RUNTIMES) {
       git("add", "tracked.txt");
       git("commit", "-q", "-m", "first commit");
       mkdirSync(join(dir, ".lykos"));
-      mkdirSync(join(dir, ".lykos"));
+      mkdirSync(join(dir, ".pi"));
       writeFileSync(join(dir, ".lykos", "state.txt"), "state\n");
       return dir;
     };
     const head = (dir: string): string => execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir }).toString().trim();
 
-    it(".git, .lykos and .lykos cannot be written from inside, while the rest of the workspace can", async () => {
+    it(".git, .lykos and .pi cannot be written from inside, while the rest of the workspace can", async () => {
       const dir = repoWorkspace();
       const config = readFileSync(join(dir, ".git", "config"), "utf8");
       const c = await start(dir);
@@ -455,7 +455,7 @@ for (const name of RUNTIMES) {
         ["echo '[core]' >> .git/config", () => assert.equal(readFileSync(join(dir, ".git", "config"), "utf8"), config, "git config rewritten")],
         ["echo x > .lykos/ledger.db", () => assert.equal(existsSync(join(dir, ".lykos", "ledger.db")), false)],
         ["echo x >> .lykos/state.txt", () => assert.equal(readFileSync(join(dir, ".lykos", "state.txt"), "utf8"), "state\n")],
-        ["echo x > .lykos/settings.json", () => assert.equal(existsSync(join(dir, ".lykos", "settings.json")), false)],
+        ["echo x > .pi/settings.json", () => assert.equal(existsSync(join(dir, ".pi", "settings.json")), false)],
         ["rm -rf .git/hooks", () => assert.equal(existsSync(join(dir, ".git", "hooks")), true)],
       ] as const) {
         const r = await bash(c, dir, command);

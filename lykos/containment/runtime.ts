@@ -34,7 +34,7 @@ export interface ContainerSpec {
   cpus: string;
   /**
    * Host paths inside the workspace that are read-only in the container
-   * whatever the workspace mount is (`.git`, `.lykos`, `.lykos`).
+   * whatever the workspace mount is (`.git`, `.lykos`, `.pi`).
    */
   protect: readonly string[];
   /**

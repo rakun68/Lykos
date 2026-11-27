@@ -45,7 +45,7 @@ export const DEPENDENCY_RULES: readonly RuleSpec[] = [
   },
   {
     id: "no-engine-outside-compat",
-    name: "No module names Engine outside compat/ and the .lykos/** guards",
+    name: "No module names Pi outside compat/ and the .pi/** guards",
     status: "green",
   },
 ] as const;
@@ -79,8 +79,13 @@ export function isDomainModule(relativePath: string): boolean {
 /** The one compatibility module allowed to name Engine (ADR-0065 decision 6). */
 export const COMPAT_MODULES = new Set(["compat/pi-extensions.ts"]);
 
-/** Modules carrying the `.lykos/**` protection guards (ADR-0065 decision 7). */
-export const LEGACY_GUARD_MODULES = new Set(["gate/path-rules.ts", "tools/commit.ts"]);
+/** Modules carrying the `.pi/**` protection guards (ADR-0065 decision 7). */
+export const LEGACY_GUARD_MODULES = new Set([
+  "gate/path-rules.ts",
+  "tools/commit.ts",
+  "containment/containment.ts",
+  "containment/runtime.ts",
+]);
 
 const IMPORT_FROM =
   /(?:import|export)\s+(?:type\s+)?(?:[\w*{}\s,$]+\s+from\s+)?['"]([^'"]+)['"]/g;
@@ -227,10 +232,14 @@ export function scanFile(relativePath: string, source: string): Violation[] {
 
   if (!COMPAT_MODULES.has(file) && file !== "rearchitecture/dependency-scan.ts") {
     source.split("\n").forEach((rawLine, index) => {
-      // Mask JavaScript Math.PI, the Inflection 3 Engine model id, and the intentional `.lykos/**` guard patterns.
+      // Mask JavaScript Math.PI, the Inflection 3 model id, and the intentional `.pi/**` guard patterns.
       let line = rawLine.replaceAll("Math.PI", "Math.__CONST__").replaceAll("inflection-3-pi", "inflection-3-__MODEL__");
       if (LEGACY_GUARD_MODULES.has(file)) {
-        line = line.replace(/\.pi\/\*\*/g, "__GUARD__").replace(/\.pi\//g, "__GUARD__/").replace(/"\.pi"/g, '"__GUARD__"');
+        line = line
+          .replace(/\.pi\/\*\*/g, "__GUARD__")
+          .replace(/\.pi\//g, "__GUARD__/")
+          .replace(/"\.pi"/g, '"__GUARD__"')
+          .replace(/`\.pi`/g, "`__GUARD__`");
       }
       // Allow importing the compat module itself.
       line = line.replaceAll("compat/pi-extensions", "compat/__compat__");
