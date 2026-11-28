@@ -243,7 +243,8 @@ describe("P10.2 tool_search BM25 ranking", () => {
       ["rename a symbol across files", "lsp"],
       ["check repository for vulnerabilities", "security_scan"],
       ["retrieve stored memories", "recall"],
-      ["save a git checkpoint", "checkpoint"],
+      ["label the latest checkpoint", "checkpoint"],
+      ["label the current checkpoint before changing the working tree", "checkpoint"],
       ["xyzzynotatoolnameqqq", undefined],
     ] as const;
     const initial = session.getActiveToolNames();

@@ -51,9 +51,9 @@ upgrade break never mixes with a rename break. Pi's tests come with the fork and
 
 ## Overlap decisions (#68)
 
-The paired tool discovery fixture runs both implementations against the same 26 mounted tool
-schemas with the same query and a limit of one. The engine version runs in an SDK session with
-those tools deferred, and that session resets active tools between queries. The Lykos version
+On 2026-11-28 the paired tool discovery fixture ran the implementations at `a3356e0` against the
+same 26 mounted tool schemas with the same queries and a limit of one. The engine version runs in an
+SDK session with those tools deferred and resets active tools between queries. The Lykos version
 returns the first full schema from its mounted catalog. Reproduce with
 `npx tsx --test --test-timeout=60000 lykos/tools/tool-search.test.ts`.
 
@@ -66,10 +66,11 @@ returns the first full schema from its mounted catalog. Reproduce with
 | rename a symbol across files | `lsp` | `lsp` | `lsp` |
 | check repository for vulnerabilities | `security_scan` | `github` | `github` |
 | retrieve stored memories | `recall` | `get_subagent_result` | `retain` |
-| save a git checkpoint | `checkpoint` | `rewind` | `checkpoint` |
+| label the latest checkpoint | `checkpoint` | `rewind` | `checkpoint` |
+| label the current checkpoint before changing the working tree | `checkpoint` | `checkpoint` | `checkpoint` |
 | `xyzzynotatoolnameqqq` | no match | no match | no match |
 
-The engine selects the expected result in 7 of 9 queries. Lykos selects it in 6 of 9. End-to-end
+The engine selects the expected result in 8 of 10 queries. Lykos selects it in 7 of 10. End-to-end
 task success remains unmeasured. The rank fixture exercises neither a model choosing and calling a
 tool nor a full session’s cache behavior. Engine discovery changes the advertised tool set, whereas
 Lykos discovery returns a schema and dispatches through the existing `tool_call` gate with a frozen
