@@ -18,6 +18,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { reply, say, SCRIPTED_MODEL, scriptedWorld } from "../cli/scripted-session.js";
 import { runSessionChild } from "../cli/session-child.js";
+import { LYKOS_HOME_DIR_ENV } from "../config/home.js";
 import { createMcpServer } from "./mcp-server.js";
 import { encodeFrame, parseFrame, type Frame, type SessionOutcome, type SessionRequest, type SessionRunner } from "./session-protocol.js";
 
@@ -58,11 +59,16 @@ function home(user: Files = {}): string {
   return dir;
 }
 
-/** Runs `body` with HOME and USERPROFILE (what os.homedir() reads) pointing at `dir`, restoring them after. */
+/** Exercise default home discovery without inheriting the test runner's Lykos home override. */
 async function withHome<T>(dir: string, body: () => Promise<T>): Promise<T> {
-  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  const saved = {
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
+    [LYKOS_HOME_DIR_ENV]: process.env[LYKOS_HOME_DIR_ENV],
+  };
   process.env.HOME = dir;
   process.env.USERPROFILE = dir;
+  delete process.env[LYKOS_HOME_DIR_ENV];
   try {
     return await body();
   } finally {
