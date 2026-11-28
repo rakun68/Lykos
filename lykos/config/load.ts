@@ -9,8 +9,8 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { lykosHomeDir } from "./home.js";
 import { SHIPPED_DEFAULTS } from "./defaults.js";
 import { readYamlObjectFile } from "./yaml-file.js";
 import { resolveSpecialistLayer, shippedSpecialistsDir } from "./specialists.js";
@@ -742,7 +742,7 @@ function validatePathRules(layer: ConfigLayer): void {
 /** Resolves config across all six layers. Never throws on a missing file — a missing config.yaml is normal before `lykos init`. Throws when `specialistName` names a specialist that does not resolve (see `LoadConfigOptions.specialistName`). */
 export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
   const cwd = opts.cwd ?? process.cwd();
-  const globalDir = opts.globalDir ?? join(homedir(), ".lykos");
+  const globalDir = opts.globalDir ?? lykosHomeDir();
   const env = opts.env ?? process.env;
 
   const layers: ConfigLayer[] = [

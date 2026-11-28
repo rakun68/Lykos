@@ -763,7 +763,7 @@ export function readPerplexityKeyFromPool(env: NodeJS.ProcessEnv = process.env, 
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
     const stored = parsed as Partial<StoredApiKey>;
     if (typeof stored.key !== "string") return undefined;
-    return resolveKeySource(stored.key, env);
+    return resolveKeySource(stored.key, env, stored.env);
   } finally {
     db.close();
   }

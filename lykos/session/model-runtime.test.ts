@@ -105,11 +105,13 @@ describe("createLykosModelRuntime (Ticket 01)", () => {
     }
   });
 
-  it("restores the established project catalog alongside generated provider config", async (t) => {
+  it("restores user catalog providers missing from an established project catalog", async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "lykos-model-runtime-catalog-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const modelsPath = join(dir, "models.json");
     const storePath = join(dir, "models-store.json");
+    const userStore = join(process.env.LYKOS_HOME_DIR!, "models-store.json");
+    t.after(() => rmSync(userStore, { force: true }));
     const contents = JSON.stringify({
       openrouter: {
         models: [{
@@ -120,9 +122,16 @@ describe("createLykosModelRuntime (Ticket 01)", () => {
       },
     });
     writeFileSync(modelsPath, "{}");
+    writeFileSync(userStore, contents.replace("project-catalog-model", "user-catalog-model"));
+    const unrelated = JSON.stringify({ anthropic: { models: [] } });
+    writeFileSync(storePath, unrelated);
+    const missingProvider = await createLykosModelRuntime({ modelsPath });
+    assert.equal(missingProvider.getModel("openrouter", "user-catalog-model")?.baseUrl, "http://127.0.0.1:9");
+    assert.equal(readFileSync(storePath, "utf8"), unrelated);
     writeFileSync(storePath, contents);
     const runtime = await createLykosModelRuntime({ modelsPath });
     assert.equal(runtime.getModel("openrouter", "project-catalog-model")?.baseUrl, "http://127.0.0.1:9");
+    assert.equal(runtime.getModel("openrouter", "user-catalog-model"), undefined);
     assert.equal(readFileSync(storePath, "utf8"), contents);
   });
 

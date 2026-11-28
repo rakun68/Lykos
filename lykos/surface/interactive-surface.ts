@@ -1,5 +1,5 @@
 import { basename, join } from "node:path";
-import { homedir } from "node:os";
+import { lykosHomeDir } from "../config/home.js";
 import type { ResolvedConfig } from "../config/types.js";
 import { DEFAULT_SPECIALIST, discoverSpecialists } from "../config/specialists.js";
 import { globalConfigPath, projectConfigPath } from "../config/load.js";
@@ -72,9 +72,9 @@ import { type RunInteractiveStandaloneSessionResult as Result } from "../session
 
 export type FinishInteractiveSession = (opts: Parameters<typeof import("../session/interactive.js").finishInteractiveSession>[0]) => Promise<Result>;
 
-/** `<globalDir>/specialists` — `config/load.ts`'s own default, inlined the same way every other module here already does (`gate/trust.ts`, `gate/permissions.ts`, `session/identity.ts`). */
+/** Use the same config and specialist directory as the session. */
 function defaultGlobalDir(): string {
-  return join(homedir(), ".lykos");
+  return lykosHomeDir();
 }
 
 /** The subset of the real `AgentSession` a specialist switch touches. Structural — the concrete session objects both surfaces hold satisfy it. */

@@ -727,8 +727,7 @@ export default function (engine) {
     const marker = join(markerDir, "installed");
     const fakeNpm = join(markerDir, "fake-npm.js");
     writeFileSync(fakeNpm, `require("node:fs").writeFileSync(${JSON.stringify(marker)}, process.argv.slice(2).join(" "));`);
-    const home = join(scriptedPiHost(), "..");
-    const globalConfig = join(home, "config.yaml");
+    const globalConfig = join(scriptedPiHost(), "config.yaml");
     writeFileSync(globalConfig, "extensions:\n  - { name: demo-user-ext, version: 1.0.0 }\n");
     try {
       let afterReads: string[] = [];

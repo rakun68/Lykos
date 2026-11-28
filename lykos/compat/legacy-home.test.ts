@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { it, type TestContext } from "node:test";
@@ -13,11 +13,11 @@ import { disableCredential, listCredentials, upsertCredential } from "../credent
 const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
 const execute = promisify(execFile);
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, separateHome = false) {
   const root = mkdtempSync(join(tmpdir(), "lykos-legacy-home-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const profile = join(root, "profile");
-  const home = join(profile, ".lykos");
+  const home = separateHome ? join(root, "custom-home") : join(profile, ".lykos");
   const legacy = join(home, "pi-host");
   const workspace = join(root, "project");
   mkdirSync(workspace);
@@ -62,16 +62,21 @@ function write(root: string, path: string, text: string): void {
 }
 
 function files(root: string): Record<string, Buffer> {
-  return Object.fromEntries(readdirSync(root, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => {
-      const path = join(entry.parentPath, entry.name);
-      return [path.slice(root.length + 1), readFileSync(path)];
-    }));
+  const contents: Record<string, Buffer> = {};
+  function visit(dir: string): void {
+    for (const entry of readdirSync(dir)) {
+      const path = join(dir, entry);
+      const stat = lstatSync(path);
+      if (stat.isDirectory()) visit(path);
+      else if (stat.isFile()) contents[path.slice(root.length + 1)] = readFileSync(path);
+    }
+  }
+  visit(root);
+  return contents;
 }
 
 it("the first run uses migrated model settings, credentials and an installed extension package, and preserves the source", { timeout: 150_000 }, async (t) => {
-  const { home, legacy, run, env } = fixture(t);
+  const { home, legacy, run, env } = fixture(t, true);
   const server = await startFakeAnthropicServer();
   t.after(() => server.close());
   server.script.set("fixture-migrated-key", [
@@ -90,7 +95,7 @@ it("the first run uses migrated model settings, credentials and an installed ext
     "  level: off",
     "",
   ].join("\n"));
-  write(legacy, "auth.json", JSON.stringify({ openrouter: { type: "api_key", key: "fixture-migrated-key" } }));
+  write(legacy, "auth.json", JSON.stringify({ openrouter: { type: "api_key", key: "$FIXTURE_MIGRATED_KEY", env: { FIXTURE_MIGRATED_KEY: "fixture-migrated-key" } } }));
   write(legacy, "settings.json", JSON.stringify({ defaultProvider: "openrouter", defaultModel: "fixture-model" }));
   write(legacy, "models-store.json", JSON.stringify({
     openrouter: {
@@ -102,16 +107,21 @@ it("the first run uses migrated model settings, credentials and an installed ext
     },
   }));
   write(legacy, "bin/fixture-helper", "helper\n");
-  write(legacy, "npm/node_modules/migration-fixture/package.json", JSON.stringify({
+  write(legacy, "local/migration-fixture/package.json", JSON.stringify({
     name: "migration-fixture", version: "1.0.0", type: "module", pi: { extensions: ["./index.mjs"] },
   }));
-  write(legacy, "npm/node_modules/migration-fixture/index.mjs", [
+  write(legacy, "local/migration-fixture/index.mjs", [
     'import { Type } from "@earendil-works/pi-ai";',
     'export default (api) => api.registerTool({ name: "migration_probe", label: "Migration probe",',
     '  description: "Check the installed package", parameters: Type.Object({}),',
     '  async execute() { return { content: [{ type: "text", text: "migrated-package-ran" }], details: {} }; },',
     '});',
   ].join("\n"));
+  const packagePath = join("npm", "node_modules", "migration-fixture");
+  mkdirSync(dirname(join(legacy, packagePath)), { recursive: true });
+  symlinkSync(process.platform === "win32" ? join(legacy, "local", "migration-fixture") : "../../local/migration-fixture",
+    join(legacy, packagePath), process.platform === "win32" ? "junction" : "dir");
+  const originalPackageLink = readlinkSync(join(legacy, packagePath));
   write(legacy, "user-note.txt", "preserve this file too\n");
   const original = files(legacy);
 
@@ -122,6 +132,7 @@ it("the first run uses migrated model settings, credentials and an installed ext
   assert.match(server.bodies[1]!, /migrated-package-ran/);
   assert.equal(existsSync(legacy), false);
   assert.deepEqual(files(join(home, "legacy-host-backup")), original);
+  assert.equal(readlinkSync(join(home, "legacy-host-backup", packagePath)), originalPackageLink);
   assert.equal(readFileSync(join(home, "auth.json"), "utf8"), readFileSync(join(home, "legacy-host-backup", "auth.json"), "utf8"));
   assert.deepEqual(readFileSync(join(home, "models-store.json")), original["models-store.json"]);
   assert.equal(readFileSync(join(home, "bin", "fixture-helper"), "utf8"), "helper\n");
@@ -135,6 +146,7 @@ it("the first run uses migrated model settings, credentials and an installed ext
   assert.deepEqual(files(home), migrated);
   const doctor = await doctorOutput(run);
   assert.match(doctor, /legacy host preserved at .*legacy-host-backup/);
+  assert.match(doctor, /extension migration-fixture@1\.0\.0 installed on this host/);
   for (const moved of ["auth.json → credential pool", "settings.json → config.yaml", "models-store.json", "bin", "npm"]) {
     assert.ok(doctor.includes(`legacy home migrated ${moved}`));
   }
@@ -171,10 +183,14 @@ it("merges separate packages and preserves existing configuration, disabled cred
   write(legacy, "npm/node_modules/new-package/index.mjs", "legacy package without a conflict");
   write(legacy, "bin/helper", "keep in backup");
   symlinkSync(workspace, join(home, "bin"), process.platform === "win32" ? "junction" : "dir");
-  write(legacy, "auth.json", JSON.stringify({ anthropic: { type: "api_key", key: "disabled-key" } }));
+  write(legacy, "auth.json", JSON.stringify({
+    anthropic: { type: "api_key", key: "disabled-key" },
+    openrouter: { type: "oauth", access: "legacy-access", refresh: "legacy-refresh", expires: 10_000 },
+  }));
   const db = openCredentialDb(env.LYKOS_CREDENTIALS_DB, { create: true })!;
   const { row } = upsertCredential(db, "anthropic", { type: "api_key", key: "disabled-key" });
   disableCredential(db, row.id, "user");
+  upsertCredential(db, "openrouter", { type: "api_key", key: "active-key" });
   db.close();
   const original = files(legacy);
 
@@ -193,13 +209,14 @@ it("merges separate packages and preserves existing configuration, disabled cred
   const migrated = openCredentialDb(env.LYKOS_CREDENTIALS_DB, { create: false })!;
   try {
     assert.deepEqual(listCredentials(migrated, "anthropic").map(({ disabledCause }) => disabledCause), ["user"]);
+    assert.deepEqual(listCredentials(migrated, "openrouter").map(({ type, disabledCause }) => [type, disabledCause]), [["api_key", null]]);
   } finally {
     migrated.close();
   }
   const report = checkLegacyHome(home, workspace).filter(({ status }) => status === "warn").map(({ label }) => label).join("\n");
   assert.match(report, /retained in backup npm\/node_modules\/shared/);
   assert.match(report, /retained in backup bin/);
-  assert.match(report, /retained in backup 1 legacy credential/);
+  assert.match(report, /retained in backup 2 legacy credential/);
   assert.match(report, /retained in backup settings\.json/);
   assert.doesNotMatch(report, /disabled-key/);
 });

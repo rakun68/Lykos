@@ -158,13 +158,9 @@ export function upsertCredential(
 /** Called inside the migration transaction. Existing credentials, including disabled ones, win. */
 export function importLegacyCredential(db: CredentialDb, provider: string, credential: Credential): "imported" | "present" | "retained" {
   const data = serializeCredentialData(credential);
-  const identityKey = identityOf(provider, credential);
-  for (const row of listCredentials(db, provider)) {
-    if (row.type !== credential.type) continue;
-    const existing = readCredentialById(db, row.id);
-    if (row.disabledCause === null && existing?.data === data) return "present";
-    if ((identityKey !== null && row.identityKey === identityKey) || existing?.data === data) return "retained";
-  }
+  const rows = listCredentials(db, provider);
+  if (rows.some((row) => row.type === credential.type && row.disabledCause === null && readCredentialById(db, row.id)?.data === data)) return "present";
+  if (rows.length > 0) return "retained";
   upsertCredential(db, provider, credential);
   return "imported";
 }

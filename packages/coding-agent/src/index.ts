@@ -24,6 +24,7 @@ export {
 	type SessionStats,
 } from "./core/agent-session.ts";
 export { readStoredCredential } from "./core/auth-storage.ts";
+export { FileModelsStore } from "./core/models-store.ts";
 export {
 	type ExtensionAliasTargets,
 	registerExtensionImportAliasProvider,

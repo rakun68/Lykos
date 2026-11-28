@@ -10,7 +10,8 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { azureProvider } from "@lykos/ai/providers/azure";
 import { deepseekProvider } from "@lykos/ai/providers/deepseek";
-import { type CreateModelRuntimeOptions, ModelRuntime } from "@lykos/coding-agent";
+import type { ModelsStore } from "@lykos/ai";
+import { type CreateModelRuntimeOptions, FileModelsStore, ModelRuntime } from "@lykos/coding-agent";
 import { lykosHomeDir } from "../config/home.js";
 import type { ProvidersConfig } from "../config/types.js";
 import { defaultCredentialDbPath } from "../credentials/db.js";
@@ -136,6 +137,24 @@ function registerLegacyCatalogNames(runtime: ModelRuntime): void {
   }
 }
 
+function projectModelsStore(projectPath: string, homePath: string): ModelsStore {
+  const project = new FileModelsStore(projectPath);
+  const home = new FileModelsStore(homePath);
+  // A refresh that discards a provider's cache should not bring back an older entry during this session.
+  const deleted = new Set<string>();
+  return {
+    async read(provider, options) {
+      const entry = await project.read(provider, options);
+      return entry ?? (deleted.has(provider) ? undefined : home.read(provider, options));
+    },
+    write: (provider, entry, options) => project.write(provider, entry, options),
+    async delete(provider, options) {
+      await project.delete(provider, options);
+      deleted.add(provider);
+    },
+  };
+}
+
 /** The only place in Lykos that builds Engine's model runtime. */
 export async function createLykosModelRuntime(opts: LykosModelRuntimeOptions = {}): Promise<ModelRuntime> {
   const providerConfig = opts.providerConfig;
@@ -150,9 +169,11 @@ export async function createLykosModelRuntime(opts: LykosModelRuntimeOptions = {
   // project catalog usable, and otherwise use the catalog in the user home.
   const storeFile = "models-store.json";
   const projectStore = opts.modelsPath === undefined ? undefined : join(dirname(opts.modelsPath), storeFile);
+  const homeStore = join(lykosHomeDir(), storeFile);
   const runtime = await ModelRuntime.create({
     modelsPath: opts.modelsPath ?? null,
-    modelsStorePath: projectStore && existsSync(projectStore) ? projectStore : join(lykosHomeDir(), storeFile),
+    modelsStorePath: homeStore,
+    ...(projectStore && existsSync(projectStore) ? { modelsStore: projectModelsStore(projectStore, homeStore) } : {}),
     credentials,
   });
 

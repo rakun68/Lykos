@@ -12,7 +12,7 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, unlinkSync } from "node:fs";
-import { homedir } from "node:os";
+import { lykosHomeDir } from "../config/home.js";
 import { join, resolve } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
@@ -2202,7 +2202,7 @@ export function createMcpServer(opts: CreateMcpServerOptions): McpServer & { poo
     },
   );
 
-  const globalDir = join(homedir(), ".lykos");
+  const globalDir = lykosHomeDir();
   const discovered = discoverSpecialists(opts.workspace, globalDir);
   const winningSpecialists = resolveSpecialistToolWinners(discovered);
 

@@ -415,7 +415,7 @@ export class LykosCredentialStore implements CredentialStore {
     if (row.type === "oauth") return { ...(data as Record<string, unknown>), type: "oauth" } as Credential;
     const stored = data as Partial<StoredApiKey>;
     if (typeof stored.key !== "string") return undefined;
-    const key = resolveKeySource(stored.key, this.env);
+    const key = resolveKeySource(stored.key, this.env, stored.env);
     if (key === undefined) return undefined;
     return stored.env !== undefined ? { type: "api_key", key, env: stored.env } : { type: "api_key", key };
   }

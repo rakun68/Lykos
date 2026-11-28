@@ -860,7 +860,7 @@ These environment variables participate in the standard config precedence hierar
 - `LYKOS_TUI_RELEASE_URL`: Where `npm install` fetches `lykos-tui` and `SHA256SUMS` from (default the GitHub release `tui-v<version>`).
 - `LYKOS_TUI_SKIP_DOWNLOAD`: If `1`, `npm install` fetches no `lykos-tui`.
 - `LYKOS_ENGINE_CHILD`, `LYKOS_RECORD_EVENTS`: Tests only (engine-server.md §5).
-- `LYKOS_CODING_AGENT_DIR`: Root for Engine packages and agent definitions.
+- `LYKOS_HOME_DIR`: User settings, engine packages, and agent definitions (default `~/.lykos`). The CLI sets `LYKOS_CODING_AGENT_DIR` to this directory for the engine.
 - `DEEPSEEK_API_KEY`: API credential for DeepSeek provider.
 - `ANTHROPIC_API_KEY`: API credential for Anthropic provider.
 - `TERM`: Terminal capability detection.
@@ -905,10 +905,11 @@ These environment variables participate in the standard config precedence hierar
 
 Before the first session or engine server starts, Lykos copies the legacy host's `auth.json`,
 `models-store.json`, `bin/`, and `npm/` into `~/.lykos/`. It imports usable credentials into the Lykos
-credential pool and translates supported settings into `config.yaml`. Existing YAML values, credential
-identities, and installed packages take precedence. Installed packages still load through the user's
+credential pool and translates supported settings into `config.yaml`. Existing YAML values, provider
+pools, and installed packages take precedence. Installed packages still load through the user's
 `extensions:` declarations, with any old package installation settings kept in the backup.
-Sessions use the user-level model catalog unless the project already has one in `.lykos/cache/`.
+Sessions use an existing project model catalog in `.lykos/cache/` first. Providers missing from it
+use the user-level catalog.
 
 Lykos renames the entire original directory to `~/.lykos/legacy-host-backup/` after migration succeeds.
 Files and settings that cannot be merged remain in that backup. `lykos doctor` reports pending or

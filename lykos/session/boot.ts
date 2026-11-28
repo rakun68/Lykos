@@ -190,7 +190,6 @@ import { currentGitCommit, gitStatus, isGitDirty } from "./identity.js";
 import { currentPriceTable } from "../ledger/prices.js";
 import { AUTO_SEARCH_PROVIDER, resolveAutoSearchKeys, resolveSearchApiKey, type SearchBackendKeys } from "../tools/web-search.js";
 import { assembleOutputStyleHead, resolveOutputStyle } from "../config/output-styles.js";
-import { homedir } from "node:os";
 import { LiveRewind } from "./rewind.js";
 
 /**
@@ -1692,7 +1691,7 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
         }
       : undefined);
 
-  const globalDir = input.globalDir ?? join(homedir(), ".lykos");
+  const globalDir = input.globalDir ?? lykosHomeDir();
   const projectRoot = resolve(input.stateRoot ?? cwd);
   const outputStyleText =
     input.outputStyleText !== undefined

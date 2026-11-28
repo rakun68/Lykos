@@ -17,7 +17,7 @@
 // made the checkbox unmet in practice: no command ever produced the file Engine
 // reads. `lykos specialist export-engine` is that command.
 
-import { homedir } from "node:os";
+import { lykosHomeDir } from "../config/home.js";
 import { join } from "node:path";
 import { discoverSpecialists, shippedSpecialistsDir } from "../config/specialists.js";
 import { formatSpecialistList } from "../session/specialist-switch.js";
@@ -33,7 +33,7 @@ import { applyToolDeltas, resolveStandaloneTools } from "../tools.js";
 
 /** `~/.lykos` — the same default `loadConfig` uses when no override is given. */
 export function defaultGlobalDir(): string {
-  return join(homedir(), ".lykos");
+  return lykosHomeDir();
 }
 
 /**

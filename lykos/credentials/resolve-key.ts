@@ -11,10 +11,11 @@ import { execSync } from "node:child_process";
 const ENV_SOURCE = /^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})$/;
 
 /** Resolve a key source. Returns undefined for an unset variable, a failed command, or an empty result. */
-export function resolveKeySource(source: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const envMatch = ENV_SOURCE.exec(source);
-  if (envMatch) {
-    const value = env[envMatch[1] ?? envMatch[2]!];
+export function resolveKeySource(source: string, env: NodeJS.ProcessEnv = process.env, credentialEnv?: Record<string, string>): string | undefined {
+  const envName = keySourceEnvName(source);
+  if (envName !== undefined) {
+    const local = credentialEnv && Object.hasOwn(credentialEnv, envName) ? credentialEnv[envName] : undefined;
+    const value = local || env[envName];
     return value !== undefined && value.length > 0 ? value : undefined;
   }
 
@@ -37,4 +38,9 @@ export function resolveKeySource(source: string, env: NodeJS.ProcessEnv = proces
   }
 
   return source.length > 0 ? source : undefined;
+}
+
+export function keySourceEnvName(source: string): string | undefined {
+  const match = ENV_SOURCE.exec(source);
+  return match?.[1] ?? match?.[2];
 }

@@ -236,7 +236,7 @@ function isolateHome(): string {
   mkdirSync(join(home, ".lykos"), { recursive: true });
   process.env.HOME = home;
   process.env.USERPROFILE = home;
-  process.env[LYKOS_HOME_DIR_ENV] = join(home, ".lykos", "lykos-home");
+  process.env[LYKOS_HOME_DIR_ENV] = join(home, ".lykos");
   // What `lykos/cli.ts` does before dispatch: Engine's agent dir is the Engine host.
   adoptLykosHome();
   process.env.LYKOS_CREDENTIALS_DB = join(home, ".lykos", "credentials.db");

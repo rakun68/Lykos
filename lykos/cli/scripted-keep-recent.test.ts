@@ -62,7 +62,7 @@ describe("self_compact.keep_recent_tokens (T157)", () => {
     assert.ok(!sent(small.after).includes(RECENT.slice(0, 2000)), "but not the recent one before it");
     assert.ok(sent(small.after).length < sent(byDefault.after).length);
     for (const w of [byDefault.workspace, small.workspace]) assert.equal(existsSync(join(w, ".pi")), false, "nothing under .pi/");
-    assert.equal(existsSync(join(scriptedPiHost(), "..", "..", ".pi")), false);
+    assert.equal(existsSync(join(scriptedPiHost(), "..", ".pi")), false);
   });
 
   it("is validated as a positive token count, with a default of 20000", () => {

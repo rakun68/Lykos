@@ -1,12 +1,14 @@
 import { lstatSync, readdirSync, readFileSync, type Stats } from "node:fs";
-import { chmod, cp, link, mkdtemp, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
-import { join, posix } from "node:path";
+import { chmod, cp, link, lstat, mkdtemp, readFile, readlink, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { lock } from "proper-lockfile";
 import type { Credential } from "@lykos/ai";
 import type { Settings } from "@lykos/coding-agent";
 import { defaultCredentialDbPath, openCredentialDb } from "../credentials/db.js";
 import { importLegacyCredential } from "../credentials/pool.js";
+import { keySourceEnvName } from "../credentials/resolve-key.js";
+import { isWithinRoot } from "../gate/within-root.js";
 import { LEGACY_HOST_DIRECTORY, UPSTREAM_PI_DIR } from "../compat/pi-extensions.js";
 
 const LEGACY_AUTH_FILE = "auth.json";
@@ -57,9 +59,8 @@ function importableCredential(value: unknown): value is Credential {
   if (value.type !== "api_key" || typeof value.key !== "string" || value.key.length === 0) return false;
   if (value.env !== undefined && (!record(value.env) || Object.values(value.env).some((item) => typeof item !== "string"))) return false;
   if (value.key.startsWith("!")) return true;
-  const envRef = /^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})$/.exec(value.key);
   // Preserve unsupported interpolated sources in the backup instead of treating them as literal API keys.
-  if (envRef) return !record(value.env) || !Object.hasOwn(value.env, envRef[1] ?? envRef[2]!);
+  if (keySourceEnvName(value.key) !== undefined) return true;
   return !/\$(?:\$|!|[A-Za-z_]|\{[A-Za-z_]\w*\})/.test(value.key);
 }
 
@@ -123,6 +124,41 @@ function mergeDirectory(path: string): boolean {
     /^npm\/node_modules\/(?:@[^/]+|\.bin)$/.test(path);
 }
 
+/** Stage links separately because cp cannot recreate Windows npm directory junctions. */
+async function stageEntry(from: string, staged: string, to: string, source: string, archive: string, receipt: MigrationReceipt): Promise<boolean> {
+  const links: Array<{ path: string; stage: string }> = [];
+  await cp(from, staged, {
+    recursive: true,
+    force: false,
+    errorOnExist: true,
+    async filter(path, stage) {
+      if (!(await lstat(path)).isSymbolicLink()) return true;
+      links.push({ path, stage });
+      return false;
+    },
+  });
+  for (const { path, stage } of links) {
+    const original = await readlink(path);
+    const absolute = resolve(dirname(path), original);
+    const relocated = isWithinRoot(source, absolute) ? join(archive, relative(source, absolute)) : absolute;
+    const final = join(to, relative(staged, stage));
+    let kind: "file" | "junction" | undefined;
+    if (process.platform === "win32") {
+      try {
+        kind = (await stat(path)).isDirectory() ? "junction" : "file";
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        // Node cannot recover the target kind of a broken Windows link. Preserve it in the backup.
+        receipt.kept.push(relative(source, path));
+        continue;
+      }
+    }
+    const target = kind === "junction" || isAbsolute(original) ? relocated : relative(dirname(final), relocated);
+    await symlink(target || ".", stage, kind);
+  }
+  return lstatSync(staged, { throwIfNoEntry: false }) !== undefined;
+}
+
 async function copyIntoHome(source: string, home: string, path: string, scratch: string, receipt: MigrationReceipt): Promise<void> {
   const from = join(source, path);
   const to = join(home, path);
@@ -139,7 +175,7 @@ async function copyIntoHome(source: string, home: string, path: string, scratch:
     return;
   }
   const staged = join(scratch, "entry");
-  await cp(from, staged, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
+  if (!(await stageEntry(from, staged, to, source, join(home, ARCHIVE), receipt))) return;
   if (path === LEGACY_AUTH_FILE) await chmod(staged, 0o600);
   // All destinations are under the home and every Lykos writer starts after this migration lock.
   try {
@@ -223,7 +259,7 @@ function projectLegacyChecks(cwd: string, directory: string, prefix = ""): Migra
   try {
     for (const entry of readdirSync(join(cwd, directory, prefix), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       const relative = posix.join(prefix, entry.name);
-      if (entry.isDirectory()) checks.push(...projectLegacyChecks(cwd, directory, relative));
+      if (entry.isDirectory() && lstatSync(join(cwd, directory, relative)).isDirectory()) checks.push(...projectLegacyChecks(cwd, directory, relative));
       else checks.push({ status: "warn", label: `legacy project file ${display(`${directory}/${relative}`)} → ${display(projectEquivalent(relative))}` });
     }
   } catch {
