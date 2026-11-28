@@ -18,6 +18,17 @@ function writeSkill(cwd: string, filename: string, frontmatter: string): void {
 }
 
 describe("loadConfig", () => {
+  it("uses the supplied environment's home unless a global directory was passed explicitly", () => {
+    const cwd = tmp();
+    const globalDir = tmp();
+    const alternate = tmp();
+    writeFileSync(join(globalDir, "config.yaml"), "models:\n  default: custom-home-model\n");
+    writeFileSync(join(alternate, "config.yaml"), "models:\n  default: explicit-global-model\n");
+    const env = { LYKOS_HOME_DIR: globalDir };
+    assert.equal(loadConfig({ cwd, env }).resolved.models.default, "custom-home-model");
+    assert.equal(loadConfig({ cwd, env, globalDir: alternate }).resolved.models.default, "explicit-global-model");
+  });
+
   it("falls back to shipped defaults with no files present", () => {
     const cwd = tmp();
     const globalDir = tmp();

@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync, readFileSync, type Stats } from "node:fs";
-import { chmod, cp, link, lstat, mkdtemp, readFile, readlink, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { chmod, cp, link, lstat, mkdtemp, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { lock } from "proper-lockfile";
 import type { Credential } from "@lykos/ai";
@@ -124,8 +124,19 @@ function mergeDirectory(path: string): boolean {
     /^npm\/node_modules\/(?:@[^/]+|\.bin)$/.test(path);
 }
 
+function conflictsWithActiveTarget(home: string, path: string, receipt: MigrationReceipt): boolean {
+  let prefix = "";
+  for (const part of path.split("/")) {
+    prefix = posix.join(prefix, part);
+    const target = lstatSync(join(home, prefix), { throwIfNoEntry: false });
+    if (!target || receipt.copied.includes(prefix)) return false;
+    if (!target.isDirectory() || !mergeDirectory(prefix)) return true;
+  }
+  return false;
+}
+
 /** Stage links separately because cp cannot recreate Windows npm directory junctions. */
-async function stageEntry(from: string, staged: string, to: string, source: string, archive: string, receipt: MigrationReceipt): Promise<boolean> {
+async function stageEntry(from: string, staged: string, to: string, source: string, receipt: MigrationReceipt): Promise<boolean> {
   const links: Array<{ path: string; stage: string }> = [];
   await cp(from, staged, {
     recursive: true,
@@ -137,24 +148,40 @@ async function stageEntry(from: string, staged: string, to: string, source: stri
       return false;
     },
   });
+  if (links.length === 0) return true;
+  const sourceRoot = await realpath(source);
+  const home = dirname(source);
   for (const { path, stage } of links) {
     const original = await readlink(path);
     const absolute = resolve(dirname(path), original);
-    const relocated = isWithinRoot(source, absolute) ? join(archive, relative(source, absolute)) : absolute;
-    const final = join(to, relative(staged, stage));
-    let kind: "file" | "junction" | undefined;
-    if (process.platform === "win32") {
-      try {
-        kind = (await stat(path)).isDirectory() ? "junction" : "file";
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        // Node cannot recover the target kind of a broken Windows link. Preserve it in the backup.
-        receipt.kept.push(relative(source, path));
-        continue;
+    let target: string;
+    try {
+      target = await realpath(path);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ELOOP") throw error;
+      receipt.kept.push(relative(source, path));
+      continue;
+    }
+    // Resolve the whole chain while the source still exists. Links internal to
+    // a migrated package must follow its active copy or remain in the backup.
+    let relocated = isWithinRoot(source, absolute) || isWithinRoot(sourceRoot, absolute) ? target : absolute;
+    if (isWithinRoot(sourceRoot, target)) {
+      const relativeTarget = relative(sourceRoot, target).split(sep).join("/");
+      if (/^(?:bin|npm)(?:\/|$)/.test(relativeTarget)) {
+        if (conflictsWithActiveTarget(home, relativeTarget, receipt)) {
+          receipt.kept.push(relative(source, path));
+          continue;
+        }
+        relocated = join(home, relativeTarget);
+      } else {
+        relocated = join(home, ARCHIVE, relativeTarget);
       }
     }
-    const target = kind === "junction" || isAbsolute(original) ? relocated : relative(dirname(final), relocated);
-    await symlink(target || ".", stage, kind);
+    const kind = process.platform === "win32" ? (await stat(target)).isDirectory() ? "junction" : "file" : undefined;
+    const final = join(to, relative(staged, stage));
+    const linkTarget = kind === "junction" || isAbsolute(original) ? relocated : relative(dirname(final), relocated);
+    await symlink(linkTarget || ".", stage, kind);
   }
   return lstatSync(staged, { throwIfNoEntry: false }) !== undefined;
 }
@@ -175,7 +202,7 @@ async function copyIntoHome(source: string, home: string, path: string, scratch:
     return;
   }
   const staged = join(scratch, "entry");
-  if (!(await stageEntry(from, staged, to, source, join(home, ARCHIVE), receipt))) return;
+  if (!(await stageEntry(from, staged, to, source, receipt))) return;
   if (path === LEGACY_AUTH_FILE) await chmod(staged, 0o600);
   // All destinations are under the home and every Lykos writer starts after this migration lock.
   try {

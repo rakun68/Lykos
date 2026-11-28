@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { it, type TestContext } from "node:test";
@@ -118,10 +118,14 @@ it("the first run uses migrated model settings, credentials and an installed ext
     '});',
   ].join("\n"));
   const packagePath = join("npm", "node_modules", "migration-fixture");
+  const packageAlias = join("local", "package-alias");
+  const linkKind = process.platform === "win32" ? "junction" : "dir";
   mkdirSync(dirname(join(legacy, packagePath)), { recursive: true });
-  symlinkSync(process.platform === "win32" ? join(legacy, "local", "migration-fixture") : "../../local/migration-fixture",
-    join(legacy, packagePath), process.platform === "win32" ? "junction" : "dir");
+  symlinkSync(join(legacy, "local", "migration-fixture"), join(legacy, packageAlias), linkKind);
+  symlinkSync(process.platform === "win32" ? join(legacy, packageAlias) : "../../local/package-alias",
+    join(legacy, packagePath), linkKind);
   const originalPackageLink = readlinkSync(join(legacy, packagePath));
+  const originalAlias = readlinkSync(join(legacy, packageAlias));
   write(legacy, "user-note.txt", "preserve this file too\n");
   const original = files(legacy);
 
@@ -133,6 +137,7 @@ it("the first run uses migrated model settings, credentials and an installed ext
   assert.equal(existsSync(legacy), false);
   assert.deepEqual(files(join(home, "legacy-host-backup")), original);
   assert.equal(readlinkSync(join(home, "legacy-host-backup", packagePath)), originalPackageLink);
+  assert.equal(readlinkSync(join(home, "legacy-host-backup", packageAlias)), originalAlias);
   assert.equal(readFileSync(join(home, "auth.json"), "utf8"), readFileSync(join(home, "legacy-host-backup", "auth.json"), "utf8"));
   assert.deepEqual(readFileSync(join(home, "models-store.json")), original["models-store.json"]);
   assert.equal(readFileSync(join(home, "bin", "fixture-helper"), "utf8"), "helper\n");
@@ -181,6 +186,16 @@ it("merges separate packages and preserves existing configuration, disabled cred
   write(legacy, "npm/node_modules/shared/index.mjs", "legacy package");
   write(legacy, "npm/node_modules/shared/old-only.mjs", "do not mix package versions");
   write(legacy, "npm/node_modules/new-package/index.mjs", "legacy package without a conflict");
+  const shims = join("npm", "node_modules", ".bin");
+  const linkKind = process.platform === "win32" ? "junction" : "dir";
+  mkdirSync(join(legacy, shims));
+  const packageTarget = join(legacy, "npm", "node_modules", "shared");
+  const shim = join(shims, "shared-helper");
+  symlinkSync(process.platform === "win32" ? packageTarget : "../shared", join(legacy, shim), linkKind);
+  const originalShim = readlinkSync(join(legacy, shim));
+  const availableShim = join(shims, "new-helper");
+  const availablePackage = join("npm", "node_modules", "new-package");
+  symlinkSync(process.platform === "win32" ? join(legacy, availablePackage) : "../new-package", join(legacy, availableShim), linkKind);
   write(legacy, "bin/helper", "keep in backup");
   symlinkSync(workspace, join(home, "bin"), process.platform === "win32" ? "junction" : "dir");
   write(legacy, "auth.json", JSON.stringify({
@@ -204,6 +219,9 @@ it("merges separate packages and preserves existing configuration, disabled cred
   assert.equal(readFileSync(join(home, "npm", "node_modules", "new-package", "index.mjs"), "utf8"), "legacy package without a conflict");
   assert.equal(readFileSync(join(home, "npm", "node_modules", "shared", "index.mjs"), "utf8"), "current package");
   assert.equal(existsSync(join(home, "npm", "node_modules", "shared", "old-only.mjs")), false);
+  assert.equal(existsSync(join(home, shim)), false);
+  assert.equal(readlinkSync(join(home, "legacy-host-backup", shim)), originalShim);
+  assert.equal(realpathSync(join(home, availableShim)), realpathSync(join(home, availablePackage)));
   assert.equal(existsSync(join(workspace, "helper")), false);
   assert.deepEqual(files(join(home, "legacy-host-backup")), original);
   const migrated = openCredentialDb(env.LYKOS_CREDENTIALS_DB, { create: false })!;

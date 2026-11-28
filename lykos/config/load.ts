@@ -742,8 +742,8 @@ function validatePathRules(layer: ConfigLayer): void {
 /** Resolves config across all six layers. Never throws on a missing file — a missing config.yaml is normal before `lykos init`. Throws when `specialistName` names a specialist that does not resolve (see `LoadConfigOptions.specialistName`). */
 export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
   const cwd = opts.cwd ?? process.cwd();
-  const globalDir = opts.globalDir ?? lykosHomeDir();
   const env = opts.env ?? process.env;
+  const globalDir = opts.globalDir ?? lykosHomeDir(env);
 
   const layers: ConfigLayer[] = [
     { name: "defaults", present: true, value: SHIPPED_DEFAULTS as ConfigFile },
