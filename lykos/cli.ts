@@ -12,6 +12,9 @@
 // node start, docs/07-ui-and-hud.md §8), to pay that cost before `main()`
 // even runs.
 
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { LEGACY_HOST_DIRECTORY } from "./compat/pi-extensions.js";
 import { adoptLykosHome, ensureLykosHome } from "./config/home.js";
 import { stderrWrite } from "./io-mode.js";
 
@@ -25,7 +28,18 @@ async function main(argv: string[]): Promise<number> {
   // ADR-0065 decision 7: one home per level (`~/.lykos`), decided once for the
   // whole process before any command imports the engine.
   const lykosHome = adoptLykosHome(process.env);
-  if (command === "run" || command === "resume" || command === "mcp" || command === "session-child" || command === "server-session") {
+  const startsSession = command === "run" || command === "resume" || command === "mcp" || command === "session-child" || command === "server-session";
+  if ((startsSession || command === "serve" || command === "extensions" || command === "login" || command === "logout") &&
+      existsSync(join(lykosHome, LEGACY_HOST_DIRECTORY))) {
+    try {
+      const { migrateLegacyHome } = await import("./compat/legacy-home.js");
+      await migrateLegacyHome(lykosHome);
+    } catch (error) {
+      stderrWrite(`lykos: legacy home migration pending — ${error instanceof Error ? error.message : String(error)}\n`);
+      return 1;
+    }
+  }
+  if (startsSession) {
     try {
       ensureLykosHome({ dir: lykosHome });
     } catch (err) {

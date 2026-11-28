@@ -869,7 +869,7 @@ These environment variables participate in the standard config precedence hierar
 
 ## 5. Engine Settings in `config.yaml` (ADR-0065, #66)
 
-`config.yaml` (`~/.lykos/config.yaml` global, `<cwd>/.lykos/config.yaml` project) is the **only** settings file. `settings.json`, `mcp.json`, and `keybindings.json` are never read or written. Lykos feeds the engine through `SettingsManager.fromStorage(new ConfigYamlSettingsStorage(...))`. Where Lykos already owns a key, Lykos's key is the only one and maps bidirectionally to the engine.
+`config.yaml` (`~/.lykos/config.yaml` global, `<cwd>/.lykos/config.yaml` project) is the **only** runtime settings file. Lykos feeds the engine through `SettingsManager.fromStorage(new ConfigYamlSettingsStorage(...))`. Where Lykos already owns a key, Lykos's key is the only one and maps bidirectionally to the engine.
 
 | `config.yaml` key | Engine setting | Notes |
 | --- | --- | --- |
@@ -901,4 +901,17 @@ These environment variables participate in the standard config precedence hierar
 | `engine.notices.{cache_misses, cache_warming, compaction_costs, reasoning_drops}` | `notices.*` | Runtime notice toggles |
 | `engine.codemode.{mode, inline_budget}` | `codemode.*` | Codemode settings |
 
-Lykos does not read or write the engine's `settings.json`, `keybindings.json`, or `mcp.json`; all runtime settings live in `config.yaml`.
+### Upgrading an existing Lykos home (#69)
+
+Before the first session or engine server starts, Lykos copies the legacy host's `auth.json`,
+`models-store.json`, `bin/`, and `npm/` into `~/.lykos/`. It imports usable credentials into the Lykos
+credential pool and translates supported settings into `config.yaml`. Existing YAML values, credential
+identities, and installed packages take precedence. Installed packages still load through the user's
+`extensions:` declarations, with any old package installation settings kept in the backup.
+Sessions use the user-level model catalog unless the project already has one in `.lykos/cache/`.
+
+Lykos renames the entire original directory to `~/.lykos/legacy-host-backup/` after migration succeeds.
+Files and settings that cannot be merged remain in that backup. `lykos doctor` reports pending or
+completed migration, preserved conflicts, and each legacy project file's destination when there is one.
+Doctor lists the project names without opening the files. The one-time migration reads settings only
+from the old user directory. The engine uses `config.yaml` during sessions.

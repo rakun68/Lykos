@@ -30,6 +30,7 @@ import {
 import { gitStateReason, gitVersion } from "../git/host-git.js";
 import { configYamlToEngineSettings } from "../config/engine-settings.js";
 import { lykosHomeDir } from "../config/home.js";
+import { checkLegacyHome } from "../compat/legacy-home.js";
 import { readYamlObjectFile } from "../config/yaml-file.js";
 import { defaultCredentialDbPath } from "../credentials/db.js";
 import { poolSummary, summaryPoolSizes } from "../credentials/presence.js";
@@ -160,13 +161,7 @@ export function reconcileHostLykosExtensions(
   return checks;
 }
 
-/**
- * ADR-0027 (P14 ticket 08, D4): which directory Engine runs from, stated, and the
- * one consequence of the move a person cannot see for themselves — packages
- * they installed under the old `~/.lykos` are no longer loaded. Presence
- * only: the legacy directory's entry names are listed, nothing in it is read.
- * `home` is injected so the warning is testable against a seeded tmp home.
- */
+/** ADR-0065: which user directory the engine uses for a session. */
 export function checkLykosHome(env: NodeJS.ProcessEnv): Check[] {
   const dir = lykosHomeDir(env);
   return [
@@ -973,9 +968,9 @@ export function runDoctor(cwd: string, opts: RunDoctorOptions = {}): number {
 
   const checks: Check[] = [
     // T97.4: the declaration against THIS machine, because a session loads from here.
-    // ADR-0027 (P14 ticket 08, D4): the lykos-home line first, then the
-    // declaration reconciled against that same directory.
+    // ADR-0065: the current home and migration status before installed extensions.
     ...checkLykosHome(process.env),
+    ...checkLegacyHome(lykosHomeDir(process.env), cwd),
     checkGit(gitVersion()),
     checkHostBash(resolved.delegation.shell_path),
     ...reconcileHostExtensions(resolveExtensions(resolved.extensions), lykosHomeDir(process.env), existsSync),

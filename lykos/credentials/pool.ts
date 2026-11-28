@@ -155,6 +155,20 @@ export function upsertCredential(
   return { row, inserted };
 }
 
+/** Called inside the migration transaction. Existing credentials, including disabled ones, win. */
+export function importLegacyCredential(db: CredentialDb, provider: string, credential: Credential): "imported" | "present" | "retained" {
+  const data = serializeCredentialData(credential);
+  const identityKey = identityOf(provider, credential);
+  for (const row of listCredentials(db, provider)) {
+    if (row.type !== credential.type) continue;
+    const existing = readCredentialById(db, row.id);
+    if (row.disabledCause === null && existing?.data === data) return "present";
+    if ((identityKey !== null && row.identityKey === identityKey) || existing?.data === data) return "retained";
+  }
+  upsertCredential(db, provider, credential);
+  return "imported";
+}
+
 /** Soft-disable one row. Returns whether an enabled row was disabled. */
 export function disableCredential(db: CredentialDb, id: number, cause: string): boolean {
   const info = db

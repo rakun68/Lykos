@@ -6,7 +6,8 @@
 // Lykos's credential store (ticket 02), the providers Lykos implements
 // (ticket 04), and credential rotation around `streamSimple` (ticket 05).
 
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { azureProvider } from "@lykos/ai/providers/azure";
 import { deepseekProvider } from "@lykos/ai/providers/deepseek";
 import { type CreateModelRuntimeOptions, ModelRuntime } from "@lykos/coding-agent";
@@ -145,11 +146,13 @@ export async function createLykosModelRuntime(opts: LykosModelRuntimeOptions = {
       ...(opts.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
       fallbackToApiKey: (provider) => providerConfig?.[provider]?.fallbackToApiKey === true,
     });
-  // The YAML translator supplies generated provider settings. Dynamic model
-  // catalogs still have a persistent cache when no provider file was generated.
+  // The YAML translator supplies per-project provider settings. Keep an existing
+  // project catalog usable, and otherwise use the catalog in the user home.
+  const storeFile = "models-store.json";
+  const projectStore = opts.modelsPath === undefined ? undefined : join(dirname(opts.modelsPath), storeFile);
   const runtime = await ModelRuntime.create({
     modelsPath: opts.modelsPath ?? null,
-    ...(opts.modelsPath === undefined ? { modelsStorePath: join(lykosHomeDir(), "models-store.json") } : {}),
+    modelsStorePath: projectStore && existsSync(projectStore) ? projectStore : join(lykosHomeDir(), storeFile),
     credentials,
   });
 

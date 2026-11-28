@@ -19,6 +19,8 @@ export const UPSTREAM_SUBAGENTS_PACKAGE = "pi-subagents";
 export const UPSTREAM_PI_NAME = "pi";
 export const UPSTREAM_PI_DIR = ".pi";
 export const UPSTREAM_PI_USER_AGENT_DIR = "~/.pi/agent";
+/** Retired Lykos-owned host directory, named only to migrate existing installations. */
+export const LEGACY_HOST_DIRECTORY = "pi-host";
 /** OpenAI Codex OAuth allowlisted client originator. */
 export const UPSTREAM_CODEX_ORIGINATOR = "pi";
 /** Existing configuration can still request the engine compaction strategy by its old name. */

@@ -105,6 +105,27 @@ describe("createLykosModelRuntime (Ticket 01)", () => {
     }
   });
 
+  it("restores the established project catalog alongside generated provider config", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-model-runtime-catalog-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const modelsPath = join(dir, "models.json");
+    const storePath = join(dir, "models-store.json");
+    const contents = JSON.stringify({
+      openrouter: {
+        models: [{
+          id: "project-catalog-model", name: "Project catalog model", provider: "openrouter", api: "openai-completions",
+          baseUrl: "http://127.0.0.1:9", reasoning: false, input: ["text"], contextWindow: 100_000, maxTokens: 4096,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        }],
+      },
+    });
+    writeFileSync(modelsPath, "{}");
+    writeFileSync(storePath, contents);
+    const runtime = await createLykosModelRuntime({ modelsPath });
+    assert.equal(runtime.getModel("openrouter", "project-catalog-model")?.baseUrl, "http://127.0.0.1:9");
+    assert.equal(readFileSync(storePath, "utf8"), contents);
+  });
+
   it("keeps old Azure provider and DeepSeek Flash model references usable", async () => {
     const runtime = await createLykosModelRuntime();
     const azure = runtime.getModels("azure")[0];

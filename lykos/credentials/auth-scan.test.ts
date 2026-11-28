@@ -1,4 +1,4 @@
-// Scan test: no non-test.ts file under lykos/ has auth.json in a string literal.
+// Only the one-time legacy home migration can name this file in production.
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -29,7 +29,7 @@ function stripComments(content: string): string {
 }
 
 describe("auth.json scan (D7.7)", () => {
-  it("no non-test .ts file under lykos/ has auth.json in a string literal", () => {
+  it("names auth.json only while migrating the legacy home", () => {
     const files = walkTsFiles(lykosRoot);
     const literalPattern = /["'`][^"'`]*auth\.json/;
     const violations: Array<{ file: string; line: number; text: string }> = [];
@@ -41,7 +41,8 @@ describe("auth.json scan (D7.7)", () => {
       const lines = stripped.split("\n");
 
       lines.forEach((line, idx) => {
-        if (literalPattern.test(line)) {
+        const migrationFilename = relative === "compat/legacy-home.ts" && line.trim() === 'const LEGACY_AUTH_FILE = "auth.json";';
+        if (literalPattern.test(line) && !migrationFilename) {
           violations.push({ file: relative, line: idx + 1, text: line.trim() });
         }
       });

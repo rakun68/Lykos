@@ -33,11 +33,13 @@ import aliases. These are the only Pi strings left in code.
 
 **7. One home per level (Q3, Q4, Q8).** The engine's project files live in `.lykos/` and its user files
 in `~/.lykos/`. `~/.lykos/pi-host/` migrates there automatically, and `lykos doctor` reports what moved
-and any leftover `.pi/`. Lykos never reads or writes `.pi/` or `~/.pi/`. The `.pi/**` gate and commit
-guards stay, protecting a Pi install beside Lykos (Q7).
+and any leftover `.pi/`. Doctor lists the project's entry names without opening or changing its
+files or `~/.pi/`. The migration renames the entire original host directory as a backup. The
+`.pi/**` gate and commit guards stay, protecting a Pi install beside Lykos (Q7).
 
 **8. `config.yaml` is the only settings file (Q13).** It feeds the engine through a custom settings
-storage. `settings.json`, `mcp.json` and `keybindings.json` are never read or written.
+storage. The one-time import reads the old host's `settings.json`. The engine uses `config.yaml`
+during sessions and leaves legacy settings files untouched.
 
 **9. Overlaps are decided by measurement (Q14).** Where the engine and Lykos both have a feature, both
 run on the same tasks and the stronger one runs. Until a measurement decides, Lykos's own runs. Engine
