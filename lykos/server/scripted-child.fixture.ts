@@ -183,7 +183,9 @@ process.on("message", (msg: ToChild) => {
     case "close":
       void (jobs?.stopAll() ?? Promise.resolve()).then(() => {
         send({ kind: "exit", ok: true, ledgerSessionId });
-        process.disconnect();
+        const delay = Number(process.env.LYKOS_TEST_CHILD_EXIT_DELAY_MS ?? 0);
+        if (delay > 0) setTimeout(() => process.disconnect(), delay);
+        else process.disconnect();
       });
       break;
     default:

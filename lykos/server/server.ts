@@ -631,13 +631,13 @@ export class EngineServer {
       ...(params.autoApprove === true ? { autoApprove: true } : {}),
     };
     const ended = (): void => {
-      if (live.summary.status !== "closed") this.setStatus(live, "closed");
       for (const settle of live.asides.values()) settle({ kind: "aside", id: "", error: "the session ended" });
       live.asides.clear();
       live.held = undefined;
       if (resume !== undefined) this.resuming.delete(resume);
       this.sessions.delete(id);
-      this.checkIdle();
+      if (live.summary.status !== "closed") this.setStatus(live, "closed");
+      else this.checkIdle();
       exited();
     };
     if (resume !== undefined) {
@@ -786,7 +786,7 @@ export class EngineServer {
         return;
       case "exit":
         if (!msg.ok) this.emit(s, { type: "system", text: `the session could not start: ${msg.message ?? "unknown error"}` });
-        this.setStatus(s, "closed");
+        // The child's exit handler releases ownership and then the session can be reopened.
         return;
       default:
         return;

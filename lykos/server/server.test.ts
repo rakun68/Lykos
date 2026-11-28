@@ -19,7 +19,7 @@ import { osProcessAlive } from "../tools/process-probe.js";
 const fixture = fileURLToPath(new URL("./scripted-child.fixture.ts", import.meta.url));
 const child = { command: process.execPath, args: ["--import", import.meta.resolve("tsx"), fixture] };
 
-function setup(idleSeconds = 60, trusted = true, firstClientMs?: number): { server: EngineServer; key: Buffer; dir: string } {
+function setup(idleSeconds = 60, trusted = true, firstClientMs?: number, env: NodeJS.ProcessEnv = {}): { server: EngineServer; key: Buffer; dir: string } {
   const dir = mkdtempSync(join(tmpdir(), "lykos-engine-"));
   const address = engineAddress(dir);
   const server = new EngineServer({
@@ -27,6 +27,7 @@ function setup(idleSeconds = 60, trusted = true, firstClientMs?: number): { serv
     idleSeconds,
     ...(firstClientMs !== undefined ? { firstClientMs } : {}),
     child,
+    env,
     globalDir: dir,
     log: () => {},
     trust: async (cwd, flag) => {
@@ -593,6 +594,29 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       await server.stop("test");
       rmSync(cwd, { recursive: true, force: true });
       rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it("reopens a session as soon as its closed event is announced", async () => {
+    const { server, key, dir } = setup(60, true, undefined, { LYKOS_TEST_CHILD_EXIT_DELAY_MS: "1000" });
+    const cwd = project();
+    await server.listen();
+    try {
+      const client = await connectEngine(server.address, key);
+      await client.request("subscribe");
+      const first = await client.request<SessionSummary>("session.start", { cwd, resume: "s1" });
+      await client.request("session.options", { session: first.id, wake: true });
+      const closed = collect(client, (events) => events.some((event) =>
+        event.session === first.id && event.data.type === "session.status" && event.data.session.status === "closed"));
+      await client.request("session.close", { session: first.id });
+      await closed;
+      const reopened = await client.request<SessionSummary>("session.start", { cwd, resume: "s1" });
+      assert.equal(reopened.ledgerSessionId, "s1");
+      client.close();
+    } finally {
+      await server.stop("test");
+      await rm(cwd, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true });
     }
   });
 
