@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync, readFileSync, type Stats } from "node:fs";
 import { chmod, cp, link, lstat, mkdtemp, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { lock } from "proper-lockfile";
 import type { Credential } from "@lykos/ai";
@@ -15,6 +15,8 @@ const LEGACY_AUTH_FILE = "auth.json";
 const LEGACY_SETTINGS_FILE = "settings.json";
 const ARCHIVE = "legacy-host-backup";
 const RECEIPT = "legacy-host-migration.json";
+const NPM_MODULES = "npm/node_modules";
+const NPM_SHIMS = `${NPM_MODULES}/.bin`;
 
 interface MigrationReceipt {
   copied: string[];
@@ -135,15 +137,60 @@ function conflictsWithActiveTarget(home: string, path: string, receipt: Migratio
   return false;
 }
 
+function shimName(name: string): string {
+  return process.platform === "win32" ? name.toLowerCase() : name;
+}
+
+/** npm's regular-file wrappers have no link metadata. Identify their commands from package manifests. */
+function conflictingNpmShims(source: string, home: string, receipt: MigrationReceipt): Set<string> {
+  const shims = new Set<string>();
+  function scan(scope: string): void {
+    for (const entry of readdirSync(join(source, NPM_MODULES, scope), { withFileTypes: true })) {
+      if (entry.name.startsWith(".") || (!entry.isDirectory() && !entry.isSymbolicLink())) continue;
+      const path = posix.join(NPM_MODULES, scope, entry.name);
+      if (scope === "" && entry.name.startsWith("@") && entry.isDirectory()) {
+        scan(entry.name);
+        continue;
+      }
+      if (!conflictsWithActiveTarget(home, path, receipt)) continue;
+      const manifestPath = join(source, path, "package.json");
+      let manifest: Record<string, unknown>;
+      try {
+        if (!lstatSync(manifestPath, { throwIfNoEntry: false })?.isFile()) continue;
+        manifest = readObject(manifestPath);
+      } catch {
+        receipt.kept.push(`${path}/package.json (could not identify its npm commands)`);
+        continue;
+      }
+      const { bin, name } = manifest;
+      const commands = typeof bin === "string" && bin !== "" && typeof name === "string"
+        ? [name]
+        : record(bin) ? Object.keys(bin).filter((command) => typeof bin[command] === "string" && bin[command] !== "") : [];
+      for (const command of commands) {
+        const base = posix.basename(command.replace(/[\\:]/g, "/"));
+        if (base === "" || base === "." || base === "..") continue;
+        for (const suffix of ["", ".cmd", ".ps1"]) shims.add(shimName(`${base}${suffix}`));
+      }
+    }
+  }
+  scan("");
+  return shims;
+}
+
 /** Stage links separately because cp cannot recreate Windows npm directory junctions. */
-async function stageEntry(from: string, staged: string, to: string, source: string, receipt: MigrationReceipt): Promise<boolean> {
+async function stageEntry(from: string, staged: string, to: string, source: string, receipt: MigrationReceipt, skippedShims: ReadonlySet<string> | undefined): Promise<boolean> {
   const links: Array<{ path: string; stage: string }> = [];
   await cp(from, staged, {
     recursive: true,
     force: false,
     errorOnExist: true,
     async filter(path, stage) {
-      if (!(await lstat(path)).isSymbolicLink()) return true;
+      const entry = await lstat(path);
+      if (entry.isFile() && skippedShims?.has(shimName(basename(path))) && dirname(path) === join(source, NPM_SHIMS)) {
+        receipt.kept.push(relative(source, path).split(sep).join("/"));
+        return false;
+      }
+      if (!entry.isSymbolicLink()) return true;
       links.push({ path, stage });
       return false;
     },
@@ -186,14 +233,21 @@ async function stageEntry(from: string, staged: string, to: string, source: stri
   return lstatSync(staged, { throwIfNoEntry: false }) !== undefined;
 }
 
-async function copyIntoHome(source: string, home: string, path: string, scratch: string, receipt: MigrationReceipt): Promise<void> {
+async function copyIntoHome(source: string, home: string, path: string, scratch: string, receipt: MigrationReceipt, skippedShims?: ReadonlySet<string>): Promise<void> {
   const from = join(source, path);
   const to = join(home, path);
   const entry = lstatSync(from, { throwIfNoEntry: false });
   if (!entry) return;
+  if (entry.isFile() && posix.dirname(path) === NPM_SHIMS && skippedShims?.has(shimName(posix.basename(path)))) {
+    receipt.kept.push(path);
+    return;
+  }
   const existing = lstatSync(to, { throwIfNoEntry: false });
+  if (path === NPM_SHIMS && entry.isDirectory() && (!existing || existing.isDirectory())) {
+    skippedShims = conflictingNpmShims(source, home, receipt);
+  }
   if (entry.isDirectory() && existing?.isDirectory() && mergeDirectory(path)) {
-    for (const name of readdirSync(from).sort()) await copyIntoHome(source, home, posix.join(path, name), scratch, receipt);
+    for (const name of readdirSync(from).sort()) await copyIntoHome(source, home, posix.join(path, name), scratch, receipt, skippedShims);
     return;
   }
   if (existing) {
@@ -202,7 +256,7 @@ async function copyIntoHome(source: string, home: string, path: string, scratch:
     return;
   }
   const staged = join(scratch, "entry");
-  if (!(await stageEntry(from, staged, to, source, receipt))) return;
+  if (!(await stageEntry(from, staged, to, source, receipt, skippedShims))) return;
   if (path === LEGACY_AUTH_FILE) await chmod(staged, 0o600);
   // All destinations are under the home and every Lykos writer starts after this migration lock.
   try {

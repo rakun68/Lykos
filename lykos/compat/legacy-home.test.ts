@@ -186,9 +186,22 @@ it("merges separate packages and preserves existing configuration, disabled cred
   write(legacy, "npm/node_modules/shared/index.mjs", "legacy package");
   write(legacy, "npm/node_modules/shared/old-only.mjs", "do not mix package versions");
   write(legacy, "npm/node_modules/new-package/index.mjs", "legacy package without a conflict");
+  write(legacy, "npm/node_modules/shared/package.json", '{"name":"shared","bin":{"old-only":"old-only.mjs"}}');
+  write(legacy, "npm/node_modules/new-package/package.json", '{"name":"new-package","bin":{"new-command":"index.mjs"}}');
+  write(home, "npm/node_modules/@scope/shared-tool/index.mjs", "current scoped package");
+  write(legacy, "npm/node_modules/@scope/shared-tool/package.json", '{"name":"@scope/shared-tool","bin":"legacy.mjs"}');
+  write(legacy, "npm/node_modules/@scope/shared-tool/legacy.mjs", "old scoped command");
+  const shimsOnDisk = {
+    "old-only": 'exec node "$basedir/../shared/old-only.mjs" "$@"\n',
+    "old-only.cmd": '@node "%~dp0\\..\\shared\\old-only.mjs" %*\r\n',
+    "shared-tool.ps1": '& node "$basedir/../@scope/shared-tool/legacy.mjs" $args\r\n',
+    "new-command.cmd": '@node "%~dp0\\..\\new-package\\index.mjs" %*\r\n',
+  };
+  for (const [name, contents] of Object.entries(shimsOnDisk)) {
+    write(legacy, `npm/node_modules/.bin/${name}`, contents);
+  }
   const shims = join("npm", "node_modules", ".bin");
   const linkKind = process.platform === "win32" ? "junction" : "dir";
-  mkdirSync(join(legacy, shims));
   const packageTarget = join(legacy, "npm", "node_modules", "shared");
   const shim = join(shims, "shared-helper");
   symlinkSync(process.platform === "win32" ? packageTarget : "../shared", join(legacy, shim), linkKind);
@@ -222,6 +235,10 @@ it("merges separate packages and preserves existing configuration, disabled cred
   assert.equal(existsSync(join(home, shim)), false);
   assert.equal(readlinkSync(join(home, "legacy-host-backup", shim)), originalShim);
   assert.equal(realpathSync(join(home, availableShim)), realpathSync(join(home, availablePackage)));
+  for (const name of ["old-only", "old-only.cmd", "shared-tool.ps1"]) {
+    assert.equal(existsSync(join(home, shims, name)), false, name);
+  }
+  assert.equal(readFileSync(join(home, shims, "new-command.cmd"), "utf8"), shimsOnDisk["new-command.cmd"]);
   assert.equal(existsSync(join(workspace, "helper")), false);
   assert.deepEqual(files(join(home, "legacy-host-backup")), original);
   const migrated = openCredentialDb(env.LYKOS_CREDENTIALS_DB, { create: false })!;
