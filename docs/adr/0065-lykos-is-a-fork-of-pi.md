@@ -47,6 +47,49 @@ built-ins with no Lykos counterpart stay off. Nothing is deleted.
 upgrade break never mixes with a rename break. Pi's tests come with the fork and run as
 `npm run test:engine`; both suites pass before an import lands.
 
+## Overlap decisions (#68)
+
+The paired tool discovery fixture runs both implementations against the same 26 mounted tool
+schemas with the same query and a limit of one. The engine version runs in an SDK session with
+those tools deferred, and that session resets active tools between queries. The Lykos version
+returns the first full schema from its mounted catalog. Reproduce with
+`npx tsx --test --test-timeout=60000 lykos/tools/tool-search.test.ts`.
+
+| Query | Expected | Lykos | Engine |
+| --- | --- | --- | --- |
+| `find` | `find` | `find` | `find` |
+| `steer_subagent` | `steer_subagent` | `steer_subagent` | `steer_subagent` |
+| search for files by glob pattern | `find` | `find` | `find` |
+| list directory contents alphabetically | `ls` | `ls` | `ls` |
+| rename a symbol across files | `lsp` | `lsp` | `lsp` |
+| check repository for vulnerabilities | `security_scan` | `github` | `github` |
+| retrieve stored memories | `recall` | `get_subagent_result` | `retain` |
+| save a git checkpoint | `checkpoint` | `rewind` | `checkpoint` |
+| `xyzzynotatoolnameqqq` | no match | no match | no match |
+
+The engine selects the expected result in 7 of 9 queries. Lykos selects it in 6 of 9. End-to-end
+task success remains unmeasured. The rank fixture exercises neither a model choosing and calling a
+tool nor a full session’s cache behavior. Engine discovery changes the advertised tool set, whereas
+Lykos discovery returns a schema and dispatches through the existing `tool_call` gate with a frozen
+tool set. Keep the Lykos path until a paired session comparison covers task success, gate behavior,
+and the cost of changing declarations.
+
+| Candidate | Evidence and decision |
+| --- | --- |
+| Compaction | Unmeasured. A scripted summary cannot prove that either strategy preserves facts a model needs to finish the same long task. Keep `context_strategy: self-compact` with engine compaction available as the existing fallback. |
+| Transient-provider retries | Unmeasured as an overlap. Lykos observes the engine retry and can switch to a configured model when that retry is exhausted. Keep the shared engine retry under `retry.*` and the separate `models.fallback` policy. |
+| Tool-call recovery | Unmeasured as an overlap. The engine closes unmatched tool calls when adapting a transcript for the provider. Lykos recovers an interrupted session from its durable tool records, labels unknown outcomes, and leaves those actions for the model or operator to resolve. Keep both at their respective boundaries. |
+| Script execution (`codemode` and `eval`) | Unmeasured. Engine scripts can invoke registered tools and Lykos cells lack that capability. Keep `eval` and leave `codemode` unloaded. |
+| Local inference (`llama.cpp` and configured local providers) | Unmeasured. Engine supplies a built-in provider for the local runtime. Lykos connects to separately configured endpoints. Keep the configured provider and leave `llama.cpp` unloaded. |
+| MCP client | No general model-facing Lykos counterpart to compare. Leave the engine extension unloaded. |
+| Idle cache warming | No Lykos warming implementation. Keep the warm veto while the effect on cost and latency is unmeasured. |
+| Anthropic message threads | No Lykos message-threads implementation. Keep existing provider behavior. Cache and cost effects remain unmeasured and require requests against a thread-capable endpoint. |
+
+The Lykos session omits the engine's built-in extension factories and configures the loader with
+`noExtensions: true` to disable ordinary discovery. `lykos/session/engine-builtins-off.test.ts` boots
+that configuration through the real SDK, checks the registered tools and their origin, and tests
+the warm veto. Both search implementations remain available in source.
+
 ## Why
 
 ADR-0027 kept Pi as a dependency for its extension community and moved Pi's user state under
