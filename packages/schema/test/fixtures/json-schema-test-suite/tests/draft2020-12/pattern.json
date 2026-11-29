@@ -77,7 +77,7 @@
             },
             {
                 "description": "Non-ASCII letters match",
-                "data": "lykos",
+                "data": "π",
                 "valid": true
             },
             {

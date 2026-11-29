@@ -35,17 +35,17 @@
             },
             {
                 "description": "a valid IRI",
-                "data": "http://ƒøø.ßår/?∂éœ=lykosîx#lykosîüx",
+                "data": "http://ƒøø.ßår/?∂éœ=πîx#πîüx",
                 "valid": true
             },
             {
                 "description": "a valid protocol-relative IRI Reference",
-                "data": "//ƒøø.ßår/?∂éœ=lykosîx#lykosîüx",
+                "data": "//ƒøø.ßår/?∂éœ=πîx#πîüx",
                 "valid": true
             },
             {
                 "description": "a valid relative IRI Reference",
-                "data": "/âlykoslykos",
+                "data": "/âππ",
                 "valid": true
             },
             {
@@ -55,7 +55,7 @@
             },
             {
                 "description": "a valid IRI Reference",
-                "data": "âlykoslykos",
+                "data": "âππ",
                 "valid": true
             },
             {
@@ -80,7 +80,7 @@
             },
             {
                 "description": "a valid relative IRI Reference with a supplementary-plane character",
-                "data": "/âlykoslykos/𐌀",
+                "data": "/âππ/𐌀",
                 "valid": true
             },
             {
@@ -90,7 +90,7 @@
             },
             {
                 "description": "a trailing newline after a valid IRI Reference is invalid",
-                "data": "/âlykoslykos\n",
+                "data": "/âππ\n",
                 "valid": false
             },
             {

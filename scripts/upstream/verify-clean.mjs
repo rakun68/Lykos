@@ -29,6 +29,8 @@ const LATEX_MATH_FILES = new Set([
 	"packages/tui/test/markdown.test.ts",
 ]);
 
+export const SCHEMA_CONFORMANCE_FIXTURES = "packages/schema/test/fixtures/json-schema-test-suite/";
+
 const CHECKS = [
 	{ name: "\\.pi\\b", re: /\.pi\b/ },
 	{ name: "~\\/\\.pi", re: /~\/\.pi/ },
@@ -86,6 +88,9 @@ export function verifyCleanPackages(repoRoot = process.cwd()) {
 					.replaceAll("\\pi", "\\__LATEX_CONST__")
 					.replace(/\bpi:\s*"π"/g, "__LATEX_KEY__: \"__LATEX_SYM__\"")
 					.replaceAll("π", "__LATEX_SYM__");
+			}
+			if (file.startsWith(SCHEMA_CONFORMANCE_FIXTURES)) {
+				scrubbed = scrubbed.replaceAll("π", "__GREEK_LETTER__");
 			}
 
 			for (const check of CHECKS) {

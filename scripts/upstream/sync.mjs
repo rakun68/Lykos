@@ -31,7 +31,7 @@ import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { importTagToUpstream } from "./import-tag.mjs";
-import { verifyCleanPackages } from "./verify-clean.mjs";
+import { SCHEMA_CONFORMANCE_FIXTURES, verifyCleanPackages } from "./verify-clean.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, "..", "..");
@@ -385,6 +385,8 @@ function renameContents() {
 	let modified = 0;
 	for (const rawFile of files) {
 		const file = rawFile.replaceAll("\\", "/");
+		// The conformance suite uses literal Unicode strings as validation inputs.
+		if (file.startsWith(SCHEMA_CONFORMANCE_FIXTURES)) continue;
 		if (
 			file.includes("/node_modules/") ||
 			file.includes("/dist/") ||
