@@ -695,6 +695,8 @@ describe("default model selection", () => {
 
 	test("built-in chat providers have defaults in their generated catalogs", () => {
 		for (const provider of getBuiltinProviders()) {
+			// Radius is an explicit-gateway provider: it has a default but no built-in catalog.
+			if (provider === "radius") continue;
 			const chatModels = getBuiltinModels(provider);
 			const defaultId = defaultModelPerProvider[provider];
 			if (chatModels.length === 0) {
