@@ -75,7 +75,6 @@ function readProviderStructure(path: string, providerId: string): Record<string,
 			models.set(modelKey, api);
 		}
 	}
-	if (models.size === 0 && providerId !== "radius") throw new Error(`${path} contains no generated model data`);
 	return sortedRecord(models);
 }
 
@@ -165,25 +164,7 @@ function validateModelValue(
 	}
 	if (value.type === "chat") {
 		if (typeof value.reasoning !== "boolean") errors.push(`${label} has no reasoning boolean`);
-		if (
-			typeof value.contextWindow !== "number" ||
-			!Number.isFinite(value.contextWindow) ||
-			value.contextWindow <= 0
-		) {
-			errors.push(`${label} has invalid contextWindow`);
-		}
-		if (typeof value.maxTokens !== "number" || !Number.isFinite(value.maxTokens) || value.maxTokens <= 0) {
-			errors.push(`${label} has invalid maxTokens`);
-		}
-	} else if (value.type === "classifier") {
-		if (
-			typeof value.contextWindow !== "number" ||
-			!Number.isFinite(value.contextWindow) ||
-			value.contextWindow <= 0
-		) {
-			errors.push(`${label} has invalid contextWindow`);
-		}
-	} else if (value.type !== "image") {
+	} else if (value.type !== "classifier" && value.type !== "image") {
 		errors.push(`${label} has type ${JSON.stringify(value.type)}, expected "chat", "image", or "classifier"`);
 	}
 	if (!isRecord(value.cost)) {
@@ -291,6 +272,68 @@ export function validateModelDataDirectory(structure: ModelDataStructure, dataDi
 	}
 
 	if (errors.length > 0) throwValidationErrors(errors);
+}
+
+function isPositiveLimit(value: unknown): boolean {
+	return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+/**
+ * Report catalog problems that should not stop a build. Radius is dynamic, so its
+ * empty shipped catalog and "balanced" default are both expected.
+ */
+export function checkModelDataHealth(
+	structure: ModelDataStructure,
+	dataDir: string,
+	defaultModels: Readonly<Partial<Record<string, string>>> = {},
+): string[] {
+	const problems: string[] = [];
+	const providerModels = new Map<string, Set<string>>();
+
+	for (const providerId of Object.keys(structure)) {
+		const models = new Set<string>();
+		providerModels.set(providerId, models);
+		const path = join(dataDir, `${providerId}.json`);
+		if (!existsSync(path)) continue;
+		const groups = readJsonObject(path, `${providerId}.json`, []);
+		if (!groups) continue;
+		for (const value of Object.values(groups)) {
+			if (!isRecord(value)) continue;
+			for (const [modelKey, model] of Object.entries(value)) {
+				models.add(modelKey);
+				if (!isRecord(model)) continue;
+				const separator = modelKey.indexOf(":");
+				const modelId = separator >= 0 ? modelKey.slice(separator + 1) : modelKey;
+				const label = `${providerId}/${modelId}`;
+				if (model.type === "chat" || model.type === "classifier") {
+					if (!isPositiveLimit(model.contextWindow)) problems.push(`${label} has non-positive contextWindow`);
+				} else if (model.type === "image" && model.contextWindow !== undefined) {
+					if (!isPositiveLimit(model.contextWindow)) problems.push(`${label} has non-positive contextWindow`);
+				}
+				if (model.type === "chat") {
+					if (!isPositiveLimit(model.maxTokens)) problems.push(`${label} has non-positive maxTokens`);
+				} else if (model.type === "image" && model.maxTokens !== undefined) {
+					if (!isPositiveLimit(model.maxTokens)) problems.push(`${label} has non-positive maxTokens`);
+				}
+			}
+		}
+	}
+
+	for (const [providerId, modelId] of Object.entries(defaultModels)) {
+		if (providerId === "radius" || modelId === undefined) continue;
+		const models = providerModels.get(providerId);
+		if (!models?.has(`chat:${modelId}`)) {
+			problems.push(`default model "${providerId}/${modelId}" is not in the catalog`);
+		}
+	}
+
+	for (const [providerId, models] of providerModels) {
+		if (providerId !== "radius" && models.size === 0) {
+			problems.push(`provider "${providerId}" has no models`);
+		}
+	}
+
+	return problems;
 }
 
 export function validateGeneratedModelData(packageRoot: string): void {
