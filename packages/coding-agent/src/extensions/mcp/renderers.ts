@@ -47,3 +47,9 @@ export function createMcpToolRenderers(label: string): ToolRenderers {
 		},
 	};
 }
+
+/** The transcript can contain calls whose MCP server has yet to register their tools. */
+export function getMcpToolRenderers(toolName: string): ToolRenderers | undefined {
+	const match = /^mcp__(.+?)__(.+)$/.exec(toolName);
+	return match ? createMcpToolRenderers(`${match[1]}/${match[2]}`) : undefined;
+}

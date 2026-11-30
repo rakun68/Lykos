@@ -13,6 +13,7 @@ import {
 	type SessionMessageEntry,
 } from "../src/core/session-manager.ts";
 import { createReadToolDefinition } from "../src/core/tools/read.ts";
+import { withBuiltInRenderers } from "../src/core/tools/renderers/index.ts";
 import { formatReadLineRange } from "../src/core/tools/render-utils.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { TreeSelectorComponent } from "../src/modes/interactive/components/tree-selector.ts";
@@ -127,7 +128,7 @@ describe("read line range display", () => {
 			"call",
 			args,
 			{},
-			createReadToolDefinition(tempDir),
+			withBuiltInRenderers("read", createReadToolDefinition(tempDir)),
 			// SAFETY: ToolExecutionComponent only calls ui.requestRender(), which this stub implements.
 			{ requestRender() {} } as TUI,
 			tempDir,

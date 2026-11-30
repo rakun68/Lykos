@@ -2,34 +2,56 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { ToolRenderContext } from "../../../src/core/extensions/types.ts";
+import type { Container } from "@lykos/tui";
+import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
+import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 import { createMcpExtension } from "../../../src/extensions/mcp/index.ts";
-import { initTheme, theme } from "../../../src/modes/interactive/theme/theme.ts";
+import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
+import { initTheme } from "../../../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../../src/utils/ansi.ts";
 import { createHarness } from "../harness.ts";
 
 const mcpExtension = createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }) });
 
 describe("MCP tool renderers", () => {
-	// Regression #10285: a resumed session renders MCP tool calls before their server connected, if it
-	// ever does. They render with the MCP renderers anyway, instead of the expanded fallback.
-	it("renders calls to MCP tools that are not registered", async () => {
-		initTheme("dark");
-		const harness = await createHarness({ extensionFactories: [mcpExtension] });
-		try {
-			const resolve = (toolName: string) =>
-				harness.session.extensionRunner.resolveToolRenderers(toolName, () =>
-					harness.session.getToolDefinition(toolName),
-				);
+	function appendMcpCall(sessionManager: SessionManager): void {
+		sessionManager.appendMessage({ role: "user", content: "search", timestamp: 1 });
+		sessionManager.appendMessage({
+			role: "assistant",
+			content: [{ type: "toolCall", id: "call-1", name: "mcp__my_docs__search", arguments: { query: "lykos" } }],
+			api: "anthropic-messages",
+			provider: "anthropic",
+			model: "test",
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "toolUse",
+			timestamp: 2,
+		});
+	}
 
-			const call = resolve("mcp__my_docs__search")?.renderCall?.({ query: "lykos" }, theme, {
-				expanded: false,
-			} as unknown as ToolRenderContext);
-			expect(stripAnsi(call?.render(100).join("\n") ?? "")).toContain('my_docs/search query="lykos"');
-			expect(resolve("not_mcp")).toBeUndefined();
-			// Registered tools keep their own renderers.
-			expect(resolve("read")?.renderCall).toBe(harness.session.getToolDefinition("read")?.renderCall);
+	it("renders unregistered MCP calls when resume renders before session_start", async () => {
+		initTheme("dark");
+		const sessionManager = SessionManager.inMemory();
+		appendMcpCall(sessionManager);
+		const harness = await createHarness({ extensionFactories: [mcpExtension], sessionManager });
+		try {
+			const host: Pick<AgentSessionRuntime, "session" | "setBeforeSessionInvalidate" | "setRebindSession"> = {
+				session: harness.session,
+				setBeforeSessionInvalidate() {},
+				setRebindSession() {},
+			};
+			const mode = new InteractiveMode(host as AgentSessionRuntime, { terminal: new VirtualTerminal() });
+			// The TUI calls this from renderCurrentSessionState before binding replacement extensions.
+			mode.renderInitialMessages();
+			const { chatContainer } = mode as unknown as { chatContainer: Container };
+			expect(stripAnsi(chatContainer.render(100).join("\n"))).toContain('my_docs/search query="lykos"');
 		} finally {
 			harness.cleanup();
 		}
@@ -41,24 +63,7 @@ describe("MCP tool renderers", () => {
 		const sessionManager = SessionManager.create(dir, join(dir, "sessions"));
 		const harness = await createHarness({ extensionFactories: [mcpExtension], sessionManager });
 		try {
-			sessionManager.appendMessage({ role: "user", content: "search", timestamp: 1 });
-			sessionManager.appendMessage({
-				role: "assistant",
-				content: [{ type: "toolCall", id: "call-1", name: "mcp__my_docs__search", arguments: { query: "lykos" } }],
-				api: "anthropic-messages",
-				provider: "anthropic",
-				model: "test",
-				usage: {
-					input: 0,
-					output: 0,
-					cacheRead: 0,
-					cacheWrite: 0,
-					totalTokens: 0,
-					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-				},
-				stopReason: "toolUse",
-				timestamp: 2,
-			});
+			appendMcpCall(sessionManager);
 
 			const html = readFileSync(await harness.session.exportToHtml(join(dir, "export.html")), "utf8");
 			const data = /<script id="session-data" type="application\/json">([^<]*)<\/script>/.exec(html)?.[1] ?? "";

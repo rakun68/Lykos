@@ -206,7 +206,7 @@ describe("ToolExecutionComponent parity", () => {
 			"tool-bash-1b",
 			{ command: "generate output" },
 			{},
-			tool,
+			withBuiltInRenderers("bash", tool),
 			createFakeTui(),
 			process.cwd(),
 		);
@@ -241,7 +241,7 @@ describe("ToolExecutionComponent parity", () => {
 			"tool-bash-duration",
 			{ command: "long-running-command" },
 			{},
-			createBashToolDefinition(process.cwd(), { exposeSessionEnvironment: false }),
+			withBuiltInRenderers("bash", createBashToolDefinition(process.cwd(), { exposeSessionEnvironment: false })),
 			createFakeTui(),
 			process.cwd(),
 		);
@@ -272,7 +272,7 @@ describe("ToolExecutionComponent parity", () => {
 				"tool-bash-recorded",
 				{ command: "sleep 4" },
 				{},
-				createBashToolDefinition(process.cwd(), { exposeSessionEnvironment: false }),
+				withBuiltInRenderers("bash", createBashToolDefinition(process.cwd(), { exposeSessionEnvironment: false })),
 				createFakeTui(),
 				process.cwd(),
 			);
@@ -295,7 +295,7 @@ describe("ToolExecutionComponent parity", () => {
 			"tool-4",
 			{ path: "README.md" },
 			{},
-			createReadToolDefinition(process.cwd()),
+			withBuiltInRenderers("read", createReadToolDefinition(process.cwd())),
 			createFakeTui(),
 			process.cwd(),
 		);
@@ -311,7 +311,7 @@ describe("ToolExecutionComponent parity", () => {
 			"tool-read-null-range",
 			{ path: "src/example.ts", offset: null, limit: null },
 			{},
-			createReadToolDefinition(process.cwd()),
+			withBuiltInRenderers("read", createReadToolDefinition(process.cwd())),
 			createFakeTui(),
 			process.cwd(),
 		);
@@ -521,7 +521,7 @@ describe("ToolExecutionComponent parity", () => {
 			"tool-7",
 			{ path: "README.md", content: "one\ntwo\n" },
 			{},
-			createWriteToolDefinition(process.cwd()),
+			withBuiltInRenderers("write", createWriteToolDefinition(process.cwd())),
 			createFakeTui(),
 			process.cwd(),
 		);
@@ -533,7 +533,7 @@ describe("ToolExecutionComponent parity", () => {
 
 	// #9265: every argument delta re-ran the call renderer; a streamed `write` re-highlighted its whole content each time.
 	test("renders streamed partial arguments once per frame, with the latest arguments", () => {
-		const write = createWriteToolDefinition(process.cwd());
+		const write = withBuiltInRenderers("write", createWriteToolDefinition(process.cwd()))!;
 		let renderCalls = 0;
 		const counted: typeof write = {
 			...write,
@@ -590,7 +590,7 @@ describe("ToolExecutionComponent parity", () => {
 			"tool-8",
 			{ path: "notes.txt" },
 			{},
-			createReadToolDefinition(process.cwd()),
+			withBuiltInRenderers("read", createReadToolDefinition(process.cwd())),
 			createFakeTui(),
 			process.cwd(),
 		);
@@ -611,7 +611,7 @@ describe("ToolExecutionComponent parity", () => {
 			"tool-read-error-highlighting",
 			{ path: "config.exs", offset: 120, limit: 130 },
 			{},
-			createReadToolDefinition(process.cwd()),
+			withBuiltInRenderers("read", createReadToolDefinition(process.cwd())),
 			createFakeTui(),
 			process.cwd(),
 		);
@@ -629,7 +629,7 @@ describe("ToolExecutionComponent parity", () => {
 			"tool-click-expand",
 			{ path: "notes.txt" },
 			{},
-			createReadToolDefinition(process.cwd()),
+			withBuiltInRenderers("read", createReadToolDefinition(process.cwd())),
 			createFakeTui(),
 			process.cwd(),
 		);
@@ -665,7 +665,7 @@ describe("ToolExecutionComponent parity", () => {
 			"tool-ordinary-read-collapsed",
 			{ path: "notes.txt" },
 			{},
-			createReadToolDefinition(process.cwd()),
+			withBuiltInRenderers("read", createReadToolDefinition(process.cwd())),
 			createFakeTui(),
 			process.cwd(),
 		);
@@ -732,7 +732,7 @@ describe("ToolExecutionComponent parity", () => {
 				`tool-compact-${scenario.title}`,
 				{ path: scenario.path },
 				{},
-				createReadToolDefinition(process.cwd()),
+				withBuiltInRenderers("read", createReadToolDefinition(process.cwd())),
 				createFakeTui(),
 				process.cwd(),
 			);
@@ -764,7 +764,7 @@ describe("ToolExecutionComponent parity", () => {
 				`tool-compact-range-${scenario.title}`,
 				{ path: scenario.path, offset: 120, limit: 210 },
 				{},
-				createReadToolDefinition(process.cwd()),
+				withBuiltInRenderers("read", createReadToolDefinition(process.cwd())),
 				createFakeTui(),
 				process.cwd(),
 			);

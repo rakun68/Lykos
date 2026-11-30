@@ -126,6 +126,7 @@ import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
 import { isInstallTelemetryEnabled } from "../../core/telemetry.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
+import { getMcpToolRenderers } from "../../extensions/mcp/renderers.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
 import { getUsageCostBreakdown } from "../../core/usage-totals.ts";
@@ -2386,7 +2387,7 @@ export class InteractiveMode {
 	 */
 	private getRegisteredToolDefinition(toolName: string) {
 		return this.session.extensionRunner.resolveToolRenderers(toolName, () =>
-			withBuiltInRenderers(toolName, this.session.getToolDefinition(toolName)),
+			withBuiltInRenderers(toolName, this.session.getToolDefinition(toolName)) ?? getMcpToolRenderers(toolName),
 		);
 	}
 

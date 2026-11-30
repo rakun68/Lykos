@@ -60,6 +60,7 @@ import {
 	createBashTool,
 	createBashToolDefinition,
 } from "../src/core/tools/bash.ts";
+import { withBuiltInRenderers } from "../src/core/tools/renderers/index.ts";
 import type { TruncationResult } from "../src/core/tools/truncate.ts";
 import { BashExecutionComponent } from "../src/modes/interactive/components/bash-execution.ts";
 import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
@@ -236,7 +237,8 @@ describe("bash tool", () => {
 		const code = failOutputFiles("open");
 		const operations = printing(LONG);
 		const result = await createBashTool(tempRoot, { operations }).execute("call", { command: "seq 300000" });
-		const component = createBashToolDefinition(tempRoot, { operations }).renderResult!(
+		const definition = withBuiltInRenderers("bash", createBashToolDefinition(tempRoot, { operations }));
+		const component = definition!.renderResult!(
 			result as { content: (typeof result)["content"]; details: BashToolDetails },
 			{ expanded: false, isPartial: false },
 			theme,

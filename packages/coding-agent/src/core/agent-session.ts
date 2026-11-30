@@ -4470,7 +4470,7 @@ export class AgentSession {
 			{ createToolHtmlRenderer },
 			{ withBuiltInRenderers },
 			{ codemodeRenderers },
-			{ createMcpToolRenderers },
+			{ getMcpToolRenderers },
 		] = await Promise.all([
 			import("../modes/interactive/theme/theme.ts"),
 			import("./export-html/index.ts"),
@@ -4492,8 +4492,7 @@ export class AgentSession {
 				);
 				if (resolved) return resolved;
 				if (name === "codemode") return codemodeRenderers;
-				const mcpMatch = /^mcp__(.+?)__(.+)$/.exec(name);
-				return mcpMatch ? createMcpToolRenderers(`${mcpMatch[1]}/${mcpMatch[2]}`) : undefined;
+				return getMcpToolRenderers(name);
 			},
 			theme,
 			cwd: this.sessionManager.getCwd(),

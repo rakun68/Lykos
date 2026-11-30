@@ -37,7 +37,6 @@ import type {
 	ExtensionContext,
 	ExtensionFactory,
 	ToolDefinition,
-	ToolRenderers,
 } from "../../core/extensions/types.ts";
 import type { ModelRegistry } from "../../core/model-registry.ts";
 import { sliceHead } from "../../core/tools/truncate.ts";
@@ -376,19 +375,6 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		const serverTools = new Map<string, Set<string>>();
 		/** Last definition registered under each tool name, to re-register withdrawn tools as hidden. */
 		const definitions = new Map<string, ToolDefinition<TSchema, McpToolDetails>>();
-
-		// A resumed session renders calls to MCP tools before their server connected, if it ever does.
-		let mcpToolRendererFactory: ((label: string) => ToolRenderers) | undefined;
-		lykos.on("session_start", async (_event, ctx) => {
-			if (ctx.mode === "tui" && !mcpToolRendererFactory) {
-				const { createMcpToolRenderers } = await import("./renderers.ts");
-				mcpToolRendererFactory = createMcpToolRenderers;
-			}
-		});
-		lykos.registerToolRenderer((toolName, next) => {
-			const match = /^mcp__(.+?)__(.+)$/.exec(toolName);
-			return next() ?? (match && mcpToolRendererFactory ? mcpToolRendererFactory(`${match[1]}/${match[2]}`) : undefined);
-		});
 
 		const registerTools = (connection: McpServerConnection) => {
 			const server = connection.entry.name;

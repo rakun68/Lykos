@@ -1,0 +1,199 @@
+diff --git a/packages/coding-agent/test/tool-execution-component.test.ts b/packages/coding-agent/test/tool-execution-component.test.ts
+--- a/packages/coding-agent/test/tool-execution-component.test.ts
++++ b/packages/coding-agent/test/tool-execution-component.test.ts
+@@ -206,7 +206,7 @@
+ 			"tool-bash-1b",
+ 			{ command: "generate output" },
+ 			{},
+-			tool,
++			withBuiltInRenderers("bash", tool),
+ 			createFakeTui(),
+ 			process.cwd(),
+ 		);
+@@ -241,7 +241,7 @@
+ 			"tool-bash-duration",
+ 			{ command: "long-running-command" },
+ 			{},
+-			createBashToolDefinition(process.cwd(), { exposeSessionEnvironment: false }),
++			withBuiltInRenderers("bash", createBashToolDefinition(process.cwd(), { exposeSessionEnvironment: false })),
+ 			createFakeTui(),
+ 			process.cwd(),
+ 		);
+@@ -272,7 +272,7 @@
+ 				"tool-bash-recorded",
+ 				{ command: "sleep 4" },
+ 				{},
+-				createBashToolDefinition(process.cwd(), { exposeSessionEnvironment: false }),
++				withBuiltInRenderers("bash", createBashToolDefinition(process.cwd(), { exposeSessionEnvironment: false })),
+ 				createFakeTui(),
+ 				process.cwd(),
+ 			);
+@@ -295,7 +295,7 @@
+ 			"tool-4",
+ 			{ path: "README.md" },
+ 			{},
+-			createReadToolDefinition(process.cwd()),
++			withBuiltInRenderers("read", createReadToolDefinition(process.cwd())),
+ 			createFakeTui(),
+ 			process.cwd(),
+ 		);
+@@ -311,7 +311,7 @@
+ 			"tool-read-null-range",
+ 			{ path: "src/example.ts", offset: null, limit: null },
+ 			{},
+-			createReadToolDefinition(process.cwd()),
++			withBuiltInRenderers("read", createReadToolDefinition(process.cwd())),
+ 			createFakeTui(),
+ 			process.cwd(),
+ 		);
+@@ -521,7 +521,7 @@
+ 			"tool-7",
+ 			{ path: "README.md", content: "one\ntwo\n" },
+ 			{},
+-			createWriteToolDefinition(process.cwd()),
++			withBuiltInRenderers("write", createWriteToolDefinition(process.cwd())),
+ 			createFakeTui(),
+ 			process.cwd(),
+ 		);
+@@ -533,7 +533,7 @@
+ 
+ 	// #9265: every argument delta re-ran the call renderer; a streamed `write` re-highlighted its whole content each time.
+ 	test("renders streamed partial arguments once per frame, with the latest arguments", () => {
+-		const write = createWriteToolDefinition(process.cwd());
++		const write = withBuiltInRenderers("write", createWriteToolDefinition(process.cwd()))!;
+ 		let renderCalls = 0;
+ 		const counted: typeof write = {
+ 			...write,
+@@ -590,7 +590,7 @@
+ 			"tool-8",
+ 			{ path: "notes.txt" },
+ 			{},
+-			createReadToolDefinition(process.cwd()),
++			withBuiltInRenderers("read", createReadToolDefinition(process.cwd())),
+ 			createFakeTui(),
+ 			process.cwd(),
+ 		);
+@@ -611,7 +611,7 @@
+ 			"tool-read-error-highlighting",
+ 			{ path: "config.exs", offset: 120, limit: 130 },
+ 			{},
+-			createReadToolDefinition(process.cwd()),
++			withBuiltInRenderers("read", createReadToolDefinition(process.cwd())),
+ 			createFakeTui(),
+ 			process.cwd(),
+ 		);
+@@ -629,7 +629,7 @@
+ 			"tool-click-expand",
+ 			{ path: "notes.txt" },
+ 			{},
+-			createReadToolDefinition(process.cwd()),
++			withBuiltInRenderers("read", createReadToolDefinition(process.cwd())),
+ 			createFakeTui(),
+ 			process.cwd(),
+ 		);
+@@ -665,7 +665,7 @@
+ 			"tool-ordinary-read-collapsed",
+ 			{ path: "notes.txt" },
+ 			{},
+-			createReadToolDefinition(process.cwd()),
++			withBuiltInRenderers("read", createReadToolDefinition(process.cwd())),
+ 			createFakeTui(),
+ 			process.cwd(),
+ 		);
+@@ -732,7 +732,7 @@
+ 				`tool-compact-${scenario.title}`,
+ 				{ path: scenario.path },
+ 				{},
+-				createReadToolDefinition(process.cwd()),
++				withBuiltInRenderers("read", createReadToolDefinition(process.cwd())),
+ 				createFakeTui(),
+ 				process.cwd(),
+ 			);
+@@ -764,7 +764,7 @@
+ 				`tool-compact-range-${scenario.title}`,
+ 				{ path: scenario.path, offset: 120, limit: 210 },
+ 				{},
+-				createReadToolDefinition(process.cwd()),
++				withBuiltInRenderers("read", createReadToolDefinition(process.cwd())),
+ 				createFakeTui(),
+ 				process.cwd(),
+ 			);
+diff --git a/packages/coding-agent/test/edit-tool-no-full-redraw.test.ts b/packages/coding-agent/test/edit-tool-no-full-redraw.test.ts
+--- a/packages/coding-agent/test/edit-tool-no-full-redraw.test.ts
++++ b/packages/coding-agent/test/edit-tool-no-full-redraw.test.ts
+@@ -4,6 +4,7 @@
+ import { Container, type Terminal, Text, type TUI, TuiMainScreen } from "@lykos/tui";
+ import { afterEach, beforeAll, describe, expect, it } from "vitest";
+ import { createEditToolDefinition } from "../src/core/tools/edit.ts";
++import { withBuiltInRenderers } from "../src/core/tools/renderers/index.ts";
+ import { computeEditsDiff, type Edit } from "../src/core/tools/edit-diff.ts";
+ import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
+ import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+@@ -106,7 +107,7 @@
+ 			"tool-call-1",
+ 			{ path: filePath, edits },
+ 			{},
+-			createEditToolDefinition(process.cwd()),
++			withBuiltInRenderers("edit", createEditToolDefinition(process.cwd())),
+ 			tui,
+ 			process.cwd(),
+ 		);
+@@ -175,7 +176,7 @@
+ 			"tool-call-replay",
+ 			{ path: filePath, edits },
+ 			{},
+-			createEditToolDefinition(process.cwd()),
++			withBuiltInRenderers("edit", createEditToolDefinition(process.cwd())),
+ 			tui,
+ 			process.cwd(),
+ 		);
+@@ -212,7 +213,7 @@
+ 			"tool-call-2",
+ 			{ path: filePath, edits: [{ oldText: "does not exist", newText: "replacement" }] },
+ 			{},
+-			createEditToolDefinition(process.cwd()),
++			withBuiltInRenderers("edit", createEditToolDefinition(process.cwd())),
+ 			tui,
+ 			process.cwd(),
+ 		);
+diff --git a/packages/coding-agent/test/output-file-failures.test.ts b/packages/coding-agent/test/output-file-failures.test.ts
+--- a/packages/coding-agent/test/output-file-failures.test.ts
++++ b/packages/coding-agent/test/output-file-failures.test.ts
+@@ -60,6 +60,7 @@
+ 	createBashTool,
+ 	createBashToolDefinition,
+ } from "../src/core/tools/bash.ts";
++import { withBuiltInRenderers } from "../src/core/tools/renderers/index.ts";
+ import type { TruncationResult } from "../src/core/tools/truncate.ts";
+ import { BashExecutionComponent } from "../src/modes/interactive/components/bash-execution.ts";
+ import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
+@@ -236,7 +237,8 @@
+ 		const code = failOutputFiles("open");
+ 		const operations = printing(LONG);
+ 		const result = await createBashTool(tempRoot, { operations }).execute("call", { command: "seq 300000" });
+-		const component = createBashToolDefinition(tempRoot, { operations }).renderResult!(
++		const definition = withBuiltInRenderers("bash", createBashToolDefinition(tempRoot, { operations }));
++		const component = definition!.renderResult!(
+ 			result as { content: (typeof result)["content"]; details: BashToolDetails },
+ 			{ expanded: false, isPartial: false },
+ 			theme,
+diff --git a/packages/coding-agent/test/read-line-range-display.test.ts b/packages/coding-agent/test/read-line-range-display.test.ts
+--- a/packages/coding-agent/test/read-line-range-display.test.ts
++++ b/packages/coding-agent/test/read-line-range-display.test.ts
+@@ -13,6 +13,7 @@
+ 	type SessionMessageEntry,
+ } from "../src/core/session-manager.ts";
+ import { createReadToolDefinition } from "../src/core/tools/read.ts";
++import { withBuiltInRenderers } from "../src/core/tools/renderers/index.ts";
+ import { formatReadLineRange } from "../src/core/tools/render-utils.ts";
+ import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
+ import { TreeSelectorComponent } from "../src/modes/interactive/components/tree-selector.ts";
+@@ -127,7 +128,7 @@
+ 			"call",
+ 			args,
+ 			{},
+-			createReadToolDefinition(tempDir),
++			withBuiltInRenderers("read", createReadToolDefinition(tempDir)),
+ 			// SAFETY: ToolExecutionComponent only calls ui.requestRender(), which this stub implements.
+ 			{ requestRender() {} } as TUI,
+ 			tempDir,
