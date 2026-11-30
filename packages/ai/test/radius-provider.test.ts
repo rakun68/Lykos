@@ -46,12 +46,9 @@ afterEach(() => {
 });
 
 describe("Radius provider catalogs", () => {
-	it("ships a static public catalog when the public gateway is explicitly selected", () => {
-		const provider = radiusProvider();
-		expect(provider.getModels().length).toBeGreaterThan(0);
-		expect(provider.getModels()).toContainEqual(
-			expect.objectContaining({ id: "balanced", provider: "radius", api: "lykos-messages" }),
-		);
+	it("has no baseline catalog without a configured gateway", () => {
+		vi.stubEnv("LYKOS_RADIUS_GATEWAY", undefined);
+		expect(radiusProvider().getAllModels?.()).toEqual([]);
 	});
 
 	it("does not apply the public Radius catalog to custom gateways", () => {
@@ -59,7 +56,7 @@ describe("Radius provider catalogs", () => {
 		expect(provider.getModels()).toEqual([]);
 	});
 
-	it("replaces the static public catalog with refreshed models", async () => {
+	it("loads refreshed models from the configured gateway", async () => {
 		vi.spyOn(globalThis, "fetch").mockResolvedValue(
 			new Response(JSON.stringify(radiusConfig()), {
 				status: 200,
@@ -80,11 +77,10 @@ describe("Radius provider catalogs", () => {
 			contextWindow: 424242,
 		});
 		expect(models.getModel("radius", "organization-only")).toBeDefined();
-		// Models disabled by the organization must not reappear from the shipped catalog.
 		expect(models.getModels("radius").map((model) => model.id)).toEqual(["balanced", "organization-only"]);
 	});
 
-	it("replaces the static public catalog with a cached catalog without network access", async () => {
+	it("restores a cached catalog without network access", async () => {
 		const store = new InMemoryModelsStore();
 		await store.write("radius", {
 			models: getRadiusModelsFromConfig("radius", radiusConfig()),

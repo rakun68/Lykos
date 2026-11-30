@@ -53,7 +53,7 @@ const DEFAULT_IMAGE_RESIZE = {
 };
 
 describe("builtin providers", () => {
-	it("builtinModels registers every builtin provider with models", async () => {
+	it("builtinModels registers every builtin provider and populates static catalogs", async () => {
 		const models = builtinModels();
 		const providers = models.getProviders();
 		expect(providers.length).toBe(builtinProviders().length);
@@ -66,14 +66,12 @@ describe("builtin providers", () => {
 		expect(all.length).toBeGreaterThan(500);
 
 		for (const provider of providers) {
+			if (provider.id === "radius") continue;
 			const list = models.getAllModels(provider.id);
 			expect(list.length).toBeGreaterThan(0);
 			expect(list.every((m) => m.provider === provider.id)).toBe(true);
 		}
-		expect(getBuiltinModel("radius", "balanced")).toMatchObject({
-			api: "lykos-messages",
-			provider: "radius",
-		});
+		expect(models.getAllModels("radius")).toEqual([]);
 	});
 
 	it("returns empty results for unknown provider ids", () => {

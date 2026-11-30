@@ -1,0 +1,68 @@
+--- a/packages/ai/test/radius-provider.test.ts
++++ b/packages/ai/test/radius-provider.test.ts
+@@ -46,12 +46,9 @@
+ });
+ 
+ describe("Radius provider catalogs", () => {
+-	it("ships a static public catalog when the public gateway is explicitly selected", () => {
+-		const provider = radiusProvider();
+-		expect(provider.getModels().length).toBeGreaterThan(0);
+-		expect(provider.getModels()).toContainEqual(
+-			expect.objectContaining({ id: "balanced", provider: "radius", api: "lykos-messages" }),
+-		);
++	it("has no baseline catalog without a configured gateway", () => {
++		vi.stubEnv("LYKOS_RADIUS_GATEWAY", undefined);
++		expect(radiusProvider().getAllModels?.()).toEqual([]);
+ 	});
+ 
+ 	it("does not apply the public Radius catalog to custom gateways", () => {
+@@ -59,7 +56,7 @@
+ 		expect(provider.getModels()).toEqual([]);
+ 	});
+ 
+-	it("replaces the static public catalog with refreshed models", async () => {
++	it("loads refreshed models from the configured gateway", async () => {
+ 		vi.spyOn(globalThis, "fetch").mockResolvedValue(
+ 			new Response(JSON.stringify(radiusConfig()), {
+ 				status: 200,
+@@ -80,11 +77,10 @@
+ 			contextWindow: 424242,
+ 		});
+ 		expect(models.getModel("radius", "organization-only")).toBeDefined();
+-		// Models disabled by the organization must not reappear from the shipped catalog.
+ 		expect(models.getModels("radius").map((model) => model.id)).toEqual(["balanced", "organization-only"]);
+ 	});
+ 
+-	it("replaces the static public catalog with a cached catalog without network access", async () => {
++	it("restores a cached catalog without network access", async () => {
+ 		const store = new InMemoryModelsStore();
+ 		await store.write("radius", {
+ 			models: getRadiusModelsFromConfig("radius", radiusConfig()),
+--- a/packages/ai/test/providers.test.ts
++++ b/packages/ai/test/providers.test.ts
+@@ -53,7 +53,7 @@
+ };
+ 
+ describe("builtin providers", () => {
+-	it("builtinModels registers every builtin provider with models", async () => {
++	it("builtinModels registers every builtin provider and populates static catalogs", async () => {
+ 		const models = builtinModels();
+ 		const providers = models.getProviders();
+ 		expect(providers.length).toBe(builtinProviders().length);
+@@ -66,14 +66,12 @@
+ 		expect(all.length).toBeGreaterThan(500);
+ 
+ 		for (const provider of providers) {
++			if (provider.id === "radius") continue;
+ 			const list = models.getAllModels(provider.id);
+ 			expect(list.length).toBeGreaterThan(0);
+ 			expect(list.every((m) => m.provider === provider.id)).toBe(true);
+ 		}
+-		expect(getBuiltinModel("radius", "balanced")).toMatchObject({
+-			api: "lykos-messages",
+-			provider: "radius",
+-		});
++		expect(models.getAllModels("radius")).toEqual([]);
+ 	});
+ 
+ 	it("returns empty results for unknown provider ids", () => {
