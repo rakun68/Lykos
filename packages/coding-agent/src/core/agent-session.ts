@@ -3470,7 +3470,7 @@ export class AgentSession {
 			themePaths: this.buildExtensionResourcePaths(themePaths),
 		};
 
-		this._resourceLoader.extendResources(extensionPaths);
+		await this._resourceLoader.extendResources(extensionPaths);
 		this._rebuildSystemPrompt(this.getActiveToolNames());
 	}
 
