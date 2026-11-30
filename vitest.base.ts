@@ -25,6 +25,9 @@ export const workspaceSourcePaths = {
 } as const;
 
 export default defineConfig({
+	test: {
+		setupFiles: [fileURLToPath(new URL("./scripts/test-hermetic/setup-env.ts", import.meta.url))],
+	},
 	resolve: {
 		alias: [
 			{ find: /^@lykos\/telemetry$/, replacement: workspaceSourcePaths.telemetryIndex },
