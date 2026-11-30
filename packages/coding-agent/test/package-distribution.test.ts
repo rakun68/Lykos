@@ -2,11 +2,9 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 
 interface CodingAgentPackageJson {
-	bin: { lykos: string };
 	main: string;
 	exports: {
 		".": { import: string; types: string };
-		"./rpc-entry": { import: string };
 	};
 }
 
@@ -15,10 +13,10 @@ const packageJson = JSON.parse(
 ) as CodingAgentPackageJson;
 
 describe("package distribution entrypoints", () => {
-	test("uses the bundle for executables and modular output for libraries", () => {
-		expect(packageJson.bin.lykos).toBe("dist/bundle/cli.js");
+	test("exports the library without standalone CLI or RPC entrypoints", () => {
+		expect(packageJson).not.toHaveProperty("bin");
 		expect(packageJson.main).toBe("./dist/index.js");
 		expect(packageJson.exports["."].import).toBe("./dist/index.js");
-		expect(packageJson.exports["./rpc-entry"].import).toBe("./dist/bundle/rpc-entry.js");
+		expect(packageJson.exports).not.toHaveProperty("./rpc-entry");
 	});
 });
