@@ -102,6 +102,7 @@ const DROP_PATHS = [
 	"packages/coding-agent/tsconfig.examples.json",
 	"packages/coding-agent/install-lock",
 	"packages/coding-agent/test/documentation.test.ts",
+	"packages/coding-agent/test/references.test.ts",
 	"packages/coding-agent/test/changelog.test.ts",
 	"packages/coding-agent/test/compaction-extensions-example.test.ts",
 	"packages/coding-agent/test/git-merge-and-resolve-extension.test.ts",
