@@ -1,6 +1,6 @@
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
+import { pinnedModelDataPath } from "./scripts/test-hermetic/model-data-match.mjs";
 
 export const workspaceSourcePaths = {
 	telemetryIndex: fileURLToPath(new URL("./packages/telemetry/src/index.ts", import.meta.url)),
@@ -26,17 +26,11 @@ export const workspaceSourcePaths = {
 	tuiIndex: fileURLToPath(new URL("./packages/tui/src/index.ts", import.meta.url)),
 } as const;
 
-const pinnedModelDataDir = fileURLToPath(new URL("./scripts/test-hermetic/model-data", import.meta.url));
-
 const pinnedModelDataPlugin = {
 	name: "lykos-pinned-model-data",
 	enforce: "pre" as const,
 	resolveId(source: string, importer: string | undefined): string | null {
-		const match = /^\.\/data\/([a-z0-9-]+|\.manifest)\.json$/.exec(source);
-		if (!match || !importer) return null;
-		const normalizedImporter = importer.replaceAll("\\", "/").split("?")[0];
-		if (!/\/packages\/ai\/src\/providers\/[^/]+\.ts$/.test(normalizedImporter)) return null;
-		return join(pinnedModelDataDir, `${match[1]}.json`);
+		return pinnedModelDataPath(source, importer);
 	},
 };
 

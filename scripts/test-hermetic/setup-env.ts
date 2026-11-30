@@ -5,6 +5,12 @@ import { afterAll } from "vitest";
 
 const SECRET_ENV = /_API_KEY$|_TOKEN$|_BASE_URL$|^AWS_|^CLOUDFLARE_|^GOOGLE_APPLICATION_CREDENTIALS$|^LYKOS_RADIUS_GATEWAY$/;
 const HOME_ENV = "LYKOS_TEST_HERMETIC_HOME";
+const MODEL_DATA_IMPORT = `--import=${new URL("./model-data-hook.mjs", import.meta.url).href}`;
+
+const nodeOptions = process.env.NODE_OPTIONS ?? "";
+if (!nodeOptions.includes(MODEL_DATA_IMPORT)) {
+	process.env.NODE_OPTIONS = nodeOptions ? `${nodeOptions} ${MODEL_DATA_IMPORT}` : MODEL_DATA_IMPORT;
+}
 
 const originalHome = homedir();
 const toolsDir = join(originalHome, ".lykos", "bin");
