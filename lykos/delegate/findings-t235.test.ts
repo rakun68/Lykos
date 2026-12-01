@@ -4,7 +4,7 @@
 // Seams:
 //   - `parseFinding` on the shapes the `finding` tool is given, and `dispose`, the rule, on verdicts shaped as the harness
 //     returns them (`ClaimResult`).
-//   - The `finding` tool inside the real session child on Pi's scripted model: a review session has it and records what it
+//   - The `finding` tool inside the real session child on Engine's scripted model: a review session has it and records what it
 //     is given, any other session has none, and a malformed finding is refused and records nothing.
 //
 // Lessons held here: W7 (a low finding needs a reproduction to block; a medium one without goes to triage, never silently

@@ -1,5 +1,5 @@
 import { basename, join } from "node:path";
-import { homedir } from "node:os";
+import { lykosHomeDir } from "../config/home.js";
 import type { ResolvedConfig } from "../config/types.js";
 import { DEFAULT_SPECIALIST, discoverSpecialists } from "../config/specialists.js";
 import { globalConfigPath, projectConfigPath } from "../config/load.js";
@@ -52,7 +52,7 @@ import {
   parseAskAnswer,
   TerminalAsk,
 } from "../tools.js";
-import { registerPiCommands } from "./pi-commands.js";
+import { registerEngineCommands } from "./engine-commands.js";
 import { setExtensionCommands, setOutputStyleNames, setSpecialistNames, setSkillCommands } from "./commands.js";
 import { createOutputStyleSwitcher, outputStyleNamesFor } from "../config/output-styles.js";
 import { createCredentialCommands, showRotationNotices } from "./credential-commands.js";
@@ -72,9 +72,9 @@ import { type RunInteractiveStandaloneSessionResult as Result } from "../session
 
 export type FinishInteractiveSession = (opts: Parameters<typeof import("../session/interactive.js").finishInteractiveSession>[0]) => Promise<Result>;
 
-/** `<globalDir>/specialists` — `config/load.ts`'s own default, inlined the same way every other module here already does (`gate/trust.ts`, `gate/permissions.ts`, `session/identity.ts`). */
+/** Use the same config and specialist directory as the session. */
 function defaultGlobalDir(): string {
-  return join(homedir(), ".lykos");
+  return lykosHomeDir();
 }
 
 /** The subset of the real `AgentSession` a specialist switch touches. Structural — the concrete session objects both surfaces hold satisfy it. */
@@ -91,14 +91,14 @@ interface SpecialistMutableSession {
  * they cannot independently decide how a switch is applied.
  *
  * **What is actually mutated, and why.** `session.setActiveToolsByName()`
- * is Pi's own API and its doc comment says it plainly: "Also rebuilds the
+ * is Engine's own API and its doc comment says it plainly: "Also rebuilds the
  * system prompt to reflect the new tool set" — that IS the prefix break the
  * head contract defines (`tools` is a `HEAD_FIELD_ORDER` member,
  * `session/head-contract.ts`), so calling it is both how the new specialist's
  * tool surface takes effect and how the switch earns the ticket's "records a
  * prefix break" checkbox honestly rather than by a label with nothing behind
  * it. Model and thinking level are applied through the same SDK methods
- * `/model` and boot already use. `instructions` is NOT re-injected: Pi's
+ * `/model` and boot already use. `instructions` is NOT re-injected: Engine's
  * `AgentSession` has no public setter for `_systemPromptOverride` (it is
  * private, set once at construction — verified by reading
  * `dist/core/agent-session.d.ts` directly, rule 1), and `HeadContract
@@ -324,9 +324,9 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
   // this session's Lykos extensions registered. Names and descriptions only —
   // the handler stays on the host, which `runExtensionCommand` below reaches.
   setExtensionCommands(booted.extensionHost.commands());
-  // T163: and the commands Pi extensions registered, so every slash command
+  // T163: and the commands Engine extensions registered, so every slash command
   // that runs when typed is also offered by Tab. A shadowed one is named.
-  for (const line of registerPiCommands(booted)) stderrWrite(`lykos: ${line}\n`);
+  for (const line of registerEngineCommands(booted)) stderrWrite(`lykos: ${line}\n`);
 
   const { session } = booted;
   const { state, unsubscribe } = subscribeStandaloneUsage(booted);

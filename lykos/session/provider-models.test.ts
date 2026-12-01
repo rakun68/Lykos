@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@lykos/coding-agent";
 import type { ProvidersConfig } from "../config/types.js";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -54,7 +54,7 @@ test("a provider with a stored key and no declaration has no endpoint; a built-i
   assert.deepEqual(builtin.map((m) => [m.id, m.listed]), [["deepseek-v4-flash", true]]);
 });
 
-test("model ids come from OpenAI's, Anthropic's and Google's list shapes; efforts follow Pi's thinking levels", () => {
+test("model ids come from OpenAI's, Anthropic's and Google's list shapes; efforts follow Engine's thinking levels", () => {
   assert.deepEqual(endpointModelIds({ models: [{ name: "models/gemini-3-pro", displayName: "Gemini 3 Pro" }] }), [{ id: "gemini-3-pro", name: "Gemini 3 Pro" }]);
   assert.deepEqual(endpointModelIds({ data: [{ id: "" }, { nope: 1 }, "x"] }), []);
   assert.deepEqual(endpointModelIds(null), []);

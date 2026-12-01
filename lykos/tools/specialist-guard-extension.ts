@@ -1,7 +1,7 @@
 /**
  * Specialists band 2 ticket 02: the enforcement point.
  *
- * Pi fires `tool_call` before any tool executes and a handler may block it
+ * Engine fires `tool_call` before any tool executes and a handler may block it
  * (`dist/core/extensions/types.d.ts`: "Fired before a tool executes. Can block."),
  * which is the only interception that reaches EVERY tool by name — Lykos's own
  * gate shadows `write`, `edit` and `bash` and cannot refuse `read` or a custom
@@ -9,8 +9,8 @@
  * request carries, never in what is enforced, which is what makes `append` the
  * safe default rather than the lax one.
  *
- * **This file runs in its own module graph.** Pi's loader calls jiti with
- * `moduleCache: false` (`dist/core/extensions/loader.js`), so the instance Pi
+ * **This file runs in its own module graph.** Engine's loader calls jiti with
+ * `moduleCache: false` (`dist/core/extensions/loader.js`), so the instance Engine
  * evaluates is NOT the instance `boot.ts` imports. Module-level state therefore
  * does not cross the boundary, and anything the host must share with the handler
  * has to travel by a channel both graphs can see: the environment for the
@@ -19,7 +19,7 @@
  * and recorded nothing in production while every test passed.
  */
 
-import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from "@lykos/coding-agent";
 import type { DenialLog } from "../gate/approval.js";
 import {
   SPECIALIST_NAME_ENV,
@@ -115,6 +115,6 @@ export function createSpecialistGuardHandler(
   };
 }
 
-export default function specialistGuardExtension(pi: ExtensionAPI): void {
-  pi.on("tool_call", createSpecialistGuardHandler());
+export default function specialistGuardExtension(engine: ExtensionAPI): void {
+  engine.on("tool_call", createSpecialistGuardHandler());
 }

@@ -1,0 +1,135 @@
+diff --git a/packages/agent/package.json b/packages/agent/package.json
+--- a/packages/agent/package.json
++++ b/packages/agent/package.json
+@@ -8,7 +8,8 @@
+ 	"exports": {
+ 		".": {
+ 			"types": "./dist/index.d.ts",
+-			"import": "./dist/index.js"
++			"import": "./dist/index.js",
++			"default": "./dist/index.js"
+ 		},
+ 		"./package.json": "./package.json"
+ 	},
+diff --git a/packages/mcp/package.json b/packages/mcp/package.json
+--- a/packages/mcp/package.json
++++ b/packages/mcp/package.json
+@@ -9,17 +9,20 @@
+ 		".": {
+ 			"source": "./src/index.ts",
+ 			"types": "./dist/index.d.ts",
+-			"import": "./dist/index.js"
++			"import": "./dist/index.js",
++			"default": "./dist/index.js"
+ 		},
+ 		"./oauth": {
+ 			"source": "./src/oauth/index.ts",
+ 			"types": "./dist/oauth/index.d.ts",
+-			"import": "./dist/oauth/index.js"
++			"import": "./dist/oauth/index.js",
++			"default": "./dist/oauth/index.js"
+ 		},
+ 		"./testing": {
+ 			"source": "./src/testing/index.ts",
+ 			"types": "./dist/testing/index.d.ts",
+-			"import": "./dist/testing/index.js"
++			"import": "./dist/testing/index.js",
++			"default": "./dist/testing/index.js"
+ 		}
+ 	},
+ 	"sideEffects": false,
+diff --git a/packages/schema/package.json b/packages/schema/package.json
+--- a/packages/schema/package.json
++++ b/packages/schema/package.json
+@@ -9,12 +9,14 @@
+ 		".": {
+ 			"source": "./src/index.ts",
+ 			"types": "./dist/index.d.ts",
+-			"import": "./dist/index.js"
++			"import": "./dist/index.js",
++			"default": "./dist/index.js"
+ 		},
+ 		"./formats": {
+ 			"source": "./src/formats/index.ts",
+ 			"types": "./dist/formats/index.d.ts",
+-			"import": "./dist/formats/index.js"
++			"import": "./dist/formats/index.js",
++			"default": "./dist/formats/index.js"
+ 		}
+ 	},
+ 	"sideEffects": false,
+diff --git a/packages/telemetry/package.json b/packages/telemetry/package.json
+--- a/packages/telemetry/package.json
++++ b/packages/telemetry/package.json
+@@ -9,17 +9,20 @@
+ 		".": {
+ 			"source": "./src/index.ts",
+ 			"types": "./dist/index.d.ts",
+-			"import": "./dist/index.js"
++			"import": "./dist/index.js",
++			"default": "./dist/index.js"
+ 		},
+ 		"./render": {
+ 			"source": "./src/render.ts",
+ 			"types": "./dist/render.d.ts",
+-			"import": "./dist/render.js"
++			"import": "./dist/render.js",
++			"default": "./dist/render.js"
+ 		},
+ 		"./testing": {
+ 			"source": "./src/testing/index.ts",
+ 			"types": "./dist/testing/index.d.ts",
+-			"import": "./dist/testing/index.js"
++			"import": "./dist/testing/index.js",
++			"default": "./dist/testing/index.js"
+ 		}
+ 	},
+ 	"files": [
+diff --git a/packages/codemode/package.json b/packages/codemode/package.json
+--- a/packages/codemode/package.json
++++ b/packages/codemode/package.json
+@@ -9,32 +9,38 @@
+ 		".": {
+ 			"source": "./src/index.ts",
+ 			"types": "./dist/index.d.ts",
+-			"import": "./dist/index.js"
++			"import": "./dist/index.js",
++			"default": "./dist/index.js"
+ 		},
+ 		"./declarations": {
+ 			"source": "./src/declarations.ts",
+ 			"types": "./dist/declarations.d.ts",
+-			"import": "./dist/declarations.js"
++			"import": "./dist/declarations.js",
++			"default": "./dist/declarations.js"
+ 		},
+ 		"./source": {
+ 			"source": "./src/source.ts",
+ 			"types": "./dist/source.d.ts",
+-			"import": "./dist/source.js"
++			"import": "./dist/source.js",
++			"default": "./dist/source.js"
+ 		},
+ 		"./portable": {
+ 			"source": "./src/portable.ts",
+ 			"types": "./dist/portable.d.ts",
+-			"import": "./dist/portable.js"
++			"import": "./dist/portable.js",
++			"default": "./dist/portable.js"
+ 		},
+ 		"./cloudflare": {
+ 			"source": "./src/cloudflare.ts",
+ 			"types": "./dist/cloudflare.d.ts",
+-			"import": "./dist/cloudflare.js"
++			"import": "./dist/cloudflare.js",
++			"default": "./dist/cloudflare.js"
+ 		},
+ 		"./worker": {
+ 			"source": "./src/runtime/worker.ts",
+ 			"types": "./dist/runtime/worker.d.ts",
+-			"import": "./dist/runtime/worker.js"
++			"import": "./dist/runtime/worker.js",
++			"default": "./dist/runtime/worker.js"
+ 		}
+ 	},
+ 	"files": [

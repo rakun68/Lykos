@@ -11,7 +11,7 @@ const ARTIFACTS: BootArtifacts = {
 };
 
 function promptWith(lykosBlock: string, contextFiles: string): string {
-  return `You are pi.\n\n${lykosBlock}\n\n<project_context>\n${contextFiles}\n</project_context>`;
+  return `You are engine.\n\n${lykosBlock}\n\n<project_context>\n${contextFiles}\n</project_context>`;
 }
 
 describe("T90 lykosOwnedRegion", () => {
@@ -22,9 +22,9 @@ describe("T90 lykosOwnedRegion", () => {
     assert.ok(!region.includes("git status"), "a CLAUDE.md that mentions git status is not head churn");
   });
 
-  it("excludes Pi's own base prompt before the boot heading", () => {
+  it("excludes Engine's own base prompt before the boot heading", () => {
     const prompt = promptWith(`${BOOT_HEADING}\ncwd: /repo`, "");
-    assert.ok(!lykosOwnedRegion(prompt).includes("You are pi."));
+    assert.ok(!lykosOwnedRegion(prompt).includes("You are engine."));
   });
 
   it("falls back to the whole prompt when there is no Lykos head", () => {

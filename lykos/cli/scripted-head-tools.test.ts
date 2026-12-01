@@ -102,12 +102,12 @@ describe("the frozen head lists the tools the model actually has (T154)", () => 
   });
 
   it("a tool list that really changes mid-session still triggers the drift warning", async () => {
-    // A Pi extension that drops `grep` from the active tools after the first turn.
+    // An Engine extension that drops `grep` from the active tools after the first turn.
     const dir = join(scriptedPiHost(), "npm", "node_modules", "demo-tool-dropper");
     mkdirSync(dir, { recursive: true });
     writeFileSync(
       join(dir, "index.js"),
-      'export default function (pi) {\n  pi.on("turn_end", () => pi.setActiveTools(pi.getActiveTools().filter((n) => n !== "grep")));\n}\n',
+      'export default function (engine) {\n  engine.on("turn_end", () => engine.setActiveTools(engine.getActiveTools().filter((n) => n !== "grep")));\n}\n',
     );
     const V = defaultExtensionVersion();
     const run = await runScriptedSession({

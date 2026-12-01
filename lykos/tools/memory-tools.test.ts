@@ -16,7 +16,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "@lykos/coding-agent";
 import { TOOL_CATALOG } from "../ledger/tool-catalog.js";
 import { measureToolset } from "../ledger/tool-schema.js";
 import {
@@ -177,7 +177,7 @@ describe("P10.6 D2: retain proposes, and says so", () => {
   it("says, in the text the model reads, that the memory is not active yet", async () => {
     const h = harness();
     try {
-      const res = await call(h.retain, { memory: "Pi renders tools, then system, then messages." });
+      const res = await call(h.retain, { memory: "Engine renders tools, then system, then messages." });
       assert.ok(res.text.includes(PROPOSAL_NOTICE), "the notice is verbatim in the result");
       assert.match(res.text, /PROPOSAL, not an active memory/);
       assert.match(res.text, /only a human running `lykos memory accept <id>` can activate it/);
@@ -775,7 +775,7 @@ describe("P10.6 D8: the registry, the catalog and the measured tax", () => {
     // rather than mounted — 639 together, since array wrapping means the pair
     // is not the sum of the two. Nothing about this file's tool moved; this
     // line prices the surface it is being compared against.
-    assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2255);
+    assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2285);
     // The mounted set is what moved: 4065 tokens / 16297 bytes before this
     // ticket, 5322 / 21337 after it, and 6430 / 25773 once ticket 19 mounted
     // `eval` and `github` too. None of it rides a request — `tool_call`
@@ -788,8 +788,8 @@ describe("P10.6 D8: the registry, the catalog and the measured tax", () => {
     // and context tools, 8605 / 34500 after them. The five figures this test
     // OWNS are unchanged.
     const mounted = measureToolset(MOUNTED_TOOLS);
-    assert.equal(mounted.tokens, 9023);
-    assert.equal(mounted.bytes, 36175);
+    assert.equal(mounted.tokens, 9035);
+    assert.equal(mounted.bytes, 36226);
   });
 
   it("registers all five through loadTools, so tool_call can reach them", async () => {

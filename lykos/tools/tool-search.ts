@@ -2,7 +2,7 @@
 // Exact-name first; BM25 ranking only sees queries that missed the name.
 
 import { Type } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import { TOOL_REGISTRY } from "./tool-surface.js";
 import { renderMountedToolSchema } from "./tool-call.js";
 import { rankByBm25, searchTextForTool } from "./tool-search-bm25.js";

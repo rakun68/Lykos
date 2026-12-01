@@ -1,24 +1,24 @@
 // T29 — the declarative third-party extension surface (`docs/10-phase2-tasks.md`,
-// `docs/06-extension-policy.md` §1 and §3, `problems/13-separation-from-pi.md`
+// `docs/06-extension-policy.md` §1 and §3, `problems/13-separation-from-engine.md`
 // mitigations 1 and 4, `problems/14-extension-sprawl.md`).
 //
-// **What this task is, and is not.** Lykos can already load any Pi extension —
+// **What this task is, and is not.** Lykos can already load any Engine extension —
 // `additionalExtensionPaths` gets a deterministic caller-controlled position and
 // loads even under `noExtensions: true` (verified at source in T16.1), and
-// `pi-cache-optimizer` ships through that path today. What was missing is a way
+// `engine-cache-optimizer` ships through that path today. What was missing is a way
 // for a *user* to say "also load extension X" without editing Lykos. This
 // module is that declaration and its translation, and nothing else.
 //
 // **Two surfaces, deliberately separate.**
 //   - **`lykos extensions install`** is the *installation* surface: it npm-installs
-//     a pinned set into Pi's own package prefix on the host. A runtime
+//     a pinned set into Engine's own package prefix on the host. A runtime
 //     `npm install` at session start would be both a startup tax and a
 //     supply-chain hole (`problems/11`).
 //   - **`config.yaml` is the *activation* surface**: which of them a session
 //     actually loads, in what order, at which hop.
 // `lykos doctor` reconciles the two (T29.5). Adding a genuinely new extension is
 // therefore one line here, and **no change to any
-// Lykos code and no patch to Pi or to any extension** — which is the accretion
+// Lykos code and no patch to Engine or to any extension** — which is the accretion
 // `problems/13` exists to prevent.
 //
 // **Translation happens at the boundary, never inside the extension.** A
@@ -31,6 +31,7 @@
 // point at.
 
 import { createHash } from "node:crypto";
+import { UPSTREAM_HASHLINE_EDIT_PACKAGE } from "../compat/pi-extensions.js";
 import { REGISTRY_OFF_TOOLS } from "../tools/tool-surface.js";
 import {
   defaultExtensionPath,
@@ -44,7 +45,7 @@ export const HOP0_SCOPE = "hop0";
 
 /**
  * T147 (backlog D25): the config.yaml key that declares LYKOS extensions —
- * packages written against `extensions/api.ts`, not Pi's API. Same entry
+ * packages written against `extensions/api.ts`, not Engine's API. Same entry
  * shape as `extensions:` (`ExtensionDecl`), resolved to the same per-machine
  * path, reported missing by the same notice and installed by the same host
  * install path. Only the loader differs (`extensions/load.ts`).
@@ -175,17 +176,17 @@ export function hop0Extensions(extensions: readonly ResolvedExtension[]): Resolv
 }
 
 /**
- * The extension that replaces Pi's `read` and `edit` with per-line
+ * The extension that replaces Engine's `read` and `edit` with per-line
  * `LINE#HASH:content` anchors (`docs/reference/extension-policy.md`).
  * T97.1 activated it as a default; T168 (ADR-0031) took it out of the defaults
  * and the scaffold, and boot drops it if a config still declares it.
  */
-export const HASHLINE_EDIT_EXTENSION = "pi-hashline-edit";
+export const HASHLINE_EDIT_EXTENSION = UPSTREAM_HASHLINE_EDIT_PACKAGE;
 
 /**
- * T168 (ADR-0031) — one editor, so `pi-hashline-edit` is never loaded.
+ * T168 (ADR-0031) — one editor, so `engine-hashline-edit` is never loaded.
  *
- * It registers its own `read` and `edit` under Pi's tool names. Lykos's
+ * It registers its own `read` and `edit` under Engine's tool names. Lykos's
  * numbered `read` and text-replacement `edit` are registered under the same
  * two names, and which of two same-named tools wins is decided by load order
  * rather than by anybody. Lykos has one edit mode and ADR-0031 rejected
@@ -230,11 +231,11 @@ export function withoutHashlineEdit(extensions: readonly ResolvedExtension[]): {
 // tree, the same reason `doctor.ts` keeps `reconcileHostExtensions` free of file IO.
 // ---------------------------------------------------------------------------
 
-/** Where Pi installs its packages under an agent dir, host or container. */
+/** Where Engine installs its packages under an agent dir, host or container. */
 export function hostExtensionPath(agentDir: string, name: string): string {
-  // Both separators: the host may be Windows, where `PI_CODING_AGENT_DIR` and
+  // Both separators: the host may be Windows, where `LYKOS_CODING_AGENT_DIR` and
   // `homedir()` both produce backslashes. The joined segments stay forward-slashed
-  // because that is what Pi's loader emits, and Node accepts
+  // because that is what Engine's loader emits, and Node accepts
   // either on Windows.
   const root = agentDir.replace(/[\\/]+$/, "");
   return `${root}/npm/node_modules/${name}`;
@@ -264,10 +265,10 @@ export function resolveHostExtensions(
   agentDir: string,
   exists: (path: string) => boolean,
   /**
-   * T148: which list this is — `extensions:` (Pi) or `lykos_extensions:` — so
+   * T148: which list this is — `extensions:` (Engine) or `lykos_extensions:` — so
    * a default extension resolves only from the list its API belongs to.
    */
-  kind: DefaultExtensionKind = "pi",
+  kind: DefaultExtensionKind = "engine",
 ): HostExtensionResolution {
   const loaded: HostExtension[] = [];
   const missing: HostExtension[] = [];
@@ -340,7 +341,7 @@ export function extensionSetLabel(extensions: readonly ResolvedExtension[]): str
  * Specialists band 2 ticket 02: the environment surface for tool restriction
  * enforcement (D2). All three names and the codec live HERE and nowhere else.
  *
- * The guard extension is loaded by Pi through jiti with `moduleCache: false`,
+ * The guard extension is loaded by Engine through jiti with `moduleCache: false`,
  * so it is evaluated as its own module graph rather than sharing this process's
  * import cache. A second copy of the encoding in that file would be a second
  * source of truth across a boundary neither side can see, and the first change

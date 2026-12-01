@@ -1,7 +1,7 @@
 // The Cloud Code Assist `streamSimple` for google-antigravity and
-// google-gemini-cli. Pi 0.84.3 has no implementation of this wire protocol;
+// google-gemini-cli. Engine 0.84.3 has no implementation of this wire protocol;
 // Lykos registers this one through `ModelRuntime.registerProvider` and never
-// patches Pi.
+// patches Engine.
 //
 // Kept: request building (both envelopes), SSE parsing, text, thinking (with
 // thought signatures), tool calls, usage, finish reasons, in-band and HTTP
@@ -10,13 +10,13 @@
 // Dropped, and why:
 // - Retries of every kind (fetchWithRetry on 429/5xx, the Antigravity
 //   daily -> sandbox endpoint failover, the empty-stream retries). A failure
-//   surfaces at once so Pi's own retry and ticket 05's rotation decide.
+//   surfaces at once so Engine's own retry and ticket 05's rotation decide.
 // - First-event and idle watchdog timers; the caller's AbortSignal is honoured.
 // - Stream markup healing and the Flash planning-leak buffer (plan D1).
 // - Image generation, raw request dumps, telemetry and provider session state.
 //   The Antigravity request envelope is stateless
 //   (fresh agent/trajectory ids, session id hashed from the first user text).
-// - The forced-tool directive: Pi's `toolChoice` is only "auto" | "none".
+// - The forced-tool directive: Engine's `toolChoice` is only "auto" | "none".
 // - A full JSON-schema normaliser. `sanitizeToolSchema` below strips the
 //   keywords Google rejects and collapses unions.
 // - Cost: every model is registered at zero cost (AGENTS.md rule 5).
@@ -24,23 +24,25 @@
 // Errors carry the HTTP status and body as `Cloud Code Assist API error: <status> <body>`
 // so ticket 05's classifier can read them from the error event's message.
 
+import type { JsonObject } from "@lykos/ai";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { antigravityUserAgent, extractGoogleValidationUrl, formatGoogleValidationRequiredMessage, geminiCliHeaders } from "./project.js";
 import type {
   AssistantMessage,
   AssistantMessageEvent,
   FetchLike,
-  PiContext,
-  PiEventStream,
-  PiMessage,
-  PiModel,
-  PiSimpleStreamOptions,
-  PiTool,
+  EngineContext,
+  EngineEventStream,
+  EngineMessage,
+  EngineModel,
+  EngineSimpleStreamOptions,
+  EngineTool,
   StreamSimpleFn,
   TextContent,
   ThinkingContent,
   ToolCall,
 } from "./types.js";
+import { flattenTranscript } from "./types.js";
 import { ANTIGRAVITY_MODEL_WIRE_PROFILES, type Effort, type WireModel, wireModel } from "./wire-models.js";
 
 const DEFAULT_ENDPOINT = "https://cloudcode-pa.googleapis.com";
@@ -61,8 +63,8 @@ const MIN_OUTPUT_TOKENS = 1024;
 const OUTPUT_CAP_WHEN_UNKNOWN = 64_000;
 
 // ---------------------------------------------------------------------------
-// Event stream: the async-iterable + `result()` surface Pi consumes. Pi's own
-// class lives in `@earendil-works/pi-ai`, which Lykos cannot resolve; Pi's
+// Event stream: the async-iterable + `result()` surface Engine consumes. Engine's own
+// class lives in `@lykos/ai`, which Lykos cannot resolve; Engine's
 // `lazyStream` only iterates the stream and awaits `result()`.
 // ---------------------------------------------------------------------------
 
@@ -242,11 +244,11 @@ function googleLevel(effort: Effort, meta: WireModel | undefined): "MINIMAL" | "
   return "HIGH";
 }
 
-function wireIdFor(model: PiModel, meta: WireModel | undefined, effort: Effort | undefined): string {
+function wireIdFor(model: EngineModel, meta: WireModel | undefined, effort: Effort | undefined): string {
   return meta?.thinking?.effortRouting?.[effort ?? "off"] ?? meta?.requestModelId ?? model.id;
 }
 
-export function chooseThinking(model: PiModel, meta: WireModel | undefined, options: PiSimpleStreamOptions | undefined): ThinkingChoice {
+export function chooseThinking(model: EngineModel, meta: WireModel | undefined, options: EngineSimpleStreamOptions | undefined): ThinkingChoice {
   let reasoning = options?.reasoning as Effort | undefined;
   // Mandatory-reasoning endpoints reject thinking off; clamp to the default effort.
   if (reasoning === undefined && model.reasoning && meta?.thinking?.requiresEffort && !meta.thinking.suppressWhenOff) {
@@ -261,7 +263,7 @@ export function chooseThinking(model: PiModel, meta: WireModel | undefined, opti
         thinking: { includeThoughts: true, thinkingLevel: googleLevel(effort, meta) },
       };
     }
-    let budget = options?.thinkingBudgets?.[effort as keyof NonNullable<PiSimpleStreamOptions["thinkingBudgets"]>] ??
+    let budget = options?.thinkingBudgets?.[effort as keyof NonNullable<EngineSimpleStreamOptions["thinkingBudgets"]>] ??
       meta?.thinking?.effortBudgets?.[effort] ??
       GOOGLE_THINKING[effort];
     const uncapped = options?.maxTokens === undefined ? OUTPUT_CAP_WHEN_UNKNOWN : options.maxTokens + budget;
@@ -304,8 +306,8 @@ function normalizeToolCallId(id: string): string {
  * aborted assistant turns are not replayed, and a tool call that never got a
  * result receives a synthetic error result, so every functionCall is answered.
  */
-function transformMessages(messages: readonly PiMessage[]): PiMessage[] {
-  const out: PiMessage[] = [];
+function transformMessages(messages: readonly EngineMessage[]): EngineMessage[] {
+  const out: EngineMessage[] = [];
   let pending: ToolCall[] = [];
   const flushPending = (): void => {
     for (const call of pending) {
@@ -338,7 +340,7 @@ function transformMessages(messages: readonly PiMessage[]): PiMessage[] {
   return out;
 }
 
-export function convertMessages(model: PiModel, meta: WireModel | undefined, context: PiContext): Content[] {
+export function convertMessages(model: EngineModel, meta: WireModel | undefined, context: EngineContext): Content[] {
   const contents: Content[] = [];
   const compat = meta?.compat ?? {};
   const supportsImages = model.input.includes("image");
@@ -544,7 +546,7 @@ export function sanitizeToolSchema(node: unknown): unknown {
 }
 
 /** JSON-clone a tool's parameters: drops TypeBox's symbol keys and anything non-serialisable. */
-function plainSchema(tool: PiTool): unknown {
+function plainSchema(tool: EngineTool): unknown {
   try {
     return JSON.parse(JSON.stringify(tool.parameters ?? { type: "object", properties: {} })) as unknown;
   } catch {
@@ -556,7 +558,7 @@ function plainSchema(tool: PiTool): unknown {
  * Antigravity (and Claude on CCA) take the legacy `parameters` field;
  * Gemini CLI takes `parametersJsonSchema`. Both get the sanitised schema.
  */
-export function convertTools(tools: readonly PiTool[], meta: WireModel | undefined, isAntigravity: boolean): CloudCodeAssistRequest["request"]["tools"] {
+export function convertTools(tools: readonly EngineTool[], meta: WireModel | undefined, isAntigravity: boolean): CloudCodeAssistRequest["request"]["tools"] {
   if (tools.length === 0) return undefined;
   const legacy = isAntigravity || meta?.compat.ccaLegacyParametersSchema === true;
   return [
@@ -596,7 +598,7 @@ function randomSignedDecimal(): string {
   }
 }
 
-function firstUserText(context: PiContext): string | undefined {
+function firstUserText(context: EngineContext): string | undefined {
   for (const m of context.messages) {
     if (m.role !== "user") continue;
     if (typeof m.content === "string") return m.content;
@@ -606,10 +608,10 @@ function firstUserText(context: PiContext): string | undefined {
 }
 
 export function buildRequest(
-  model: PiModel,
-  context: PiContext,
+  model: EngineModel,
+  context: EngineContext,
   projectId: string,
-  options: PiSimpleStreamOptions | undefined,
+  options: EngineSimpleStreamOptions | undefined,
   isAntigravity: boolean,
 ): CloudCodeAssistRequest {
   const meta = wireModel(model.provider, model.id);
@@ -735,11 +737,11 @@ function nextToolCallId(name: string): string {
 }
 
 function requestHeaders(
-  model: PiModel,
+  model: EngineModel,
   meta: WireModel | undefined,
   accessToken: string,
   isAntigravity: boolean,
-  extra: PiSimpleStreamOptions["headers"],
+  extra: EngineSimpleStreamOptions["headers"],
 ): Record<string, string> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${accessToken}`,
@@ -761,15 +763,15 @@ function requestHeaders(
 }
 
 export interface CcaStreamDeps {
-  /** Used when Pi passes no `fetch` in the stream options. Defaults to the global fetch. */
+  /** Used when Engine passes no `fetch` in the stream options. Defaults to the global fetch. */
   fetch?: FetchLike;
 }
 
 async function run(
   stream: CcaEventStream,
-  model: PiModel,
-  context: PiContext,
-  options: PiSimpleStreamOptions | undefined,
+  model: EngineModel,
+  context: EngineContext,
+  options: EngineSimpleStreamOptions | undefined,
   deps: CcaStreamDeps,
 ): Promise<void> {
   const output: AssistantMessage = {
@@ -892,7 +894,7 @@ async function run(
             type: "toolCall",
             id: needsNewId ? nextToolCallId(part.functionCall.name || "tool") : provided,
             name: part.functionCall.name || "",
-            arguments: (part.functionCall.args ?? {}) as Record<string, unknown>,
+            arguments: (part.functionCall.args ?? {}) as JsonObject,
             ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
           };
           output.content.push(toolCall);
@@ -964,7 +966,7 @@ async function run(
 export function createCcaStreamSimple(deps: CcaStreamDeps = {}): StreamSimpleFn {
   return (model, context, options) => {
     const stream = new CcaEventStream();
-    void run(stream, model, context, options, deps);
-    return stream as unknown as PiEventStream;
+    void run(stream, model, flattenTranscript(context), options, deps);
+    return stream as unknown as EngineEventStream;
   };
 }

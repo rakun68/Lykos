@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "@lykos/coding-agent";
 import { DenialLog, type ApprovalDecision, type ApprovalGate, type ApprovalRequest } from "../gate/approval.js";
 import { tierForAction } from "../gate/modes.js";
 import type { GitRun } from "../git/host-git.js";
@@ -41,7 +41,7 @@ function stubGit() {
   return { git, calls, envs };
 }
 
-/** What the model is sent: the result text, and whether the call failed (Pi turns a throw into an error result). */
+/** What the model is sent: the result text, and whether the call failed (Engine turns a throw into an error result). */
 async function run(tool: ToolDefinition, params: Record<string, unknown>) {
   try {
     const out = (await tool.execute("id", params as never, undefined, undefined, undefined as never)) as {

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { buildHeadView } from "./head-view.js";
-import { piHostDir } from "../config/pi-host.js";
+import { lykosHomeDir } from "../config/home.js";
 import { assembleBootHead, assembleIdentityHead, HeadContract, IDENTITY_HEADING } from "./head-contract.js";
 import { assembleDietHead, assembleOutputDietHead, DIET_HEADING, OUTPUT_DIET_HEADING } from "../loop/prompt-diet.js";
 import { BOOT_HEADING } from "./head-contract.js";
@@ -36,14 +36,14 @@ function tempProject(): string {
 const ENV: NodeJS.ProcessEnv = {};
 
 describe("buildHeadView — the environment is the host session's (ADR-0036, #47)", () => {
-  it("reports the workspace, this platform, and the pi-host agent dir a session boots with", () => {
+  it("reports the workspace, this platform, and the lykos-home agent dir a session boots with", () => {
     const dir = tempProject();
     try {
       const view = buildHeadView({ cwd: dir, env: ENV, gitHead: HEAD });
       assert.equal(view.environment.cwd, dir);
       assert.equal(view.environment.platform, process.platform);
       assert.equal(view.environment.project, basename(dir));
-      assert.equal(view.environment.agentDir, piHostDir(ENV));
+      assert.equal(view.environment.agentDir, lykosHomeDir(ENV));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

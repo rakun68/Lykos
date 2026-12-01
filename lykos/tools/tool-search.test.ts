@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
-import { defineTool } from "@earendil-works/pi-coding-agent";
+import {
+  createAgentSession,
+  createToolSearchExtension,
+  DefaultResourceLoader,
+  defineTool,
+  SessionManager,
+  SettingsManager,
+} from "@lykos/coding-agent";
 import { Type, type TSchema } from "typebox";
 import { TOOL_CATALOG } from "../ledger/tool-catalog.js";
 import { measureToolset } from "../ledger/tool-schema.js";
@@ -197,6 +207,76 @@ describe("P10.2 tool_search BM25 ranking", () => {
 
     const zero = await call(search, { query: "find", limit: 0 });
     assert.ok(textOf(zero).includes("limit must be greater than 0"));
+  });
+
+  it("compares top-ranked discovery over the same mounted tool metadata (#68)", async (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "lykos-overlap-search-"));
+    let dispose: (() => void) | undefined;
+    t.after(() => {
+      dispose?.();
+      rmSync(cwd, { recursive: true, force: true });
+    });
+    const settingsManager = SettingsManager.inMemory({ cacheWarming: "off" });
+    const resourceLoader = new DefaultResourceLoader({
+      cwd,
+      agentDir: cwd,
+      settingsManager,
+      noExtensions: true,
+      extensionFactories: [{ name: "overlap-search", factory: createToolSearchExtension() }],
+    });
+    await resourceLoader.reload();
+    const { session } = await createAgentSession({
+      cwd, agentDir: cwd, settingsManager, resourceLoader,
+      sessionManager: SessionManager.inMemory(cwd),
+      tools: ["+tool_search"],
+      customTools: mounted.map((tool) => ({ ...tool, exposure: "deferred" })),
+    });
+    dispose = () => session.dispose();
+    const engineSearch = session.agent.state.tools.find((tool) => tool.name === "tool_search");
+    assert.ok(engineSearch);
+    const harnessSearch = buildToolSearchTool({ tools: mounted });
+    const queries = [
+      ["find", "find"],
+      ["steer_subagent", "steer_subagent"],
+      ["search for files by glob pattern", "find"],
+      ["list directory contents alphabetically", "ls"],
+      ["rename a symbol across files", "lsp"],
+      ["check repository for vulnerabilities", "security_scan"],
+      ["retrieve stored memories", "recall"],
+      ["label the latest checkpoint", "checkpoint"],
+      ["label the current checkpoint before changing the working tree", "checkpoint"],
+      ["xyzzynotatoolnameqqq", undefined],
+    ] as const;
+    const initial = session.getActiveToolNames();
+    assert.deepEqual(
+      session.getAllTools().filter((tool) => tool.exposure === "deferred").map((tool) => tool.name).sort(),
+      mounted.map((tool) => tool.name).sort(),
+    );
+    const measured: Array<{ query: string; expected: string | null; harness: string | null; engine: string | null }> = [];
+    for (const [query, expected] of queries) {
+      const result = await call(harnessSearch, { query, limit: 1 });
+      const details = result.details;
+      const harnessMatch: unknown = details?.kind === "exact"
+        ? details.name
+        : Array.isArray(details?.names) ? details.names[0] : undefined;
+      session.setActiveToolsByName(initial);
+      await engineSearch.execute("overlap", { query, limit: 1 });
+      const loaded = session.getActiveToolNames().filter((name) => !initial.includes(name));
+      assert.ok(loaded.length <= 1, "Engine must apply the requested limit");
+      assert.ok(harnessMatch === undefined || typeof harnessMatch === "string");
+      const engineMatch = loaded[0];
+      measured.push({ query, expected: expected ?? null, harness: harnessMatch ?? null, engine: engineMatch ?? null });
+    }
+    assert.deepEqual(measured.slice(0, 2).map(({ harness, engine }) => [harness, engine]),
+      [["find", "find"], ["steer_subagent", "steer_subagent"]]);
+    assert.deepEqual(measured.at(-1), { query: "xyzzynotatoolnameqqq", expected: null, harness: null, engine: null });
+    t.diagnostic(JSON.stringify(measured));
+    t.diagnostic(JSON.stringify({
+      harnessTop1: measured.filter((row) => row.harness === row.expected).length,
+      engineTop1: measured.filter((row) => row.engine === row.expected).length,
+      count: measured.length,
+      candidates: mounted.length,
+    }));
   });
 });
 

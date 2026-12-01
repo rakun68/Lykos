@@ -54,7 +54,7 @@ function world(): { root: string; workspace: string; env: NodeJS.ProcessEnv; dir
     root,
     workspace,
     dir: join(root, "run"),
-    env: { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, ".pi", "agent"), LYKOS_CREDENTIALS_DB: dbPath },
+    env: { HOME: home, USERPROFILE: home, LYKOS_CODING_AGENT_DIR: join(home, ".lykos", "agent"), LYKOS_CREDENTIALS_DB: dbPath },
   };
 }
 

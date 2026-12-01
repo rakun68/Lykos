@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
-import type { ToolCallEvent } from "@earendil-works/pi-coding-agent";
+import type { ToolCallEvent } from "@lykos/coding-agent";
 import { parseTaskFile } from "../delegate/task-file.js";
 import { collectPathRules, decidePath, type PathContext } from "../gate/path-rules.js";
 import { loadConfig } from "../config/load.js";

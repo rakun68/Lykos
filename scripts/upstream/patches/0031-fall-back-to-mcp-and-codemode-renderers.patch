@@ -1,0 +1,181 @@
+diff --git a/packages/coding-agent/src/core/agent-session.ts b/packages/coding-agent/src/core/agent-session.ts
+--- a/packages/coding-agent/src/core/agent-session.ts
++++ b/packages/coding-agent/src/core/agent-session.ts
+@@ -80,6 +80,7 @@ import {
+ } from "./compaction/index.ts";
+ import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "./defaults.ts";
+ import type { ToolHtmlRenderer } from "./export-html/index.ts";
++import { withFallbackRenderers } from "./tools/renderers/fallback.ts";
+ import {
+ 	type AgentActivityOutcome,
+ 	type BoundaryContextPreview,
+@@ -4485,15 +4486,14 @@ export class AgentSession {
+ 
+ 		// Create tool renderer if we have an extension runner (for custom tool HTML rendering)
+ 		const toolRenderer: ToolHtmlRenderer = createToolHtmlRenderer({
+-			getToolRenderers: (name) => {
+-				const resolved = withBuiltInRenderers(
+-					name,
+-					this._extensionRunner.resolveToolRenderers(name, () => this.getToolDefinition(name)),
+-				);
+-				if (resolved) return resolved;
+-				if (name === "codemode") return codemodeRenderers;
+-				return getMcpToolRenderers(name);
+-			},
++			getToolRenderers: (name) =>
++				withFallbackRenderers(
++					withBuiltInRenderers(
++						name,
++						this._extensionRunner.resolveToolRenderers(name, () => this.getToolDefinition(name)),
++					),
++					name === "codemode" ? codemodeRenderers : getMcpToolRenderers(name),
++				),
+ 			theme,
+ 			cwd: this.sessionManager.getCwd(),
+ 		});
+diff --git a/packages/coding-agent/src/core/tools/renderers/fallback.ts b/packages/coding-agent/src/core/tools/renderers/fallback.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/coding-agent/src/core/tools/renderers/fallback.ts
+@@ -0,0 +1,21 @@
++import type { ToolRenderers } from "../../extensions/types.ts";
++
++/**
++ * Give a tool that draws nothing itself the `fallback` renderers. A registered definition without
++ * `renderCall` or `renderResult` would otherwise hide the fallback, as MCP and codemode tools do now
++ * that their renderers load apart from the tool.
++ */
++export function withFallbackRenderers<TDefinition extends ToolRenderers>(
++	definition: TDefinition | undefined,
++	fallback: ToolRenderers | undefined,
++): TDefinition | ToolRenderers | undefined {
++	if (!fallback) return definition;
++	if (!definition) return fallback;
++	if (definition.renderCall || definition.renderResult) return definition;
++	return {
++		...definition,
++		renderCall: fallback.renderCall,
++		renderResult: fallback.renderResult,
++		renderShell: definition.renderShell ?? fallback.renderShell,
++	};
++}
+diff --git a/packages/coding-agent/src/extensions/codemode/index.ts b/packages/coding-agent/src/extensions/codemode/index.ts
+--- a/packages/coding-agent/src/extensions/codemode/index.ts
++++ b/packages/coding-agent/src/extensions/codemode/index.ts
+@@ -8,6 +8,7 @@
+ 
+ import type { ExtensionAPI, ExtensionFactory, ToolRenderers } from "../../core/extensions/types.ts";
+ import { SETTINGS_DEFAULTS } from "../../core/settings-defaults.ts";
++import { withFallbackRenderers } from "../../core/tools/renderers/fallback.ts";
+ import type { CodemodeMode } from "../../core/settings-manager.ts";
+ import { CODEMODE_TOOL_NAME, createCodemodeToolDefinition } from "./tool.ts";
+ 
+@@ -40,7 +41,7 @@ export function createCodemodeExtension(options: CodemodeExtensionOptions = {}):
+ 		});
+ 		lykos.registerToolRenderer((toolName, next) => {
+ 			if (toolName !== CODEMODE_TOOL_NAME) return next();
+-			return next() ?? codemodeToolRenderers;
++			return withFallbackRenderers(next(), codemodeToolRenderers);
+ 		});
+ 		lykos.registerTool({
+ 			...createCodemodeToolDefinition({
+diff --git a/packages/coding-agent/src/modes/interactive/interactive-mode.ts b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
+--- a/packages/coding-agent/src/modes/interactive/interactive-mode.ts
++++ b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
+@@ -125,6 +125,7 @@ import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.
+ import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
+ import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
+ import { isInstallTelemetryEnabled } from "../../core/telemetry.ts";
++import { withFallbackRenderers } from "../../core/tools/renderers/fallback.ts";
+ import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
+ import { getMcpToolRenderers } from "../../extensions/mcp/renderers.ts";
+ import type { TruncationResult } from "../../core/tools/truncate.ts";
+@@ -2387,7 +2388,10 @@ export class InteractiveMode {
+ 	 */
+ 	private getRegisteredToolDefinition(toolName: string) {
+ 		return this.session.extensionRunner.resolveToolRenderers(toolName, () =>
+-			withBuiltInRenderers(toolName, this.session.getToolDefinition(toolName)) ?? getMcpToolRenderers(toolName),
++			withFallbackRenderers(
++				withBuiltInRenderers(toolName, this.session.getToolDefinition(toolName)),
++				getMcpToolRenderers(toolName),
++			),
+ 		);
+ 	}
+ 
+diff --git a/packages/coding-agent/test/suite/regressions/10285-mcp-tool-renderers.test.ts b/packages/coding-agent/test/suite/regressions/10285-mcp-tool-renderers.test.ts
+--- a/packages/coding-agent/test/suite/regressions/10285-mcp-tool-renderers.test.ts
++++ b/packages/coding-agent/test/suite/regressions/10285-mcp-tool-renderers.test.ts
+@@ -1,9 +1,11 @@
+ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
++import { Type } from "typebox";
+ import { describe, expect, it } from "vitest";
+ import type { Container } from "@lykos/tui";
+ import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
++import type { ExtensionFactory } from "../../../src/core/extensions/types.ts";
+ import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
+ import { SessionManager } from "../../../src/core/session-manager.ts";
+ import { createMcpExtension } from "../../../src/extensions/mcp/index.ts";
+@@ -14,6 +16,17 @@ import { createHarness } from "../harness.ts";
+ 
+ const mcpExtension = createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }) });
+ 
++// A connected server's tool: registered, with no renderers of its own, as createMcpToolDefinition builds it.
++const registeredMcpTool: ExtensionFactory = (lykos) => {
++	lykos.registerTool({
++		name: "mcp__my_docs__search",
++		label: "my_docs/search",
++		description: "Search the docs.",
++		parameters: Type.Object({ query: Type.String() }),
++		execute: async () => ({ content: [], details: undefined }),
++	});
++};
++
+ describe("MCP tool renderers", () => {
+ 	function appendMcpCall(sessionManager: SessionManager): void {
+ 		sessionManager.appendMessage({ role: "user", content: "search", timestamp: 1 });
+@@ -74,4 +87,43 @@ describe("MCP tool renderers", () => {
+ 			rmSync(dir, { recursive: true, force: true });
+ 		}
+ 	});
++
++	it("renders registered MCP tools that carry no renderers of their own", async () => {
++		initTheme("dark");
++		const sessionManager = SessionManager.inMemory();
++		appendMcpCall(sessionManager);
++		const harness = await createHarness({ extensionFactories: [mcpExtension, registeredMcpTool], sessionManager });
++		try {
++			expect(harness.session.getToolDefinition("mcp__my_docs__search")?.renderCall).toBeUndefined();
++			const host: Pick<AgentSessionRuntime, "session" | "setBeforeSessionInvalidate" | "setRebindSession"> = {
++				session: harness.session,
++				setBeforeSessionInvalidate() {},
++				setRebindSession() {},
++			};
++			const mode = new InteractiveMode(host as AgentSessionRuntime, { terminal: new VirtualTerminal() });
++			mode.renderInitialMessages();
++			const { chatContainer } = mode as unknown as { chatContainer: Container };
++			expect(stripAnsi(chatContainer.render(100).join("\n"))).toContain('my_docs/search query="lykos"');
++		} finally {
++			harness.cleanup();
++		}
++	});
++
++	it("renders registered MCP tools in HTML exports too", async () => {
++		initTheme("dark");
++		const dir = mkdtempSync(join(tmpdir(), "lykos-10285-"));
++		const sessionManager = SessionManager.create(dir, join(dir, "sessions"));
++		const harness = await createHarness({ extensionFactories: [mcpExtension, registeredMcpTool], sessionManager });
++		try {
++			appendMcpCall(sessionManager);
++
++			const html = readFileSync(await harness.session.exportToHtml(join(dir, "export.html")), "utf8");
++			const data = /<script id="session-data" type="application\/json">([^<]*)<\/script>/.exec(html)?.[1] ?? "";
++			const session = JSON.parse(Buffer.from(data, "base64").toString("utf8"));
++			expect(stripAnsi(session.renderedTools?.["call-1"]?.callHtml ?? "")).toContain("my_docs/search");
++		} finally {
++			harness.cleanup();
++			rmSync(dir, { recursive: true, force: true });
++		}
++	});
+ });

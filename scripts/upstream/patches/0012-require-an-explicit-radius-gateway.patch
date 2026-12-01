@@ -1,0 +1,16 @@
+diff --git a/packages/ai/src/providers/radius.ts b/packages/ai/src/providers/radius.ts
+--- a/packages/ai/src/providers/radius.ts
++++ b/packages/ai/src/providers/radius.ts
+@@ -26,9 +26,10 @@ type RadiusModel = Model<"lykos-messages"> | ClassifierModel<"lykos-decision">;
+ export function radiusProvider(options: RadiusProviderOptions = {}): Provider<"lykos-messages"> {
+ 	const id = options.id ?? "radius";
+ 	const name = options.name ?? "Radius";
+-	const gateway = normalizeRadiusGatewayUrl(options.gateway ?? DEFAULT_RADIUS_GATEWAY);
++	const configuredGateway = (options.gateway ?? process.env.LYKOS_RADIUS_GATEWAY)?.trim();
++	const gateway = configuredGateway ? normalizeRadiusGatewayUrl(configuredGateway) : undefined;
+ 	const baselineModels: RadiusModel[] =
+-		gateway === normalizeRadiusGatewayUrl(DEFAULT_RADIUS_GATEWAY)
++		gateway && gateway === normalizeRadiusGatewayUrl(DEFAULT_RADIUS_GATEWAY)
+ 			? (Object.values(RADIUS_MODELS) as RadiusModel[]).map((model) => ({ ...model, provider: id }))
+ 			: [];
+ 	// Gateway catalog for this account. Radius org owners can disable models, so once known it replaces

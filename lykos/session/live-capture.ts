@@ -127,7 +127,7 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
   /** T146: the next `turn_start`'s number — the same session-wide count the harness writes on checkpoints. T264: a resumed process continues it (`continues`). */
   private nextTurn = 0;
   /**
-   * T264: the checkpoint turn `turn` started from (`LiveRewind.checkpointOf`). Pi tells the extensions of a
+   * T264: the checkpoint turn `turn` started from (`LiveRewind.checkpointOf`). Engine tells the extensions of a
    * turn start before its subscribers, so the harness has taken it by the time this asks.
    */
   checkpointOf?: (turn: number) => string | undefined;

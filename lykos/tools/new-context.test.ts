@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import type { createAgentSession, CreateAgentSessionOptions } from "@earendil-works/pi-coding-agent";
+import type { createAgentSession, CreateAgentSessionOptions } from "@lykos/coding-agent";
 import { loadConfig } from "../config/load.js";
 import { AutoApproveGate } from "../gate/approval.js";
 import {
@@ -20,8 +20,8 @@ import { measureToolset } from "../ledger/tool-schema.js";
 import { riskForTool, tierForTool } from "./tool-risk.js";
 import { DEFAULT_RESIDENT_TOOLS, MOUNTED_TOOLS, RUNTIME_AVAILABLE_TOOLS, TOOL_REGISTRY } from "./tool-surface.js";
 
-// Ticket 08: keep Pi's agent dir (piHostDir) off the real ~/.lykos/pi-host.
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+// Ticket 08: keep Engine's agent dir (lykosHomeDir) off the real ~/.lykos.
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 async function call(
   tool: { execute: (...args: never[]) => unknown },
@@ -47,7 +47,7 @@ function makeStub(): typeof createAgentSession {
     return {
       session: {
         sessionId: `c-${Date.now()}`,
-        model: opts.model ?? { provider: "deepseek", id: "deepseek-v4-flash" },
+        model: opts.model ?? { provider: "deepseek", id: "deepseek-flash" },
         systemPrompt: "stub",
         getActiveToolNames: () => active,
         setActiveToolsByName: (n: string[]) => {
@@ -70,7 +70,7 @@ function makeCtx(dir: string, createSession?: typeof createAgentSession): SpawnC
     workspace: dir,
     ledgerPath: join(dir, "ledger.db"),
     config,
-    modelSpec: "deepseek/deepseek-v4-flash",
+    modelSpec: "deepseek/deepseek-flash",
     gate: new AutoApproveGate(),
     autoApprove: true,
     parentBrief: "brief",
@@ -252,7 +252,7 @@ describe("P10.6 D9: the registry, the catalog and the measured tax", () => {
     // rather than mounted — 639 together, since array wrapping means the pair
     // is not the sum of the two. Nothing about this file's tool moved; this
     // line prices the surface it is being compared against.
-    assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2255);
+    assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2285);
   });
 
   it("registers through loadTools, so tool_call can reach it", async () => {

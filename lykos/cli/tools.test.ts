@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { Ledger } from "../ledger/ledger.js";
-import { PI_DEFAULT_TOOLS } from "../ledger/tool-schema.js";
+import { ENGINE_DEFAULT_TOOLS } from "../ledger/tool-schema.js";
 import type { ToolRegistryEntry } from "../tools/tool-surface.js";
 import {
   DEFAULT_WINDOW_DAYS,
@@ -420,7 +420,7 @@ describe("lykos tools — the three sections", () => {
       model: "deepseek-v4-flash",
       tokens: { input: 900, output: 10, cacheRead: 100, cacheWrite: 0 },
       ts: new Date(Date.now() - 86_400_000),
-      toolNames: [...PI_DEFAULT_TOOLS],
+      toolNames: [...ENGINE_DEFAULT_TOOLS],
     });
     ledger.close();
 

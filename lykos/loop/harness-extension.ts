@@ -10,7 +10,7 @@
 //
 // `session/session.ts`'s own header has said so since T33, in the "deliberately
 // out of scope" note: "T21.2's live tool-result byte cap ... container-only
-// today; this path runs Pi's own default compaction and uncapped tool
+// today; this path runs Engine's own default compaction and uncapped tool
 // results." That note is what this task closes, so the note is now stale and
 // is updated in the same commit.
 //
@@ -18,14 +18,14 @@
 // `write`/`edit`/`bash` through `customTools` for the approval gate, so
 // clamping there would have been easy — and would have missed `read`, which
 // is the single largest producer of context bytes and is deliberately not
-// shadowed. Pi's `tool_result` hook sees every tool including `read`, and
+// shadowed. Engine's `tool_result` hook sees every tool including `read`, and
 // `DefaultResourceLoader` accepts `extensionFactories`, so this needs no
-// patch to Pi and no change to the tool surface: it registers ZERO tools,
+// patch to Engine and no change to the tool surface: it registers ZERO tools,
 // and the hop-0 schema tax is unchanged. That is the whole reason this is
 // an extension rather than the eleventh entry in a tool allowlist.
 //
 
-import type { InlineExtension, ToolResultEvent as PiToolResultEvent } from "@earendil-works/pi-coding-agent";
+import type { InlineExtension, ToolResultEvent as EngineToolResultEvent } from "@lykos/coding-agent";
 import { ToolResultDiet, type ToolResultEvent } from "./prompt-diet.js";
 import {
   budgetNotice,
@@ -176,7 +176,7 @@ export interface HarnessExtensionOpts {
   /** T264: the first turn's number: a resumed process continues the session's count. Absent, 0. */
   firstTurn?: number;
   /**
-   * T105: the hook surface. Present → `pre_tool` runs on Pi's `tool_call`
+   * T105: the hook surface. Present → `pre_tool` runs on Engine's `tool_call`
    * event (which sees every tool, including the `read` that
    * `gate/approval.ts` deliberately does not shadow) and `post_tool` runs
    * here, after the clamp, so a hook's note is text the model will see.
@@ -194,16 +194,16 @@ export interface HarnessExtensionOpts {
   /**
    * P4 T149: this is a READ-ONLY child session (`BootConfig.readOnly`). Every
    * call that would change a file (T143's one declaration) or whose declared
-   * tier is not `read` is blocked on Pi's `tool_call`, before the tool runs —
+   * tier is not `read` is blocked on Engine's `tool_call`, before the tool runs —
    * the last of the read-only layers, catching what the tool list and the
-   * gate did not: a tool a Pi package registered, reached by any route.
+   * gate did not: a tool an Engine package registered, reached by any route.
    */
   readOnly?: boolean;
   /** T199: the extension host for tool_call veto handlers (lykos-seal, etc.). */
   extensionHost?: LykosExtensionHost;
   /**
    * T259 (ADR-0061): the session's spec check. While `recorded()` is false, every edit, write and shell write is
-   * blocked on Pi's `tool_call` with the reason (`specCheckRefusal`). Absent: no gate.
+   * blocked on Engine's `tool_call` with the reason (`specCheckRefusal`). Absent: no gate.
    */
   specCheck?: { recorded(): boolean };
   /** Test seam. Defaults to the real environment. */
@@ -247,9 +247,12 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
   const pendingPreToolNotes: string[] = [];
   return {
     name: "lykos-harness",
-    factory: (pi) => {
-      // A model on `auto` sends no effort: Pi would send the "auto" its thinkingLevelMap holds (`config/model-efforts.ts`).
-      pi.on("before_provider_request", (event, ctx) => withoutAutoEffort(event.payload, ctx.model, ctx.thinkingLevel));
+    factory: (engine) => {
+      // A model on `auto` sends no effort: Engine would send the "auto" its thinkingLevelMap holds (`config/model-efforts.ts`).
+      engine.on("before_provider_request", (event, ctx) => withoutAutoEffort(event.payload, ctx.model, ctx.thinkingLevel));
+      // Engine 1.6.1 re-sends the last request while idle to keep its prompt cache warm. That spends money the
+      // ledger has not measured, so it stays off until a measurement decides it (ADR-0065, decision 9).
+      engine.on("cache_warming_decision", () => ({ action: "stop" }));
 
       // T150: the T109 continuation threshold watch that lived here is now the
       // `lykos-continuation` default extension (`extensions/defaults/`).
@@ -261,14 +264,14 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
       // a turn that only read things costs one `git write-tree`.
       //
       // T146: the turn is counted across the whole session, not taken from
-      // Pi's `turnIndex`, which restarts at every prompt — a second prompt's
+      // Engine's `turnIndex`, which restarts at every prompt — a second prompt's
       // "turn 0" would otherwise share a number with the first's. The live
-      // transcript counts the same `turn_start` events (Pi emits each to the
+      // transcript counts the same `turn_start` events (Engine emits each to the
       // extensions, then to subscribers), which is how `lykos show` pairs a
       // turn that changed files with the checkpoint taken before it.
       if (opts.checkpoint !== undefined) {
         const deps = opts.checkpoint;
-        pi.on("turn_start", () => {
+        engine.on("turn_start", () => {
           const turn = checkpointTurns.next++;
           const result = createCheckpoint(deps, `before turn ${turn}`, { turn });
           if (result.status === "created") obs.checkpoints += 1;
@@ -280,7 +283,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
         // to another turn, or another session. The first file-changing call
         // of such a turn gives it a checkpoint of its own, holding the tree
         // the turn started from. A turn that only reads writes nothing.
-        pi.on("tool_call", (event) => {
+        engine.on("tool_call", (event) => {
           const pending = checkpointTurns.unstamped;
           if (pending === undefined) return undefined;
           const e = event as { toolName?: string; input?: unknown };
@@ -295,13 +298,13 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
       } else if (opts.onTurnStart !== undefined) {
         // T263: no checkpoints, but the turns are still counted the same way.
         const told = opts.onTurnStart;
-        pi.on("turn_start", () => told(checkpointTurns.next++, undefined));
+        engine.on("turn_start", () => told(checkpointTurns.next++, undefined));
       }
 
       // P4 T149: a read-only child refuses anything that is not a read,
       // before a hook or the tool itself sees it.
       if (opts.readOnly === true) {
-        pi.on("tool_call", (event) => {
+        engine.on("tool_call", (event) => {
           const e = event as { toolName?: string; input?: unknown };
           const name = e.toolName ?? "?";
           if (isFileChangingCall(e.toolName, e.input) || tierForToolCall(name, e.input) !== "read") {
@@ -314,7 +317,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
       // T259: until the spec check is recorded, nothing that changes the repository runs.
       if (opts.specCheck !== undefined) {
         const gate = opts.specCheck;
-        pi.on("tool_call", (event) => {
+        engine.on("tool_call", (event) => {
           const e = event as { toolName?: string; input?: unknown };
           const reason = specCheckRefusal(e.toolName, e.input);
           return reason === undefined || gate.recorded() ? undefined : { block: true, reason };
@@ -324,7 +327,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
       // T199: Lykos extension tool_call veto handlers (lykos-seal, etc.).
       if (opts.extensionHost !== undefined) {
         const host = opts.extensionHost;
-        pi.on("tool_call", async (event) => {
+        engine.on("tool_call", async (event) => {
           const e = event as { toolName?: string; input?: unknown };
           const actualName = resolveActualToolName(e.toolName, e.input) ?? e.toolName ?? "";
           const actualArgs = resolveActualToolArgs(e.toolName, e.input) ?? (e.input as Record<string, unknown> | undefined) ?? {};
@@ -346,7 +349,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
       if (opts.hooks !== undefined) {
         const { registry, cwd } = opts.hooks;
         if (registry.has("pre_tool")) {
-          pi.on("tool_call", async (event) => {
+          engine.on("tool_call", async (event) => {
             const e = event as { toolName?: string; input?: Record<string, unknown> };
             const result = await registry.run("pre_tool", {
               cwd,
@@ -366,8 +369,8 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
         }
       }
 
-      pi.on("tool_result", async (event) => {
-        // Pi's ToolResultEvent is a discriminated union over tool names;
+      engine.on("tool_result", async (event) => {
+        // Engine's ToolResultEvent is a discriminated union over tool names;
         // ToolResultDiet reads only `toolName`, `input` and `content`, which
         // every member carries. The cast is to the structural subset this
         // module actually uses, not a widening of the SDK's type.
@@ -531,12 +534,12 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
         // SDK's content type without changing the value.
         //
         // The stagnation note is APPENDED to the failing result rather than
-        // sent as its own message: Pi's extension API has no per-turn message
+        // sent as its own message: Engine's extension API has no per-turn message
         // injection, and a tool result is already the thing the model reads
         // next. It lands in the tail, never the head — T17 is not suspended.
         const content = note === undefined ? applied.content : appendNote(applied.content, note);
         return {
-          content: content as PiToolResultEvent["content"],
+          content: content as EngineToolResultEvent["content"],
           ...(applied.details !== undefined ? { details: applied.details } : {}),
         };
       });

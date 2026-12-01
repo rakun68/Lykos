@@ -15,7 +15,7 @@ import { priceCall } from "./prices.js";
 import { loadSessionSummary, formatSessionSummary } from "./summary.js";
 import { readTranscript, transcriptDir, verifyTranscriptHash } from "../session/transcript.js";
 import { LiveTranscriptRecorder } from "../session/live-capture.js";
-import { PI_DEFAULT_PLUS_SUBAGENTS, PI_DEFAULT_TOOLS, measureToolset, piDefaultBaseline } from "./tool-schema.js";
+import { ENGINE_DEFAULT_PLUS_SUBAGENTS, ENGINE_DEFAULT_TOOLS, measureToolset, piDefaultBaseline } from "./tool-schema.js";
 import { resolveResidentTools } from "../tools/tool-surface.js";
 
 const OFF_PEAK = new Date("2026-08-29T12:00:00Z");
@@ -260,7 +260,7 @@ describe("ingestDelegateSnapshot", () => {
   });
 
   it("measures hop-0 schema tokens from activeTools and leaves hop-1 NULL", () => {
-    const tools = [...PI_DEFAULT_PLUS_SUBAGENTS];
+    const tools = [...ENGINE_DEFAULT_PLUS_SUBAGENTS];
     const expected = measureToolset(tools);
     assert.ok(expected.complete && expected.tokens !== null);
     const snap = {
@@ -1619,13 +1619,13 @@ describe("ingestDelegateSnapshot — T29 declarative extension surface", () => {
 
   it("records extensions and extension_set from snap.extensions.declared, in declaration order", () => {
     const snap = {
-      ...baseSnap("t29-declared-fixture", [...PI_DEFAULT_TOOLS]),
+      ...baseSnap("t29-declared-fixture", [...ENGINE_DEFAULT_TOOLS]),
       extensions: {
         declared: [
-          { name: "pi-hashline-edit", version: "0.8.3", path: "/home/node/.pi/agent/npm/node_modules/pi-hashline-edit" },
-          { name: "pi-cache-optimizer", version: "2.8.6" },
+          { name: "engine-hashline-edit", version: "0.8.3", path: "/home/node/.lykos/npm/node_modules/engine-hashline-edit" },
+          { name: "engine-cache-optimizer", version: "2.8.6" },
         ],
-        loaded: ["pi-hashline-edit", "pi-cache-optimizer"],
+        loaded: ["engine-hashline-edit", "engine-cache-optimizer"],
         source: "env" as const,
       },
     };
@@ -1635,8 +1635,8 @@ describe("ingestDelegateSnapshot — T29 declarative extension surface", () => {
       .prepare(`SELECT extensions, extension_set FROM sessions WHERE id = ?`)
       .get(snap.sessionId) as { extensions: string; extension_set: string };
     assert.deepEqual(JSON.parse(row.extensions), [
-      { name: "pi-hashline-edit", version: "0.8.3" },
-      { name: "pi-cache-optimizer", version: "2.8.6" },
+      { name: "engine-hashline-edit", version: "0.8.3" },
+      { name: "engine-cache-optimizer", version: "2.8.6" },
     ]);
     assert.notEqual(row.extension_set, "none");
     assert.match(row.extension_set, /^[0-9a-f]{12}$/);
@@ -1644,7 +1644,7 @@ describe("ingestDelegateSnapshot — T29 declarative extension surface", () => {
   });
 
   it("records extension_set='none' and extensions NULL when nothing was declared", () => {
-    const snap = baseSnap("t29-none-declared-fixture", [...PI_DEFAULT_TOOLS]);
+    const snap = baseSnap("t29-none-declared-fixture", [...ENGINE_DEFAULT_TOOLS]);
     const db = Ledger.open(":memory:");
     ingestDelegateSnapshot(db, snap);
     const row = db.db
@@ -1655,8 +1655,8 @@ describe("ingestDelegateSnapshot — T29 declarative extension surface", () => {
     db.close();
   });
 
-  it("measures a 0-token, 0-share tax when the active toolset matches Pi's own built-ins", () => {
-    const snap = baseSnap("t29-baseline-fixture", [...PI_DEFAULT_TOOLS]);
+  it("measures a 0-token, 0-share tax when the active toolset matches Engine's own built-ins", () => {
+    const snap = baseSnap("t29-baseline-fixture", [...ENGINE_DEFAULT_TOOLS]);
     const db = Ledger.open(":memory:");
     ingestDelegateSnapshot(db, snap);
     const row = db.db
@@ -1668,14 +1668,14 @@ describe("ingestDelegateSnapshot — T29 declarative extension surface", () => {
     db.close();
   });
 
-  it("measures the tax as the delta above Pi's own built-ins, and flags a share past the 10% kill line", () => {
-    const tools = [...PI_DEFAULT_PLUS_SUBAGENTS];
+  it("measures the tax as the delta above Engine's own built-ins, and flags a share past the 10% kill line", () => {
+    const tools = [...ENGINE_DEFAULT_PLUS_SUBAGENTS];
     const measured = measureToolset(tools);
     assert.ok(measured.complete && measured.tokens !== null);
     const expectedTokens = measured.tokens! - piDefaultBaseline().tokens;
     // The share's denominator is BILLED input (fresh + cache_read), the same one
     // v_schema_tax uses and the one problems/14 states its thresholds in -- not
-    // the tool schema, which would put pi-subagents alone near 75% and trip the
+    // the tool schema, which would put engine-subagents alone near 75% and trip the
     // line on every session. baseSnap bills 100 input tokens and no cache read.
     const expectedShare = expectedTokens / 100;
     assert.ok(expectedShare > 0.1, "fixture must actually cross the kill line to test it");
@@ -1683,8 +1683,8 @@ describe("ingestDelegateSnapshot — T29 declarative extension surface", () => {
     const snap = {
       ...baseSnap("t29-over-line-fixture", tools),
       extensions: {
-        declared: [{ name: "@tintinweb/pi-subagents", version: "0.19.0" }],
-        loaded: ["@tintinweb/pi-subagents"],
+        declared: [{ name: "@tintinweb/engine-subagents", version: "0.19.0" }],
+        loaded: ["@tintinweb/engine-subagents"],
         source: "env" as const,
       },
     };
@@ -1714,11 +1714,11 @@ describe("ingestDelegateSnapshot — T29 declarative extension surface", () => {
 
   it("records declared-but-missing extensions in notes so the gap is never silent", () => {
     const snap = {
-      ...baseSnap("t29-missing-fixture", [...PI_DEFAULT_TOOLS]),
+      ...baseSnap("t29-missing-fixture", [...ENGINE_DEFAULT_TOOLS]),
       extensions: {
-        declared: [{ name: "pi-hashline-edit", version: "0.8.3" }],
+        declared: [{ name: "engine-hashline-edit", version: "0.8.3" }],
         loaded: [] as string[],
-        missing: ["pi-hashline-edit"],
+        missing: ["engine-hashline-edit"],
         source: "env" as const,
       },
     };
@@ -1727,7 +1727,7 @@ describe("ingestDelegateSnapshot — T29 declarative extension surface", () => {
     const row = db.db.prepare(`SELECT notes FROM sessions WHERE id = ?`).get(snap.sessionId) as {
       notes: string | null;
     };
-    assert.match(row.notes ?? "", /declared but missing from image: pi-hashline-edit/);
+    assert.match(row.notes ?? "", /declared but missing from image: engine-hashline-edit/);
     db.close();
   });
 });
@@ -1739,7 +1739,7 @@ describe("ingestDelegateSnapshot — T31 execution_shape and runtime", () => {
       state: "done" as const,
       model: "deepseek/deepseek-v4-flash",
       finishedAt: OFF_PEAK.toISOString(),
-      activeTools: [...PI_DEFAULT_TOOLS],
+      activeTools: [...ENGINE_DEFAULT_TOOLS],
       usage: {
         input: 100,
         output: 10,
@@ -1909,7 +1909,7 @@ describe("ingestDelegateSnapshot — T34.3 human_interventions", () => {
       state: "done" as const,
       model: "deepseek/deepseek-v4-flash",
       finishedAt: OFF_PEAK.toISOString(),
-      activeTools: [...PI_DEFAULT_TOOLS],
+      activeTools: [...ENGINE_DEFAULT_TOOLS],
       usage: {
         input: 100,
         output: 10,

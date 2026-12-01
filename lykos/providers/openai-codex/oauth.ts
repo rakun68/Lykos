@@ -1,22 +1,24 @@
 // OpenAI Codex (ChatGPT Plus/Pro) login and refresh: the browser flow and the device-code
 // flow, both stored under provider id `openai-codex`.
 //
-// The `originator` authorize parameter: Lykos sends `pi`, the value Pi 0.84.3 sends (`createAuthorizationFlow(originator = "pi")` in pi-ai
-// dist/auth/oauth/openai-codex.js), so the vendor sees the same client it saw before.
+// The `originator` authorize parameter: Lykos sends the allowlisted upstream
+// client originator (`UPSTREAM_CODEX_ORIGINATOR` in `compat/pi-extensions.ts`),
+// so the vendor sees the same client it saw before.
 //
-// The login-method `select` prompt (ids `browser` / `device_code` and their labels) is Pi
+// The login-method `select` prompt (ids `browser` / `device_code` and their labels) is Engine
 // 0.84.3's `openaiCodexOAuth.login`, so `lykos login openai-codex` asks the same question.
 //
-// Credential shape (plan D2): Pi 0.84.3 stores `type`, `access`, `refresh`, `expires`
+// Credential shape (plan D2): Engine 0.84.3 stores `type`, `access`, `refresh`, `expires`
 // (no skew) and `accountId` (the `chatgpt_account_id` claim). Login adds
 // `email`, `orgId` (= account id) and `orgName` (plan type) at login; on refresh it keeps
-// the stored org fields. Nothing is renamed. Pi's `toAuth` (`{ apiKey: access }`) is untouched.
+// the stored org fields. Nothing is renamed. Engine's `toAuth` (`{ apiKey: access }`) is untouched.
 //
 // Choices, each deliberate:
 // - The callback port is injectable for tests; the advertised redirect URI is always the
 //   exact allowlisted `http://localhost:1455/auth/callback`, and a busy port fails plainly.
 // - The device flow's sleep is injectable, and its errors name a status, never a body.
 
+import { UPSTREAM_CODEX_ORIGINATOR } from "../../compat/pi-extensions.js";
 import {
   type FetchLike,
   type LoginInteraction,
@@ -39,8 +41,8 @@ export const CODEX_CALLBACK_PORT = 1455;
 export const CODEX_CALLBACK_PATH = "/auth/callback";
 /** OpenAI allowlists only this exact URI, so a busy port fails rather than falls back. */
 export const CODEX_REDIRECT_URI = "http://localhost:1455/auth/callback";
-/** Pi 0.84.3's originator (see the header comment). */
-export const CODEX_ORIGINATOR = "pi";
+/** OpenAI Codex OAuth allowlisted client originator. */
+export const CODEX_ORIGINATOR = UPSTREAM_CODEX_ORIGINATOR;
 export const CODEX_INSTRUCTIONS = "A browser window should open. Complete login to finish.";
 /** Per-request token timeout. */
 export const CODEX_TOKEN_TIMEOUT_MS = 15_000;
@@ -56,7 +58,7 @@ export const CODEX_DEVICE_MAX_POLLS = 120;
 const JWT_CLAIM_PATH = "https://api.openai.com/auth";
 const JWT_PROFILE_CLAIM = "https://api.openai.com/profile";
 
-/** Pi 0.84.3's login-method option ids. */
+/** Engine 0.84.3's login-method option ids. */
 export const CODEX_BROWSER_METHOD = "browser";
 export const CODEX_DEVICE_METHOD = "device_code";
 
@@ -157,7 +159,7 @@ async function exchangeCode(
   return applyProfileHook(mapTokenResponse("openai-codex", body, TOKEN_MAP, deps.now ?? Date.now), body, "login");
 }
 
-/** Build the authorize URL: the standard parameters, then the rule's extras with Pi's originator. */
+/** Build the authorize URL: the standard parameters, then the rule's extras with Engine's originator. */
 export function buildCodexAuthorizeUrl(authorizeUrl: string, redirectUri: string, state: string, challenge: string): string {
   const params = new URLSearchParams();
   params.set("client_id", CODEX_CLIENT_ID);
@@ -277,7 +279,7 @@ export async function loginCodexDevice(interaction: LoginInteraction, deps: Code
   throw new OAuthLoginError("Device authorization timed out — user did not complete login in time");
 }
 
-/** `lykos login openai-codex`: Pi's `select` between the two flows; both store under `openai-codex`. */
+/** `lykos login openai-codex`: Engine's `select` between the two flows; both store under `openai-codex`. */
 export async function loginCodex(interaction: LoginInteraction, deps: CodexOAuthDeps = {}): Promise<OAuthCredential> {
   const method = await interaction.prompt({
     type: "select",

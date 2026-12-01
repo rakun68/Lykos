@@ -15,7 +15,7 @@ import { buildReplay, INTERRUPTED_OUTCOME, interruptedToolCalls, type Transcript
 import { preflightResume } from "./resume-preflight.js";
 import { readTranscript, transcriptDir, transcriptFilePath, TranscriptWriter } from "./transcript.js";
 
-/** A stand-in for the agent's event stream: the test emits the events Pi would. */
+/** A stand-in for the agent's event stream: the test emits the events Engine would. */
 function eventSource(): EventSource & { emit(event: unknown): void } {
   const listeners: Array<(event: unknown) => void> = [];
   return {

@@ -21,8 +21,8 @@ import {
 import { reconcileHostExtensions } from "../cli/doctor.js";
 
 const DECLARED = [
-  { name: "pi-cache-optimizer", version: "2.8.6", scope: ["hop0"] },
-  { name: "pi-hashline-edit", version: "0.8.3", scope: ["hop0"] },
+  { name: "engine-cache-optimizer", version: "2.8.6", scope: ["hop0"] },
+  { name: "engine-hashline-edit", version: "0.8.3", scope: ["hop0"] },
 ];
 
 function resolved() {
@@ -34,18 +34,18 @@ function resolved() {
 describe("hostExtensionPath (T97.2)", () => {
   it("mirrors the container layout under the host's own agent dir", () => {
     assert.equal(
-      hostExtensionPath("/home/me/.pi/agent", "pi-hashline-edit"),
-      "/home/me/.pi/agent/npm/node_modules/pi-hashline-edit",
+      hostExtensionPath("/home/me/.lykos", "engine-hashline-edit"),
+      "/home/me/.lykos/npm/node_modules/engine-hashline-edit",
     );
   });
 
   it("tolerates a trailing separator rather than emitting a doubled one", () => {
     assert.equal(hostExtensionPath("/a/b/", "x"), "/a/b/npm/node_modules/x");
-    assert.equal(hostExtensionPath("C:\\Users\\me\\.pi\\agent\\", "x"), "C:\\Users\\me\\.pi\\agent/npm/node_modules/x");
+    assert.equal(hostExtensionPath("C:\\Users\\me\\.lykos\\agent\\", "x"), "C:\\Users\\me\\.lykos\\agent/npm/node_modules/x");
   });
 
   it("never returns the container's own absolute root — the host recomputes it", () => {
-    const p = hostExtensionPath("/home/me/.pi/agent", "pi-cache-optimizer");
+    const p = hostExtensionPath("/home/me/.lykos", "engine-cache-optimizer");
     assert.ok(!p.startsWith("/home/node/"), "host path leaked the retired container's extension root");
   });
 });
@@ -55,24 +55,24 @@ describe("resolveHostExtensions (T97.2, T97.3)", () => {
     const r = resolveHostExtensions(resolved(), "/agent", () => true);
     assert.deepEqual(
       r.loaded.map((e) => e.name),
-      ["pi-cache-optimizer", "pi-hashline-edit"],
+      ["engine-cache-optimizer", "engine-hashline-edit"],
     );
     assert.deepEqual(r.paths, [
-      "/agent/npm/node_modules/pi-cache-optimizer",
-      "/agent/npm/node_modules/pi-hashline-edit",
+      "/agent/npm/node_modules/engine-cache-optimizer",
+      "/agent/npm/node_modules/engine-hashline-edit",
     ]);
     assert.deepEqual(r.missing, []);
   });
 
   it("reports a declared-but-absent package instead of silently skipping it", () => {
-    const r = resolveHostExtensions(resolved(), "/agent", (p) => p.endsWith("pi-cache-optimizer"));
+    const r = resolveHostExtensions(resolved(), "/agent", (p) => p.endsWith("engine-cache-optimizer"));
     assert.deepEqual(
       r.loaded.map((e) => e.name),
-      ["pi-cache-optimizer"],
+      ["engine-cache-optimizer"],
     );
     assert.deepEqual(
       r.missing.map((e) => e.name),
-      ["pi-hashline-edit"],
+      ["engine-hashline-edit"],
       "a missing declaration must survive into `missing`, not vanish",
     );
     assert.equal(r.paths.length, 1, "a missing package must not reach additionalExtensionPaths");
@@ -85,7 +85,7 @@ describe("resolveHostExtensions (T97.2, T97.3)", () => {
   });
 
   it("a non-hop0 declaration is not loaded onto the hop-0 surface", () => {
-    const r = resolveExtensions([{ name: "pi-hashline-edit", version: "0.8.3", scope: ["somespecialist"] }]);
+    const r = resolveExtensions([{ name: "engine-hashline-edit", version: "0.8.3", scope: ["somespecialist"] }]);
     const host = resolveHostExtensions(r.extensions, "/agent", () => true);
     assert.deepEqual(host.loaded, []);
     assert.deepEqual(host.missing, [], "a scoped-out extension is neither loaded nor missing — it does not apply");
@@ -101,7 +101,7 @@ describe("hostExtensionNotice (T97.3)", () => {
   it("names the missing packages and says the session runs without them", () => {
     const notice = hostExtensionNotice(resolveHostExtensions(resolved(), "/agent", () => false));
     assert.ok(notice !== undefined);
-    assert.match(notice, /pi-hashline-edit@0\.8\.3/);
+    assert.match(notice, /engine-hashline-edit@0\.8\.3/);
     assert.match(notice, /NOT INSTALLED/);
     assert.match(notice, /runs without them/);
   });
@@ -109,7 +109,7 @@ describe("hostExtensionNotice (T97.3)", () => {
   it("reports the loaded set with exact versions, so the line is auditable", () => {
     const notice = hostExtensionNotice(resolveHostExtensions(resolved(), "/agent", () => true));
     assert.ok(notice !== undefined);
-    assert.match(notice, /pi-cache-optimizer@2\.8\.6/);
+    assert.match(notice, /engine-cache-optimizer@2\.8\.6/);
     assert.ok(!/NOT INSTALLED/.test(notice), "nothing is missing, so nothing should be reported missing");
   });
 });

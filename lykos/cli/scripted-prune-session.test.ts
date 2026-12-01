@@ -35,7 +35,7 @@ describe("prune beside a compaction (T188)", () => {
         reply(call("read", { path: "a.txt" })),
         (ctx) => {
           assert.equal(reads(ctx)[0], SUPERSEDED_NOTICE, "pruned on the next request");
-          // ~25 000 tokens of its own: Pi keeps the last 20 000 uncompacted, so the reads fall before the boundary.
+          // ~25 000 tokens of its own: Engine keeps the last 20 000 uncompacted, so the reads fall before the boundary.
           return reply(call("write", { path: "pad.txt", content: "p".repeat(100_000) }));
         },
         reply(call("self_compact", { note: NOTE })),

@@ -23,7 +23,7 @@ import {
   refreshXai,
 } from "./oauth.js";
 
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 process.env.LYKOS_CREDENTIALS_DB = join(mkdtempSync(join(tmpdir(), "lykos-xai-oauth-")), "absent.db");
 
 const SECRET_ACCESS = "sk-xai-SECRET-ACCESS-TOKEN-VALUE";

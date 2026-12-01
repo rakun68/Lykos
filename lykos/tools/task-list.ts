@@ -34,7 +34,7 @@
 //
 // The list lives in the transcript and the archive, not only in the context
 // (`docs/08-sessions-and-archive.md`): a resumed session reopening with its
-// unfinished list intact is a capability Pi does not have and is nearly free
+// unfinished list intact is a capability Engine does not have and is nearly free
 // once the list exists. `tasks.json` in the session directory is that file.
 //
 // SCHEMA TAX, recorded at the moment the tool is added, per rule 3: one tool
@@ -108,7 +108,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import { NULL_EVENT_SINK, type LykosEventSink } from "../extensions/api.js";
 
 export type TaskItemStatus = "pending" | "in_progress" | "done" | "dropped";
@@ -296,7 +296,7 @@ export const DEFAULT_REMINDER_INTERVAL = 8;
  * is exactly the list a forgetful model stops calling. So after N tool calls
  * with open items and no `todo` call, the next tool result carries the list
  * back — the same tail-injection channel T85's brake and T86's budget notice
- * use, for the same reason: Pi has no per-turn message injection, and the
+ * use, for the same reason: Engine has no per-turn message injection, and the
  * head is frozen for the session (T17 is not suspended).
  *
  * At most one reminder per N calls, and none at all when nothing is open.

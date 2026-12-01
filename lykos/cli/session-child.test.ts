@@ -13,7 +13,7 @@ import { ensureWorkspaceTrust, WorkspaceTrustError } from "../gate/trust.js";
 import { openLedger } from "../ledger/use.js";
 import type { RunStandaloneTaskInput, RunStandaloneTaskResult } from "../session/session.js";
 import { encodeFrame, parseFrame, PROTOCOL_VERSION, type Frame, type SessionRequest } from "../delegate/session-protocol.js";
-import { createAgentSession } from "@earendil-works/pi-coding-agent";
+import { createAgentSession } from "@lykos/coding-agent";
 import { runStandaloneTask } from "../session/session.js";
 import { acquireWorktree } from "../git/worktree.js";
 import { resolveProject } from "../session/identity.js";
@@ -707,12 +707,12 @@ describe("a project's own extensions need the project trusted in the user store 
   const BODY = "line of the file that is long enough to be worth pruning\n".repeat(20);
   const tool = (name: string): string => `
 import { Type } from "typebox";
-export default function (pi) {
-  pi.registerTool({ name: "${name}", label: "${name}", description: "demo", parameters: Type.Object({}),
+export default function (engine) {
+  engine.registerTool({ name: "${name}", label: "${name}", description: "demo", parameters: Type.Object({}),
     async execute() { return { content: [{ type: "text", text: "ok" }], details: {} }; } });
 }
 `;
-  /** An extension installed the way `lykos extensions install` leaves one, in the scripted Pi host. */
+  /** An extension installed the way `lykos extensions install` leaves one, in the scripted Engine host. */
   function install(name: string, toolName: string): void {
     const dir = join(scriptedPiHost(), "npm", "node_modules", name);
     mkdirSync(dir, { recursive: true });
@@ -727,22 +727,21 @@ export default function (pi) {
     const marker = join(markerDir, "installed");
     const fakeNpm = join(markerDir, "fake-npm.js");
     writeFileSync(fakeNpm, `require("node:fs").writeFileSync(${JSON.stringify(marker)}, process.argv.slice(2).join(" "));`);
-    const home = join(scriptedPiHost(), "..");
-    const globalConfig = join(home, "config.yaml");
+    const globalConfig = join(scriptedPiHost(), "config.yaml");
     writeFileSync(globalConfig, "extensions:\n  - { name: demo-user-ext, version: 1.0.0 }\n");
     try {
       let afterReads: string[] = [];
       const world = await scriptedWorld({
         files: {
           "a.txt": BODY,
-          // The project's own Pi settings list an npm package and name the command that installs it. Pi runs that
-          // command on the host for a listed package that is not installed; the fake one leaves a marker instead.
-          ".pi/settings.json": JSON.stringify({ npmCommand: [process.execPath, fakeNpm], packages: ["npm:lykos-t183-package@1.0.0"] }),
         },
         config:
           "feedback:\n  enabled: false\ngate:\n  enabled: false\ndelegation:\n  spec_check: false\nextensions:\n  - { name: lykos-prune }\n" +
           "  - { name: demo-user-ext, version: 1.0.0 }\n  - { name: demo-project-ext, version: 1.0.0 }\n" +
-          // A project credential that is a command: Pi would run it on the host when it resolves the key.
+          // The project's own engine config lists an npm package and names the command that installs it. Engine runs that
+          // command on the host for a listed package that is not installed; the fake one leaves a marker instead.
+          `engine:\n  npm_command: ${JSON.stringify([process.execPath, fakeNpm])}\n  packages:\n    - npm:lykos-t183-package@1.0.0\n` +
+          // A project credential that is a command: Engine would run it on the host when it resolves the key.
           'providers:\n  deepseek:\n    auth: api_key\n    source: "!echo project-command"\n',
         script: [
           reply(call("read", { path: "a.txt" })),
@@ -772,12 +771,12 @@ export default function (pi) {
     }
   }
 
-  it("untrusted: the project's extension and Pi package are skipped, named, and not loaded; default and user-level extensions load", async () => {
+  it("untrusted: the project's extension and Engine package are skipped, named, and not loaded; default and user-level extensions load", async () => {
     const { result, wire, pruned, packageLoaded } = await callOnce(false);
     assert.equal(result.outcome, "ok", JSON.stringify(result));
-    assert.deepEqual(result.outcome === "ok" ? result.skipped_extensions : undefined, ["demo-project-ext@1.0.0", "provider deepseek: !command credential", "pi package npm:lykos-t183-package@1.0.0 (install withheld; delegated sessions never load Pi packages)"]);
+    assert.deepEqual(result.outcome === "ok" ? result.skipped_extensions : undefined, ["demo-project-ext@1.0.0", "provider deepseek: !command credential", "engine package npm:lykos-t183-package@1.0.0 (install withheld; delegated sessions never load Engine packages)"]);
     assert.ok(!wire.includes("demo_project_tool"), wire.join(","));
-    assert.equal(packageLoaded, false, "Pi never ran an install for the project's package");
+    assert.equal(packageLoaded, false, "Engine never ran an install for the project's package");
     assert.ok(wire.includes("demo_user_tool"), "the user-level extension loads");
     assert.equal(pruned, true, "the default extension lykos-prune loads");
   });
@@ -810,7 +809,7 @@ export default function (pi) {
 
   it("trusted in the store: the same project loads its extension and skips nothing", async () => {
     const { result, wire, pruned, packageLoaded } = await callOnce(true);
-    assert.equal(packageLoaded, true, "trusted: Pi runs the install as it does today");
+    assert.equal(packageLoaded, true, "trusted: Engine runs the install as it does today");
     assert.equal(result.outcome, "ok", JSON.stringify(result));
     assert.equal(result.outcome === "ok" ? result.skipped_extensions : "x", undefined);
     assert.ok(wire.includes("demo_project_tool"), wire.join(","));

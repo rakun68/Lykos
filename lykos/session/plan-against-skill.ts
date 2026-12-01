@@ -16,11 +16,11 @@
 // no new terminal surface, no new tool schema, no new approval.
 //
 // **Steps come from the skill BODY, not a schema.** A skill is a plain
-// markdown file (Pi's zero-schema skill mechanism) whose body is loaded on
-// demand via the `read` tool. Pi has no `steps:` frontmatter field, so this
+// markdown file (Engine's zero-schema skill mechanism) whose body is loaded on
+// demand via the `read` tool. Engine has no `steps:` frontmatter field, so this
 // module extracts the procedure the author already wrote — a numbered list,
 // a checkbox list, or (when neither exists) the `##`-level headings. Nothing
-// here invents a schema Pi does not have (AGENTS.md rule 2/3).
+// here invents a schema Engine does not have (AGENTS.md rule 2/3).
 //
 // **Frozen like every other block.** Computed once at boot from the loaded
 // roster (ticket 05's `resolveLoadedSkills`), passed into
@@ -30,7 +30,7 @@
 // no-skill session's head is byte-identical to today.
 
 import { readFileSync } from "node:fs";
-import { stripFrontmatter } from "@earendil-works/pi-coding-agent";
+import { stripFrontmatter } from "@lykos/coding-agent";
 import type { SkillLike } from "./skills.js";
 import type { SpecialistContext } from "./specialist-apply.js";
 import type { SkillsConfig } from "../config/types.js";
@@ -116,7 +116,7 @@ function readSkillSteps(skill: SkillLike): string[] {
  * the same procedure in `lykos prompt`.
  *
  * Empty when nothing is loaded — including when the only loaded skills are
- * `disable-model-invocation` ones, which `formatSkillsBlockText` and Pi's
+ * `disable-model-invocation` ones, which `formatSkillsBlockText` and Engine's
  * own `formatSkillsForPrompt` both hide from the model. That emptiness is
  * the "no skill, no extra output, no extra prompt" invariant.
  */

@@ -30,7 +30,7 @@ function fenced(body: string, info = ""): string {
   return `${fence}${info}\n${text}${fence}\n`;
 }
 
-/** A tool result as text: Pi's `{ content: [...] }` blocks joined, anything else as JSON. */
+/** A tool result as text: Engine's `{ content: [...] }` blocks joined, anything else as JSON. */
 function resultText(result: unknown): string {
   if (typeof result === "string") return result;
   const content = (result as { content?: unknown } | null)?.content;

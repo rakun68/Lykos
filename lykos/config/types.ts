@@ -10,7 +10,7 @@ import type { InteractionMode } from "../gate/modes.js";
 import type { RawPathRules } from "../gate/path-rules.js";
 
 /**
- * Specialists ticket 02 (ADR-0015): the thinking-level vocabulary Pi's own
+ * Specialists ticket 02 (ADR-0015): the thinking-level vocabulary Engine's own
  * preset extension uses (`examples/extensions/preset.ts`). Not re-exported
  * from the SDK because no public export carries this exact literal union —
  * copied rather than widened, so an invalid level is a type error here too.
@@ -56,7 +56,7 @@ export interface ProviderDecl {
    * doctor makes no API calls.
    */
   overflow_billing?: boolean;
-  /** Custom-provider fields, translated into Pi's models.json (T35.2). */
+  /** Custom-provider fields, translated into Engine's models.json (T35.2). */
   baseUrl?: string;
   api?: string;
   authHeader?: boolean;
@@ -77,7 +77,7 @@ export interface ModelsConfig {
   roles?: Record<string, string>;
   /**
    * T89: ordered `provider/model` alternates to continue on when the chosen
-   * model is unreachable AFTER Pi's own retries are exhausted. Empty by
+   * model is unreachable AFTER Engine's own retries are exhausted. Empty by
    * default and deliberately so — an implicit fallback chain makes every
    * per-model number in the archive wrong without anyone knowing to look.
    */
@@ -134,7 +134,7 @@ export interface CompactionConfig {
   /**
    * T190 (spec #15): the compaction methods, tried in this order until one
    * works: `note`, `handoff`, `shake`, `summary`. Unknown names are ignored.
-   * Pi's summary always ends the chain. See `loop/compaction-chain.ts`.
+   * Engine's summary always ends the chain. See `loop/compaction-chain.ts`.
    */
   method_order?: string[];
 }
@@ -203,7 +203,7 @@ export interface GateConfigFile {
 }
 
 /**
- * T102: the skills roster. Pi already discovers and formats skills; this is
+ * T102: the skills roster. Engine already discovers and formats skills; this is
  * the Lykos-owned location plus a deliberate cap, because §2.5's load-bearing
  * caveat is that skill *selection* degrades with roster size.
  */
@@ -345,9 +345,9 @@ export interface SelfCompactConfig {
   specialists?: Record<string, { notice: number | string; warning: number | string; cutoff: number | string }>;
   /**
    * T157: how much recent context every compaction keeps behind the summary
-   * and the agent's note, in tokens. Default 20000, Pi's own.
-   * Passed to Pi's compaction settings for the session (an override, never a
-   * `.pi/` file).
+   * and the agent's note, in tokens. Default 20000, Engine's own.
+   * Passed to Engine's compaction settings for the session (an override, never a
+   * `.lykos/` file).
    */
   keep_recent_tokens?: number | string;
 }
@@ -409,8 +409,8 @@ export interface DelegationConfig {
    */
   test_command?: string;
   /**
-   * T247: the bash every delegated host shell runs in, before Pi's search order (Git Bash, then bash on PATH).
-   * Empty: Pi's order. `lykos doctor` names the one that resolves.
+   * T247: the bash every delegated host shell runs in, before Engine's search order (Git Bash, then bash on PATH).
+   * Empty: Engine's order. `lykos doctor` names the one that resolves.
    */
   shell_path?: string;
   /** T247: give a delegated session the `powershell` tool. Default false: one shell, the resolved bash. */
@@ -605,10 +605,74 @@ export interface ContainmentConfig {
   global_image?: string;
 }
 
+export interface RetryConfig {
+  enabled?: boolean;
+  max_retries?: number;
+  base_delay_ms?: number;
+  max_agent_delay_ms?: number;
+  provider?: {
+    timeout_ms?: number;
+    max_retries?: number;
+    max_retry_delay_ms?: number;
+  };
+}
+
+export interface EngineSettingsConfig {
+  thinking_level?: ThinkingLevel;
+  model_thinking_levels?: Record<string, ThinkingLevel>;
+  thinking_budgets?: {
+    minimal?: number;
+    low?: number;
+    medium?: number;
+    high?: number;
+  };
+  transport?: "sse" | "websocket" | "auto";
+  enabled_models?: string[];
+  packages?: Array<string | { source: string; [key: string]: unknown }>;
+  npm_command?: string[];
+  shell_path?: string;
+  shell_command_prefix?: string;
+  steering_mode?: "all" | "one-at-a-time";
+  follow_up_mode?: "all" | "one-at-a-time";
+  cache_warming?: "off" | "streaming" | "idle";
+  http_idle_timeout_ms?: number | "disabled";
+  branch_summary?: {
+    reserve_tokens?: number;
+    skip_prompt?: boolean;
+  };
+  images?: {
+    auto_resize?: boolean;
+    block_images?: boolean;
+  };
+  terminal?: {
+    show_images?: boolean;
+    image_width_cells?: number;
+    clear_on_shrink?: boolean;
+    show_terminal_progress?: boolean;
+    hyperlinks?: boolean | "auto";
+    images?: "kitty" | "iterm2" | "auto" | false;
+    true_color?: boolean | "auto";
+  };
+  markdown?: {
+    code_block_indent?: string;
+    mermaid?: "off" | "final" | "streaming";
+  };
+  notices?: {
+    cache_misses?: boolean;
+    cache_warming?: boolean;
+    compaction_costs?: boolean;
+    reasoning_drops?: boolean;
+  };
+  codemode?: {
+    mode?: "on" | "only";
+    inline_budget?: number;
+  };
+}
+
 export interface ConfigFile {
   version?: number;
   /**
-   * T29: published third-party Pi extensions, declared rather than hardcoded.
+   * T29: published third-party Engine extensions, declared rather than hardcoded.
    * A layer that sets this REPLACES the list below it rather than merging into
    * it — the list is ordered and the order is load order, so a merge would
    * silently change which extension mutates the prompt first. It is also what
@@ -617,7 +681,7 @@ export interface ConfigFile {
   extensions?: ExtensionDecl[];
   /**
    * T147 (backlog D25): Lykos extensions — packages written against Lykos's
-   * own extension API (`extensions/api.ts`) rather than Pi's. Same entry shape
+   * own extension API (`extensions/api.ts`) rather than Engine's. Same entry shape
    * as `extensions:` and the same replace-not-merge rule, for the same reason:
    * the list is ordered and the order is load order.
    */
@@ -652,9 +716,9 @@ export interface ConfigFile {
   /** P10.7 (ticket 12): the search provider declaration. Merged one level deep, like `retrieval.repo_map`. */
   web?: WebConfig;
   /**
-   * T150: the context strategy — `self-compact` (default), `continue` or `pi`.
+   * T150: the context strategy — `self-compact` (default), `continue` or `engine`.
    * Kept as a string here so an unknown value reaches `resolveContextStrategy`,
-   * which falls back to `pi` and says so rather than failing the load.
+   * which falls back to `engine` and says so rather than failing the load.
    */
   context_strategy?: string;
   /** T151: the self-compact tier table and its per-model / per-specialist overrides. */
@@ -665,6 +729,10 @@ export interface ConfigFile {
   reviewer?: ReviewerConfig;
   /** T173: where the session's commands run. Off by default. */
   containment?: ContainmentConfig;
+  /** P23 (#66): transient-failure retry policy, mapped to the engine's `retry` group. */
+  retry?: RetryConfig;
+  /** P23 (#66): engine-specific settings (thinking, transport, shell, queue, images, terminal, markdown, notices, codemode, branch_summary). */
+  engine?: EngineSettingsConfig;
   /** T223: MCP worker settings. */
   mcp?: McpConfig;
   /** P5 #35: the new TUI and its engine server. */
@@ -698,7 +766,7 @@ export interface ConfigFile {
   output_style?: string;
   instructions?: string;
 
-  // --- Specialists ticket 02 (ADR-0015): the remaining Pi-compatible and
+  // --- Specialists ticket 02 (ADR-0015): the remaining engine-compatible and
   // Lykos-owned live fields. Each stays a plain optional scalar or a
   // replace-on-set list, like `instructions` above — "absent" always means
   // "inherit from the layer below", never "reset to default" (spec, "The
@@ -707,13 +775,13 @@ export interface ConfigFile {
   // sections rather than new top-level fields, so nothing here duplicates
   // them.
 
-  /** Pi-compatible. Applied together with `model` — see `resolveBootModel`. */
+  /** engine-compatible. Applied together with `model` — see `resolveBootModel`. */
   provider?: string;
-  /** Pi-compatible. Applied together with `provider`. */
+  /** engine-compatible. Applied together with `provider`. */
   model?: string;
-  /** Pi-compatible. */
+  /** engine-compatible. */
   thinkingLevel?: ThinkingLevel;
-  /** Pi-compatible. Replaces the resident tool set entirely, matching Pi's own semantics. */
+  /** engine-compatible. Replaces the resident tool set entirely, matching Engine's own semantics. */
   tools?: string[];
   /** Lykos. Adds a tool to the resident set on top of whatever `tools` resolved to. */
   tools_add?: string[];
@@ -783,6 +851,10 @@ export interface ResolvedConfig {
   reviewer: Required<ReviewerConfig>;
   /** T173. Always resolved; the shipped level is `off`. */
   containment: Required<ContainmentConfig>;
+  /** P23 (#66): optional retry policy carried through specialist/env/flag layers. */
+  retry?: RetryConfig;
+  /** P23 (#66): optional engine-specific settings carried through specialist/env/flag layers. */
+  engine?: EngineSettingsConfig;
   /** T223. MCP worker settings. Always resolved. */
   mcp: Required<McpConfig>;
   tui: Required<TuiConfig>;

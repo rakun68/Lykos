@@ -1,4 +1,4 @@
-// T150: `lykos-continuation` driven through a fake `pi.on`, the pattern the
+// T150: `lykos-continuation` driven through a fake `engine.on`, the pattern the
 // harness extension tests use. The end-to-end proof — a boundary crossed into a
 // successor — is `cli/scripted-context-strategy.test.ts`.
 

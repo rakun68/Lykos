@@ -165,18 +165,18 @@ describe("what the worktree keeps and refuses to destroy (T184 review)", () => {
     acquireWorktree(input(workspace, root)).release();
   });
 
-  it("carries the project's untracked .pi and skills into the worktree, and nothing of the ledger or config", () => {
+  it("carries the project's untracked .lykos skills and prompts into the worktree, and nothing of the ledger or config", () => {
     const workspace = repo();
     const root = tmp();
-    mkdirSync(join(workspace, ".pi"), { recursive: true });
-    writeFileSync(join(workspace, ".pi", "settings.json"), "{}\n");
+    mkdirSync(join(workspace, ".lykos", "prompts"), { recursive: true });
+    writeFileSync(join(workspace, ".lykos", "prompts", "review.md"), "review prompt\n");
     mkdirSync(join(workspace, ".lykos", "skills", "x"), { recursive: true });
     writeFileSync(join(workspace, ".lykos", "skills", "x", "SKILL.md"), "skill\n");
     writeFileSync(join(workspace, ".lykos", "config.yaml"), "gate:\n  enabled: false\n");
     writeFileSync(join(workspace, ".lykos", "ledger.db"), "not copied");
     const lease = acquireWorktree(input(workspace, root));
     try {
-      assert.equal(readFileSync(join(lease.path, ".pi", "settings.json"), "utf8"), "{}\n");
+      assert.equal(readFileSync(join(lease.path, ".lykos", "prompts", "review.md"), "utf8"), "review prompt\n");
       assert.equal(readFileSync(join(lease.path, ".lykos", "skills", "x", "SKILL.md"), "utf8"), "skill\n");
       assert.equal(existsSync(join(lease.path, ".lykos", "ledger.db")), false);
       assert.equal(existsSync(join(lease.path, ".lykos", "config.yaml")), false);

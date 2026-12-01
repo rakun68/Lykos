@@ -182,7 +182,7 @@ export function shippedSpecialistsDir(): string {
  * resetting to a default.
  */
 export interface SpecialistFile {
-  // Pi-compatible five.
+  // engine-compatible five.
   provider?: string;
   model?: string;
   thinkingLevel?: ThinkingLevel;
@@ -511,7 +511,7 @@ export function resolveSpecialist(
     value.instructions = file.instructions;
   }
 
-  // --- provider / model (Pi-compatible; paired application, not paired validation — see module doc) ---
+  // --- provider / model (engine-compatible; paired application, not paired validation — see module doc) ---
   if (file.provider !== undefined) {
     if (typeof file.provider !== "string" || file.provider.length === 0) fail(name, path, "provider must be a non-empty string");
     value.provider = file.provider;
@@ -590,7 +590,7 @@ export function resolveSpecialist(
     // selection time, naming it — a specialist whose procedure is missing looks
     // identical, from the outside, to one that is working, so silence here is
     // the one failure mode that matters most. Compared against the SAME names
-    // Pi's loader produces (frontmatter `name`, else parent dir name) via
+    // Engine's loader produces (frontmatter `name`, else parent dir name) via
     // `discoverSkillNames`, so a roster entry that would silently drop in
     // `filterSkillsByRoster` instead fails the selection.
     const available = discoverSkillNames(cwd);

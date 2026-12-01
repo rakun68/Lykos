@@ -1,17 +1,17 @@
-// T168 (ADR-0031) — exact text replacement for `edit`: Pi's matching, plus `replaceAll`.
+// T168 (ADR-0031) — exact text replacement for `edit`: Engine's matching, plus `replaceAll`.
 //
 // **Provenance.** `normalizeForFuzzyMatch`, `fuzzyFindText`, the replacement
 // planner, `applyReplacementsPreservingUnchangedLines`, the `normalizeToLF` /
 // `restoreLineEndings` / `detectLineEnding` trio and every error sentence are a
-// port of `dist/core/tools/edit-diff.js` in `@earendil-works/pi-coding-agent`
+// port of `dist/core/tools/edit-diff.js` in `@lykos/coding-agent`
 // 0.84.3 (MIT, Mario Zechner; the package ships no LICENSE file, its
-// `package.json` says `"license": "MIT"`). Pi does not export any of them — it
+// `package.json` says `"license": "MIT"`). Engine does not export any of them — it
 // exports only `generateDiffString` and `generateUnifiedPatch` — and
-// "translate at the boundary, never patch Pi" (AGENTS.md rule 7) rules out
+// "translate at the boundary, never patch Engine" (AGENTS.md rule 7) rules out
 // importing from `dist/`, so this is a copy. The copy exists so that `edit` can
-// carry one thing Pi's does not (`replaceAll`) while behaving identically to it
+// carry one thing Engine's does not (`replaceAll`) while behaving identically to it
 // in every other case; `edit-match.test.ts` pins that behaviour case by case.
-// When Pi is upgraded, diff this file against its `edit-diff.js` first.
+// When Engine is upgraded, diff this file against its `edit-diff.js` first.
 //
 // **What is Lykos's own.** The `replaceAll` flag, and the rules around it:
 //
@@ -22,7 +22,7 @@
 //   truthfully.
 // - Zero exact occurrences is an error, never a quiet no-op.
 // - Every occurrence is a separate replacement, so the overlap rule applies to
-//   it against every other entry exactly as it does between Pi's entries.
+//   it against every other entry exactly as it does between Engine's entries.
 // - A call cannot mix a `replaceAll` entry with an entry that needed the fuzzy
 //   fallback. Fuzzy matching runs the whole file through
 //   `normalizeForFuzzyMatch`, which is not length-preserving, so a position an
@@ -56,7 +56,7 @@ export function restoreLineEndings(text: string, ending: LineEnding): string {
   return ending === "\r\n" ? text.replace(/\n/g, "\r\n") : text;
 }
 
-/** Split a leading UTF-8 byte order mark from decoded text. Pi's `splitBom`, which it does not export. */
+/** Split a leading UTF-8 byte order mark from decoded text. Engine's `splitBom`, which it does not export. */
 export function splitBom(content: string): { bom: string; text: string } {
   return content.startsWith("﻿") ? { bom: "﻿", text: content.slice(1) } : { bom: "", text: content };
 }
@@ -200,7 +200,7 @@ export function fuzzyFindText(content: string, oldText: string): FuzzyMatch {
 }
 
 /**
- * Pi counts occurrences in fuzzy-normalized space even when the match itself
+ * Engine counts occurrences in fuzzy-normalized space even when the match itself
  * was exact, so a text that occurs once exactly and once with different
  * trailing whitespace is "not unique". Kept, because the two tools must agree.
  */
@@ -272,7 +272,7 @@ function noChangeError(path: string, totalEdits: number): Error {
   return new Error(`No changes made to ${path}. The replacements produced identical content.`);
 }
 
-/** Lykos's own: a `replaceAll` entry whose text is not in the file exactly. Pi's sentence, plus the reason there is no fuzzy retry. */
+/** Lykos's own: a `replaceAll` entry whose text is not in the file exactly. Engine's sentence, plus the reason there is no fuzzy retry. */
 function replaceAllNotFoundError(path: string, editIndex: number, totalEdits: number): Error {
   const base = notFoundError(path, editIndex, totalEdits).message;
   return new Error(`${base} replaceAll matches exact text only, with no whitespace or quote folding.`);
@@ -380,10 +380,10 @@ function isSingleEditInput(value: unknown): value is { oldText: string; newText:
 const OLD_STRING_KEYS = ["old_string", "new_string", "replace_all"] as const;
 
 /**
- * Pi's `prepareEditArguments`, extended with the `old_string` argument shape
+ * Engine's `prepareEditArguments`, extended with the `old_string` argument shape
  * (ADR-0031 decision 10).
  *
- * Pi's repairs, verbatim in effect: `edits` sent as a JSON string, `edits` sent
+ * Engine's repairs, verbatim in effect: `edits` sent as a JSON string, `edits` sent
  * as one edit object rather than an array, and a top-level `oldText`/`newText`
  * pair folded into `edits`. Lykos's: top-level `old_string` / `new_string` /
  * `replace_all` becomes ONE `edits[]` entry, and `file_path` (another

@@ -36,11 +36,11 @@
 // match a byte-offset reading would splice mid-word. The doc comment is
 // wrong; the tests pin the behaviour.
 //
-// **Why the walk is Pi's `find` (D5).** `grep` and `glob` are Pi's
+// **Why the walk is Engine's `find` (D5).** `grep` and `glob` are Engine's
 // implementations (ticket 13), and `find` is the one that already knows how
 // to expand a glob, honour `.gitignore` and stop at a limit. A third
 // directory walker here would be the seventh mechanism this project rebuilt
-// that Pi already ships (AGENTS.md rule 2), and the one that disagreed about
+// that Engine already ships (AGENTS.md rule 2), and the one that disagreed about
 // what `**` means would be the one nobody reads. It is injectable only so a
 // unit test need not shell out to `fd`; the default is the real thing and
 // `ast.test.ts` exercises it.
@@ -54,16 +54,16 @@
 import { readFile, stat } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Lang, parse } from "@ast-grep/napi";
-import { createFindToolDefinition } from "@earendil-works/pi-coding-agent";
+import { createFindToolDefinition } from "@lykos/coding-agent";
 
 /**
- * D5's named cap. The walk asks Pi's `find` for at most this many entries and
+ * D5's named cap. The walk asks Engine's `find` for at most this many entries and
  * the scan keeps at most this many source files, so a pattern pointed at a
  * monorepo root stops rather than parsing every file on the disk. Hitting it
  * is reported, never silent — a truncated scan that reads like a complete one
  * is the same "proof of absence" failure D4 exists to prevent.
  *
- * 1000 is Pi's own `find` default, so the walker's limit and this one are one
+ * 1000 is Engine's own `find` default, so the walker's limit and this one are one
  * number rather than two that can disagree.
  */
 export const AST_MAX_FILES = 1000;
@@ -366,7 +366,7 @@ const GLOB_CHARS = /[*?[\]{}]/;
 export interface AstScope {
   /** Absolute directory the walk starts from. */
   base: string;
-  /** The glob, relative to `base`, in the spelling Pi's `find` takes. */
+  /** The glob, relative to `base`, in the spelling Engine's `find` takes. */
   glob: string;
   /** True when the scope named exactly one file, which changes nothing here but tells the caller not to say "0 files". */
   isFile: boolean;
@@ -378,7 +378,7 @@ function toAbsolute(cwd: string, given: string): string {
 }
 
 /**
- * A path, a directory or a glob, turned into the two arguments Pi's `find`
+ * A path, a directory or a glob, turned into the two arguments Engine's `find`
  * takes. A literal path is stat'd; a glob is split at the last separator
  * before its first metacharacter, so `lykos/tools/*.ts` walks `lykos/tools`
  * and `src/**` + `/*.ts` walks `src`.
@@ -416,7 +416,7 @@ export interface AstWalk {
   (base: string, glob: string): Promise<string[]>;
 }
 
-/** Pi's `find`, as a function from a scope to absolute paths. Respects `.gitignore` because `find` does. */
+/** Engine's `find`, as a function from a scope to absolute paths. Respects `.gitignore` because `find` does. */
 export function piWalk(cwd: string): AstWalk {
   const find = createFindToolDefinition(cwd) as unknown as {
     execute: (id: string, params: unknown, signal?: unknown, onUpdate?: unknown, ctx?: unknown) => Promise<{
@@ -430,7 +430,7 @@ export function piWalk(cwd: string): AstWalk {
     const out: string[] = [];
     for (const line of text.split("\n")) {
       const entry = line.trim();
-      // `fd` marks directories with a trailing slash and Pi keeps it; the
+      // `fd` marks directories with a trailing slash and Engine keeps it; the
       // notices it appends are bracketed and name no file.
       if (entry === "" || entry.endsWith("/") || entry.startsWith("[")) continue;
       out.push(join(base, entry));

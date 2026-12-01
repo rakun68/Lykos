@@ -425,7 +425,7 @@ for (const name of RUNTIMES) {
 
     // ---- T175: the boundary holds ------------------------------------------
 
-    /** A workspace with a real repository, a commit, and the Lykos and Pi state directories. */
+    /** A workspace with a real repository, a commit, and the Lykos and Engine state directories. */
     const repoWorkspace = (): string => {
       const dir = workspace();
       const git = (...args: string[]) =>

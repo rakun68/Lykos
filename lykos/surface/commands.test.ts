@@ -179,7 +179,7 @@ describe("slashCandidates(query)", () => {
 
 describe("T163: every registered command is completable, or its conflict is reported", () => {
   it("holds across all four sources, including collisions between them", async () => {
-    const { commandConflicts, setExtensionCommands, setPiExtensionCommands, slashCandidates, isOwnedName } = await import(
+    const { commandConflicts, setExtensionCommands, setEngineExtensionCommands, slashCandidates, isOwnedName } = await import(
       "./commands.js"
     );
     const { parseInteractiveInput } = await import("./s0.js");
@@ -190,42 +190,42 @@ describe("T163: every registered command is completable, or its conflict is repo
       { name: "shared", description: "", extension: "demo-lykos" },
       { name: "both", description: "", extension: "demo-lykos" },
     ];
-    const pi = [
+    const engine = [
       { name: "self-compact", description: "", extension: "lykos-self-compact" },
       { name: "dup:1", description: "", extension: "a" },
       { name: "dup:2", description: "", extension: "b" },
-      { name: "mode", description: "", extension: "pi-x" },
-      { name: "handy", description: "", extension: "pi-x" },
-      { name: "both", description: "", extension: "pi-x" },
+      { name: "mode", description: "", extension: "engine-x" },
+      { name: "handy", description: "", extension: "engine-x" },
+      { name: "both", description: "", extension: "engine-x" },
     ];
     setSkillCommands(skills);
     setExtensionCommands(lykos);
-    setPiExtensionCommands(pi);
+    setEngineExtensionCommands(engine);
     try {
       const offered = new Set(slashCandidates().map((c) => c.name));
       const conflicts = commandConflicts().join("\n");
       const registered = [
         ...skills.map((s) => ["skill", s.name] as const),
         ...lykos.map((c) => ["Lykos extension", c.name] as const),
-        ...pi.map((c) => ["Pi extension", c.name] as const),
+        ...engine.map((c) => ["Engine extension", c.name] as const),
       ];
       for (const [source, name] of registered) {
         const reported = new RegExp(`/${name.replace(/[:]/g, "\\$&")} from the ${source}`).test(conflicts);
         const completable = offered.has(`/${name}`);
         assert.ok(completable || reported, `/${name} (${source}) is neither completable nor reported`);
       }
-      // A completable Pi command is owned (no typo marker) and is sent to Pi to run.
+      // A completable Engine command is owned (no typo marker) and is sent to Engine to run.
       assert.ok(offered.has("/self-compact") && isOwnedName("self-compact"));
       assert.deepEqual(parseInteractiveInput("/self-compact keep it"), { kind: "prompt", text: "/self-compact keep it" });
-      assert.ok(offered.has("/dup:1") && offered.has("/dup:2"), "Pi's own suffixed duplicates are both offered");
-      assert.match(conflicts, /\/mode from the Pi extension pi-x is shadowed by the built-in/);
-      assert.match(conflicts, /\/handy from the Pi extension pi-x is shadowed by a skill/);
-      assert.match(conflicts, /\/both from the Pi extension pi-x is shadowed by a Lykos extension command/);
+      assert.ok(offered.has("/dup:1") && offered.has("/dup:2"), "Engine's own suffixed duplicates are both offered");
+      assert.match(conflicts, /\/mode from the Engine extension engine-x is shadowed by the built-in/);
+      assert.match(conflicts, /\/handy from the Engine extension engine-x is shadowed by a skill/);
+      assert.match(conflicts, /\/both from the Engine extension engine-x is shadowed by a Lykos extension command/);
       assert.match(conflicts, /\/help from the Lykos extension demo-lykos is shadowed by the built-in/);
       assert.match(conflicts, /\/shared from the Lykos extension demo-lykos is shadowed by the skill shared/);
     } finally {
       setExtensionCommands([]);
-      setPiExtensionCommands([]);
+      setEngineExtensionCommands([]);
     }
   });
 });

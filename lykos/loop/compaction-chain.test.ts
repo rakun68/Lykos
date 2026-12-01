@@ -18,7 +18,7 @@ describe("parseMethodOrder", () => {
     assert.deepEqual(ignored, ["remote", "shake", "7", "snapcompact"]);
   });
 
-  it("an empty list stays empty: Pi's summary alone", () => {
+  it("an empty list stays empty: Engine's summary alone", () => {
     assert.deepEqual(parseMethodOrder([]), { order: [], ignored: [] });
   });
 
@@ -99,7 +99,7 @@ describe("parseCompactArgs (T191)", () => {
     // Only the first token decides, and only exactly: a method name inside or as a prefix is text.
     assert.deepEqual(parseCompactArgs("then shake it"), { focus: "then shake it" });
     assert.deepEqual(parseCompactArgs("shaker"), { focus: "shaker" });
-    // `summary` and `note` are the chain's, but not modes: Pi's summariser would be handed the word as its focus.
+    // `summary` and `note` are the chain's, but not modes: Engine's summariser would be handed the word as its focus.
     assert.deepEqual(parseCompactArgs("summary of the auth work"), { focus: "summary of the auth work" });
     assert.deepEqual(parseCompactArgs("note the API change"), { focus: "note the API change" });
   });

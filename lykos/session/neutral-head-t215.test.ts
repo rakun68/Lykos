@@ -4,13 +4,13 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import type { ModelRuntime, CreateAgentSessionOptions, createAgentSession } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime, CreateAgentSessionOptions, createAgentSession } from "@lykos/coding-agent";
 import { boot, type BootConfig } from "./boot.js";
 import { specialistStreamMessage } from "./specialist-stream.js";
 import { loadConfig } from "../config/load.js";
 import { AutoApproveGate } from "../gate/approval.js";
 
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 function project(): string {
   const cwd = mkdtempSync(join(tmpdir(), "lykos-t215-"));

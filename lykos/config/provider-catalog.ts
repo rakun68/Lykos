@@ -1,11 +1,11 @@
 // Every provider a person can connect, for `/connect` before and inside a session (`providers.list`): the built-in
-// table, Pi's own providers, every declared one and every one with a credential in the pool. `configured` says the
+// table, Engine's own providers, every declared one and every one with a credential in the pool. `configured` says the
 // provider has something to sign in with already: a credential in the pool, its environment variable, or a
 // declaration with a source.
 
 import { BUILTIN_LOGIN_PROVIDERS } from "../providers/builtin-logins/register.js";
 import { envNamesFor } from "./providers.js";
-import { BUILTIN_PROVIDERS, PI_NATIVE_PROVIDERS } from "./provider-table.js";
+import { BUILTIN_PROVIDERS, ENGINE_NATIVE_PROVIDERS } from "./provider-table.js";
 import type { ProvidersConfig } from "./types.js";
 
 export interface ProviderEntry {
@@ -41,7 +41,7 @@ export function providerCatalog(input: {
 }): ProviderEntry[] {
   const names = new Set([
     ...Object.keys(BUILTIN_PROVIDERS),
-    ...PI_NATIVE_PROVIDERS,
+    ...ENGINE_NATIVE_PROVIDERS,
     ...Object.keys(input.providers),
     ...input.poolSizes.keys(),
     ...(input.kinds?.keys() ?? []),

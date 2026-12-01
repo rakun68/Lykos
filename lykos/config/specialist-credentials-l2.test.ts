@@ -5,7 +5,7 @@
 // One predicate decides "is this provider usable": the config `providers:`
 // table, the provider's env vars, and the credential pool (enabled rows only,
 // read-only, never a secret). The startup check asks it, so the check cannot
-// disagree with what the runtime's credential store would hand Pi.
+// disagree with what the runtime's credential store would hand Engine.
 //
 // Every test points the credential store at a temp file (dbPath, or
 // LYKOS_CREDENTIALS_DB in the env passed in) and HOME/USERPROFILE at a temp

@@ -154,7 +154,7 @@ describe("generateProviderConfig (T35.2)", () => {
     assert.throws(() => readFileSync(targetPath));
   });
 
-  it("a provider declared only in Lykos config is in the SDK registry with no manual Pi configuration", async () => {
+  it("a provider declared only in Lykos config is in the SDK registry with no manual Engine configuration", async () => {
     const dir = tmp();
     const targetPath = join(dir, "models.json");
     const result = generateProviderConfig({
@@ -172,8 +172,8 @@ describe("generateProviderConfig (T35.2)", () => {
     });
     assert.equal(result.written, true);
 
-    const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
-    // authPath beside the tmp models.json: without it Pi opens the real ~/.pi/agent/auth.json.
+    const { ModelRuntime } = await import("@lykos/coding-agent");
+    // authPath beside the tmp models.json: without it Engine opens the real ~/.lykos/auth.json.
     const runtime = await ModelRuntime.create({
       modelsPath: targetPath,
       authPath: join(dirname(targetPath), "auth.json"),
@@ -268,7 +268,7 @@ describe("specialistModelSpec (specialists ticket 02)", () => {
     assert.equal(specialistModelSpec({ provider: "anthropic", model: "claude-sonnet-5" }), "anthropic/claude-sonnet-5");
   });
 
-  it("mirrors Pi's own preset extension: model alone produces no override", () => {
+  it("mirrors Engine's own preset extension: model alone produces no override", () => {
     assert.equal(specialistModelSpec({ model: "claude-sonnet-5" }), undefined);
   });
 

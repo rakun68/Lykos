@@ -22,6 +22,10 @@ import {
   decodeRegistryOffToolsEnv,
   DEFAULT_REGISTRY_OFF_TOOLS,
 } from "./extensions.js";
+import {
+  UPSTREAM_CACHE_OPTIMIZER_PACKAGE,
+  UPSTREAM_HASHLINE_EDIT_PACKAGE,
+} from "../compat/pi-extensions.js";
 import { REGISTRY_OFF_TOOLS } from "../tools/tool-surface.js";
 import { SHIPPED_DEFAULTS } from "./defaults.js";
 import { loadConfig } from "./load.js";
@@ -31,26 +35,26 @@ function repoFile(...parts: string[]): string {
   return join(dirname(fileURLToPath(import.meta.url)), "..", "..", ...parts);
 }
 
-const CACHE_OPTIMIZER = { name: "pi-cache-optimizer", version: "2.8.6", scope: ["hop0"] };
+const CACHE_OPTIMIZER = { name: UPSTREAM_CACHE_OPTIMIZER_PACKAGE, version: "2.8.6", scope: ["hop0"] };
 
 describe("resolveExtensions — validation (06-extension-policy bar 5)", () => {
   it("resolves a well-formed declaration to its name, version and hop-0 scope", () => {
     const { extensions, errors } = resolveExtensions([CACHE_OPTIMIZER]);
     assert.deepEqual(errors, []);
     assert.equal(extensions.length, 1);
-    assert.equal(extensions[0]?.name, "pi-cache-optimizer");
+    assert.equal(extensions[0]?.name, UPSTREAM_CACHE_OPTIMIZER_PACKAGE);
     assert.equal(extensions[0]?.hop0, true);
   });
 
   it("defaults the scope to hop0 when it is omitted", () => {
-    const { extensions } = resolveExtensions([{ name: "pi-hashline-edit", version: "0.8.3" }]);
+    const { extensions } = resolveExtensions([{ name: "engine-hashline-edit", version: "0.8.3" }]);
     assert.deepEqual(extensions[0]?.scope, ["hop0"]);
     assert.equal(extensions[0]?.hop0, true);
   });
 
   it("rejects a floating version rather than resolving it — that is the whole point of the pin", () => {
     for (const version of ["^0.8.3", "~0.8.3", "0.8.x", "latest", ">=0.8.0", "0.8", ""]) {
-      const { extensions, errors } = resolveExtensions([{ name: "pi-hashline-edit", version }]);
+      const { extensions, errors } = resolveExtensions([{ name: "engine-hashline-edit", version }]);
       assert.deepEqual(extensions, [], `accepted a floating version: ${version}`);
       assert.equal(errors.length, 1);
       assert.match(errors[0]!, /must be exact/);
@@ -65,13 +69,13 @@ describe("resolveExtensions — validation (06-extension-policy bar 5)", () => {
   });
 
   it("rejects a name that could climb out of node_modules", () => {
-    for (const name of ["../evil", "a/b/c", "pi-x; rm -rf /", "..", "@scope/../x"]) {
+    for (const name of ["../evil", "a/b/c", "engine-x; rm -rf /", "..", "@scope/../x"]) {
       assert.equal(isPackageName(name), false, `accepted ${name}`);
       const { extensions, errors } = resolveExtensions([{ name, version: "1.0.0" }]);
       assert.deepEqual(extensions, []);
       assert.equal(errors.length, 1);
     }
-    assert.equal(isPackageName("@tintinweb/pi-subagents"), true);
+    assert.equal(isPackageName("@tintinweb/engine-subagents"), true);
   });
 
   it("rejects a duplicate name — load order would be ambiguous", () => {
@@ -85,11 +89,11 @@ describe("resolveExtensions — validation (06-extension-policy bar 5)", () => {
     const { extensions, errors } = resolveExtensions([
       CACHE_OPTIMIZER,
       { name: "bad", version: "^1.0.0" },
-      { name: "pi-hashline-edit", version: "0.8.3" },
+      { name: UPSTREAM_HASHLINE_EDIT_PACKAGE, version: "0.8.3" },
     ]);
     assert.deepEqual(
       extensions.map((e) => e.name),
-      ["pi-cache-optimizer", "pi-hashline-edit"],
+      [UPSTREAM_CACHE_OPTIMIZER_PACKAGE, UPSTREAM_HASHLINE_EDIT_PACKAGE],
     );
     assert.equal(errors.length, 1);
   });
@@ -143,7 +147,7 @@ describe("extensionSetKey / label", () => {
     const c = resolveExtensions([{ ...CACHE_OPTIMIZER, version: "2.8.7" }]).extensions;
     assert.equal(extensionSetKey(a), extensionSetKey(b));
     assert.notEqual(extensionSetKey(a), extensionSetKey(c));
-    assert.equal(extensionSetLabel(a), "pi-cache-optimizer@2.8.6");
+    assert.equal(extensionSetLabel(a), `${UPSTREAM_CACHE_OPTIMIZER_PACKAGE}@2.8.6`);
   });
 });
 
@@ -169,7 +173,7 @@ describe("specialist off-limits env helpers (D2)", () => {
 });
 
 describe("config layer", () => {
-  it("ships pi-cache-optimizer, lykos-continuation, lykos-self-compact and lykos-prune as the default declarations, not special cases", () => {
+  it("ships the cache optimizer, lykos-continuation, lykos-self-compact and lykos-prune as the default declarations, not special cases", () => {
     const { resolved } = loadConfig({ cwd: repoFile("does", "not", "exist"), globalDir: repoFile("nope"), env: {} });
     // Declaration ORDER is load order, and the cache optimizer mutates the
     // prompt, so it stays first. T148: the repo map, the first default
@@ -177,14 +181,14 @@ describe("config layer", () => {
     // T150: lykos-continuation never touches the prompt, so its place is free.
     // T151: nor does lykos-self-compact; its guidance rides the message stream.
     // T158 (ADR-0028): lykos-repo-map ships off — listed by a project, not here.
-    // T168 (ADR-0031): pi-hashline-edit is no longer shipped; there is one editor.
+    // T168 (ADR-0031): the hashline editor is no longer shipped; there is one editor.
     assert.deepEqual(
       resolved.extensions.map((e) => e.name),
-      ["pi-cache-optimizer", "lykos-continuation", "lykos-self-compact", "lykos-prune"],
+      [UPSTREAM_CACHE_OPTIMIZER_PACKAGE, "lykos-continuation", "lykos-self-compact", "lykos-prune"],
     );
   });
 
-  it("T168: boot drops a declared pi-hashline-edit and says so in one line naming ADR-0031", () => {
+  it("T168: boot drops a declared hashline edit extension and says so in one line naming ADR-0031", () => {
     const { extensions } = resolveExtensions([
       CACHE_OPTIMIZER,
       { name: HASHLINE_EDIT_EXTENSION, version: "0.8.3" },
@@ -192,10 +196,10 @@ describe("config layer", () => {
     const r = withoutHashlineEdit(extensions);
     assert.deepEqual(
       r.extensions.map((e) => e.name),
-      ["pi-cache-optimizer"],
+      [UPSTREAM_CACHE_OPTIMIZER_PACKAGE],
       "it registers its own read and edit, which would shadow Lykos's two",
     );
-    assert.match(r.notice ?? "", /^lykos: pi-hashline-edit was not loaded: .*\(ADR-0031\)\./);
+    assert.match(r.notice ?? "", new RegExp(`^lykos: ${UPSTREAM_HASHLINE_EDIT_PACKAGE} was not loaded: .*\\(ADR-0031\\)\\.`));
     assert.equal((r.notice ?? "").includes("\n"), false, "one line");
   });
 
@@ -211,7 +215,7 @@ describe("config layer", () => {
     mkdirSync(join(dir, ".lykos"), { recursive: true });
     writeFileSync(
       join(dir, ".lykos", "config.yaml"),
-      "extensions:\n  - { name: pi-cache-optimizer, version: 2.8.6 }\n  - { name: pi-hashline-edit, version: 0.8.3 }\n",
+      `extensions:\n  - { name: ${UPSTREAM_CACHE_OPTIMIZER_PACKAGE}, version: 2.8.6 }\n  - { name: ${UPSTREAM_HASHLINE_EDIT_PACKAGE}, version: 0.8.3 }\n`,
     );
     const { resolved } = loadConfig({ cwd: dir, globalDir: repoFile("nope"), env: {} });
     assert.ok(resolved.extensions.some((e) => e.name === HASHLINE_EDIT_EXTENSION));
@@ -248,19 +252,19 @@ describe("registry off tools env encoding / decoding", () => {
 
 describe("a default extension may omit its version (the build shipped with this Lykos)", () => {
   it("resolves an omitted version to Lykos's own, and only for a default extension", () => {
-    const r = resolveExtensions([{ name: "lykos-repo-map" }, { name: "pi-cache-optimizer" }]);
+    const r = resolveExtensions([{ name: "lykos-repo-map" }, { name: "engine-cache-optimizer" }]);
     assert.deepEqual(
       r.extensions.map((e) => [e.name, e.version]),
       [["lykos-repo-map", defaultExtensionVersion()]],
     );
     assert.equal(r.errors.length, 1);
-    assert.match(r.errors[0]!, /pi-cache-optimizer\): version must be exact, got "undefined"/);
+    assert.match(r.errors[0]!, /engine-cache-optimizer\): version must be exact, got "undefined"/);
   });
 
   it("the scaffolded config keeps the shipped defaults loaded, and the repo map off", async () => {
     const { parse } = await import("yaml");
     const { CONFIG_YAML } = await import("./scaffold.js");
     const names = resolveExtensions((parse(CONFIG_YAML) as { extensions: unknown }).extensions).extensions.map((e) => e.name);
-    assert.deepEqual(names, ["pi-cache-optimizer", "lykos-continuation", "lykos-self-compact", "lykos-prune"]);
+    assert.deepEqual(names, SHIPPED_DEFAULTS.extensions.map((extension) => extension.name));
   });
 });

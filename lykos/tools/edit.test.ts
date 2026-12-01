@@ -8,11 +8,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { homedir, tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { describe, it } from "node:test";
-import { createEditToolDefinition } from "@earendil-works/pi-coding-agent";
+import { createEditToolDefinition } from "@lykos/coding-agent";
 import { AutoApproveGate, DenialLog, type ApprovalDecision, type ApprovalRequest } from "../gate/approval.js";
 import { TOOL_CATALOG } from "../ledger/tool-catalog.js";
 import { measureToolset } from "../ledger/tool-schema.js";
-import { EDIT_DESCRIPTION, EDIT_PARAMETERS, buildEditTool, resolveEditPath, successText } from "./edit.js";
+import { EDIT_DESCRIPTION, EDIT_PARAMETERS, buildEditTool, preloadEditRenderers, resolveEditPath, successText } from "./edit.js";
 import { loadTools } from "./session-tools.js";
 
 interface ExecResult {
@@ -70,14 +70,14 @@ async function failure(f: Fixture, args: unknown): Promise<string> {
 }
 
 describe("what the model is told", () => {
-  it("keeps Pi's one-line result for a plain edit", async () => {
+  it("keeps Engine's one-line result for a plain edit", async () => {
     const f = fixture("one\ntwo\n");
     const result = await call(f, { path: "a.ts", edits: [{ oldText: "two", newText: "TWO" }] });
     assert.equal(result.content[0]!.text, "Successfully replaced 1 block(s) in a.ts.");
     assert.equal(f.read(), "one\nTWO\n");
   });
 
-  it("counts blocks for several plain edits, as Pi does", async () => {
+  it("counts blocks for several plain edits, as Engine does", async () => {
     const f = fixture("a\nb\nc\n");
     const result = await call(f, {
       path: "a.ts",
@@ -161,7 +161,7 @@ describe("The old_string shape, through the same path the agent loop takes", () 
     assert.equal(f.read(), "one\ntwo\n");
   });
 
-  it("shows the model Pi's schema, not the old_string one", () => {
+  it("shows the model Engine's schema, not the old_string one", () => {
     const f = fixture("x");
     const params = JSON.parse(JSON.stringify((f.tool as unknown as { parameters: unknown }).parameters)) as {
       properties: Record<string, unknown>;
@@ -265,7 +265,7 @@ describe("an aborted call", () => {
   });
 });
 
-describe("path resolution is Pi's", () => {
+describe("path resolution is Engine's", () => {
   it("resolves relative paths against the cwd and leaves absolute ones alone", () => {
     assert.equal(resolveEditPath("a.ts", resolve("/proj")), resolve("/proj", "a.ts"));
     assert.equal(resolveEditPath(resolve("/other/b.ts"), resolve("/proj")), resolve("/other/b.ts"));
@@ -287,15 +287,15 @@ describe("the schema tax", () => {
     assert.deepEqual(TOOL_CATALOG.edit!.parameters, JSON.parse(JSON.stringify(EDIT_PARAMETERS)));
   });
 
-  it("is Pi's schema plus replaceAll and nothing else", () => {
-    const pi = JSON.parse(JSON.stringify(createEditToolDefinition(process.cwd()).parameters)) as {
+  it("is Engine's schema plus replaceAll and nothing else", () => {
+    const engine = JSON.parse(JSON.stringify(createEditToolDefinition(process.cwd()).parameters)) as {
       properties: { edits: { items: { properties: Record<string, unknown>; required: string[] } } };
     };
-    const ours = JSON.parse(JSON.stringify(EDIT_PARAMETERS)) as typeof pi;
+    const ours = JSON.parse(JSON.stringify(EDIT_PARAMETERS)) as typeof engine;
     const { replaceAll, ...rest } = ours.properties.edits.items.properties;
     assert.ok(replaceAll, "replaceAll is in the schema");
-    assert.deepEqual(Object.keys(rest), Object.keys(pi.properties.edits.items.properties));
-    assert.deepEqual(ours.properties.edits.items.required, pi.properties.edits.items.required);
+    assert.deepEqual(Object.keys(rest), Object.keys(engine.properties.edits.items.properties));
+    assert.deepEqual(ours.properties.edits.items.required, engine.properties.edits.items.required);
   });
 
   it("is measured and complete, and says `edit` is Lykos's own tool", () => {
@@ -313,7 +313,7 @@ describe("session registration", () => {
     modelId: "deepseek-v4-flash",
   });
 
-  it("registers Lykos's edit and its numbered read, in place of Pi's", () => {
+  it("registers Lykos's edit and its numbered read, in place of Engine's", () => {
     const loaded = loadTools(["read", "bash", "edit", "write"], deps());
     const edit = loaded.customTools.find((t) => t.name === "edit");
     const read = loaded.customTools.find((t) => t.name === "read");
@@ -342,8 +342,9 @@ describe("edit's call renderer (T168 R5)", () => {
   type Rendered = { preview?: { diff?: string; error?: string }; previewPending?: boolean };
   const theme = { fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, bold: (t: string) => t };
 
-  /** Renders the call as Pi's interactive mode would once the arguments are complete, and lets any preview settle. */
+  /** Renders the call as Engine's interactive mode would once the arguments are complete, and lets any preview settle. */
   async function renderCall(args: unknown): Promise<{ preview: Rendered["preview"]; invalidated: number }> {
+    await preloadEditRenderers();
     const f = fixture("let a = 1;\nlet b = a;\n");
     const tool = buildEditTool({ cwd: f.dir, gate: f.gate, denials: f.denials }) as unknown as {
       renderCall: (args: unknown, theme: unknown, context: unknown) => unknown;
@@ -365,7 +366,7 @@ describe("edit's call renderer (T168 R5)", () => {
     return { preview: state.callComponent?.preview, invalidated };
   }
 
-  it("Pi's preview of a text that occurs twice is an error — the reason a replaceAll call skips it", async () => {
+  it("Engine's preview of a text that occurs twice is an error — the reason a replaceAll call skips it", async () => {
     const r = await renderCall({ path: "a.ts", edits: [{ oldText: "a", newText: "x" }] });
     assert.match(r.preview?.error ?? "", /occurrences/);
   });
@@ -376,7 +377,7 @@ describe("edit's call renderer (T168 R5)", () => {
     assert.equal(r.invalidated, 0);
   });
 
-  it("an ordinary unique edit still gets Pi's diff preview", async () => {
+  it("an ordinary unique edit still gets Engine's diff preview", async () => {
     const r = await renderCall({ path: "a.ts", edits: [{ oldText: "let b", newText: "const b" }] });
     assert.match(r.preview?.diff ?? "", /const b/);
   });

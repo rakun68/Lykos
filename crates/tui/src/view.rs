@@ -699,7 +699,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
                 let empty = if app.skills_loading() {
                     "Loading skills…"
                 } else if query.is_empty() {
-                    "No skills in ~/.lykos/pi-host/skills, .lykos/skills, .pi/skills or .agents/skills"
+                    "No skills in ~/.lykos/skills, .lykos/skills or .agents/skills"
                 } else {
                     "No matching skills"
                 };

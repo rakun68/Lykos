@@ -1,7 +1,7 @@
 // The cache-stable head contract.
 //
 // Three rules, in force from session boot. Scope is what T16.1 recorded as
-// controllable without patching Pi (`docs/11-prefix-control-surface.md`):
+// controllable without patching Engine (`docs/11-prefix-control-surface.md`):
 //
 //   T17.1  Deterministic assembly. System prompt, rules, and tool schemas
 //          in a fixed, explicitly-specified order, with zero volatile
@@ -13,14 +13,14 @@
 //   T17.3  Append-only after boot. Nothing already in the head is mutated,
 //          reordered, or regenerated for the life of the session.
 //
-// Division of labor with `pi-cache-optimizer` (T16.1a): that extension owns
-// *mutation* of Pi's assembled prompt (strip churn, reorder stable content).
+// Division of labor with `engine-cache-optimizer` (T16.1a): that extension owns
+// *mutation* of Engine's assembled prompt (strip churn, reorder stable content).
 // This module owns the *discipline* of what Lykos itself puts in the head
 // via `appendSystemPromptOverride` — a frozen string, closed over at
 // DefaultResourceLoader construction, never rewritten. Lykos's head blocks
 // do not register a competing `before_agent_start` mutator. The one Lykos
 // code that does is the `lykos-repo-map` default extension (T148), which is a
-// Pi extension on purpose and appends the same frozen bytes on every turn.
+// Engine extension on purpose and appends the same frozen bytes on every turn.
 //
 // A unit test of this function is a unit test of what T16.2 stores.
 
@@ -43,7 +43,7 @@ export interface BootArtifacts {
   project: string;
   /** `git rev-parse HEAD` at boot, or `"no-git"`. Captured once. */
   gitHeadAtBoot: string;
-  /** Caller-ordered tool names, preserved verbatim. Empty means Pi's own default. */
+  /** Caller-ordered tool names, preserved verbatim. Empty means Engine's own default. */
   toolNames: readonly string[];
 }
 
@@ -65,8 +65,8 @@ export const BOOT_HEADING = "## lykos-head";
 
 /**
  * Fixes the "who are you?" bug filed 2026-09-01: with no identity block,
- * self-identification fell through to Pi's own base system prompt, which
- * names itself "Pi." Frozen and unconditional — every other block in this
+ * self-identification fell through to Engine's own base system prompt, which
+ * names itself "Engine." Frozen and unconditional — every other block in this
  * file is either boot-derived (`bootHead`) or flag-gated (T21/T23's diet
  * blocks); this one is neither, so it lives here rather than in
  * `prompt-diet.ts`, and `buildAppendSystemPromptOverride()` (`session/boot.ts`)
@@ -77,7 +77,7 @@ export const IDENTITY_HEADING = "## lykos-identity";
 export function assembleIdentityHead(): string {
   return [
     IDENTITY_HEADING,
-    'You are Lykos, a cost-aware coding agent built on Pi. If asked who or what you are, answer as Lykos, not as "Pi" — Pi is the underlying agent runtime, not your name.',
+    "You are Lykos, a coding agent. If asked who or what you are, answer as Lykos.",
   ].join("\n");
 }
 
@@ -90,7 +90,7 @@ const BOOT_FIELD_LINE = /^(cwd|platform|project|git_head|tools): (.*)$/;
  */
 export function bootFieldValues(artifacts: BootArtifacts): Record<HeadField, string> {
   const tools =
-    artifacts.toolNames.length === 0 ? "(pi-default)" : artifacts.toolNames.join(",");
+    artifacts.toolNames.length === 0 ? "(engine-default)" : artifacts.toolNames.join(",");
   return {
     cwd: artifacts.cwd,
     platform: artifacts.platform,
@@ -114,7 +114,7 @@ export function assembleBootHead(artifacts: BootArtifacts): string {
  * T90: the Lykos-owned region of an observed system prompt.
  *
  * The volatile scan must run on what Lykos put there, not on the whole
- * prompt. Pi's own base prompt and the ingested context files
+ * prompt. Engine's own base prompt and the ingested context files
  * (`AGENTS.md`, `CLAUDE.md`) are appended around it, Lykos does not control
  * their text, and a project whose CLAUDE.md merely *mentions* `git status`
  * is not a project whose head churns.
@@ -136,8 +136,8 @@ export function lykosOwnedRegion(systemPrompt: string): string {
   const start = systemPrompt.indexOf(BOOT_HEADING);
   if (start < 0) return systemPrompt;
   // Lykos's blocks are contiguous from the boot heading. The context files
-  // Pi appends arrive under its own `<project_context>` wrapper; anything
-  // before the boot heading is Pi's base prompt.
+  // Engine appends arrive under its own `<project_context>` wrapper; anything
+  // before the boot heading is Engine's base prompt.
   const ctx = systemPrompt.indexOf("<project_context>", start);
   return ctx < 0 ? systemPrompt.slice(start) : systemPrompt.slice(start, ctx);
 }

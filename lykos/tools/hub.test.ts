@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "@lykos/coding-agent";
 import { TOOL_CATALOG } from "../ledger/tool-catalog.js";
 import { measureToolset } from "../ledger/tool-schema.js";
 import {
@@ -139,7 +139,7 @@ describe("P10.5 D10: the catalog prices what hub would send", () => {
     // rather than mounted — 639 together, since array wrapping means the pair
     // is not the sum of the two. Nothing about this file's tool moved; this
     // line prices the surface it is being compared against.
-    assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2255);
+    assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2285);
     assert.equal(DEFAULT_RESIDENT_TOOLS.includes(HUB_TOOL_NAME), false);
     // The mounted set is what moved: 3434 tokens before ticket 16, 3788 after
     // it, 4065 after ticket 17, and 5322 once P10.6's five memory tools
@@ -152,7 +152,7 @@ describe("P10.5 D10: the catalog prices what hub would send", () => {
     // P10.8's `security_scan` took it to 9027,
     // when the nine session and context tools shipped. `hub`'s own 631 is
     // unchanged; this line is the shared total every mounted tool moves.
-    assert.equal(measureToolset(MOUNTED_TOOLS).tokens, 9023);
+    assert.equal(measureToolset(MOUNTED_TOOLS).tokens, 9035);
     assert.equal(MOUNTED_TOOLS.includes(HUB_TOOL_NAME), true);
   });
 

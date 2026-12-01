@@ -1,5 +1,5 @@
 // `lykos mcp` — T15 (docs/09-phase1-tasks.md). What an orchestrator registers
-// instead of the raw `pi` server:
+// instead of the raw `engine` server:
 //
 //   claude mcp add lykos -- npx -y lykos mcp
 //

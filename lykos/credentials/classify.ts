@@ -4,12 +4,12 @@
 // errors, usage limits, account policy denials, rate-limit reasons and retry
 // hints, each read from the provider's error text.
 //
-// Pi hands the wrapper only an error *message*, so every decision here reads
+// Engine hands the wrapper only an error *message*, so every decision here reads
 // text. Two message shapes were observed against a local server (rule 1):
-// Pi's Anthropic/OpenAI SDK path reports `429 {"type":"error",...}` (status
+// Engine's Anthropic/OpenAI SDK path reports `429 {"type":"error",...}` (status
 // first), and Lykos's Cloud Code Assist stream reports
 // `Cloud Code Assist API error: 429 {...}`. A failed OAuth refresh surfaces as
-// Pi's `ModelsError` text `OAuth refresh failed for <provider>: ...`.
+// Engine's `ModelsError` text `OAuth refresh failed for <provider>: ...`.
 
 export type FailureKind =
   | "auth_401"
@@ -24,7 +24,7 @@ export interface FailureInput {
   status?: number;
   message?: string;
   refreshFailed?: boolean;
-  /** Response headers, when a caller has them (Pi's stream error does not carry them). */
+  /** Response headers, when a caller has them (Engine's stream error does not carry them). */
   headers?: Headers | Record<string, string>;
   /** The provider and model the request named; only the Codex and Cursor plan-policy texts depend on them. */
   provider?: string;
@@ -323,15 +323,15 @@ export function isDefinitiveOAuthFailure(errorMessage: string): boolean {
   return OAUTH_HTTP_AUTH_PATTERN.test(errorMessage) && !OAUTH_TRANSIENT_FAILURE_PATTERN.test(errorMessage);
 }
 
-/** Pi's `ModelsError` text when `oauth.refresh` throws (`pi-ai/dist/auth/resolve.js`). */
-const PI_REFRESH_FAILED_PATTERN = /^OAuth refresh failed for /;
+/** Engine's `ModelsError` text when `oauth.refresh` throws (`@lykos/ai/dist/auth/resolve.js`). */
+const OAUTH_REFRESH_FAILED_RE = /^OAuth refresh failed for /;
 
 // ---------------------------------------------------------------------------
 // fetch-retry.ts
 // ---------------------------------------------------------------------------
 
 /**
- * Lykos addition: the Anthropic and OpenAI SDKs Pi uses format an HTTP error
+ * Lykos addition: the Anthropic and OpenAI SDKs Engine uses format an HTTP error
  * as `<status> <body>` (observed: `429 {"type":"error",...}`). Tried first,
  * because a leading status is unambiguous and a JSON body can carry other
  * three-digit numbers.
@@ -533,7 +533,7 @@ export function extractRetryHint(
 /**
  * Classify a failure that arrived before any output, in this order: a failed
  * refresh, an account policy denial, a usage limit (with its stated reset),
- * an invalidated token, then the exclusions that stay with Pi's own backoff
+ * an invalidated token, then the exclusions that stay with Engine's own backoff
  * (a concurrency cap, the Cline surface gate), then a hard 401 or 403.
  * Everything else, including a plain 429 such as `Too many requests`, is
  * `none`: not a credential problem.
@@ -544,7 +544,7 @@ export function classifyFailure(input: FailureInput): FailureClass {
   const status = input.status ?? (message ? extractHttpStatus(message) : undefined);
   const withStatus = (c: FailureClass): FailureClass => (status !== undefined ? { ...c, status } : c);
 
-  if (input.refreshFailed === true || PI_REFRESH_FAILED_PATTERN.test(message)) {
+  if (input.refreshFailed === true || OAUTH_REFRESH_FAILED_RE.test(message)) {
     return withStatus({ kind: "refresh_failed" });
   }
   if (message && isAccountPolicyText(message, input.provider, input.modelId)) {

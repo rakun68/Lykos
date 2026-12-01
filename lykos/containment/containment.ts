@@ -29,7 +29,7 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { BashOperations } from "@earendil-works/pi-coding-agent";
+import type { BashOperations } from "@lykos/coding-agent";
 import type { ContainmentConfig } from "../config/types.js";
 import {
   collectPathRules,

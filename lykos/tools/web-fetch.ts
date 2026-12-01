@@ -69,7 +69,7 @@ import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import TurndownService from "turndown";
 import { Type } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import { ApprovalDeniedError, authorizeNetworkRead, type ApprovalGate, type DenialLog } from "../gate/approval.js";
 
 export const WEB_FETCH_TOOL_NAME = "web_fetch";

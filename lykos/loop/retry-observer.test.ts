@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  PI_DEFAULT_RETRY,
+  ENGINE_DEFAULT_RETRY,
   describeRetryPolicy,
   endedOnExhaustedRetry,
   newRetryObservation,
@@ -10,13 +10,13 @@ import {
 } from "./retry-observer.js";
 
 describe("readRetryPolicy", () => {
-  it("reports Pi's real defaults when the settings manager is absent", () => {
-    assert.deepEqual(readRetryPolicy(undefined), { ...PI_DEFAULT_RETRY, source: "pi_default" });
+  it("reports Engine's real defaults when the settings manager is absent", () => {
+    assert.deepEqual(readRetryPolicy(undefined), { ...ENGINE_DEFAULT_RETRY, source: "engine_default" });
   });
 
   it("reads what the settings manager actually says", () => {
     const view = readRetryPolicy({ getRetrySettings: () => ({ enabled: true, maxRetries: 5, baseDelayMs: 500 }) });
-    assert.deepEqual(view, { enabled: true, maxRetries: 5, baseDelayMs: 500, source: "pi_settings" });
+    assert.deepEqual(view, { enabled: true, maxRetries: 5, baseDelayMs: 500, source: "engine_settings" });
   });
 
   it("treats an explicit false as off, and anything else as on", () => {
@@ -30,25 +30,25 @@ describe("readRetryPolicy", () => {
         throw new Error("no settings");
       },
     });
-    assert.equal(view.source, "pi_default");
+    assert.equal(view.source, "engine_default");
   });
 
   it("falls back per field rather than discarding a partial reading", () => {
     const view = readRetryPolicy({ getRetrySettings: () => ({ enabled: true, maxRetries: "nonsense" }) });
-    assert.equal(view.maxRetries, PI_DEFAULT_RETRY.maxRetries);
-    assert.equal(view.source, "pi_settings");
+    assert.equal(view.maxRetries, ENGINE_DEFAULT_RETRY.maxRetries);
+    assert.equal(view.source, "engine_settings");
   });
 });
 
 describe("describeRetryPolicy", () => {
-  it("names Pi as the owner so no report implies Lykos chose the numbers", () => {
+  it("names Engine as the owner so no report implies Lykos chose the numbers", () => {
     const line = describeRetryPolicy(readRetryPolicy(undefined));
     assert.ok(line.includes("3 attempts"));
-    assert.ok(line.includes("not by .lykos/config.yaml"));
+    assert.ok(line.includes("engine built-in default, owned by Engine"));
   });
 
   it("says OFF loudly, because a disabled retry is a capability loss", () => {
-    const line = describeRetryPolicy({ enabled: false, maxRetries: 3, baseDelayMs: 2000, source: "pi_settings" });
+    const line = describeRetryPolicy({ enabled: false, maxRetries: 3, baseDelayMs: 2000, source: "engine_settings" });
     assert.ok(line.includes("OFF"));
   });
 });

@@ -11,7 +11,7 @@ function tempLedgerPath(): string {
   return join(mkdtempSync(join(tmpdir(), "lykos-export-md-")), "ledger.db");
 }
 
-/** Records one turn through the live recorder, fed the event shapes Pi's `AgentSession` emits. */
+/** Records one turn through the live recorder, fed the event shapes Engine's `AgentSession` emits. */
 function recordTurn(ledgerPath: string, sessionId: string): void {
   const recorder = new LiveTranscriptRecorder(ledgerPath, sessionId);
   recorder.writeMeta({

@@ -1,17 +1,21 @@
 // Model runtime factory.
 //
-// The single place in Lykos that constructs Pi's ModelRuntime. Both the
+// The single place in Lykos that constructs Engine's ModelRuntime. Both the
 // one-shot standalone path (session.ts) and the interactive loop
 // (interactive.ts) boot through this factory, providing one seam to inject
 // Lykos's credential store (ticket 02), the providers Lykos implements
 // (ticket 04), and credential rotation around `streamSimple` (ticket 05).
 
-import { join } from "node:path";
-import { type CreateModelRuntimeOptions, ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { piHostDir } from "../config/pi-host.js";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { azureProvider } from "@lykos/ai/providers/azure";
+import { deepseekProvider } from "@lykos/ai/providers/deepseek";
+import type { ModelsStore } from "@lykos/ai";
+import { type CreateModelRuntimeOptions, FileModelsStore, ModelRuntime } from "@lykos/coding-agent";
+import { lykosHomeDir } from "../config/home.js";
 import type { ProvidersConfig } from "../config/types.js";
 import { defaultCredentialDbPath } from "../credentials/db.js";
-import { LykosCredentialStore } from "../credentials/pi-store.js";
+import { LykosCredentialStore } from "../credentials/engine-store.js";
 import { type RotationEvent, wrapStreamWithRotation } from "../credentials/rotate.js";
 import { type BuiltinLoginOptions, registerBuiltinLogins } from "../providers/builtin-logins/register.js";
 import { googleCcaProviders } from "../providers/google-cca/register.js";
@@ -20,15 +24,15 @@ import type { LykosEventSink } from "../extensions/api.js";
 
 export type CredentialStore = NonNullable<CreateModelRuntimeOptions["credentials"]>;
 export type Provider = Parameters<ModelRuntime["registerNativeProvider"]>[0];
-/** Pi's `ProviderConfigInput`, derived because it is not exported by name. */
+/** Engine's `ProviderConfigInput`, derived because it is not exported by name. */
 export type ProviderConfigInput = Parameters<ModelRuntime["registerProvider"]>[1];
 
 export interface LykosModelRuntimeOptions {
   /** Generated models.json path; omitted when no provider config was written. */
   modelsPath?: string;
   /**
-   * Credential store to hand Pi. Omitted = Lykos's own store (ticket 02,
-   * ADR-0025). Pi never falls back to `auth.json` once a store is passed.
+   * Credential store to hand Engine. Omitted = Lykos's own store (ticket 02,
+   * ADR-0025). Engine never falls back to `auth.json` once a store is passed.
    * Rotation wraps the runtime only when the store is a `LykosCredentialStore`.
    */
   credentials?: CredentialStore;
@@ -41,15 +45,15 @@ export interface LykosModelRuntimeOptions {
    */
   providers?: Record<string, ProviderConfigInput>;
   /**
-   * Lykos's own login and refresh for Pi's builtins: `anthropic`, `openai-codex`,
+   * Lykos's own login and refresh for Engine's builtins: `anthropic`, `openai-codex`,
    * `github-copilot`, `openrouter`, `kimi-coding` and `xai` (tickets 15 & 16):
-   * the injectable deps (fetch, URLs, ports). Always registered; Pi's stream
+   * the injectable deps (fetch, URLs, ports). Always registered; Engine's stream
    * and `toAuth` stay in charge.
    */
   builtinLogins?: BuiltinLoginOptions;
   /**
    * Session id for selection outside a stream call. Inside `streamSimple`
-   * the session id Pi passes in `options.sessionId` wins (ticket 05).
+   * the session id Engine passes in `options.sessionId` wins (ticket 05).
    */
   sessionId?: string;
   /** Credential db path. Omitted = `defaultCredentialDbPath()` (`LYKOS_CREDENTIALS_DB` or `~/.lykos/credentials.db`). */
@@ -105,7 +109,53 @@ export function forwardRotationsToSink(relay: RotationRelay, sink: LykosEventSin
   );
 }
 
-/** The only place in Lykos that builds Pi's model runtime. */
+/** Keep existing provider and model selections usable without changing their stored IDs. */
+function registerLegacyCatalogNames(runtime: ModelRuntime): void {
+  const azure = azureProvider();
+  const legacyAzure = "azure-openai-responses";
+  const azureModels = azure.getModels().map((model) => ({ ...model, provider: legacyAzure }));
+  runtime.registerNativeProvider({
+    ...azure,
+    id: legacyAzure,
+    getModels: () => azureModels,
+    getAllModels: () => azureModels,
+  });
+
+  const deepseek = deepseekProvider();
+  const models = deepseek.getModels();
+  const flash = models.find((model) => model.id === "deepseek-flash");
+  const legacyFlash = "deepseek-v4-flash";
+  if (flash && !models.some((model) => model.id === legacyFlash)) {
+    // DeepSeek still accepts this wire ID and routes it to Flash.
+    // https://api-docs.deepseek.com/quick_start/pricing/
+    const alias = { ...flash, id: legacyFlash };
+    runtime.registerNativeProvider({
+      ...deepseek,
+      getModels: () => [...deepseek.getModels(), alias],
+      getAllModels: () => [...(deepseek.getAllModels?.() ?? deepseek.getModels()), alias],
+    });
+  }
+}
+
+function projectModelsStore(projectPath: string, homePath: string): ModelsStore {
+  const project = new FileModelsStore(projectPath);
+  const home = new FileModelsStore(homePath);
+  // A refresh that discards a provider's cache should not bring back an older entry during this session.
+  const deleted = new Set<string>();
+  return {
+    async read(provider, options) {
+      const entry = await project.read(provider, options);
+      return entry ?? (deleted.has(provider) ? undefined : home.read(provider, options));
+    },
+    write: (provider, entry, options) => project.write(provider, entry, options),
+    async delete(provider, options) {
+      await project.delete(provider, options);
+      deleted.add(provider);
+    },
+  };
+}
+
+/** The only place in Lykos that builds Engine's model runtime. */
 export async function createLykosModelRuntime(opts: LykosModelRuntimeOptions = {}): Promise<ModelRuntime> {
   const providerConfig = opts.providerConfig;
   const credentials =
@@ -115,14 +165,19 @@ export async function createLykosModelRuntime(opts: LykosModelRuntimeOptions = {
       ...(opts.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
       fallbackToApiKey: (provider) => providerConfig?.[provider]?.fallbackToApiKey === true,
     });
-  // Ticket 08 (ADR-0027): Pi defaults an omitted modelsPath to
-  // getAgentDir()/models.json and keeps models-store.json beside it
-  // (pi-coding-agent dist/core/model-runtime.js create()). Name the pi-host
-  // here so no caller depends on PI_CODING_AGENT_DIR having been set.
+  // The YAML translator supplies per-project provider settings. Keep an existing
+  // project catalog usable, and otherwise use the catalog in the user home.
+  const storeFile = "models-store.json";
+  const projectStore = opts.modelsPath === undefined ? undefined : join(dirname(opts.modelsPath), storeFile);
+  const homeStore = join(lykosHomeDir(), storeFile);
   const runtime = await ModelRuntime.create({
-    modelsPath: opts.modelsPath ?? join(piHostDir(), "models.json"),
+    modelsPath: opts.modelsPath ?? null,
+    modelsStorePath: homeStore,
+    ...(projectStore && existsSync(projectStore) ? { modelsStore: projectModelsStore(projectStore, homeStore) } : {}),
     credentials,
   });
+
+  if (opts.providers === undefined) registerLegacyCatalogNames(runtime);
 
   const defaultProviders = () => ({
     ...googleCcaProviders(),

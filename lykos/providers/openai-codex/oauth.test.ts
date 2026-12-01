@@ -1,5 +1,5 @@
 // OpenAI Codex login (browser and device) and refresh against a local fake authorization
-// server. Request shapes follow Pi 0.84.3's dist/auth/oauth/openai-codex.js; responses are
+// server. Request shapes follow Engine 0.84.3's dist/auth/oauth/openai-codex.js; responses are
 // written, not recorded. No test reaches the network. The callback port is injected; the
 // one test that proves a busy port fails binds a random port itself and injects it, and
 // never touches 1455.
@@ -11,6 +11,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { UPSTREAM_CODEX_ORIGINATOR } from "../../compat/pi-extensions.js";
 import { openCredentialDb } from "../../credentials/db.js";
 import { type LoginSurface, runLoginFlow, sanctionWarning } from "../../credentials/login-flow.js";
 import { listEnabledWithData } from "../../credentials/pool.js";
@@ -35,7 +36,7 @@ import {
   refreshCodex,
 } from "./oauth.js";
 
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 process.env.LYKOS_CREDENTIALS_DB = join(mkdtempSync(join(tmpdir(), "lykos-codex-oauth-")), "absent.db");
 
 function codexAccess(accountId: string, email: string, marker = "SECRET"): string {
@@ -109,7 +110,7 @@ const EXPECTED_LOGIN = {
 };
 
 describe("Codex browser login (ticket 15, D3)", () => {
-  it("advertises exactly the allowlisted redirect URI with Pi's originator, and exchanges as a form", async () => {
+  it("advertises exactly the allowlisted redirect URI with Engine's originator, and exchanges as a form", async () => {
     const fake = await fakeCodex();
     try {
       let port = -1;
@@ -120,7 +121,7 @@ describe("Codex browser login (ticket 15, D3)", () => {
       assert.equal(url.searchParams.get("client_id"), "app_EMoamEEZ73f0CkXaXp7hrann");
       assert.equal(url.searchParams.get("redirect_uri"), "http://localhost:1455/auth/callback");
       assert.notEqual(port, 1455, "the test bound an injected port, never 1455");
-      assert.equal(url.searchParams.get("originator"), "pi");
+      assert.equal(url.searchParams.get("originator"), UPSTREAM_CODEX_ORIGINATOR);
       assert.equal(url.searchParams.get("scope"), "openid profile email offline_access api.connectors.read api.connectors.invoke");
       assert.equal(url.searchParams.get("id_token_add_organizations"), "true");
       assert.equal(url.searchParams.get("codex_cli_simplified_flow"), "true");
@@ -209,14 +210,14 @@ describe("Codex device login (ticket 15, D3)", () => {
 });
 
 describe("Codex refresh (ticket 15, D3)", () => {
-  it("refreshes a Pi-shaped row with the three form parameters, keeping every stored field", async () => {
+  it("refreshes an Engine-shaped row with the three form parameters, keeping every stored field", async () => {
     const fake = await fakeCodex();
     try {
-      // Pi 0.84.3's `credentialsFromToken` shape: type, access, refresh, expires, accountId.
-      const stored = { type: "oauth" as const, access: codexAccess("acct-1", "user@example.com"), refresh: "pi-refresh", expires: 0, accountId: "acct-1" };
+      // Engine 0.84.3's `credentialsFromToken` shape: type, access, refresh, expires, accountId.
+      const stored = { type: "oauth" as const, access: codexAccess("acct-1", "user@example.com"), refresh: "engine-refresh", expires: 0, accountId: "acct-1" };
       const next = await refreshCodex(stored, depsFor(fake.server));
       const form = Object.fromEntries(new URLSearchParams(fake.server.requests[0]!.body));
-      assert.deepEqual(form, { grant_type: "refresh_token", client_id: CODEX_CLIENT_ID, refresh_token: "pi-refresh" });
+      assert.deepEqual(form, { grant_type: "refresh_token", client_id: CODEX_CLIENT_ID, refresh_token: "engine-refresh" });
       assert.equal(next.refresh, "rotated-refresh");
       assert.equal(next.accountId, "acct-1");
       assert.equal(next.email, "user@example.com");

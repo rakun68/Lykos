@@ -1,7 +1,7 @@
 // T88 — a hung `bash` call must return.
 // (`docs/25-phase15-sharpening-tasks.md` T88.)
 //
-// T88.1 was "find out what Pi's default actually is", because nothing in
+// T88.1 was "find out what Engine's default actually is", because nothing in
 // this repo recorded it. The answer, read from the shipped tool rather than
 // assumed:
 //
@@ -37,7 +37,7 @@
  */
 export const DEFAULT_BASH_TIMEOUT_SECONDS = 300;
 
-/** `LYKOS_BASH_TIMEOUT=0` restores Pi's unbounded behaviour. */
+/** `LYKOS_BASH_TIMEOUT=0` restores Engine's unbounded behaviour. */
 export function bashTimeoutFromEnv(env: NodeJS.ProcessEnv = process.env): number | undefined {
   const raw = env.LYKOS_BASH_TIMEOUT;
   if (raw === undefined || raw.trim() === "") return DEFAULT_BASH_TIMEOUT_SECONDS;
@@ -58,7 +58,7 @@ export function resolveBashTimeout(
   return fallback;
 }
 
-/** Pi throws `timeout:<seconds>` from its own exec when its timer fires. */
+/** Engine throws `timeout:<seconds>` from its own exec when its timer fires. */
 export function isTimeoutError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return /^timeout:/.test(msg);

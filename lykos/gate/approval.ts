@@ -26,7 +26,7 @@
 // would double-prompt for one logical write. It still passes the scope
 // clamp. `read`/`access` inside `EditOperations` are likewise ungated —
 // T30.2's answer is framed around mutation and command execution, and T33
-// already left the `read` tool itself untouched (Pi's own default,
+// already left the `read` tool itself untouched (Engine's own default,
 // ungated, same as the container path's hop-0 surface).
 
 import { existsSync, statSync, constants as fsConstants } from "node:fs";
@@ -38,7 +38,7 @@ import {
   type EditOperations,
   type PowerShellOperations,
   type WriteOperations,
-} from "@earendil-works/pi-coding-agent";
+} from "@lykos/coding-agent";
 import { detectFirstCommit, detectGitRemote, resolveProject } from "../session/identity.js";
 import { classifyCommandRisk } from "./command-safety.js";
 import { decideForMode, type GatedAction, type InteractionMode } from "./modes.js";
@@ -398,7 +398,7 @@ export class TerminalApprovalGate implements ApprovalGate {
    * Serializes concurrent `request()` calls onto one shared `nextLine()`
    * read at a time — found alongside the full-screen surface's own version
    * of this bug (2026-09-02 round five, `RawApprovalGate`'s module doc has
-   * the full account). Pi runs a model's parallel tool calls concurrently,
+   * the full account). Engine runs a model's parallel tool calls concurrently,
    * so two `authorize()` calls can each call `gate.request()` before
    * either resolves. Without serializing, each `request()` would register
    * its OWN `once("line")` listener on the shared `readline` interface —
@@ -492,7 +492,7 @@ async function authorize(
   denials?: DenialLog,
 ): Promise<void> {
   // T87.2/T87.3: these messages are read by the MODEL, not by a log reader.
-  // Pi catches a throwing tool and hands the message back as an `isError`
+  // Engine catches a throwing tool and hands the message back as an `isError`
   // tool result (verified in the SDK's executeToolCall: the catch builds
   // `createErrorToolResult(error.message)`), so a refusal is already
   // recoverable and the turn survives — T87.1's investigation found the
@@ -637,7 +637,7 @@ export class DenialLog {
   }
 }
 
-/** Exported for direct unit testing — the gating logic itself, without needing to fake Pi's tool-dispatch machinery to exercise it. */
+/** Exported for direct unit testing — the gating logic itself, without needing to fake Engine's tool-dispatch machinery to exercise it. */
 export function buildWriteOperations(cwd: string, gate: ApprovalGate, denials?: DenialLog): WriteOperations {
   return {
     async writeFile(absolutePath, content) {
@@ -652,7 +652,7 @@ export function buildWriteOperations(cwd: string, gate: ApprovalGate, denials?: 
       await writeFileFs(absolutePath, content, "utf8");
     },
     async mkdir(dir) {
-      // Pi's write tool calls mkdir(dirname) before every writeFile. An existing directory is not
+      // Engine's write tool calls mkdir(dirname) before every writeFile. An existing directory is not
       // created, so there is nothing to approve: the write's own request names the file (T218).
       try {
         if (statSync(dir).isDirectory()) return;
@@ -750,7 +750,7 @@ export async function authorizeCommit(
 
 /**
  * P10.5 (ticket 16, D8): the one gate call for a command that is not run
- * through Pi's `BashOperations` seam.
+ * through Engine's `BashOperations` seam.
  *
  * `hub start` runs a command. Backgrounding it is not a permission, so it
  * reaches this gate exactly as `bash` does — the SAME `authorize()`, the same
@@ -954,7 +954,7 @@ export function buildEditOperations(cwd: string, gate: ApprovalGate, denials?: D
  * runs it.
  *
  * `bash` and `powershell` differ in exactly two places — the `Operations`
- * object Pi builds the child process from, and the `shell` tag that tells
+ * object Engine builds the child process from, and the `shell` tag that tells
  * `gate/modes.ts` not to run a POSIX classifier over a PowerShell line. The
  * approval request, the scope-clamp decision, the default-timeout rule and
  * the timeout notice are the same for both, so they are written once here.
@@ -983,7 +983,7 @@ function buildShellOperations(
         { isPath: false },
         denials,
       );
-      // T88: Pi ships NO default timeout ("Timeout in seconds (optional, no
+      // T88: Engine ships NO default timeout ("Timeout in seconds (optional, no
       // default timeout)"), so an unattended command can hang the session
       // forever. Lykos supplies one when the model did not; a timeout the
       // model chose is always honoured, because it is allowed to know its
@@ -1001,7 +1001,7 @@ function buildShellOperations(
         return await local.exec(command, execCwd, { ...options, onData, ...(timeout !== undefined ? { timeout } : {}) });
       } catch (err) {
         if (!isTimeoutError(err) || timeout === undefined) throw err;
-        // T88.3: turn the throw into a normal non-zero exit so Pi formats
+        // T88.3: turn the throw into a normal non-zero exit so Engine formats
         // the output it already streamed. A bare rethrow would discard the
         // partial output, which is usually where the reason is.
         onData(Buffer.from(timeoutNotice(command, timeout, sawOutput), "utf8"));
@@ -1016,7 +1016,7 @@ type ExecResult = Awaited<ReturnType<BashOperations["exec"]>>;
 
 /**
  * P5 #48: a shell call the user can move to the background while it runs (OpenCode's `session.background`, ctrl+b).
- * The timeout is this function's own timer rather than Pi's, so a call moved to the background is no longer timed:
+ * The timeout is this function's own timer rather than Engine's, so a call moved to the background is no longer timed:
  * it becomes a job (`hub` ps, logs, stop), its output goes to the job's log, and the turn gets a notice naming it.
  * Before that, it behaves as the plain call: the turn's abort and the timeout kill its tree.
  */
@@ -1121,10 +1121,10 @@ export function buildBashOperations(
  * different child process.
  *
  * The tool was dropped early on because "the sandbox is Linux". The machine
- * the maintainer actually sits at is Windows, Pi ships the tool, and a shell
+ * the maintainer actually sits at is Windows, Engine ships the tool, and a shell
  * is a shell — so it is restored, and it reaches the gate exactly as `bash`
  * does rather than through a second approval path. `PowerShellOperations` is
- * a type alias for `BashOperations` in Pi's own source, which is why one
+ * a type alias for `BashOperations` in Engine's own source, which is why one
  * wrapper serves both; the only Lykos-side difference is the `shell` tag on
  * the approval request.
  */
@@ -1137,5 +1137,5 @@ export function buildPowerShellOperations(
   return buildShellOperations("powershell", cwd, gate, denials, opts);
 }
 
-// The write/edit/bash *tool definitions* that shadow Pi's built-ins live in
+// The write/edit/bash *tool definitions* that shadow Engine's built-ins live in
 // `tools/gated.ts`. This file owns the operations those shadows call.

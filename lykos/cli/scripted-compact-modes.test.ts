@@ -81,9 +81,9 @@ describe("/compact <method> (T191)", () => {
   it("`/compact shake` runs shake alone: no model call, and the compactions row says shake", async () => {
     const r = await run(["/compact shake"]);
     assert.equal(r.unusedSteps, 0);
-    assert.match(r.out, /compacted by shake, about \d+ to \d+ tokens \(an estimate\)/, "the session says how it went, not Pi's cancellation");
+    assert.match(r.out, /compacted by shake, about \d+ to \d+ tokens \(an estimate\)/, "the session says how it went, not Engine's cancellation");
     assert.equal(r.modelCalls, 15, "the fourteen reads and the answer; the shake made no call");
-    assert.equal(r.rows.length, 1, "Pi's cancelled compaction is not a second row");
+    assert.equal(r.rows.length, 1, "Engine's cancelled compaction is not a second row");
     const [row] = r.rows as [Row];
     assert.equal(row.method, "shake");
     assert.equal(row.trigger, "manual");
@@ -101,7 +101,7 @@ describe("/compact <method> (T191)", () => {
     assert.equal(r.unusedSteps, 0);
   });
 
-  it("`/compact shake` with an agent note left pending by a failed compaction runs shake, not Pi's summariser", async () => {
+  it("`/compact shake` with an agent note left pending by a failed compaction runs shake, not Engine's summariser", async () => {
     // The agent saves a note; the compaction it asks for fails every attempt (SELF_COMPACT_MAX_ATTEMPTS = 3), so
     // the note is still pending at the prompt. A method the person typed wins over it.
     const outage = (n: number): ScriptStep => fail(`scripted summariser outage ${n}`);

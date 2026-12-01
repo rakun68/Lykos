@@ -3,7 +3,7 @@
 import { Compile } from "typebox/compile";
 import { Value } from "typebox/value";
 import { Type, type TSchema } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import type { ApprovalGate, DenialLog } from "../gate/approval.js";
 import {
   SPECIALIST_NAME_ENV,
@@ -30,7 +30,7 @@ export const TOOL_CALL_PARAMETERS = Type.Object({
 });
 
 // ---------------------------------------------------------------------------
-// Pi exact parameter validation semantics
+// Engine exact parameter validation semantics
 // ---------------------------------------------------------------------------
 
 const validatorCache = new WeakMap<object, ReturnType<typeof Compile>>();

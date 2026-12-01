@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "@lykos/coding-agent";
 import {
   DenialLog,
   type ApprovalDecision,
@@ -211,7 +211,7 @@ describe("P10.7 D10: the catalog prices what web_fetch sends", () => {
     assert.equal(alone.complete, true);
     assert.equal(alone.tokens, 326);
     assert.equal(alone.bytes, 1309);
-    assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2255);
+    assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2285);
     assert.equal(DEFAULT_RESIDENT_TOOLS.includes(WEB_FETCH_TOOL_NAME), true);
     assert.equal(MOUNTED_TOOLS.includes(WEB_FETCH_TOOL_NAME), false);
   });

@@ -324,12 +324,12 @@ function samePath(a: string, b: string): boolean {
 }
 
 /**
- * What the project keeps that git does not: its Pi settings and skills and prompts. A session that boots in the
+ * What the project keeps that git does not: its Engine settings and skills and prompts. A session that boots in the
  * worktree would otherwise never see them, as if the project had none. They are copied in when absent, never over
- * a tracked file, and never committed (they are Lykos/Pi state, left out of every commit). The ledger and config
+ * a tracked file, and never committed (they are Lykos/Engine state, left out of every commit). The ledger and config
  * stay at the project's root, where the session reads them from.
  */
-const PROJECT_RESOURCES = [".pi", join(".lykos", "skills"), join(".lykos", "prompts")] as const;
+const PROJECT_RESOURCES = [join(".lykos", "skills"), join(".lykos", "prompts")] as const;
 
 function seedProjectResources(workspace: string, path: string): void {
   for (const rel of PROJECT_RESOURCES) {
@@ -344,7 +344,7 @@ function seedProjectResources(workspace: string, path: string): void {
 }
 
 /**
- * Ignored paths that are dependency or build output, rebuilt rather than written by the session, and the Pi and Lykos
+ * Ignored paths that are dependency or build output, rebuilt rather than written by the session, and the Engine and Lykos
  * state carried in. Dependency and tool caches match by name at any depth. `dist`, `build`, `target`, `out` and
  * `coverage` are build output only at the worktree root or in a package root (a directory holding a manifest): a
  * `reports/build/summary.md` is a session's own file. Logs are not caches.
@@ -354,7 +354,7 @@ const CACHE_PATTERNS = [/\.egg-info$/, /\.tsbuildinfo$/, /^\.eslintcache$/];
 const BUILD_OUTPUT_NAMES = new Set(["dist", "build", "target", "out", "coverage"]);
 const PACKAGE_MANIFESTS = ["package.json", "Cargo.toml", "pyproject.toml"];
 /** Carried into the worktree, not written by the session: left out without being named. */
-const CARRIED = new Set([".pi", ".lykos"]);
+const CARRIED = new Set([".lykos"]);
 
 /** Whether the ignored path `rel` (forward slashes, relative to the worktree) is a cache itself, not just inside one. */
 function isCache(root: string, rel: string): boolean {
@@ -439,7 +439,7 @@ function finish(path: string, workspace: string, sessionId: string, archiveBase:
   if (dirty.ok && dirty.stdout !== "") {
     const staged = hostGit(["add", "-A"], path);
     // Lykos's own runtime state is never work: leave it out of the commit, as `commit` does.
-    if (staged.ok) hostGit(["reset", "-q", "--", ".lykos", ".pi"], path);
+    if (staged.ok) hostGit(["reset", "-q", "--", ".lykos"], path);
     const made = staged.ok
       ? hostGit(["-c", "commit.gpgsign=false", "commit", "-q", "-m", subject], path, { env: fallbackIdentity(path) })
       : staged;

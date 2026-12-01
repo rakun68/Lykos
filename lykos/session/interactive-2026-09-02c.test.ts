@@ -72,7 +72,7 @@ class FakeEffortSession implements InteractiveSession {
   private idle = true;
   thinkingLevel: string = "medium";
   private readonly available = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-  private context: { tokens: number | null; contextWindow: number; percent: number | null } = { tokens: 12000, contextWindow: 64000, percent: 18.75 /* Pi's 0-100 scale (D28) */ };
+  private context: { tokens: number | null; contextWindow: number; percent: number | null } = { tokens: 12000, contextWindow: 64000, percent: 18.75 /* Engine's 0-100 scale (D28) */ };
 
   get isIdle(): boolean {
     return this.idle;
@@ -292,7 +292,7 @@ describe("item 8: /usage and /context are local and free — they read in-memory
     });
   });
 
-  it("/context reports Pi's measured figure and marks every estimate with a tilde", async () => {
+  it("/context reports Engine's measured figure and marks every estimate with a tilde", async () => {
     await withTempWorkspace(async (dir) => {
       const session = new FakeEffortSession();
       const { systemMessages } = await runOneCommand(dir, session, "/context", {
@@ -304,7 +304,7 @@ describe("item 8: /usage and /context are local and free — they read in-memory
         }),
       });
       const report = systemMessages.find((m) => m.text.startsWith("context"))!.text;
-      assert.match(report, /context 12000 \/ 64000 \(19%\) {2}— measured by Pi/);
+      assert.match(report, /context 12000 \/ 64000 \(19%\) {2}— measured by Engine/);
       assert.match(report, /~100 tokens/, "the system prompt estimate is marked with a tilde");
       assert.match(report, /CLAUDE\.md {6}~500 tokens/);
       assert.match(report, /no-ai-slop/);

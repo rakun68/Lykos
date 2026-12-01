@@ -1,5 +1,5 @@
 // GitHub Copilot login and refresh against a local fake GitHub / Copilot server (P14 ticket
-// 15, plan D3, D5.1). Request shapes follow Pi 0.84.3's dist/auth/oauth/github-copilot.js;
+// 15, plan D3, D5.1). Request shapes follow Engine 0.84.3's dist/auth/oauth/github-copilot.js;
 // responses are written, not recorded.
 // No test reaches the network.
 
@@ -18,7 +18,7 @@ import {
   refreshCopilot,
 } from "./oauth.js";
 
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 process.env.LYKOS_CREDENTIALS_DB = join(mkdtempSync(join(tmpdir(), "lykos-copilot-oauth-")), "absent.db");
 
 const COPILOT_TOKEN = "tid=SECRET;exp=9999999999;proxy-ep=proxy.individual.githubcopilot.com;sku=pro";
@@ -70,7 +70,7 @@ function depsFor(server: FakeAuthServer): CopilotOAuthDeps {
 }
 
 describe("GitHub Copilot login (ticket 15, D3)", () => {
-  it("asks for the enterprise domain first, runs the device flow, exchanges for a Copilot token, stores Pi's shape", async () => {
+  it("asks for the enterprise domain first, runs the device flow, exchanges for a Copilot token, stores Engine's shape", async () => {
     const server = await fakeGitHub({ pending: 2 });
     try {
       const s = scriptedInteraction((p) => (p.type === "text" ? "" : undefined));
@@ -92,7 +92,7 @@ describe("GitHub Copilot login (ticket 15, D3)", () => {
       assert.equal(exchange.headers["copilot-integration-id"], "vscode-chat");
       const models = server.requests.find((r) => r.path === "/models")!;
       assert.equal(models.headers["x-github-api-version"], "2026-06-01");
-      assert.ok(server.requests.some((r) => r.path === "/models/claude-policy/policy"), "an unconfigured model Pi knows is enabled");
+      assert.ok(server.requests.some((r) => r.path === "/models/claude-policy/policy"), "an unconfigured model Engine knows is enabled");
       assert.deepEqual(credential, {
         type: "oauth",
         refresh: "gho_SECRET_github_token",
@@ -118,7 +118,7 @@ describe("GitHub Copilot login (ticket 15, D3)", () => {
       assert.deepEqual(
         server.requests.map((r) => r.path),
         ["/copilot_internal/v2/token", "/models"],
-        "refresh = one exchange plus Pi's model re-read",
+        "refresh = one exchange plus Engine's model re-read",
       );
       assert.equal(server.requests[0]!.headers.authorization, "Bearer gho_SECRET_github_token");
       assert.deepEqual(next, { ...stored, access: COPILOT_TOKEN, expires: 5_000_000 - 300_000, availableModelIds: ["gpt-picker", "claude-policy"] });
@@ -145,7 +145,7 @@ describe("GitHub Copilot login (ticket 15, D3)", () => {
     }
   });
 
-  it("the base URL is Pi's: the token's proxy-ep, else the enterprise or individual endpoint", () => {
+  it("the base URL is Engine's: the token's proxy-ep, else the enterprise or individual endpoint", () => {
     assert.equal(copilotBaseUrl(COPILOT_TOKEN, undefined), "https://api.individual.githubcopilot.com");
     assert.equal(copilotBaseUrl("tid=x", "company.ghe.com"), "https://copilot-api.company.ghe.com");
     assert.equal(copilotBaseUrl(undefined, undefined), "https://api.individual.githubcopilot.com");

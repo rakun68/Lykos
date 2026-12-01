@@ -3,7 +3,7 @@
 // A `node:http` server on 127.0.0.1:0 speaks the Anthropic Messages SSE wire
 // format and is scripted per API key (the `x-api-key` header). Every body below
 // is WRITTEN, NOT RECORDED. Runtimes come from `createLykosModelRuntime` over a
-// throwaway credential db, so the path under test is Pi's own:
+// throwaway credential db, so the path under test is Engine's own:
 // store -> getAuth -> streamSimple, wrapped by rotation. Each case asserts what
 // a user or the store can observe: the text, the error, the requests the
 // server saw, cooldown rows, disabled rows, rotation notices.
@@ -17,12 +17,12 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, beforeEach, describe, it } from "node:test";
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@lykos/coding-agent";
 import type { ProvidersConfig } from "../config/types.js";
 import { createLykosModelRuntime, type ProviderConfigInput } from "../session/model-runtime.js";
 import { classifyFailure, extractHttpStatus } from "./classify.js";
 import { activeCooldowns, openCredentialDb, upsertCooldown } from "./db.js";
-import { LykosCredentialStore } from "./pi-store.js";
+import { LykosCredentialStore } from "./engine-store.js";
 import { listCredentials, readCredentialById, upsertCredential } from "./pool.js";
 import { lastServedCredential, type RotationEvent } from "./rotate.js";
 import { ANTHROPIC_STICKY_WARM_MS, pinCredential, selectCredential } from "./select.js";
@@ -37,8 +37,8 @@ function tmp(): string {
   dirs.push(d);
   return d;
 }
-// Nothing here may read the real home: Pi's agent dir and the default db path point at tmp.
-process.env.PI_CODING_AGENT_DIR = tmp();
+// Nothing here may read the real home: Engine's agent dir and the default db path point at tmp.
+process.env.LYKOS_CODING_AGENT_DIR = tmp();
 process.env.LYKOS_CREDENTIALS_DB = join(tmp(), "absent.db");
 
 // ---------------------------------------------------------------------------
@@ -311,7 +311,7 @@ describe("xxHash32 (D1)", () => {
 });
 
 describe("classifyFailure (D3)", () => {
-  it("reads the status from Pi's SDK form and from the Cloud Code Assist form", () => {
+  it("reads the status from Engine's SDK form and from the Cloud Code Assist form", () => {
     assert.equal(extractHttpStatus('429 {"type":"error"}'), 429);
     assert.equal(extractHttpStatus("Cloud Code Assist API error: 403 denied"), 403);
     assert.equal(extractHttpStatus("fetch failed"), undefined);
@@ -333,7 +333,7 @@ describe("classifyFailure (D3)", () => {
     assert.equal(verdict.resetAtMs, now + (3600 + 120 + 3) * 1000);
   });
 
-  it("a plain or capacity 429 and a concurrency-cap 403 are left to Pi", () => {
+  it("a plain or capacity 429 and a concurrency-cap 403 are left to Engine", () => {
     assert.equal(classifyFailure({ message: `429 ${anthropicError("rate_limit_error", "Too many requests")}` }).kind, "none");
     const perMinute = JSON.stringify({
       error: {
@@ -515,7 +515,7 @@ describe("rotation against the fake server (D6)", () => {
     assert.equal(cooldownOf(pool, a), undefined);
   });
 
-  it("4. a plain 429 is Pi's to retry: no rotation, no cooldown", async () => {
+  it("4. a plain 429 is Engine's to retry: no rotation, no cooldown", async () => {
     const pool = newPool();
     const a = addKey(pool, PROVIDER, "key-a");
     addKey(pool, PROVIDER, "key-b");
@@ -754,7 +754,7 @@ describe("a real Lykos session rotates (D6.12)", () => {
       ...process.env,
       HOME: home,
       USERPROFILE: home,
-      PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
+      LYKOS_CODING_AGENT_DIR: join(home, ".lykos", "agent"),
       LYKOS_CREDENTIALS_DB: pool.dbPath,
     };
     const child = spawn(

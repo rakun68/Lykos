@@ -1,0 +1,190 @@
+diff --git a/packages/coding-agent/test/suite/regressions/10285-mcp-tool-renderers.test.ts b/packages/coding-agent/test/suite/regressions/10285-mcp-tool-renderers.test.ts
+--- a/packages/coding-agent/test/suite/regressions/10285-mcp-tool-renderers.test.ts
++++ b/packages/coding-agent/test/suite/regressions/10285-mcp-tool-renderers.test.ts
+@@ -2,34 +2,56 @@
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { describe, expect, it } from "vitest";
+-import type { ToolRenderContext } from "../../../src/core/extensions/types.ts";
++import type { Container } from "@lykos/tui";
++import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
++import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
+ import { SessionManager } from "../../../src/core/session-manager.ts";
+ import { createMcpExtension } from "../../../src/extensions/mcp/index.ts";
+-import { initTheme, theme } from "../../../src/modes/interactive/theme/theme.ts";
++import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
++import { initTheme } from "../../../src/modes/interactive/theme/theme.ts";
+ import { stripAnsi } from "../../../src/utils/ansi.ts";
+ import { createHarness } from "../harness.ts";
+ 
+ const mcpExtension = createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }) });
+ 
+ describe("MCP tool renderers", () => {
+-	// Regression #10285: a resumed session renders MCP tool calls before their server connected, if it
+-	// ever does. They render with the MCP renderers anyway, instead of the expanded fallback.
+-	it("renders calls to MCP tools that are not registered", async () => {
++	function appendMcpCall(sessionManager: SessionManager): void {
++		sessionManager.appendMessage({ role: "user", content: "search", timestamp: 1 });
++		sessionManager.appendMessage({
++			role: "assistant",
++			content: [{ type: "toolCall", id: "call-1", name: "mcp__my_docs__search", arguments: { query: "lykos" } }],
++			api: "anthropic-messages",
++			provider: "anthropic",
++			model: "test",
++			usage: {
++				input: 0,
++				output: 0,
++				cacheRead: 0,
++				cacheWrite: 0,
++				totalTokens: 0,
++				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
++			},
++			stopReason: "toolUse",
++			timestamp: 2,
++		});
++	}
++
++	it("renders unregistered MCP calls when resume renders before session_start", async () => {
+ 		initTheme("dark");
+-		const harness = await createHarness({ extensionFactories: [mcpExtension] });
++		const sessionManager = SessionManager.inMemory();
++		appendMcpCall(sessionManager);
++		const harness = await createHarness({ extensionFactories: [mcpExtension], sessionManager });
+ 		try {
+-			const resolve = (toolName: string) =>
+-				harness.session.extensionRunner.resolveToolRenderers(toolName, () =>
+-					harness.session.getToolDefinition(toolName),
+-				);
+-
+-			const call = resolve("mcp__my_docs__search")?.renderCall?.({ query: "lykos" }, theme, {
+-				expanded: false,
+-			} as unknown as ToolRenderContext);
+-			expect(stripAnsi(call?.render(100).join("\n") ?? "")).toContain('my_docs/search query="lykos"');
+-			expect(resolve("not_mcp")).toBeUndefined();
+-			// Registered tools keep their own renderers.
+-			expect(resolve("read")?.renderCall).toBe(harness.session.getToolDefinition("read")?.renderCall);
++			const host: Pick<AgentSessionRuntime, "session" | "setBeforeSessionInvalidate" | "setRebindSession"> = {
++				session: harness.session,
++				setBeforeSessionInvalidate() {},
++				setRebindSession() {},
++			};
++			const mode = new InteractiveMode(host as AgentSessionRuntime, { terminal: new VirtualTerminal() });
++			// The TUI calls this from renderCurrentSessionState before binding replacement extensions.
++			mode.renderInitialMessages();
++			const { chatContainer } = mode as unknown as { chatContainer: Container };
++			expect(stripAnsi(chatContainer.render(100).join("\n"))).toContain('my_docs/search query="lykos"');
+ 		} finally {
+ 			harness.cleanup();
+ 		}
+@@ -41,24 +63,7 @@
+ 		const sessionManager = SessionManager.create(dir, join(dir, "sessions"));
+ 		const harness = await createHarness({ extensionFactories: [mcpExtension], sessionManager });
+ 		try {
+-			sessionManager.appendMessage({ role: "user", content: "search", timestamp: 1 });
+-			sessionManager.appendMessage({
+-				role: "assistant",
+-				content: [{ type: "toolCall", id: "call-1", name: "mcp__my_docs__search", arguments: { query: "lykos" } }],
+-				api: "anthropic-messages",
+-				provider: "anthropic",
+-				model: "test",
+-				usage: {
+-					input: 0,
+-					output: 0,
+-					cacheRead: 0,
+-					cacheWrite: 0,
+-					totalTokens: 0,
+-					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+-				},
+-				stopReason: "toolUse",
+-				timestamp: 2,
+-			});
++			appendMcpCall(sessionManager);
+ 
+ 			const html = readFileSync(await harness.session.exportToHtml(join(dir, "export.html")), "utf8");
+ 			const data = /<script id="session-data" type="application\/json">([^<]*)<\/script>/.exec(html)?.[1] ?? "";
+diff --git a/packages/coding-agent/src/extensions/mcp/index.ts b/packages/coding-agent/src/extensions/mcp/index.ts
+--- a/packages/coding-agent/src/extensions/mcp/index.ts
++++ b/packages/coding-agent/src/extensions/mcp/index.ts
+@@ -37,7 +37,6 @@
+ 	ExtensionContext,
+ 	ExtensionFactory,
+ 	ToolDefinition,
+-	ToolRenderers,
+ } from "../../core/extensions/types.ts";
+ import type { ModelRegistry } from "../../core/model-registry.ts";
+ import { sliceHead } from "../../core/tools/truncate.ts";
+@@ -376,19 +375,6 @@
+ 		const serverTools = new Map<string, Set<string>>();
+ 		/** Last definition registered under each tool name, to re-register withdrawn tools as hidden. */
+ 		const definitions = new Map<string, ToolDefinition<TSchema, McpToolDetails>>();
+-
+-		// A resumed session renders calls to MCP tools before their server connected, if it ever does.
+-		let mcpToolRendererFactory: ((label: string) => ToolRenderers) | undefined;
+-		lykos.on("session_start", async (_event, ctx) => {
+-			if (ctx.mode === "tui" && !mcpToolRendererFactory) {
+-				const { createMcpToolRenderers } = await import("./renderers.ts");
+-				mcpToolRendererFactory = createMcpToolRenderers;
+-			}
+-		});
+-		lykos.registerToolRenderer((toolName, next) => {
+-			const match = /^mcp__(.+?)__(.+)$/.exec(toolName);
+-			return next() ?? (match && mcpToolRendererFactory ? mcpToolRendererFactory(`${match[1]}/${match[2]}`) : undefined);
+-		});
+ 
+ 		const registerTools = (connection: McpServerConnection) => {
+ 			const server = connection.entry.name;
+diff --git a/packages/coding-agent/src/extensions/mcp/renderers.ts b/packages/coding-agent/src/extensions/mcp/renderers.ts
+--- a/packages/coding-agent/src/extensions/mcp/renderers.ts
++++ b/packages/coding-agent/src/extensions/mcp/renderers.ts
+@@ -47,3 +47,9 @@
+ 		},
+ 	};
+ }
++
++/** The transcript can contain calls whose MCP server has yet to register their tools. */
++export function getMcpToolRenderers(toolName: string): ToolRenderers | undefined {
++	const match = /^mcp__(.+?)__(.+)$/.exec(toolName);
++	return match ? createMcpToolRenderers(`${match[1]}/${match[2]}`) : undefined;
++}
+diff --git a/packages/coding-agent/src/modes/interactive/interactive-mode.ts b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
+--- a/packages/coding-agent/src/modes/interactive/interactive-mode.ts
++++ b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
+@@ -126,6 +126,7 @@
+ import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
+ import { isInstallTelemetryEnabled } from "../../core/telemetry.ts";
+ import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
++import { getMcpToolRenderers } from "../../extensions/mcp/renderers.ts";
+ import type { TruncationResult } from "../../core/tools/truncate.ts";
+ import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
+ import { getUsageCostBreakdown } from "../../core/usage-totals.ts";
+@@ -2386,7 +2387,7 @@
+ 	 */
+ 	private getRegisteredToolDefinition(toolName: string) {
+ 		return this.session.extensionRunner.resolveToolRenderers(toolName, () =>
+-			withBuiltInRenderers(toolName, this.session.getToolDefinition(toolName)),
++			withBuiltInRenderers(toolName, this.session.getToolDefinition(toolName)) ?? getMcpToolRenderers(toolName),
+ 		);
+ 	}
+ 
+diff --git a/packages/coding-agent/src/core/agent-session.ts b/packages/coding-agent/src/core/agent-session.ts
+--- a/packages/coding-agent/src/core/agent-session.ts
++++ b/packages/coding-agent/src/core/agent-session.ts
+@@ -4470,7 +4470,7 @@
+ 			{ createToolHtmlRenderer },
+ 			{ withBuiltInRenderers },
+ 			{ codemodeRenderers },
+-			{ createMcpToolRenderers },
++			{ getMcpToolRenderers },
+ 		] = await Promise.all([
+ 			import("../modes/interactive/theme/theme.ts"),
+ 			import("./export-html/index.ts"),
+@@ -4492,8 +4492,7 @@
+ 				);
+ 				if (resolved) return resolved;
+ 				if (name === "codemode") return codemodeRenderers;
+-				const mcpMatch = /^mcp__(.+?)__(.+)$/.exec(name);
+-				return mcpMatch ? createMcpToolRenderers(`${mcpMatch[1]}/${mcpMatch[2]}`) : undefined;
++				return getMcpToolRenderers(name);
+ 			},
+ 			theme,
+ 			cwd: this.sessionManager.getCwd(),

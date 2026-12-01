@@ -80,7 +80,7 @@ describe("P10.4 D8: the catalog prices what ast_grep would send", () => {
     // is not the sum of the two. Nothing about this file's tool moved; this
     // line prices the surface it is being compared against.
     // T168: 2057 -> 2092. `edit` gained `replaceAll` and `read` gained a sentence about its line numbers; re-measured.
-    assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2255);
+    assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2285);
     assert.equal(DEFAULT_RESIDENT_TOOLS.includes(AST_GREP_TOOL_NAME), false);
   });
 });

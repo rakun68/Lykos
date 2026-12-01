@@ -1,13 +1,13 @@
 // One shell, guarded (T247, ADR-0060, spec decision 19).
 //
-// Every host shell Lykos runs resolves the bash Pi resolves: an explicit shell path, else Git Bash in its known
-// places on Windows, else bash on PATH (`getShellConfig`, Pi's own resolver, not a copy of it). A harness command
+// Every host shell Lykos runs resolves the bash Engine resolves: an explicit shell path, else Git Bash in its known
+// places on Windows, else bash on PATH (`getShellConfig`, Engine's own resolver, not a copy of it). A harness command
 // (`shell: true`: verification, red checks, hooks, the post-edit check, jobs) runs as `<bash> -c <line>`, so it
 // never lands in cmd.exe on Windows.
 //
 // A delegated session's executor runs every host process behind a spawn guard (lykos/process/guard.ts), recorded
 // in `process_records` before its command starts: the `bash` and `powershell` tools through a `BashOperations`
-// backend of Lykos's own (Pi's pluggable interface, no patch), and every other process the executor starts. Pi's
+// backend of Lykos's own (Engine's pluggable interface, no patch), and every other process the executor starts. Engine's
 // local backend spawns directly, so no spawn wrapper could see it.
 //
 // Stated limit: host git, `gh`, the commit tool and language servers run directly from the session child, bounded
@@ -17,7 +17,7 @@ import { EventEmitter } from "node:events";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import type { Readable, Writable } from "node:stream";
-import { getPowerShellConfig, getShellConfig, type BashOperations } from "@earendil-works/pi-coding-agent";
+import { getPowerShellConfig, getShellConfig, type BashOperations } from "@lykos/coding-agent";
 import { startGuard, type StartedGuard } from "./guard.js";
 import { killProcessTree } from "../tools/job-runner.js";
 import { bashCommandLine, noBashMessage, resolveHostBash, type ResolvedShell } from "./host-bash.js";
@@ -78,7 +78,7 @@ export function guardedChild(command: string, args: readonly string[], options: 
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
-/** Pi's timeout rule, unchanged: seconds, finite, positive, at most what a timer holds. */
+/** Engine's timeout rule, unchanged: seconds, finite, positive, at most what a timer holds. */
 function timeoutMs(timeout: number | undefined): number | undefined {
   if (timeout === undefined) return undefined;
   if (!Number.isFinite(timeout) || timeout <= 0) throw new Error("Invalid timeout: must be a finite number of seconds");
@@ -87,11 +87,11 @@ function timeoutMs(timeout: number | undefined): number | undefined {
   return ms;
 }
 
-/** How long output may keep arriving after the command exits before the pipes are let go (Pi's grace). */
+/** How long output may keep arriving after the command exits before the pipes are let go (Engine's grace). */
 const EXIT_STDIO_GRACE_MS = 100;
 
 /**
- * Pi's local shell backend, run through a guard: the same shell resolution, environment, timeout, abort and exit
+ * Engine's local shell backend, run through a guard: the same shell resolution, environment, timeout, abort and exit
  * semantics (`aborted`, `timeout:<s>`, `{ exitCode }`), with the guard recorded before the command starts.
  */
 export function createGuardedShellOperations(shellName: "bash" | "powershell", resolveShell: () => ResolvedShell, record: RecordGuard): BashOperations {
@@ -186,7 +186,7 @@ function drain(g: StartedGuard): Promise<void> {
   });
 }
 
-/** Pi's PowerShell prefix (`core/tools/powershell.js`, not exported): UTF-8 output. */
+/** Engine's PowerShell prefix (`core/tools/powershell.js`, not exported): UTF-8 output. */
 const UTF8_OUTPUT_PREFIX = "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n";
 
 function powerShellOperations(ops: BashOperations): BashOperations {
@@ -194,7 +194,7 @@ function powerShellOperations(ops: BashOperations): BashOperations {
 }
 
 export interface GuardedExecutorOptions {
-  /** `delegation.shell_path`: the bash to use before Pi's search order. Empty: Pi's order. */
+  /** `delegation.shell_path`: the bash to use before Engine's search order. Empty: Engine's order. */
   shellPath?: string;
   record: RecordGuard;
 }

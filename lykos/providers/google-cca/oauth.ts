@@ -11,7 +11,7 @@
 // - PKCE is sent (see rules.ts).
 // - A callback that carries a code with the wrong `state` fails the login at
 //   once. The foreign code is never exchanged.
-// - No manual-paste race: the flow waits for the loopback callback only. Pi's
+// - No manual-paste race: the flow waits for the loopback callback only. Engine's
 //   adapter always offers `onManualCodeInput`, which would read the CLI's stdin
 //   while the browser flow runs.
 // - Refresh merges the stored credential under the refreshed one, so `email`
@@ -37,7 +37,7 @@ export interface GoogleOAuthEndpoints {
 export interface GoogleOAuthDeps {
   fetch?: FetchLike;
   /**
-   * Opens the authorize URL. Pi's `onAuth` callback is always notified too;
+   * Opens the authorize URL. Engine's `onAuth` callback is always notified too;
    * under `lykos login` that notification is what opens the browser, so
    * production leaves this unset.
    */

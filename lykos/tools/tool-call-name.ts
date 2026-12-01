@@ -1,5 +1,5 @@
 // What a tool call names and changes, seen through the `tool_call` transport (ADR-0024). A leaf: it imports nothing
-// from Pi, so the gate, the exploration classifier and config validation can ask it without loading the runtime,
+// from Engine, so the gate, the exploration classifier and config validation can ask it without loading the runtime,
 // which costs seconds at startup. `tool-call.ts` re-exports it next to the tool itself.
 
 import { resultSaysFilesChanged, toolChangesFiles } from "./tool-surface.js";

@@ -1,4 +1,4 @@
-// T151: `lykos-self-compact` driven through a fake `pi.on`, the pattern
+// T151: `lykos-self-compact` driven through a fake `engine.on`, the pattern
 // `lykos-continuation.test.ts` uses. The end-to-end proof — guidance on exactly
 // one real model call, never persisted — is `cli/scripted-self-compact.test.ts`.
 

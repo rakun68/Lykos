@@ -224,22 +224,22 @@ describe("the prompt-cache guard", () => {
 });
 
 describe("cacheRetentionMs", () => {
-  // Pi's own code: `long` sends ttl "1h" on the anthropic-messages api and
+  // Engine's own code: `long` sends ttl "1h" on the anthropic-messages api and
   // prompt_cache_retention "24h" on the OpenAI apis; `short` names no figure.
-  it("is five minutes on the Anthropic api by default, and an hour when Pi is set to long", () => {
+  it("is five minutes on the Anthropic api by default, and an hour when Engine is set to long", () => {
     assert.equal(cacheRetentionMs({}, "anthropic-messages"), 5 * MIN);
-    assert.equal(cacheRetentionMs({ PI_CACHE_RETENTION: "short" }, "anthropic-messages"), 5 * MIN);
-    assert.equal(cacheRetentionMs({ PI_CACHE_RETENTION: "long" }, "anthropic-messages"), 60 * MIN);
+    assert.equal(cacheRetentionMs({ LYKOS_CACHE_RETENTION: "short" }, "anthropic-messages"), 5 * MIN);
+    assert.equal(cacheRetentionMs({ LYKOS_CACHE_RETENTION: "long" }, "anthropic-messages"), 60 * MIN);
   });
-  it("Bedrock long is an hour too: Pi sends a one-hour cache point TTL on that api", () => {
-    assert.equal(cacheRetentionMs({ PI_CACHE_RETENTION: "long" }, "bedrock-converse-stream"), 60 * MIN);
+  it("Bedrock long is an hour too: Engine sends a one-hour cache point TTL on that api", () => {
+    assert.equal(cacheRetentionMs({ LYKOS_CACHE_RETENTION: "long" }, "bedrock-converse-stream"), 60 * MIN);
     assert.equal(cacheRetentionMs({}, "bedrock-converse-stream"), 60 * MIN, "short names no figure: conservative");
   });
-  it("takes the conservative figure where Pi names none: an hour for short, a day for long", () => {
+  it("takes the conservative figure where Engine names none: an hour for short, a day for long", () => {
     assert.equal(cacheRetentionMs({}, "openai-responses"), 60 * MIN);
     assert.equal(cacheRetentionMs({}, undefined), 60 * MIN);
-    assert.equal(cacheRetentionMs({ PI_CACHE_RETENTION: "long" }, "openai-responses"), 24 * 60 * MIN);
-    assert.equal(cacheRetentionMs({ PI_CACHE_RETENTION: "long" }, undefined), 24 * 60 * MIN);
+    assert.equal(cacheRetentionMs({ LYKOS_CACHE_RETENTION: "long" }, "openai-responses"), 24 * 60 * MIN);
+    assert.equal(cacheRetentionMs({ LYKOS_CACHE_RETENTION: "long" }, undefined), 24 * 60 * MIN);
   });
   it("the idle cutoff is the retention plus a margin", () => {
     assert.equal(idleFlushMs({}, "anthropic-messages"), 5 * MIN + IDLE_MARGIN_MS);
@@ -258,7 +258,7 @@ describe("the useless mark", () => {
 describe("pruneNotice", () => {
   const ON = { supersedeReads: true, dropUseless: true };
   it("says so when a rule is on but lykos-prune is not in the resolved extension list", () => {
-    const note = pruneNotice(ON, ["pi-cache-optimizer", "lykos-self-compact"]);
+    const note = pruneNotice(ON, ["engine-cache-optimizer", "lykos-self-compact"]);
     assert.match(note ?? "", /lykos-prune/);
     assert.match(note ?? "", /extensions:/);
     assert.match(note ?? "", /no tool result will be pruned/);

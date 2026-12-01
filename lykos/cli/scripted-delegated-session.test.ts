@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { defaultExtensionVersion } from "../extensions/defaults/index.js";
 import { REPO_MAP_HEADING } from "../context/repo-map.js";
@@ -24,13 +24,13 @@ const DELEGATED = { delegated: true, trustSource: "stored" } as const;
 const canary = (name: string): string => `node -e "require('fs').writeFileSync('LOCAL-${name}','x')"`;
 
 /** The user's config file in the scripted world's throwaway home. */
-const userConfig = (): string => join(dirname(scriptedPiHost()), "config.yaml");
+const userConfig = (): string => join(scriptedPiHost(), "config.yaml");
 afterEach(() => rmSync(userConfig(), { force: true }));
 
 const EXTENSIONS = [
   "extensions:",
-  "  - { name: pi-cache-optimizer, version: 2.8.6 }",
-  "  - { name: pi-hashline-edit, version: 0.8.3 }",
+  "  - { name: engine-cache-optimizer, version: 2.8.6 }",
+  "  - { name: engine-hashline-edit, version: 0.8.3 }",
   `  - { name: lykos-repo-map, version: ${defaultExtensionVersion()} }`,
   "",
 ].join("\n");

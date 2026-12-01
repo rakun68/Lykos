@@ -9,9 +9,9 @@
 // filesystem test runs under `mkdtempSync`, and the store resolves its
 // directory from the injected `cwd`, so a scan in a test cannot reach the
 // developer's own `.lykos/security/`. The WALK is injected too — a simple
-// recursive `readdir` rather than Pi's `find` — so no test shells out to `fd`.
+// recursive `readdir` rather than Engine's `find` — so no test shells out to `fd`.
 // What that costs is worth saying plainly: the `credential-file.*` rules'
-// justification is that the DEFAULT walk (`piWalk`, Pi's `find`) honours
+// justification is that the DEFAULT walk (`piWalk`, Engine's `find`) honours
 // `.gitignore`, and an injected walk cannot demonstrate that property. What is
 // tested here is the matching; the gitignore behaviour belongs to `piWalk` and
 // is the reason the default is `piWalk` rather than a hand-rolled walk.
@@ -28,7 +28,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "@lykos/coding-agent";
 import { CRITICAL_COMMAND_PATTERNS } from "../gate/critical-commands.js";
 import { SECRET_PATTERNS } from "../loop/hooks.js";
 import { TOOL_CATALOG } from "../ledger/tool-catalog.js";
@@ -179,20 +179,20 @@ describe("P10.8 D10: the catalog prices what security_scan sends", () => {
     const mounted = measureToolset(MOUNTED_TOOLS);
     assert.equal(mounted.complete, true);
     assert.equal(MOUNTED_TOOLS.length, 26);
-    assert.equal(mounted.tokens, 9023);
-    assert.equal(mounted.bytes, 36175);
+    assert.equal(mounted.tokens, 9035);
+    assert.equal(mounted.bytes, 36226);
     // What the mounted set cost before this ticket, measured the same way, so
     // the move is a subtraction anyone can repeat rather than a recollection.
     assert.equal(
       measureToolset(MOUNTED_TOOLS.filter((n) => n !== SECURITY_SCAN_TOOL_NAME)).tokens,
-      8601,
+      8613,
     );
 
     // The resident surface did not move at all: nothing about this ticket
     // touches the nine schemas that ride every request.
     const resident = measureToolset(DEFAULT_RESIDENT_TOOLS);
-    assert.equal(resident.tokens, 2255);
-    assert.equal(resident.bytes, 9027);
+    assert.equal(resident.tokens, 2285);
+    assert.equal(resident.bytes, 9146);
     assert.equal(DEFAULT_RESIDENT_TOOLS.includes(SECURITY_SCAN_TOOL_NAME), false);
     assert.equal(MOUNTED_TOOLS.includes(SECURITY_SCAN_TOOL_NAME), true);
   });

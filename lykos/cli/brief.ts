@@ -8,26 +8,26 @@
 // an argument it passes to a native program. Nothing a process receives can
 // say its text was cut, so the fix is a way in that is not an argument.
 //
-// **The shape is Pi's** (`dist/cli/initial-message.js`,
+// **The shape is Engine's** (`dist/cli/initial-message.js`,
 // `dist/cli/file-processor.js`):
 //
 //  - `@path` arguments: each file's text is added as
-//    `<file name="<absolute path>">\n<text>\n</file>\n`, Pi's format. An empty
-//    file is skipped, as in Pi. A missing or unreadable one is an error.
+//    `<file name="<absolute path>">\n<text>\n</file>\n`, Engine's format. An empty
+//    file is skipped, as in Engine. A missing or unreadable one is an error.
 //  - piped stdin: read when a lone `-` asks for it, or when stdin is not a
 //    terminal and no other task was given. A `lykos run "task"` launched by a
 //    harness whose stdin is an open pipe therefore never waits on it.
-//  - the order is Pi's: stdin, then the files, then the task argument.
+//  - the order is Engine's: stdin, then the files, then the task argument.
 //
 // T268 (spec #25, decision 7): an `@path` written inside the prompt attaches the file too, judged by the
 // workspace's path rules as a file tool's path is. An image, mentioned or given as an argument, is image input
-// (`ImageAttachment`), with Pi's `<file name="…"></file>` block naming it in the text; the session refuses it
+// (`ImageAttachment`), with Engine's `<file name="…"></file>` block naming it in the text; the session refuses it
 // when its model takes no images.
 
 import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { formatDimensionNote, resizeImage } from "@earendil-works/pi-coding-agent";
+import { formatDimensionNote, resizeImage } from "@lykos/coding-agent";
 import { resolvePathRulesAndContext } from "../gate/approval.js";
 import type { ImageAttachment } from "../session/session.js";
 import { resolveEditPath } from "../tools/edit.js";
@@ -189,7 +189,7 @@ function trimMention(mention: string, cwd: string): string {
   return trimmed.length === 0 || trimmed === mention || existsSync(resolveEditPath(mention, cwd)) ? mention : trimmed;
 }
 
-/** The image formats a model takes inline, by their leading bytes: Pi's own set (`utils/mime.js`) without BMP. */
+/** The image formats a model takes inline, by their leading bytes: Engine's own set (`utils/mime.js`) without BMP. */
 function imageMimeType(head: Uint8Array): string | undefined {
   const starts = (sig: readonly number[], at = 0): boolean => sig.every((b, i) => head[at + i] === b);
   const ascii = (text: string, at = 0): boolean => starts([...text].map((c) => c.charCodeAt(0)), at);
@@ -201,7 +201,7 @@ function imageMimeType(head: Uint8Array): string | undefined {
 }
 
 /**
- * An image file as image input, resized to the inline limits by Pi's `resizeImage`, with Pi's dimension note when it
+ * An image file as image input, resized to the inline limits by Engine's `resizeImage`, with Engine's dimension note when it
  * was resized. Undefined when the file is not an image.
  */
 async function readImage(abs: string): Promise<{ image: ImageAttachment; hints: string[] } | { error: string } | undefined> {

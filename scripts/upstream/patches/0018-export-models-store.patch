@@ -1,0 +1,8 @@
+diff --git a/packages/coding-agent/src/index.ts b/packages/coding-agent/src/index.ts
+--- a/packages/coding-agent/src/index.ts
++++ b/packages/coding-agent/src/index.ts
+@@ -25,3 +25,4 @@ export {
+ } from "./core/agent-session.ts";
+ export { readStoredCredential } from "./core/auth-storage.ts";
++export { FileModelsStore } from "./core/models-store.ts";
+ export {

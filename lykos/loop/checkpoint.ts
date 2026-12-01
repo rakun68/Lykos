@@ -100,7 +100,7 @@ export interface CheckpointDeps {
   /**
    * P4 T146: the session this checkpoint belongs to, read at the moment the
    * checkpoint is written. A function because the session's id does not
-   * exist until Pi creates the session, which is after the harness that
+   * exist until Engine creates the session, which is after the harness that
    * takes the checkpoints was built. Absent, or returning undefined, writes
    * a checkpoint with no session — which is what `lykos rewind --now` and a
    * rewind's own safety checkpoint are.
@@ -115,7 +115,7 @@ export interface CheckpointDeps {
  * session without a second index that could drift from the ref.
  */
 export interface CheckpointMeta {
-  /** 0-based, counted across the whole session (Pi's own `turnIndex` restarts at every prompt). */
+  /** 0-based, counted across the whole session (Engine's own `turnIndex` restarts at every prompt). */
   turn?: number;
   /**
    * Commit this tree rather than the working tree. Used when a turn started

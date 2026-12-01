@@ -5,6 +5,7 @@
 // as such).
 
 import { existsSync } from "node:fs";
+import { UPSTREAM_SUBAGENTS_PACKAGE } from "../compat/pi-extensions.js";
 import {
   extensionSetLabel,
   HOP0_SCOPE,
@@ -78,13 +79,13 @@ function writeCatalogBaselines(): void {
   const delta = withExt.tokens - without.tokens;
   stdoutWrite("\ntool-schema tax (catalog, not billed)\n");
   stdoutWrite(
-    `  Pi ${meta.piVersion} / pi-subagents ${meta.piSubagentsVersion}  basis ${SCHEMA_TOKENS_BASIS}\n`,
+    `  Engine ${meta.piVersion} / ${UPSTREAM_SUBAGENTS_PACKAGE} ${meta.piSubagentsVersion}  basis ${SCHEMA_TOKENS_BASIS}\n`,
   );
   stdoutWrite(
-    `  without pi-subagents  ${without.tokens} tokens  (${without.count} tools)\n`,
+    `  without ${UPSTREAM_SUBAGENTS_PACKAGE}  ${without.tokens} tokens  (${without.count} tools)\n`,
   );
   stdoutWrite(
-    `  with pi-subagents     ${withExt.tokens} tokens  (${withExt.count} tools)\n`,
+    `  with ${UPSTREAM_SUBAGENTS_PACKAGE}     ${withExt.tokens} tokens  (${withExt.count} tools)\n`,
   );
   stdoutWrite(`  delta                 ${delta} tokens\n`);
   stdoutWrite(
@@ -221,7 +222,7 @@ function writeExtensionSchemaTax(ledger: Ledger, sessionId: string | undefined):
   } else if (row.extension_schema_share !== null) {
     stdoutWrite(
       `  schema tax        ${formatShare(row.extension_schema_share)} of billed input  ` +
-        `(${row.extension_schema_tokens} tokens beyond Pi's own built-ins)\n`,
+        `(${row.extension_schema_tokens} tokens beyond Engine's own built-ins)\n`,
     );
   } else {
     const m = row.notes ? /catalog does not know: ([^—]+)—/.exec(row.notes) : null;

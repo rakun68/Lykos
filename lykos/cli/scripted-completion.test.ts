@@ -1,8 +1,8 @@
 // T163: every slash command a session registered is offered by Tab, whatever
-// registered it — built-ins, skills, Lykos extension commands and Pi
+// registered it — built-ins, skills, Lykos extension commands and Engine
 // extension commands — each labelled with its source. A real terminal-UI
 // session boots with one of each (plus `lykos-self-compact`, whose
-// `/self-compact` is registered through Pi's `registerCommand`), and Tab's own
+// `/self-compact` is registered through Engine's `registerCommand`), and Tab's own
 // candidate source is read afterwards.
 
 import assert from "node:assert/strict";
@@ -34,14 +34,14 @@ function installPackage(name: string, files: Record<string, string>): void {
 const V = defaultExtensionVersion();
 
 describe("every slash command is in Tab completion (T163)", () => {
-  it("offers built-ins, skills, Lykos extension commands and Pi extension commands, each with its source", async () => {
-    // A Pi extension, written against Pi's own API. Its `/help` collides with
+  it("offers built-ins, skills, Lykos extension commands and Engine extension commands, each with its source", async () => {
+    // An Engine extension, written against Engine's own API. Its `/help` collides with
     // the built-in and can never run, so it is reported rather than offered.
-    installPackage("demo-pi-cmd", {
+    installPackage("demo-engine-cmd", {
       "index.js": [
-        "export default function (pi) {",
-        '  pi.registerCommand("pi-hello", { description: "Say hello from Pi", handler: async () => {} });',
-        '  pi.registerCommand("help", { description: "shadowed by the built-in", handler: async () => {} });',
+        "export default function (engine) {",
+        '  engine.registerCommand("engine-hello", { description: "Say hello from Engine", handler: async () => {} });',
+        '  engine.registerCommand("help", { description: "shadowed by the built-in", handler: async () => {} });',
         "}",
         "",
       ].join("\n"),
@@ -67,7 +67,7 @@ describe("every slash command is in Tab completion (T163)", () => {
         "    faux/scripted-1: { notice: 100k, warning: 200k, cutoff: 300k }",
         "extensions:",
         `  - { name: lykos-self-compact, version: ${V} }`,
-        "  - { name: demo-pi-cmd, version: 1.0.0 }",
+        "  - { name: demo-engine-cmd, version: 1.0.0 }",
         "lykos_extensions:",
         "  - { name: demo-lykos-cmd, version: 1.0.0 }",
         "",
@@ -106,14 +106,14 @@ describe("every slash command is in Tab completion (T163)", () => {
       assert.equal(c.source, source, name);
       if (extension !== undefined) assert.equal(c.extension, extension, name);
     };
-    expect("/self-compact", "pi-extension", "lykos-self-compact");
-    expect("/pi-hello", "pi-extension", "demo-pi-cmd");
+    expect("/self-compact", "engine-extension", "lykos-self-compact");
+    expect("/engine-hello", "engine-extension", "demo-engine-cmd");
     expect("/lykos-hello", "extension", "demo-lykos-cmd");
     expect("/handy", "skill");
     expect("/help", "builtin");
 
-    // The colliding Pi `/help` is not silently dropped: the session said so.
+    // The colliding Engine `/help` is not silently dropped: the session said so.
     assert.equal(slashCandidates().filter((c) => c.name === "/help").length, 1);
-    assert.match(stderr, /lykos: \/help from the Pi extension demo-pi-cmd is shadowed by the built-in \/help; typing it runs the built-in/);
+    assert.match(stderr, /lykos: \/help from the Engine extension demo-engine-cmd is shadowed by the built-in \/help; typing it runs the built-in/);
   });
 });

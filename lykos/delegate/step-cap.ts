@@ -1,4 +1,4 @@
-// The step cap a request may set (T250, `SessionRequest.maxSteps`). A step is one model turn: Pi emits
+// The step cap a request may set (T250, `SessionRequest.maxSteps`). A step is one model turn: Engine emits
 // `turn_end` once the turn's assistant message and its tool results are in. When the count reaches the cap
 // the session is aborted, so no further model call starts.
 //
@@ -7,7 +7,7 @@
 // hand and record what it did. WRAP_TURNS is a chosen margin, unmeasured: a claim and a last edit take a few
 // turns. A cap too small to leave room for both work and the margin gets no note.
 
-import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import type { AgentSession } from "@lykos/coding-agent";
 
 export type StepCappable = Pick<AgentSession, "subscribe" | "abort">;
 

@@ -1,14 +1,14 @@
 // T168 (ADR-0031, decision 7): `read` numbers every text line, `cat -n` style,
-// and leaves everything else of Pi's read alone. The strongest check is the
+// and leaves everything else of Engine's read alone. The strongest check is the
 // differential one: with the numbers stripped back off, Lykos's output must
-// be Pi's output, byte for byte, for every shape of read.
+// be Engine's output, byte for byte, for every shape of read.
 
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { describe, it } from "node:test";
-import { createReadToolDefinition } from "@earendil-works/pi-coding-agent";
+import { createReadToolDefinition } from "@lykos/coding-agent";
 import { TOOL_CATALOG } from "../ledger/tool-catalog.js";
 import { measureToolset } from "../ledger/tool-schema.js";
 import { READ_MIN_LINES, READ_NUMBERING_GUIDELINE, READ_NUMBERING_NOTE, buildReadTool, numberReadText, numberedLine } from "./read.js";
@@ -21,14 +21,14 @@ interface ExecResult {
 
 type AnyTool = { execute: (id: string, p: unknown, s?: unknown, u?: unknown, c?: unknown) => Promise<ExecResult> };
 
-function fixture(): { dir: string; read: (p: unknown) => Promise<ExecResult>; pi: (p: unknown) => Promise<ExecResult> } {
+function fixture(): { dir: string; read: (p: unknown) => Promise<ExecResult>; engine: (p: unknown) => Promise<ExecResult> } {
   const dir = mkdtempSync(resolve(tmpdir(), "lykos-read-"));
   const ours = buildReadTool({ cwd: dir, minLines: 0 }) as unknown as AnyTool;
-  const pi = createReadToolDefinition(dir) as unknown as AnyTool;
+  const engine = createReadToolDefinition(dir) as unknown as AnyTool;
   return {
     dir,
     read: (p) => ours.execute("c1", p),
-    pi: (p) => pi.execute("c1", p),
+    engine: (p) => engine.execute("c1", p),
   };
 }
 
@@ -93,7 +93,7 @@ describe("the numbering", () => {
     assert.match(out, /\n {4}20\tline 20\n$/);
   });
 
-  it("treats offset 0 and a negative offset as line 1, as Pi does", async () => {
+  it("treats offset 0 and a negative offset as line 1, as Engine does", async () => {
     const f = fixture();
     writeFileSync(resolve(f.dir, "a.txt"), "one\ntwo\n");
     assert.equal(text(await f.read({ path: "a.txt", offset: 0 })), "     1\tone\n     2\ttwo\n");
@@ -101,7 +101,7 @@ describe("the numbering", () => {
   });
 });
 
-describe("Pi's trailing notices stay unnumbered and unchanged", () => {
+describe("Engine's trailing notices stay unnumbered and unchanged", () => {
   it("a limit that stops early: the more-lines notice follows the numbered lines", async () => {
     const f = fixture();
     writeFileSync(resolve(f.dir, "a.txt"), `${lines(50)}\n`);
@@ -137,15 +137,15 @@ describe("Pi's trailing notices stay unnumbered and unchanged", () => {
     assert.match(out, /^ {5}1\t1:x{300}\n {5}2\t2:x{300}\n/);
   });
 
-  it("a first line larger than the limit: Pi's notice only, no numbers", async () => {
+  it("a first line larger than the limit: Engine's notice only, no numbers", async () => {
     const f = fixture();
     writeFileSync(resolve(f.dir, "one-line.txt"), `${"y".repeat(60 * 1024)}\n`);
     const mine = text(await f.read({ path: "one-line.txt" }));
     assert.match(mine, /^\[Line 1 is 60\.0KB, exceeds 50\.0KB limit\. Use bash: sed -n '1p' one-line\.txt \| head -c 51200\]$/);
-    assert.equal(mine, text(await f.pi({ path: "one-line.txt" })));
+    assert.equal(mine, text(await f.engine({ path: "one-line.txt" })));
   });
 
-  it("an offset past the end: Pi's error, unchanged", async () => {
+  it("an offset past the end: Engine's error, unchanged", async () => {
     const f = fixture();
     writeFileSync(resolve(f.dir, "a.txt"), "one\n");
     await assert.rejects(f.read({ path: "a.txt", offset: 99 }), /Offset 99 is beyond end of file/);
@@ -161,7 +161,7 @@ describe("Pi's trailing notices stay unnumbered and unchanged", () => {
   });
 });
 
-describe("with the numbers stripped back off, the output is Pi's, for every shape of read", () => {
+describe("with the numbers stripped back off, the output is Engine's, for every shape of read", () => {
   const cases: Array<{ name: string; content: string; args: Record<string, unknown> }> = [
     { name: "a small file", content: "alpha\nbeta\n", args: {} },
     { name: "no trailing newline", content: "alpha\nbeta", args: {} },
@@ -188,27 +188,27 @@ describe("with the numbers stripped back off, the output is Pi's, for every shap
       writeFileSync(resolve(f.dir, "f.txt"), c.content);
       const params = { path: "f.txt", ...c.args };
       const mine = await f.read(params);
-      const pi = await f.pi(params);
-      assert.equal(strip(text(mine)), text(pi));
-      // Pi's details (the truncation record the interface renders) are passed through untouched.
-      assert.deepEqual(mine.details, pi.details);
+      const engine = await f.engine(params);
+      assert.equal(strip(text(mine)), text(engine));
+      // Engine's details (the truncation record the interface renders) are passed through untouched.
+      assert.deepEqual(mine.details, engine.details);
     });
   }
 });
 
 describe("what gets no numbers", () => {
-  it("a directory: Pi's own error, unchanged", async () => {
+  it("a directory: Engine's own error, unchanged", async () => {
     const f = fixture();
     mkdirSync(resolve(f.dir, "sub"));
     await assert.rejects(f.read({ path: "sub" }), /EISDIR/);
   });
 
-  it("a file that is not there: Pi's own error, unchanged", async () => {
+  it("a file that is not there: Engine's own error, unchanged", async () => {
     const f = fixture();
     await assert.rejects(f.read({ path: "missing.ts" }), /ENOENT/);
   });
 
-  it("an image: the note and the attachment, exactly as Pi returns them", async () => {
+  it("an image: the note and the attachment, exactly as Engine returns them", async () => {
     const f = fixture();
     const png = Buffer.from(
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -216,14 +216,14 @@ describe("what gets no numbers", () => {
     );
     writeFileSync(resolve(f.dir, "dot.png"), png);
     const mine = await f.read({ path: "dot.png" });
-    const pi = await f.pi({ path: "dot.png" });
+    const engine = await f.engine({ path: "dot.png" });
     assert.deepEqual(mine.content.map((c) => c.type), ["text", "image"]);
-    assert.deepEqual(mine, pi);
+    assert.deepEqual(mine, engine);
     assert.match(text(mine), /^Read image file \[image\/png\]/);
   });
 
-  it("an image that cannot be processed: Pi's single-block note, unnumbered", () => {
-    // Pi describes a failed resize in one text block; it has no file lines, so it must pass through.
+  it("an image that cannot be processed: Engine's single-block note, unnumbered", () => {
+    // Engine describes a failed resize in one text block; it has no file lines, so it must pass through.
     assert.equal(numberReadText("Read image file [image/png]\nCould not resize", {}, undefined), undefined);
   });
 });
@@ -251,14 +251,14 @@ ${fake}`, { limit: 2 }, undefined), `     1	a
   });
 });
 
-describe("the wrapper is Pi's read otherwise", () => {
-  it("has a byte-identical schema, so offset and limit are exactly Pi's", () => {
+describe("the wrapper is Engine's read otherwise", () => {
+  it("has a byte-identical schema, so offset and limit are exactly Engine's", () => {
     const base = createReadToolDefinition(process.cwd());
     const wrapped = buildReadTool({ cwd: process.cwd() });
     assert.equal(wrapped.parameters, base.parameters);
   });
 
-  it("keeps Pi's name, label and prompt snippet", () => {
+  it("keeps Engine's name, label and prompt snippet", () => {
     const base = createReadToolDefinition(process.cwd()) as unknown as Record<string, unknown>;
     const wrapped = buildReadTool({ cwd: process.cwd() }) as unknown as Record<string, unknown>;
     for (const key of ["name", "label", "promptSnippet"]) assert.equal(wrapped[key], base[key], key);

@@ -6,7 +6,7 @@
 //
 // The stream is driven through a real runtime from `createLykosModelRuntime`,
 // with a fake OAuth credential stored in a throwaway credential db, so the
-// path under test is Pi's own: store -> getApiKey -> streamSimple.
+// path under test is Engine's own: store -> getApiKey -> streamSimple.
 
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -21,8 +21,8 @@ import { createLykosModelRuntime } from "../../session/model-runtime.js";
 import { googleCcaProviders } from "./register.js";
 import { sanitizeToolSchema } from "./stream.js";
 
-// Ticket 08: keep Pi's agent dir (piHostDir) off the real ~/.lykos/pi-host.
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+// Ticket 08: keep Engine's agent dir (lykosHomeDir) off the real ~/.lykos.
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 interface Reply {
   status: number;

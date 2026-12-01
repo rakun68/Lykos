@@ -1,5 +1,5 @@
 // `/compact <method>` at `lykos-self-compact`'s own seam, driven through a fake
-// `pi.on` as `lykos-self-compact.test.ts` does. The end-to-end proof, through
+// `engine.on` as `lykos-self-compact.test.ts` does. The end-to-end proof, through
 // the interactive session and the ledger, is
 // `cli/scripted-compact-modes.test.ts`.
 
@@ -89,7 +89,7 @@ describe("lykos-self-compact: /compact <method> (T191)", () => {
     assert.equal(row?.result, "ok");
     assert.deepEqual(row?.fell_through, [], "nothing was tried before it");
     await handlers.get("session_compact_failed")!(failed, c);
-    assert.equal(rows().length, 1, "Pi's cancelled compaction is not a second row");
+    assert.equal(rows().length, 1, "Engine's cancelled compaction is not a second row");
   });
 
   it("`shake` also runs when the configured order leaves shake out", async () => {
@@ -126,19 +126,19 @@ describe("lykos-self-compact: /compact <method> (T191)", () => {
   });
 
   it("focus text with no method name behaves as before: the configured order, not an override", async () => {
-    // Shake would run if the text were taken as a method; Pi's summary is chosen because it is not.
+    // Shake would run if the text were taken as a method; Engine's summary is chosen because it is not.
     const handlers = load({ enabled: true, table: TABLE, methodOrder: ["summary"] });
     const out = await handlers.get("session_before_compact")!(manual("keep the auth work"), session().c);
-    assert.equal(out, undefined, "Pi's summary compacts");
+    assert.equal(out, undefined, "Engine's summary compacts");
     assert.equal(shakes().length, 0);
   });
 
-  it("a named method wins over a pending agent note for a manual run: the name is never passed to Pi as focus", async () => {
+  it("a named method wins over a pending agent note for a manual run: the name is never passed to Engine as focus", async () => {
     const handlers = load({ enabled: true, table: TABLE });
     const { c } = session();
     await tools.get("self_compact")!.execute("id", { note: "## Goal\nkeep going" }, undefined, undefined, c);
     const out = await handlers.get("session_before_compact")!(manual("shake"), c);
-    assert.deepEqual(out, { cancel: true }, "shake ran; Pi's summariser was not left to compact with 'shake' as its focus");
+    assert.deepEqual(out, { cancel: true }, "shake ran; Engine's summariser was not left to compact with 'shake' as its focus");
     assert.equal(shakes().length, 1);
     assert.equal(rows()[0]?.method, "shake");
   });

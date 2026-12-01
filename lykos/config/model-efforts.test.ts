@@ -10,14 +10,14 @@ import { effortsOf } from "../session/provider-models.js";
 
 const ALL = thinkingLevelMapOf(["auto", "none", "low", "medium", "high", "xhigh", "max"]);
 
-test("a model's efforts become Pi's ladder: auto is off, none is minimal, a level left out is not offered", () => {
+test("a model's efforts become Engine's ladder: auto is off, none is minimal, a level left out is not offered", () => {
   assert.deepEqual(ALL, { off: "auto", minimal: "none", xhigh: "xhigh", max: "max" });
   assert.deepEqual(effortsOf({ reasoning: true, thinkingLevelMap: ALL }), ["auto", "none", "low", "medium", "high", "xhigh", "max"]);
   const some = thinkingLevelMapOf(["none", "high"]);
   assert.deepEqual(effortsOf({ reasoning: true, thinkingLevelMap: some }), ["none", "high"]);
 });
 
-test("the names a person sees and Pi's levels translate both ways, and only on a model whose efforts are Lykos's", () => {
+test("the names a person sees and Engine's levels translate both ways, and only on a model whose efforts are Lykos's", () => {
   const model = { thinkingLevelMap: ALL };
   assert.deepEqual(["off", "minimal", "high"].map((l) => effortLabel(model, l)), ["auto", "none", "high"]);
   assert.deepEqual(["auto", "none", "high"].map((l) => effortLevel(model, l)), ["off", "minimal", "high"]);
@@ -26,7 +26,7 @@ test("the names a person sees and Pi's levels translate both ways, and only on a
   assert.equal(effortLevel(undefined, "auto"), "auto");
 });
 
-test("on auto the request carries no effort, in each shape Pi sends one; any other level is left alone", () => {
+test("on auto the request carries no effort, in each shape Engine sends one; any other level is left alone", () => {
   const model = { thinkingLevelMap: ALL };
   const responses = { model: "m", reasoning: { effort: "auto", summary: "auto" }, include: ["reasoning.encrypted_content"] };
   assert.deepEqual(withoutAutoEffort(responses, model, "off"), { model: "m" });

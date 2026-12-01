@@ -33,7 +33,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { Type } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import { authorizeCommit, type ApprovalGate, type DenialLog } from "../gate/approval.js";
 import { hostGit, type GitRun } from "../git/host-git.js";
 import { stderrWrite } from "../io-mode.js";
@@ -150,7 +150,7 @@ function text(s: string): Array<{ type: "text"; text: string }> {
   return [{ type: "text" as const, text: s }];
 }
 
-/** Pi hands a thrown message back to the model as an error result; a returned `isError` is not read. */
+/** Engine hands a thrown message back to the model as an error result; a returned `isError` is not read. */
 function failure(message: string): never {
   throw new Error(`lykos commit: ${message}`);
 }

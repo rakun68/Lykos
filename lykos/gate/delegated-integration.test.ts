@@ -12,7 +12,7 @@ import { DelegatedGate, type DeniedAction } from "./delegated.js";
 import { AutoApproveGate, type ApprovalGate, type ApprovalRequest, type ApprovalDecision } from "./approval.js";
 import { buildAgentTool, type SpawnContext } from "../tools/spawn.js";
 import { loadConfig } from "../config/load.js";
-import type { createAgentSession, CreateAgentSessionOptions, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { createAgentSession, CreateAgentSessionOptions, ToolDefinition } from "@lykos/coding-agent";
 import { call, reply, runScriptedSession, say } from "../cli/scripted-session.js";
 import { runSessionChild } from "../cli/session-child.js";
 import { encodeFrame, parseFrame, PROTOCOL_VERSION, type Frame, type SessionRequest } from "../delegate/session-protocol.js";
@@ -90,7 +90,7 @@ describe("T213 integration: delegated sessions and subagent inheritance", () => 
       return {
         session: {
           sessionId: "subagent-session-1",
-          model: opts.model ?? { provider: "deepseek", id: "deepseek-v4-flash" },
+          model: opts.model ?? { provider: "deepseek", id: "deepseek-flash" },
           systemPrompt: "stub",
           getActiveToolNames: () => active,
           setActiveToolsByName: (n: string[]) => { active = [...n]; },
@@ -120,7 +120,7 @@ describe("T213 integration: delegated sessions and subagent inheritance", () => 
       workspace: dir,
       ledgerPath,
       config,
-      modelSpec: "deepseek/deepseek-v4-flash",
+      modelSpec: "deepseek/deepseek-flash",
       gate: parentGate,
       autoApprove: false,
       parentBrief: "parent task",
@@ -191,7 +191,7 @@ describe("T213 integration: delegated sessions and subagent inheritance", () => 
       return {
         session: {
           sessionId: "subagent-session-2",
-          model: opts.model ?? { provider: "deepseek", id: "deepseek-v4-flash" },
+          model: opts.model ?? { provider: "deepseek", id: "deepseek-flash" },
           systemPrompt: "stub",
           getActiveToolNames: () => active,
           setActiveToolsByName: (n: string[]) => { active = [...n]; },
@@ -211,7 +211,7 @@ describe("T213 integration: delegated sessions and subagent inheritance", () => 
       workspace: dir,
       ledgerPath,
       config,
-      modelSpec: "deepseek/deepseek-v4-flash",
+      modelSpec: "deepseek/deepseek-flash",
       gate: parentGate,
       autoApprove: false,
       parentBrief: "parent task",

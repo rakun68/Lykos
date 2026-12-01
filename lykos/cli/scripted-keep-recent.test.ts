@@ -1,5 +1,5 @@
 // T157: `self_compact.keep_recent_tokens` sets how much recent context a
-// compaction keeps. The same self-compact cycle runs twice — Pi's default of
+// compaction keeps. The same self-compact cycle runs twice — Engine's default of
 // 20000, and 1000 — and what the model is sent right after the compaction is
 // compared. Nothing is written under `.pi/`.
 
@@ -13,7 +13,7 @@ import { call, reply, runScriptedSession, say, type ModelContext } from "./scrip
 
 const WINDOW = 400_000;
 const BIG = "x".repeat(280_000); // ~70 000 tokens: crosses the 60k cutoff
-// Pi cuts only at message boundaries, walking back from the end until it has
+// Engine cuts only at message boundaries, walking back from the end until it has
 // kept at least keep_recent_tokens. LAST (~3 000 tokens) alone satisfies 1000;
 // 20000 needs RECENT (~25 000) too, and stops there, before BIG.
 const RECENT = "y".repeat(100_000);
@@ -62,7 +62,7 @@ describe("self_compact.keep_recent_tokens (T157)", () => {
     assert.ok(!sent(small.after).includes(RECENT.slice(0, 2000)), "but not the recent one before it");
     assert.ok(sent(small.after).length < sent(byDefault.after).length);
     for (const w of [byDefault.workspace, small.workspace]) assert.equal(existsSync(join(w, ".pi")), false, "nothing under .pi/");
-    assert.equal(existsSync(join(scriptedPiHost(), "..", "..", ".pi")), false);
+    assert.equal(existsSync(join(scriptedPiHost(), "..", ".pi")), false);
   });
 
   it("is validated as a positive token count, with a default of 20000", () => {

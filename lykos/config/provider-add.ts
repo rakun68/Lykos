@@ -1,13 +1,13 @@
 // `/provider add`: a custom provider declared from a session, asked question by question, written into the
 // `providers:` block of the global or the project `config.yaml`. The block is edited as lines, as `budget set` edits
 // its own (`cli/budget.ts`), so the rest of the file keeps its layout and comments. The next session translates it
-// into Pi's models.json (`providers.ts`), like a hand-written declaration.
+// into Engine's models.json (`providers.ts`), like a hand-written declaration.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { parse } from "yaml";
 
-/** The API kinds offered for a custom provider: Pi's `KnownApi` values an endpoint of one's own speaks. */
+/** The API kinds offered for a custom provider: Engine's `KnownApi` values an endpoint of one's own speaks. */
 export const CUSTOM_PROVIDER_APIS: readonly { value: string; label: string }[] = [
   { value: "openai-completions", label: "OpenAI Chat Completions (OpenRouter, Ollama, vLLM, LM Studio…)" },
   { value: "openai-responses", label: "OpenAI Responses" },

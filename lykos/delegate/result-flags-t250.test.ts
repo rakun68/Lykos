@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import type { AgentSessionEvent } from "@lykos/coding-agent";
 import { leftoverSubject } from "../git/worktree.js";
 import { addedLines, changeFlags, isSensitivePath, outOfScopePaths, parseNameStatus } from "./result-flags.js";
 import { parseFrame, parseRequest, PROTOCOL_VERSION } from "./session-protocol.js";

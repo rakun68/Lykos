@@ -73,7 +73,7 @@ describe("assembleOutputDietHead (T23.1 the rule, verbatim, and nothing else)", 
 });
 
 describe("resolveDietPolicy", () => {
-  it("defaults to on, 32768 bytes — tighter than Pi's 50KB, larger than T19's 16KB snip", () => {
+  it("defaults to on, 32768 bytes — tighter than Engine's 50KB, larger than T19's 16KB snip", () => {
     assert.deepEqual(resolveDietPolicy(), { enabled: true, toolResultMaxBytes: DEFAULT_TOOL_RESULT_MAX_BYTES });
     assert.equal(DEFAULT_TOOL_RESULT_MAX_BYTES, 32_768);
     assert.equal(resolveDietPolicy({ enabled: "0" }).enabled, false);
@@ -90,7 +90,7 @@ describe("resolveDietPolicy", () => {
   });
 });
 
-describe("loadContextFilesFromDir (T21.3 AND, not Pi's XOR)", () => {
+describe("loadContextFilesFromDir (T21.3 AND, not Engine's XOR)", () => {
   it("loads AGENTS.md and CLAUDE.md together when both exist", () => {
     const dir = tmp();
     writeFileSync(join(dir, "AGENTS.md"), "agents body");
@@ -103,11 +103,11 @@ describe("loadContextFilesFromDir (T21.3 AND, not Pi's XOR)", () => {
     assert.equal(files[1]!.content, "claude body");
   });
 
-  it("Pi XOR would pick only AGENTS.md; we still keep CLAUDE.md", () => {
+  it("Engine XOR would pick only AGENTS.md; we still keep CLAUDE.md", () => {
     const dir = tmp();
     writeFileSync(join(dir, "AGENTS.md"), "agents");
     writeFileSync(join(dir, "CLAUDE.md"), "claude");
-    // Pi 0.84.3 loadContextFileFromDir returns the first of
+    // Engine 0.84.3 loadContextFileFromDir returns the first of
     // AGENTS.override.md, AGENTS.md, AGENTS.MD, CLAUDE.md, CLAUDE.MD.
     const piXor = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
     const firstPresent = piXor.find((name) => {
@@ -190,7 +190,7 @@ describe("ingestContextFiles (walk-up, freeze-at-call, no restatement)", () => {
     assert.equal(files[0]!.kind, "AGENTS.md");
   });
 
-  it("toAgentsFiles is the override shape Pi consumes", () => {
+  it("toAgentsFiles is the override shape Engine consumes", () => {
     const dir = tmp();
     writeFileSync(join(dir, "AGENTS.md"), "body");
     const files = ingestContextFiles({ cwd: dir });

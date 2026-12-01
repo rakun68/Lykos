@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { loadConfig } from "../config/load.js";
 import { Ledger } from "../ledger/ledger.js";
 import { removeLiveSnapshot, writeLiveSnapshot, type LiveSnapshot } from "../ledger/live.js";
-import { PI_DEFAULT_TOOLS } from "../ledger/tool-schema.js";
+import { ENGINE_DEFAULT_TOOLS } from "../ledger/tool-schema.js";
 import { derive } from "./derive.js";
 import { collect } from "./collect.js";
 import { renderWatchFrame } from "./renderers/watch.js";
@@ -62,7 +62,7 @@ describe("T38 watch: live.json + ledger fallback", () => {
         model: "deepseek-v4-flash",
         tokens: { input: 1000, output: 100, cacheRead: 500, cacheWrite: 50 },
         ts: new Date("2026-09-01T00:01:00Z"),
-        toolNames: [...PI_DEFAULT_TOOLS],
+        toolNames: [...ENGINE_DEFAULT_TOOLS],
       });
       // Force a known live cache shape (refreshLiveCache also writes one).
       writeLiveSnapshot(ledgerPath, makeLive(id, false));
@@ -123,7 +123,7 @@ describe("T38 watch: live.json + ledger fallback", () => {
         model: "deepseek-v4-flash",
         tokens: { input: 2000, output: 200, cacheRead: 800, cacheWrite: 40 },
         ts: new Date("2026-09-01T00:01:00Z"),
-        toolNames: [...PI_DEFAULT_TOOLS],
+        toolNames: [...ENGINE_DEFAULT_TOOLS],
       });
       ledger.endSession({ id, outcome: "success", outcomeSource: "verification_command" });
       removeLiveSnapshot(ledgerPath, id);

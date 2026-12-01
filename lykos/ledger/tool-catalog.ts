@@ -1,16 +1,24 @@
 // Pinned tool-schema catalog for T4.1. Source of each description and
-// parameter shape is Pi 0.84.3 or pi-subagents 0.19.0 as pinned in
+// parameter shape is Engine 0.84.3 or engine-subagents 0.19.0 as pinned in
 // package.json. This is a snapshot of the
 // wire payload, not a live dump from createAgentSession.
 //
 // Agent and SubagentWorkflow descriptions interpolate the live agent roster.
-// The catalog uses a documented representative roster (pi-subagents built-ins
+// The catalog uses a documented representative roster (engine-subagents built-ins
 // plus Lykos's scout and watcher). Live interpolation of extra types can only
 // increase the tax; this snapshot is a lower bound for those two tools.
 //
 // Isolation/schedule fields on Agent are omitted: they are dropped from the
 // live schema when those flags are off, and including them would overstate
 // the default sandbox tax.
+
+import {
+  UPSTREAM_HASHLINE_EDIT_PACKAGE,
+  UPSTREAM_PI_DIR,
+  UPSTREAM_PI_NAME,
+  UPSTREAM_PI_USER_AGENT_DIR,
+  UPSTREAM_SUBAGENTS_PACKAGE,
+} from "../compat/pi-extensions.js";
 
 export const CATALOG_META = {
   version: "2026-08-29",
@@ -19,20 +27,24 @@ export const CATALOG_META = {
   sourceChecked: "2026-08-29",
   wireFormat: "openai_function_tools",
   agentDescriptionBasis:
-    "pi-subagents 0.19.0 fullAgentToolDescription with representative roster (general-purpose, Explore, Plan, scout, watcher); isolation/schedule guidelines empty",
+    `${UPSTREAM_SUBAGENTS_PACKAGE} 0.19.0 fullAgentToolDescription with representative roster (general-purpose, Explore, Plan, scout, watcher); isolation/schedule guidelines empty`,
 } as const;
 
 export interface CatalogTool {
   name: string;
   // T24: a third-party extension that swaps a built-in tool is a valid source
-  // too, not just Pi's own bundle (`pi-hashline-edit` was the case; T168
+  // too, not just Engine's own bundle (the hashline editor was the case; T168
   // stopped shipping it).
   // T98: a Lykos-owned customTool is a fourth legitimate source. `todo` is
-  // registered by `tools/task-list.ts`, not by Pi or an extension, and it
+  // registered by `tools/task-list.ts`, not by Engine or an extension, and it
   // still rides every request for the session — so it is measured here or it
   // is not measured at all, and an unmeasured tool makes the whole toolset
   // NULL rather than a silent undercount.
-  source: "pi-builtin" | "pi-subagents" | "pi-hashline-edit" | "lykos";
+  source:
+    | "engine-builtin"
+    | typeof UPSTREAM_SUBAGENTS_PACKAGE
+    | typeof UPSTREAM_HASHLINE_EDIT_PACKAGE
+    | "lykos";
   description: string;
   parameters: Record<string, unknown>;
 }
@@ -72,7 +84,7 @@ const AGENT_DESCRIPTION = `Launch a new agent to handle complex, multi-step task
 Available agent types and the tools they have access to:
 ${TYPE_LIST}
 
-Custom agents can be defined in .pi/agents/<name>.md (project) or ~/.pi/agent/agents/<name>.md (global) — they are picked up automatically. Project-level agents override global ones. Creating a .md file with the same name as a default agent overrides it.
+Custom agents can be defined in ${UPSTREAM_PI_DIR}/agents/<name>.md (project) or ${UPSTREAM_PI_USER_AGENT_DIR}/agents/<name>.md (global) — they are picked up automatically. Project-level agents override global ones. Creating a .md file with the same name as a default agent overrides it.
 
 When using the Agent tool, specify a subagent_type parameter to select which agent type to use.
 
@@ -110,7 +122,7 @@ Terse command-style prompts produce shallow, generic work.
 
 **Never delegate understanding.** Don't write "based on your findings, fix the bug" or "based on the research, implement it." Those phrases push synthesis onto the agent instead of doing it yourself. Write prompts that prove you understood: include file paths, line numbers, what specifically to change.`;
 
-// Full SubagentWorkflow description from @tintinweb/pi-subagents@0.19.0
+// Full SubagentWorkflow description from @tintinweb/engine-subagents@0.19.0
 // dist/workflow/tool-description.js, with {{typeList}} substituted. This
 // single tool is the bulk of the extension's schema tax.
 const SUBAGENT_WORKFLOW_DESCRIPTION = `Execute a workflow script that orchestrates multiple subagents deterministically. Workflows run in the background — this tool returns immediately with a task ID, and you are notified when the workflow completes. Use /agents → Workflows to watch live progress.
@@ -135,7 +147,7 @@ Common single-phase workflows you can chain across turns:
 
 For larger work, run several in sequence — read each result before deciding the next phase. You stay in the loop; each workflow is one well-scoped fan-out.
 
-Pass the script inline via \`script\` — do not Write it to a file first. Every invocation automatically persists its script to a file under the session directory and returns the path in the tool result. To iterate on a workflow, edit that file with Write/Edit and re-invoke SubagentWorkflow with \`{scriptPath: "<path>"}\` instead of resending the full script. A script you will run more than once belongs in \`.pi/workflows/<name>.js\` (or \`.agents/workflows/\`, or \`<agent dir>/workflows/\` for one that follows the user everywhere); call it with \`name: "<name>"\` instead of re-sending the source.
+Pass the script inline via \`script\` — do not Write it to a file first. Every invocation automatically persists its script to a file under the session directory and returns the path in the tool result. To iterate on a workflow, edit that file with Write/Edit and re-invoke SubagentWorkflow with \`{scriptPath: "<path>"}\` instead of resending the full script. A script you will run more than once belongs in \`${UPSTREAM_PI_DIR}/workflows/<name>.js\` (or \`.agents/workflows/\`, or \`<agent dir>/workflows/\` for one that follows the user everywhere); call it with \`name: "<name>"\` instead of re-sending the source.
 
 Every script must begin with \`export const meta = {...}\`:
   export const meta = {
@@ -161,7 +173,7 @@ ${TYPE_LIST}
 - log(message: string): void — emit a progress message to the user (shown as a narrator line above the progress tree)
 - phase(title: string): void — start a new phase; subsequent agent() calls are grouped under this title in the progress display
 - args: any — the value passed as SubagentWorkflow's \`args\` input, verbatim (undefined if not provided). Pass arrays/objects as actual JSON values in the tool call, NOT as a JSON-encoded string — \`args: ["a.ts", "b.ts"]\`, not \`args: "[\\"a.ts\\", ...]"\` (a stringified list reaches the script as one string, so \`args.filter\`/\`args.map\` throw). Use this to parameterize named workflows — e.g. pass a research question, target path, or config object directly instead of via a side-channel file.
-- budget: {total: number|null, spent(): number, remaining(): number} — \`budget.total\` is always null here: it comes from a token-target directive pi does not have, so guards like \`while (budget.total && budget.remaining() > 50_000) { ... }\` correctly do not fire rather than throwing on a missing global. \`budget.spent()\` returns output tokens spent by this run's agents. \`budget.remaining()\` returns \`Infinity\` with no target.
+- budget: {total: number|null, spent(): number, remaining(): number} — \`budget.total\` is always null here: it comes from a token-target directive ${UPSTREAM_PI_NAME} does not have, so guards like \`while (budget.total && budget.remaining() > 50_000) { ... }\` correctly do not fire rather than throwing on a missing global. \`budget.spent()\` returns output tokens spent by this run's agents. \`budget.remaining()\` returns \`Infinity\` with no target.
 - workflow(nameOrRef: string | {scriptPath: string}, args?: any): Promise<any> — run another workflow inline as a sub-step and return whatever it returns. Pass a name to invoke a saved workflow (same registry as {name: "..."}), or {scriptPath} to run a script file you Wrote earlier. The child shares this run's concurrency cap, agent counter, abort signal, and token budget — its agents appear under a "▸ name" group in /agents → Workflows and its tokens count toward budget.spent(). The args param becomes the child's \`args\` global. Nesting is one level only: workflow() inside a child throws. Throws on unknown name / unreadable scriptPath / child syntax error; catch to handle gracefully.
 
 Any agent() option not listed above is rejected by name at the call.
@@ -277,16 +289,16 @@ Use this tool for multi-step orchestration where control flow should be determin
 The tool result includes a runId. To resume after a pause, kill, or script edit, relaunch with SubagentWorkflow({scriptPath, resumeFromRunId}) — the longest unchanged prefix of agent() calls returns cached results instantly; the first edited/new call and everything after it runs live. Same script + same args → 100% cache hit. It is a prefix and not a lookup: a later call that still matches is not reused once an earlier one has changed. A journaled failure ends the prefix, so resuming a run that died at agent 5 retries exactly agent 5. Same session only, and the run must have finished — stop it from /agents → Workflows first. Before diagnosing why a completed workflow returned an empty or unexpected result, Read the run's \`<run id>.workflow.jsonl\` beside its script — it records each agent's actual return value; do not assume cached results are non-empty. Date.now()/Math.random()/new Date() are unavailable in scripts (they would break this) — stamp results after the workflow returns, or pass timestamps via args.`;
 
 /**
- * Pi's own `read`, exactly as T4.1 priced it. The live catalog's `read` row is
+ * Engine's own `read`, exactly as T4.1 priced it. The live catalog's `read` row is
  * Lykos's wrapper now (T168) and carries one more sentence, so a measurement
- * that is about what Pi's package registers (`omitToolsMeasurement()`, the
+ * that is about what Engine's package registers (`omitToolsMeasurement()`, the
  * T20 "before" figure) prices this row instead of the live one, because
  * re-pricing a recorded before-state with a row that did not exist then would
  * rewrite it (AGENTS.md rule 4).
  */
-export const PI_READ_ROW: CatalogTool = {
+export const ENGINE_READ_ROW: CatalogTool = {
   name: "read",
-  source: "pi-builtin",
+  source: "engine-builtin",
   description:
     "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
   parameters: objectSchema(
@@ -300,20 +312,20 @@ export const PI_READ_ROW: CatalogTool = {
 };
 
 export const TOOL_CATALOG: Record<string, CatalogTool> = {
-  // T168: `read` is Lykos's numbering wrapper over Pi's read (`tools/read.ts`).
-  // The schema is Pi's, byte for byte; the description is Pi's plus one
+  // T168: `read` is Lykos's numbering wrapper over Engine's read (`tools/read.ts`).
+  // The schema is Engine's, byte for byte; the description is Engine's plus one
   // sentence about the line-number prefix. `tools/read.test.ts` keeps the row
   // identical to the tool.
   read: {
-    ...PI_READ_ROW,
+    ...ENGINE_READ_ROW,
     source: "lykos",
     description:
-      PI_READ_ROW.description +
+      ENGINE_READ_ROW.description +
       " Text lines are numbered: each is shown as a right-aligned line number, a tab, then the line (for example `     7\\tconst x = 1;`). The number and tab are not part of the file; never copy them into edit.",
   },
   bash: {
     name: "bash",
-    source: "pi-builtin",
+    source: "engine-builtin",
     description:
       "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
     parameters: objectSchema(
@@ -324,9 +336,9 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
       ["command"],
     ),
   },
-  // T168: `edit` is Lykos's own text-replacement tool (`tools/edit.ts`), Pi's
+  // T168: `edit` is Lykos's own text-replacement tool (`tools/edit.ts`), Engine's
   // schema plus an optional `replaceAll` per entry. The row is REWRITTEN rather
-  // than added beside Pi's, because there is one `edit` on the wire.
+  // than added beside Engine's, because there is one `edit` on the wire.
   //
   // Kept in step with `tools/edit.ts`'s typebox schema by a parity test in
   // `tools/edit.test.ts`, the same way `todo` is — a description edited in one
@@ -365,7 +377,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
   },
   write: {
     name: "write",
-    source: "pi-builtin",
+    source: "engine-builtin",
     description:
       "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
     parameters: objectSchema(
@@ -488,14 +500,14 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
   },
   grep: {
     name: "grep",
-    source: "pi-builtin",
+    source: "engine-builtin",
     description:
       "Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to 100 matches or 50KB (whichever is hit first). Long lines are truncated to 500 chars.",
     parameters: objectSchema(
       {
         pattern: str("Search pattern (regex or literal string)"),
         path: str("Directory or file to search (default: current directory)"),
-        glob: str("Filter files by glob pattern, e.g. '*.ts' or '**/*.spec.ts'"),
+        glob: str("Filter files by glob pattern relative to path, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth"),
         ignoreCase: bool("Case-insensitive search (default: false)"),
         literal: bool("Treat pattern as literal string instead of regex (default: false)"),
         context: num("Number of lines to show before and after each match (default: 0)"),
@@ -506,12 +518,12 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
   },
   find: {
     name: "find",
-    source: "pi-builtin",
+    source: "engine-builtin",
     description:
       "Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Output is truncated to 1000 results or 50KB (whichever is hit first).",
     parameters: objectSchema(
       {
-        pattern: str("Glob pattern to match files, e.g. '*.ts', '**/*.json', or 'src/**/*.spec.ts'"),
+        pattern: str("Glob pattern relative to the search directory, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth"),
         path: str("Directory to search in (default: current directory)"),
         limit: num("Maximum number of results (default: 1000)"),
       },
@@ -519,16 +531,16 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
     ),
   },
   // P10.4 (ticket 13, D5): `ls` is the one row whose parameters CHANGED here,
-  // and it is a correction rather than a redesign. Pi builds this schema with
+  // and it is a correction rather than a redesign. Engine builds this schema with
   // `Type.Object({ path: Optional, limit: Optional })`, and typebox emits no
   // `required` key at all when nothing is required — so the row's
-  // `"required": []` was 15 bytes of wire payload Pi never sends. The parity
+  // `"required": []` was 15 bytes of wire payload Engine never sends. The parity
   // test in `tools/search.test.ts` compares every row here against the live
   // definition, which is what found it. `omitToolsMeasurement()` moves as a
   // result; the number is re-measured, never adjusted.
   ls: {
     name: "ls",
-    source: "pi-builtin",
+    source: "engine-builtin",
     description:
       "List directory contents. Returns entries sorted alphabetically, with '/' suffix for directories. Includes dotfiles. Output is truncated to 500 entries or 50KB (whichever is hit first).",
     parameters: {
@@ -539,12 +551,12 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
       },
     },
   },
-  // P10.4 (ticket 13, D1): `glob` is Pi's `find` under a second name, so its
-  // parameters are Pi's and its description is Lykos's — written for the name
+  // P10.4 (ticket 13, D1): `glob` is Engine's `find` under a second name, so its
+  // parameters are Engine's and its description is Lykos's — written for the name
   // the model sees. `source: "lykos"` because this exact wire payload is not
-  // something Pi ships: Pi has no `glob`. A parity test in
+  // something Engine ships: Engine has no `glob`. A parity test in
   // `tools/search.test.ts` keeps the description identical to
-  // `GLOB_DESCRIPTION` and the parameters identical to Pi's `find` schema.
+  // `GLOB_DESCRIPTION` and the parameters identical to Engine's `find` schema.
   glob: {
     name: "glob",
     source: "lykos",
@@ -555,19 +567,19 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
       "file CONTENTS use grep.",
     parameters: objectSchema(
       {
-        pattern: str("Glob pattern to match files, e.g. '*.ts', '**/*.json', or 'src/**/*.spec.ts'"),
+        pattern: str("Glob pattern relative to the search directory, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth"),
         path: str("Directory to search in (default: current directory)"),
         limit: num("Maximum number of results (default: 1000)"),
       },
       ["pattern"],
     ),
   },
-  // P10.4 (ticket 13, D3): Pi's PowerShell shell tool, restored. The schema
-  // is `bash`'s — Pi builds both from one `createShellToolDefinition` and one
+  // P10.4 (ticket 13, D3): Engine's PowerShell shell tool, restored. The schema
+  // is `bash`'s — Engine builds both from one `createShellToolDefinition` and one
   // `bashSchema` — and the description differs only in the shell's name.
   powershell: {
     name: "powershell",
-    source: "pi-builtin",
+    source: "engine-builtin",
     description:
       "Execute a PowerShell command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
     parameters: objectSchema(
@@ -579,7 +591,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
     ),
   },
   // P10.4 (ticket 14, D8): the two structural tools. Both are Lykos's own
-  // definitions — Pi ships no AST tool of any kind — and both are MOUNTED,
+  // definitions — Engine ships no AST tool of any kind — and both are MOUNTED,
   // so neither row prices anything that rides a request today. The rows exist
   // anyway, because an unpriced tool makes the whole toolset NULL rather than
   // a silent undercount (`tool-schema.ts`), and because a later ticket that
@@ -631,7 +643,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
     ),
   },
   // P10.4 (ticket 15, D9): the language-server client. Lykos's own definition
-  // — Pi ships no LSP tool — and MOUNTED, so this row prices nothing that
+  // — Engine ships no LSP tool — and MOUNTED, so this row prices nothing that
   // rides a request today. It exists anyway, because an unpriced tool makes
   // the whole toolset NULL rather than a silent undercount
   // (`tool-schema.ts`), and because the ticket that makes it resident needs
@@ -658,7 +670,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
     ),
   },
   // P10.5 (tickets 16 and 17, D10/D1): the background shell and the peer
-  // mailbox, one tool. Lykos's own definition — Pi ships neither — and
+  // mailbox, one tool. Lykos's own definition — Engine ships neither — and
   // MOUNTED, so this row prices nothing that rides a request today. It exists
   // anyway, for the reason the three rows above it exist: an unpriced tool
   // makes the whole toolset NULL rather than a silent undercount
@@ -776,7 +788,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
     ),
   },
   // P10.6 (ticket 19, D10): the forge tool and the evaluation cell, both
-  // Lykos's own definitions (Pi ships neither) and both MOUNTED,
+  // Lykos's own definitions (Engine ships neither) and both MOUNTED,
   // so neither row prices anything that rides a request today. They exist for
   // the reason the rows above them do: an unpriced tool makes the whole
   // toolset NULL rather than a silent undercount (`tool-schema.ts`), and a
@@ -855,7 +867,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
     ),
   },
   // P10.6 (ticket 20, D9): the nine session and context tools, all Lykos's
-  // own definitions (Pi ships none of them) and all MOUNTED, so none
+  // own definitions (Engine ships none of them) and all MOUNTED, so none
   // of these rows prices anything that rides a request today. They exist for
   // the reason the rows above them do: an unpriced tool makes the whole
   // toolset NULL rather than a silent undercount (`tool-schema.ts`), and a
@@ -907,7 +919,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
       },
     },
   },
-  // T151: registered by the `lykos-self-compact` default extension (Pi
+  // T151: registered by the `lykos-self-compact` default extension (Engine
   // `registerTool`), resident only while self-compact is the active context
   // strategy. `lykos-self-compact.test.ts` asserts this text is the live one.
   context_usage: {
@@ -1092,8 +1104,8 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
       ["thought"],
     ),
   },
-  // P10.7 (ticket 12, D10): the web pair. Lykos's own definitions — Pi ships
-  // neither, five Pi extensions fetch a page and none of them clears the
+  // P10.7 (ticket 12, D10): the web pair. Lykos's own definitions — Engine ships
+  // neither, five Engine extensions fetch a page and none of them clears the
   // intake bar as a default-resident tool — and unlike every row added since
   // P10.4 these two are RESIDENT, so these rows price something that rides
   // every request of every session rather than something waiting to. Parity
@@ -1134,7 +1146,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
     ),
   },
   // P10.8 (ticket 23, D10): the deterministic scanner. Lykos's own definition —
-  // Pi ships nothing like it, and it is no model-driven review session — and
+  // Engine ships nothing like it, and it is no model-driven review session — and
   // MOUNTED, so this row prices nothing that
   // rides a request today. It exists for the reason the rows above it do: an
   // unpriced tool makes the whole toolset NULL rather than a silent undercount
@@ -1168,7 +1180,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
   },
   agent: {
     name: "agent",
-    source: "pi-subagents",
+    source: UPSTREAM_SUBAGENTS_PACKAGE,
     description: AGENT_DESCRIPTION,
     parameters: objectSchema(
       {
@@ -1178,7 +1190,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
           'Optional memorable name for this agent, e.g. "auth-audit", so it can be addressed as `@name` at the prompt and by steer_subagent / get_subagent_result. Letters, digits, `_` and `-`. Worth setting when several agents of the same type run at once; omit for one-off work. The agent stays reachable by its type either way.',
         ),
         subagent_type: str(
-          "The type of specialized agent to use. Available types: general-purpose, Explore, Plan, scout, watcher. Custom agents from .pi/agents/*.md (project) or ~/.pi/agent/agents/*.md (global) are also available.",
+          `The type of specialized agent to use. Available types: general-purpose, Explore, Plan, scout, watcher. Custom agents from ${UPSTREAM_PI_DIR}/agents/*.md (project) or ${UPSTREAM_PI_USER_AGENT_DIR}/agents/*.md (global) are also available.`,
         ),
         model: str(
           'Optional model override. Accepts "provider/modelId" or fuzzy name (e.g. "haiku", "sonnet"). Omit to use the agent type\'s default.',
@@ -1201,7 +1213,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
   },
   get_subagent_result: {
     name: "get_subagent_result",
-    source: "pi-subagents",
+    source: UPSTREAM_SUBAGENTS_PACKAGE,
     description:
       "Check status and retrieve a background agent's full result — its completion notification carries only a preview. Use the agent ID returned by Agent.",
     parameters: objectSchema(
@@ -1217,7 +1229,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
   },
   steer_subagent: {
     name: "steer_subagent",
-    source: "pi-subagents",
+    source: UPSTREAM_SUBAGENTS_PACKAGE,
     description:
       "Send a steering message to a running agent. The message will interrupt the agent after its current tool execution and be injected into its conversation, allowing you to redirect its work mid-run. Only works on running agents.",
     parameters: objectSchema(
@@ -1234,7 +1246,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
   },
   subagent_workflow: {
     name: "subagent_workflow",
-    source: "pi-subagents",
+    source: UPSTREAM_SUBAGENTS_PACKAGE,
     description: SUBAGENT_WORKFLOW_DESCRIPTION,
     parameters: objectSchema(
       {
@@ -1245,7 +1257,7 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
           "Path to a workflow script file, absolute or relative to the project. Takes precedence over `script` — this is how you re-run an edited workflow.",
         ),
         name: str(
-          "Name of a saved workflow — `<name>.js` in .pi/workflows/, .agents/workflows/ or the user's agent dir. Lowest precedence: `scriptPath` and `script` both win over it.",
+          `Name of a saved workflow — \`<name>.js\` in ${UPSTREAM_PI_DIR}/workflows/, .agents/workflows/ or the user's agent dir. Lowest precedence: \`scriptPath\` and \`script\` both win over it.`,
         ),
         args: { description: "Exposed to the script as the global `args`, verbatim. Must be JSON-shaped." },
         resumeFromRunId: str(

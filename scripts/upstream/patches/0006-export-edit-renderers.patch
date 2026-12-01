@@ -1,0 +1,9 @@
+diff --git a/packages/coding-agent/src/interactive.ts b/packages/coding-agent/src/interactive.ts
+index 772c7b2..97af600 100644
+--- a/packages/coding-agent/src/interactive.ts
++++ b/packages/coding-agent/src/interactive.ts
+@@ -55,3 +55,4 @@ export {
+ 	type ThemeStyle,
+ 	type ThemeToken,
+ } from "./modes/interactive/theme/theme.ts";
++export { editRenderers } from "./core/tools/renderers/index.ts";

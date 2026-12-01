@@ -18,7 +18,7 @@ import type {
   ToolCallEvent,
   ToolCallEventResult,
   ToolDefinition,
-} from "@earendil-works/pi-coding-agent";
+} from "@lykos/coding-agent";
 import { Ledger } from "../ledger/ledger.js";
 import { openLedger } from "../ledger/use.js";
 import { SHIPPED_DEFAULTS } from "../config/defaults.js";
@@ -27,8 +27,8 @@ import { taskExceedsRunCap } from "../ledger/budget.js";
 import { loadSessionSummary, formatSessionSummary } from "../ledger/summary.js";
 import { loadConfig } from "../config/load.js";
 
-// Ticket 08: keep Pi's agent dir (piHostDir) off the real ~/.lykos/pi-host.
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+// Ticket 08: keep Engine's agent dir (lykosHomeDir) off the real ~/.lykos.
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 const OFF_PEAK = new Date("2026-08-15T12:00:00.000Z"); // Saturday UTC — DeepSeek off-peak
 
@@ -51,7 +51,7 @@ function snap(partial: {
         hop: "direct",
         source: "assistant_message",
         provider: "deepseek",
-        model: "deepseek-v4-flash",
+        model: "deepseek-flash",
         input: partial.input,
         output: partial.output,
         cacheRead: partial.cacheRead ?? 0,
@@ -71,7 +71,7 @@ function snap(partial: {
       hop: "nested",
       source: "assistant_message",
       provider: "deepseek",
-      model: "deepseek-v4-flash",
+      model: "deepseek-flash",
       input: partial.nested.input,
       output: partial.nested.output,
       cacheRead: 0,
@@ -84,7 +84,7 @@ function snap(partial: {
     sessionId: partial.sessionId,
     ...(partial.label !== undefined ? { label: partial.label } : {}),
     state: "done",
-    model: partial.model ?? "deepseek/deepseek-v4-flash",
+    model: partial.model ?? "deepseek/deepseek-flash",
     turns: 1,
     toolCalls: [],
     startedAt: OFF_PEAK.toISOString(),
@@ -125,7 +125,7 @@ describe("resolveStandaloneTools (T39)", () => {
     ]);
   });
 
-  it("puts the task list and the question on the default surface, never the pi-subagents trio", () => {
+  it("puts the task list and the question on the default surface, never the engine-subagents trio", () => {
     assert.deepEqual(resolveStandaloneTools({}), [
       "read", "bash", "edit", "write", "commit", "grep", "powershell", "glob",
       // P10.7 (ticket 12): resident, so every standalone surface carries them.
@@ -169,7 +169,7 @@ describe("T39 ledger: Lykos child vs MCP hop-1", () => {
         workspace: dir,
         ledgerPath,
         config,
-        modelSpec: "deepseek/deepseek-v4-flash",
+        modelSpec: "deepseek/deepseek-flash",
         gate: new AutoApproveGate(),
         autoApprove: true,
         parentBrief: "parent brief",
@@ -247,7 +247,7 @@ describe("T39 ledger: Lykos child vs MCP hop-1", () => {
         )
         .get(mcpParentId) as { id: string; resumable: number; not_resumable_reason: string | null };
       assert.equal(mcpChild.resumable, 0);
-      assert.ok(mcpChild.not_resumable_reason && /pi-subagents|hop-1/i.test(mcpChild.not_resumable_reason));
+      assert.ok(mcpChild.not_resumable_reason && /engine-subagents|hop-1/i.test(mcpChild.not_resumable_reason));
 
       // T39.2: no double-count — parent calls + child calls = task total.
       const parentCost = ledger.callTotals(parentId).costUsd!;
@@ -294,7 +294,7 @@ describe("T39 ledger: Lykos child vs MCP hop-1", () => {
         workspace: dir,
         ledgerPath,
         config,
-        modelSpec: "deepseek/deepseek-v4-flash",
+        modelSpec: "deepseek/deepseek-flash",
         gate: new AutoApproveGate(),
         autoApprove: true,
         parentBrief: "budget parent",
@@ -371,7 +371,7 @@ function makeStub(onSession?: (opts: CreateAgentSessionOptions) => void): typeof
         // every ledger assertion agree with the stub instead of with the code:
         // a child really booting on the specialist's model still recorded
         // deepseek, and the test could not tell the two apart.
-        model: opts.model ?? { provider: "deepseek", id: "deepseek-v4-flash" },
+        model: opts.model ?? { provider: "deepseek", id: "deepseek-flash" },
         systemPrompt: "stub",
         getActiveToolNames: () => active,
         setActiveToolsByName: (n: string[]) => { active = [...n]; },
@@ -392,7 +392,7 @@ function makeCtx(dir: string, ledgerPath: string, createSession?: typeof createA
     workspace: dir,
     ledgerPath,
     config,
-    modelSpec: "deepseek/deepseek-v4-flash",
+    modelSpec: "deepseek/deepseek-flash",
     gate: new AutoApproveGate(),
     autoApprove: true,
     parentBrief: "brief",
@@ -402,7 +402,7 @@ function makeCtx(dir: string, ledgerPath: string, createSession?: typeof createA
     // P14 ticket 07: a child's session start checks its provider has a
     // credential. The stubbed session never calls a model, so fake keys
     // stand in; before ticket 07 these tests leaned on the machine having a
-    // real ~/.pi/agent/auth.json.
+    // real ~/.lykos/auth.json.
     env: {
       ...process.env,
       ANTHROPIC_API_KEY: "sk-test-fake",
@@ -707,7 +707,7 @@ describe("choosing the delegate's model (ticket 05)", () => {
 
   it("criterion 3: with the setting at parent, the child runs on the spawning session's model", async () => {
     const { model } = await childModel({ specialistYaml: WITH_MODEL, delegateSetting: "parent" });
-    assert.equal(model, "deepseek/deepseek-v4-flash");
+    assert.equal(model, "deepseek/deepseek-flash");
   });
 
   it("criterion 4: with the setting at a named model id, the child runs on that model", async () => {
@@ -720,7 +720,7 @@ describe("choosing the delegate's model (ticket 05)", () => {
 
   it("criterion 5: a specialist declaring no model inherits the parent's rather than erroring", async () => {
     const { model } = await childModel({ specialistYaml: NO_MODEL, delegateSetting: "specialist" });
-    assert.equal(model, "deepseek/deepseek-v4-flash");
+    assert.equal(model, "deepseek/deepseek-flash");
   });
 
   it("criterion 6: the shipped default for the setting is specialist", () => {

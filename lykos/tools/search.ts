@@ -1,13 +1,13 @@
-// The four search-and-navigation tools, all four of them Pi's.
+// The four search-and-navigation tools, all four of them Engine's.
 //
-// **Nothing here is a search engine.** Pi ships a ripgrep-backed `grep`, an
+// **Nothing here is a search engine.** Engine ships a ripgrep-backed `grep`, an
 // fd-backed `find` and an `ls`, each with streaming, .gitignore handling,
 // match and byte limits, line truncation, context blocks and a details
 // payload the interface renders. This module registers those definitions and
 // adds one thing: a name (`glob`). It once added a second, a `[path#TAG]`
 // header on `grep` results; T168 (ADR-0031) removed it with the editor that
 // read it. Writing a glob walker or a regex searcher here would be the sixth
-// mechanism this project rebuilt that Pi already ships (AGENTS.md rule 2).
+// mechanism this project rebuilt that Engine already ships (AGENTS.md rule 2).
 //
 // **`glob` IS `find`, deliberately (D1).** `createFindToolDefinition` takes a
 // `pattern`, an optional `path` and an optional `limit` and returns matching
@@ -20,13 +20,13 @@
 // model sees.
 //
 // **The one visible wart of sharing an implementation**, recorded rather than
-// papered over: Pi's `renderCall` for `find` prints the literal word "find",
+// papered over: Engine's `renderCall` for `find` prints the literal word "find",
 // so a `glob` call draws a line reading `find <pattern>` in the terminal.
 // Rewriting that renderer to fix a label would mean owning a renderer, which
 // is a worse trade than a cosmetic mismatch in one line of tool output.
 //
 // **What is NOT gated here.** All four are `read`-tier. Lykos has never gated
-// a read — Pi's own `read` is ungated (`gate/approval.ts`'s module doc says
+// a read — Engine's own `read` is ungated (`gate/approval.ts`'s module doc says
 // so and says why), the numbered `read` wrapper from T168 keeps it that way,
 // and the interaction-mode policy auto-allows the `read` tier in every mode
 // but Manual. So these four carry no `authorize()` call, and they carry no
@@ -40,7 +40,7 @@ import {
   createGrepToolDefinition,
   createLsToolDefinition,
   type ToolDefinition,
-} from "@earendil-works/pi-coding-agent";
+} from "@lykos/coding-agent";
 
 export const GREP_TOOL_NAME = "grep";
 export const GLOB_TOOL_NAME = "glob";
@@ -53,7 +53,7 @@ export const LS_TOOL_NAME = "ls";
  * drifts from the tool mis-prices the tax for every session that carries it,
  * silently.
  *
- * It says the same things Pi's `find` description says, because it is the
+ * It says the same things Engine's `find` description says, because it is the
  * same tool answering the same way; it says them about a pattern rather than
  * about a search, because that is what the name promises.
  */
@@ -64,15 +64,15 @@ export const GLOB_DESCRIPTION =
   "file CONTENTS use grep.";
 
 /**
- * Pi's `grep`, unchanged. Until T168 (ADR-0031) it also put a `[path#TAG]`
+ * Engine's `grep`, unchanged. Until T168 (ADR-0031) it also put a `[path#TAG]`
  * header above each file's matches for the anchored editor to quote; with that
- * editor gone there is nothing to tag, and a search result is Pi's output.
+ * editor gone there is nothing to tag, and a search result is Engine's output.
  */
 export function buildGrepTool(cwd: string): ToolDefinition {
   return createGrepToolDefinition(cwd) as unknown as ToolDefinition;
 }
 
-/** P10.4 D1: Pi's `find`, under the name the registry and every other coding agent use. */
+/** P10.4 D1: Engine's `find`, under the name the registry and every other coding agent use. */
 export function buildGlobTool(cwd: string): ToolDefinition {
   const base = createFindToolDefinition(cwd) as unknown as ToolDefinition;
   const inner = base.execute.bind(base);
@@ -86,12 +86,12 @@ export function buildGlobTool(cwd: string): ToolDefinition {
   } as ToolDefinition;
 }
 
-/** Pi's `find`, mounted rather than resident — the same implementation `glob` carries, under Pi's own name and description. */
+/** Engine's `find`, mounted rather than resident — the same implementation `glob` carries, under Engine's own name and description. */
 export function buildFindTool(cwd: string): ToolDefinition {
   return createFindToolDefinition(cwd) as unknown as ToolDefinition;
 }
 
-/** Pi's `ls`, mounted. Reachable through `tool_call`; not on the wire. */
+/** Engine's `ls`, mounted. Reachable through `tool_call`; not on the wire. */
 export function buildLsTool(cwd: string): ToolDefinition {
   return createLsToolDefinition(cwd) as unknown as ToolDefinition;
 }

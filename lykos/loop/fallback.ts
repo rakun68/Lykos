@@ -1,7 +1,7 @@
 // T89 — a provider that is down should not take the session with it.
 // (`docs/25-phase15-sharpening-tasks.md` T89.)
 //
-// Depends on T83, and is the escalation past it: Pi retries a transient
+// Depends on T83, and is the escalation past it: Engine retries a transient
 // failure three times with exponential backoff, and when those are exhausted
 // the session ends and its whole context is lost. This module decides
 // whether to continue on a different model instead.
@@ -77,7 +77,7 @@ export interface FallbackInput {
   policy: FallbackPolicy;
   state: FallbackState;
   current: ModelSpec;
-  /** T83: true only when the session died AFTER Pi's own retries ran out. */
+  /** T83: true only when the session died AFTER Engine's own retries ran out. */
   exhaustedRetry: boolean;
   /** The provider error, quoted to the human so the switch is never mysterious. */
   error: string | undefined;

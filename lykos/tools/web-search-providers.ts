@@ -1,5 +1,5 @@
 // Which web search providers there are, and the endpoint and key variable each implies. A leaf: config validation
-// reads it without loading Pi through `web-search.ts`, which re-exports it.
+// reads it without loading Engine through `web-search.ts`, which re-exports it.
 
 /**
  * The request and response shapes this tool knows how to build and read.

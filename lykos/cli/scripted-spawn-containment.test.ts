@@ -1,7 +1,7 @@
 // `agent` chooses its child's containment.
 //
 // The seam is the `agent` tool itself with a stand-in container runtime behind
-// the real containment code and a stubbed Pi session: what a child's ledger row
+// the real containment code and a stubbed Engine session: what a child's ledger row
 // says about containment, what the runtime was asked to start, and what the
 // model is told when a spawn is refused.
 
@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
-import type { createAgentSession, CreateAgentSessionOptions, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { createAgentSession, CreateAgentSessionOptions, ToolDefinition } from "@lykos/coding-agent";
 import { loadConfig } from "../config/load.js";
 import { startContainment, type Containment } from "../containment/containment.js";
 import { AutoApproveGate } from "../gate/approval.js";
@@ -19,13 +19,13 @@ import { buildAgentTool, type SpawnContext } from "../tools/spawn.js";
 import { standInRuntime, type StandInRuntime } from "./scripted-container.js";
 import { mounted, reply, runScriptedSession, say, SCRIPTED_MODEL } from "./scripted-session.js";
 
-// Keep Pi's agent dir off the real ~/.lykos/pi-host, as spawn.test.ts does.
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+// Keep Engine's agent dir off the real ~/.lykos, as spawn.test.ts does.
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 const stubSession = (async (opts: CreateAgentSessionOptions = {}) => ({
   session: {
     sessionId: `c-${Math.random().toString(36).slice(2)}`,
-    model: opts.model ?? { provider: "deepseek", id: "deepseek-v4-flash" },
+    model: opts.model ?? { provider: "deepseek", id: "deepseek-flash" },
     systemPrompt: "stub",
     getActiveToolNames: () => [],
     setActiveToolsByName: () => {},
@@ -70,7 +70,7 @@ async function parentAt(
     workspace: dir,
     ledgerPath: join(dir, "ledger.db"),
     config,
-    modelSpec: "deepseek/deepseek-v4-flash",
+    modelSpec: "deepseek/deepseek-flash",
     gate: new AutoApproveGate(),
     autoApprove: true,
     parentBrief: "brief",

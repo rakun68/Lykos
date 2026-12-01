@@ -1,6 +1,6 @@
 /**
  * The surface a server session draws on (P5 #35): the old TUI's `AgentUi`, with every block it would print
- * turned into a protocol event instead. Pi's events are read the way `surface/s0.ts`'s `attach` reads them, and the
+ * turned into a protocol event instead. Engine's events are read the way `surface/s0.ts`'s `attach` reads them, and the
  * status line's numbers come from the same `deriveHud` the old footer uses.
  */
 import type { ApprovalRequest } from "../gate/approval.js";

@@ -6,29 +6,31 @@
 //   continue      `lykos-continuation` stops the session at
 //                 `compaction.threshold` and the owner starts a successor from
 //                 disk (T109).
-//   pi            nothing of Lykos's; Pi's own threshold compaction decides.
+//   engine            nothing of Lykos's; Engine's own threshold compaction decides.
 //
 // **Exactly one runs** (story 36). This module is the only place that turns
 // the declared value into the active one, and every mechanism asks it: a
-// strategy that is not active leaves its extension loaded and inert. **Pi's
+// strategy that is not active leaves its extension loaded and inert. **Engine's
 // compaction is underneath every value** (story 38) — nothing here turns it
-// off, so a strategy that fails or never fires still ends in Pi compacting
+// off, so a strategy that fails or never fires still ends in Engine compacting
 // rather than in the wall.
 //
 // A strategy whose default extension is not loaded cannot run, so it resolves
-// to `pi` and says so. T152 finished `self-compact` (the handoff), so it no
-// longer falls back to `pi` for being unbuilt; it still does below the
+// to `engine` and says so. T152 finished `self-compact` (the handoff), so it no
+// longer falls back to `engine` for being unbuilt; it still does below the
 // smallest tier (boot decides that, from the model's window).
 
-export type ContextStrategy = "self-compact" | "continue" | "pi";
+import { LEGACY_CONTEXT_STRATEGY } from "../compat/pi-extensions.js";
 
-export const CONTEXT_STRATEGIES: readonly ContextStrategy[] = ["self-compact", "continue", "pi"];
+export type ContextStrategy = "self-compact" | "continue" | "engine";
+
+export const CONTEXT_STRATEGIES: readonly ContextStrategy[] = ["self-compact", "continue", "engine"];
 
 /** The shipped value (spec story 37). */
 export const DEFAULT_CONTEXT_STRATEGY: ContextStrategy = "self-compact";
 
-/** The default extension that carries each Lykos strategy; `pi` needs none. */
-export const STRATEGY_EXTENSION: Readonly<Record<Exclude<ContextStrategy, "pi">, string>> = {
+/** The default extension that carries each Lykos strategy; `engine` needs none. */
+export const STRATEGY_EXTENSION: Readonly<Record<Exclude<ContextStrategy, "engine">, string>> = {
   "self-compact": "lykos-self-compact",
   continue: "lykos-continuation",
 };
@@ -38,7 +40,7 @@ export interface ResolvedContextStrategy {
   declared: string;
   /** What actually runs in this session. Exactly one. */
   active: ContextStrategy;
-  /** Set whenever `active` differs from `declared`: the one line the session prints. */
+  /** The line the session prints when the declared strategy is invalid or unavailable. */
   note?: string;
 }
 
@@ -50,29 +52,30 @@ export function isContextStrategy(value: unknown): value is ContextStrategy {
  * The active strategy for a session.
  *
  * @param declared `context_strategy` as resolved from configuration.
- * @param loadedExtensions names of the Pi extensions this session declares.
+ * @param loadedExtensions names of the Engine extensions this session declares.
  */
 export function resolveContextStrategy(
   declared: string | undefined,
   loadedExtensions: readonly string[],
 ): ResolvedContextStrategy {
   const value = declared ?? DEFAULT_CONTEXT_STRATEGY;
+  if (value === LEGACY_CONTEXT_STRATEGY) return { declared: value, active: "engine" };
   if (!isContextStrategy(value)) {
     return {
       declared: value,
-      active: "pi",
+      active: "engine",
       note:
         `lykos: context_strategy "${value}" is not one of ${CONTEXT_STRATEGIES.join(", ")}; ` +
-        `Pi's own compaction is in charge this session`,
+        `Engine's own compaction is in charge this session`,
     };
   }
-  if (value === "pi") return { declared: value, active: "pi" };
+  if (value === "engine") return { declared: value, active: "engine" };
   const extension = STRATEGY_EXTENSION[value];
   if (!loadedExtensions.includes(extension)) {
     return {
       declared: value,
-      active: "pi",
-      note: `lykos: context_strategy ${value} needs the ${extension} extension, which is not declared; Pi's own compaction is in charge this session`,
+      active: "engine",
+      note: `lykos: context_strategy ${value} needs the ${extension} extension, which is not declared; Engine's own compaction is in charge this session`,
     };
   }
   return { declared: value, active: value };

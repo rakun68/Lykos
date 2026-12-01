@@ -5,9 +5,9 @@
 // JSON token exchange at https://openrouter.ai/api/v1/auth/keys with code, code_verifier, code_challenge_method.
 // Refresh is none (no-op, credential returned unchanged).
 //
-// Credential shape (plan D2): keeps Pi 0.84.3's shape from openrouter.js:
+// Credential shape (plan D2): keeps Engine 0.84.3's shape from openrouter.js:
 // { type: "oauth", access: key, refresh: "", expires: Number.MAX_SAFE_INTEGER }.
-// Pi's toAuth ({ apiKey: access }) is kept (D1). Old and new rows are interchangeable.
+// Engine's toAuth ({ apiKey: access }) is kept (D1). Old and new rows are interchangeable.
 
 import {
   type FetchLike,
@@ -51,7 +51,7 @@ export function buildOpenRouterAuthorizeUrl(authorizeUrl: string, redirectUri: s
   return `${authorizeUrl}?${params.toString()}`;
 }
 
-/** Run OpenRouter's PKCE login through Pi's native interaction. */
+/** Run OpenRouter's PKCE login through Engine's native interaction. */
 export async function loginOpenRouter(
   interaction: LoginInteraction,
   deps: OpenRouterOAuthDeps = {},

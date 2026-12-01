@@ -1,7 +1,7 @@
 // The Devin (Codeium Cascade) `streamSimple` for api `devin-agent`.
 //
-// Pi 0.84.3 has no implementation of this protocol; Lykos registers this one through
-// `ModelRuntime.registerProvider` and never patches Pi (rule 7).
+// Engine 0.84.3 has no implementation of this protocol; Lykos registers this one through
+// `ModelRuntime.registerProvider` and never patches Engine (rule 7).
 //
 // The turn: `GetUserJwt` (unary Connect, protobuf body, the session token in `Metadata.apiKey`),
 // then `AssignModel` for a router model only (`compat.modelRouter`; neither model in
@@ -10,44 +10,46 @@
 // (flag 0x02) whose JSON trailer may carry `{ error: { code, message, details } }`. A frame
 // length over 16 MiB fails the turn before its payload is buffered.
 //
-// Plan D4, every tool goes through Lykos's gate: streamed tool calls are surfaced to Pi as
+// Plan D4, every tool goes through Lykos's gate: streamed tool calls are surfaced to Engine as
 // tool-call blocks and nothing else. This module executes nothing, reads no file and spawns
-// nothing; Pi's agent loop runs the call and the result returns in the next request's history.
+// nothing; Engine's agent loop runs the call and the result returns in the next request's history.
 //
 // Choices, and why:
-// - Errors: Pi reads only `errorMessage`. HTTP failures read
+// - Errors: Engine reads only `errorMessage`. HTTP failures read
 //   `Devin API error: <status> <statusText>: <body>` (and `Devin auth error: ...`,
 //   `Devin AssignModel error: ...`). The colon after "error" is Lykos's: without it ticket 05's
 //   classifier cannot read the status, so a 401 would not classify as auth. Bodies are cut at
 //   500 characters.
-// - The large-history `invalid_argument` recovery: Pi detects overflow from the message text,
+// - The large-history `invalid_argument` recovery: Engine detects overflow from the message text,
 //   so Lykos appends
-//   `(context_length_exceeded: <n>-byte history)`, which Pi's overflow patterns match.
-// - `usage.credits` and `upstreamModel`: Pi's message has no credits field; the model the server
-//   ran on goes to Pi's `responseModel`. `calculateCost` is not run: cost stays zero (rule 5).
+//   `(context_length_exceeded: <n>-byte history)`, which Engine's overflow patterns match.
+// - `usage.credits` and `upstreamModel`: Engine's message has no credits field; the model the server
+//   ran on goes to Engine's `responseModel`. `calculateCost` is not run: cost stays zero (rule 5).
 // - History replay, as ticket 04's Google stream does: failed or aborted assistant turns are not replayed and an unanswered tool call
 //   gets a synthetic error result.
-// - A tool's parameters go out as a JSON clone. Pi has no `topP` or `stopSequences` options, so
+// - A tool's parameters go out as a JSON clone. Engine has no `topP` or `stopSequences` options, so
 //   the server's defaults always apply.
 // - Mid-stream tool arguments are closed by a small completer below and parsed with
 //   `JSON.parse`; unparseable text yields `{}`.
 
+import type { JsonObject } from "@lykos/ai";
 import { createHash, randomUUID } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { CcaEventStream } from "../google-cca/stream.js";
 import type {
   AssistantMessage,
-  PiContext,
-  PiEventStream,
-  PiMessage,
-  PiModel,
-  PiSimpleStreamOptions,
-  PiTool,
+  EngineContext,
+  EngineEventStream,
+  EngineMessage,
+  EngineModel,
+  EngineSimpleStreamOptions,
+  EngineTool,
   StreamSimpleFn,
   TextContent,
   ThinkingContent,
   ToolCall,
 } from "../google-cca/types.js";
+import { flattenTranscript } from "../google-cca/types.js";
 import { create, fromBinary, type MessageCodec, type ProtoMessage, toBinary } from "../protobuf/codec.js";
 import {
   AssignModelRequestSchema,
@@ -185,7 +187,7 @@ export interface DevinCompat {
 }
 
 /**
- * The `compat` of the table's two models. Pi's model type has no `compat` for this api, so it
+ * The `compat` of the table's two models. Engine's model type has no `compat` for this api, so it
  * is looked up by id; an unknown id gets `{}`, a model with no features.
  */
 export const DEVIN_MODEL_COMPAT: Readonly<Record<string, DevinCompat>> = {
@@ -255,14 +257,14 @@ export function completePartialJson(text: string): unknown {
 }
 
 /** Streaming tool arguments: whole JSON, else a repaired prefix, else `{}`. */
-export function parseStreamingJson(partialJson: string | undefined): Record<string, unknown> {
+export function parseStreamingJson(partialJson: string | undefined): JsonObject {
   const trimmed = partialJson?.trimStart();
   if (!trimmed) return {};
   try {
-    return JSON.parse(trimmed) as Record<string, unknown>;
+    return JSON.parse(trimmed) as JsonObject;
   } catch {
     const repaired = completePartialJson(trimmed);
-    return repaired !== null && typeof repaired === "object" && !Array.isArray(repaired) ? (repaired as Record<string, unknown>) : {};
+    return repaired !== null && typeof repaired === "object" && !Array.isArray(repaired) ? (repaired as JsonObject) : {};
   }
 }
 
@@ -272,7 +274,7 @@ function parseStreamingJsonThrottled(
   partialJson: string | undefined,
   lastParsedLen: number,
   minGrowthBytes: number = STREAMING_JSON_PARSE_MIN_GROWTH,
-): { value: Record<string, unknown>; parsedLen: number } | null {
+): { value: JsonObject; parsedLen: number } | null {
   const len = partialJson?.length ?? 0;
   if (len === 0) return null;
   const growth = Math.max(minGrowthBytes, len >> 5);
@@ -285,8 +287,8 @@ function parseStreamingJsonThrottled(
  * assistant turns are not replayed, and a tool call that never got a result
  * receives a synthetic error result (ticket 04's subset).
  */
-function transformMessages(messages: readonly PiMessage[]): PiMessage[] {
-  const out: PiMessage[] = [];
+function transformMessages(messages: readonly EngineMessage[]): EngineMessage[] {
+  const out: EngineMessage[] = [];
   let pending: ToolCall[] = [];
   const flushPending = (): void => {
     for (const call of pending) {
@@ -334,10 +336,10 @@ interface DevinTurn {
   /** Cascade thread id; assignment and chat must agree on it or the JWT is rejected. */
   cascadeId: string;
   /** History already run through {@link transformMessages}, shared by both calls. */
-  messages: PiMessage[];
+  messages: EngineMessage[];
 }
 
-type UserMessage = Extract<PiMessage, { role: "user" }>;
+type UserMessage = Extract<EngineMessage, { role: "user" }>;
 
 /** Flatten one user turn into a Cascade USER prompt with inline images. */
 function buildUserPrompt(msg: UserMessage, messageId: string): ChatMessagePrompt {
@@ -362,7 +364,7 @@ function buildUserPrompt(msg: UserMessage, messageId: string): ChatMessagePrompt
  * leaves `messageId` empty here — the id for the turn is minted by the chat
  * request that follows.
  */
-function buildRouterPrompt(messages: PiMessage[]): ChatMessagePrompt | undefined {
+function buildRouterPrompt(messages: EngineMessage[]): ChatMessagePrompt | undefined {
   for (let index = messages.length - 1; index >= 0; index--) {
     const msg = messages[index]!;
     if (msg.role === "user") return buildUserPrompt(msg, "");
@@ -370,8 +372,8 @@ function buildRouterPrompt(messages: PiMessage[]): ChatMessagePrompt | undefined
   return undefined;
 }
 
-/** Map Pi history onto Cascade `ChatMessagePrompt`s (USER / SYSTEM / TOOL channels). */
-function buildChatMessagePrompts(messages: PiMessage[], cascadeId: string, model: PiModel): ChatMessagePrompt[] {
+/** Map Engine history onto Cascade `ChatMessagePrompt`s (USER / SYSTEM / TOOL channels). */
+function buildChatMessagePrompts(messages: EngineMessage[], cascadeId: string, model: EngineModel): ChatMessagePrompt[] {
   const prompts: ChatMessagePrompt[] = [];
   // messageId seeds are `cascadeId\0index\0role[...]` — prompt text is excluded
   // so ids stay stable across content edits / history rebuilds.
@@ -439,7 +441,7 @@ function buildChatMessagePrompts(messages: PiMessage[], cascadeId: string, model
 }
 
 /** A tool's parameters as a plain JSON clone. */
-function plainSchema(tool: PiTool): unknown {
+function plainSchema(tool: EngineTool): unknown {
   return JSON.parse(JSON.stringify(tool.parameters ?? { type: "object", properties: {} })) as unknown;
 }
 
@@ -450,9 +452,9 @@ function plainSchema(tool: PiTool): unknown {
  * for router models and supplies both the resolved uid and its JWT.
  */
 export function buildDevinChatRequest(
-  model: PiModel,
-  context: PiContext,
-  options: PiSimpleStreamOptions | undefined,
+  model: EngineModel,
+  context: EngineContext,
+  options: EngineSimpleStreamOptions | undefined,
   turn: DevinTurn,
   assignment: ModelAssignment | undefined,
   compat: DevinCompat,
@@ -482,7 +484,7 @@ export function buildDevinChatRequest(
       stopPatterns: [...stopPatterns],
       fimEotProbThreshold: 1,
     }),
-    tools: (context.tools ?? []).map((tool: PiTool) =>
+    tools: (context.tools ?? []).map((tool: EngineTool) =>
       create(ChatToolDefinitionSchema, {
         name: tool.name,
         description: tool.description,
@@ -535,7 +537,7 @@ async function fetchDevinAuthMetadata(
  * back to sending the router id to `GetChatMessage`.
  */
 async function assignDevinModel(
-  model: PiModel,
+  model: EngineModel,
   turn: DevinTurn,
   baseUrl: string,
   fetchImpl: typeof fetch,
@@ -663,9 +665,9 @@ function emptyUsage(): AssistantMessage["usage"] {
 
 async function run(
   stream: CcaEventStream,
-  model: PiModel,
-  context: PiContext,
-  options: PiSimpleStreamOptions | undefined,
+  model: EngineModel,
+  context: EngineContext,
+  options: EngineSimpleStreamOptions | undefined,
   deps: DevinStreamDeps,
 ): Promise<void> {
   const output: AssistantMessage = {
@@ -926,11 +928,11 @@ async function run(
   }
 }
 
-/** The `devin-agent` `streamSimple`: returns Pi's event stream at once and runs the turn behind it. */
+/** The `devin-agent` `streamSimple`: returns Engine's event stream at once and runs the turn behind it. */
 export function createDevinStreamSimple(deps: DevinStreamDeps = {}): StreamSimpleFn {
   return (model, context, options) => {
     const stream = new CcaEventStream();
-    void run(stream, model, context, options, deps);
-    return stream as unknown as PiEventStream;
+    void run(stream, model, flattenTranscript(context), options, deps);
+    return stream as unknown as EngineEventStream;
   };
 }

@@ -20,7 +20,7 @@ import { createLykosModelRuntime } from "../../session/model-runtime.js";
 import { loginProviders } from "../logins.js";
 import { getTokenExpiry, loginCursor, POLL_BACKOFF_MULTIPLIER, POLL_BASE_DELAY, refreshCursor } from "./oauth.js";
 
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 process.env.LYKOS_CREDENTIALS_DB = join(mkdtempSync(join(tmpdir(), "lykos-cursor-oauth-")), "absent.db");
 
 /** A JWT-shaped token whose payload carries `exp` (seconds) and `sub`. Unsigned: only the payload is read. */

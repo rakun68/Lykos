@@ -34,7 +34,7 @@
 // than passing silently.
 
 import { Type } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import { ApprovalDeniedError, authorizeEvalCell, type ApprovalGate, type DenialLog } from "../gate/approval.js";
 import {
   EVAL_DEFAULT_TIMEOUT_SECONDS,

@@ -112,9 +112,9 @@ interface Finished {
   stderr: string;
 }
 
-function run(bin: string, args: readonly string[], signal?: AbortSignal): Promise<Finished> {
+function run(bin: string, args: readonly string[], signal?: AbortSignal, env?: NodeJS.ProcessEnv): Promise<Finished> {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, [...args], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...(signal ? { signal } : {}) });
+    const child = spawn(bin, [...args], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...(signal ? { signal } : {}), ...(env ? { env } : {}) });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
@@ -175,6 +175,17 @@ function containerRunArgs(name: RuntimeName, spec: ContainerSpec): string[] {
   ];
 }
 
+let dockerOnPodmanAnswer: Promise<boolean> | undefined;
+
+/** Whether the docker CLI's engine is Podman (its server components name "Podman Engine"). Asked once per process. */
+function dockerOnPodman(): Promise<boolean> {
+  dockerOnPodmanAnswer ??= run("docker", ["version", "--format", "{{range .Server.Components}}{{.Name}};{{end}}"]).then(
+    (r) => r.code === 0 && r.stdout.includes("Podman Engine"),
+    () => false,
+  );
+  return dockerOnPodmanAnswer;
+}
+
 /** How long doctor waits on any one runtime call before calling the runtime wedged. */
 const PROBE_TIMEOUT_MS = 60_000;
 
@@ -200,7 +211,11 @@ export function cliRuntime(name: RuntimeName): ContainerRuntimeDriver {
     },
 
     async buildImage(tag, dockerfile, context, signal) {
-      must(`${name} build ${tag}`, await run(bin, ["build", "-t", tag, "-f", dockerfile, context], signal));
+      // The docker CLI on a Podman engine builds through buildx's docker-container driver, which cannot see
+      // the engine's local images: a Dockerfile `FROM` one (a devcontainer on the toolchain) is pulled from
+      // Docker Hub and fails. The classic builder runs on the engine and sees them.
+      const env = name === "docker" && (await dockerOnPodman()) ? { ...process.env, DOCKER_BUILDKIT: "0" } : undefined;
+      must(`${name} build ${tag}`, await run(bin, ["build", "-t", tag, "-f", dockerfile, context], signal, env));
     },
 
     async startContainer(spec, signal) {

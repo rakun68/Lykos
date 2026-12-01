@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,11 +14,12 @@ import { EngineServer } from "./server.js";
 import { PROTOCOL_VERSION, type Event, type KeybindsResult, type ProvidersResult, type SessionOptions, type SessionSummary } from "./protocol.js";
 import { WorkspaceTrustError } from "../gate/trust.js";
 import { Ledger } from "../ledger/ledger.js";
+import { osProcessAlive } from "../tools/process-probe.js";
 
 const fixture = fileURLToPath(new URL("./scripted-child.fixture.ts", import.meta.url));
 const child = { command: process.execPath, args: ["--import", import.meta.resolve("tsx"), fixture] };
 
-function setup(idleSeconds = 60, trusted = true, firstClientMs?: number): { server: EngineServer; key: Buffer; dir: string } {
+function setup(idleSeconds = 60, trusted = true, firstClientMs?: number, env: NodeJS.ProcessEnv = {}): { server: EngineServer; key: Buffer; dir: string } {
   const dir = mkdtempSync(join(tmpdir(), "lykos-engine-"));
   const address = engineAddress(dir);
   const server = new EngineServer({
@@ -25,6 +27,7 @@ function setup(idleSeconds = 60, trusted = true, firstClientMs?: number): { serv
     idleSeconds,
     ...(firstClientMs !== undefined ? { firstClientMs } : {}),
     child,
+    env,
     globalDir: dir,
     log: () => {},
     trust: async (cwd, flag) => {
@@ -168,15 +171,20 @@ describe("engine server", () => {
       const started = jobsWhere((j) => j.jobs.some((x) => x.status === "running"));
       await a.request("session.prompt", { session: s.id, text: "job" });
       const id = (await started).jobs[0]!.id;
-      let log = "";
-      for (let i = 0; i < 100 && !log.includes("tick"); i++) {
-        log = (await a.request<{ text: string }>("session.job.logs", { session: s.id, jobId: id })).text;
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      assert.match(log, /tick 1/);
+      const readTickerPid = async (jobId: string): Promise<number> => {
+        for (let i = 0; i < 100; i++) {
+          const { text } = await a.request<{ text: string }>("session.job.logs", { session: s.id, jobId });
+          const pid = /tick \d+ pid (\d+)/.exec(text)?.[1];
+          if (pid !== undefined) return Number(pid);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        assert.fail(`job ${jobId} did not print its workload PID`);
+      };
+      const backgroundPid = await readTickerPid(id);
       const stopped = jobsWhere((j) => j.jobs.some((x) => x.id === id && x.status === "stopped"));
       assert.deepEqual(await a.request("session.job.stop", { session: s.id, jobId: id }), { status: "stopped" });
       await stopped;
+      assert.equal(await osProcessAlive(backgroundPid), false, "the stopped job's workload must be gone");
       await assert.rejects(a.request("session.job.stop", { session: s.id, jobId: "job-none" }), /no job job-none/);
       const holding = jobsWhere((j) => j.foreground.length === 1);
       await a.request("session.prompt", { session: s.id, text: "shell" });
@@ -186,13 +194,15 @@ describe("engine server", () => {
       assert.equal(moved.jobs.length, 1);
       const end = (await back).find((e) => e.event === "tool.end")!.data as { preview: string };
       assert.match(end.preview, new RegExp(`moved this command to the background as ${moved.jobs[0]}`));
+      const movedPid = await readTickerPid(moved.jobs[0]!);
       const gone = jobsWhere((j) => j.jobs.some((x) => x.id === moved.jobs[0] && x.status === "stopped"));
       await a.request("session.job.stop", { session: s.id, jobId: moved.jobs[0] });
       await gone;
+      assert.equal(await osProcessAlive(movedPid), false, "the stopped shell workload must be gone");
       a.close();
     } finally {
       await server.stop("test");
-      rmSync(work, { recursive: true, force: true });
+      await rm(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -304,7 +314,7 @@ describe("engine server", () => {
       await assert.rejects(a.request("credential.remove", { provider: "local", id: credentials[0]!.id }), /has no credential/);
       assert.equal((await list()).find((p) => p.name === "local")?.configured, false, "no credential left, and no key source declared");
 
-      // The skills a session here would offer, before one starts: `.lykos/skills` among Pi's own places.
+      // The skills a session here would offer, before one starts: `.lykos/skills` among Engine's own places.
       mkdirSync(join(work, ".lykos", "skills", "fold-socks"), { recursive: true });
       writeFileSync(join(work, ".lykos", "skills", "fold-socks", "SKILL.md"), ["---", "name: fold-socks", "description: Folds the socks.", "---", "Fold them.", ""].join("\n"));
       const { skills } = await a.request<{ skills: { name: string; description: string }[] }>("skills.list", { cwd: work });
@@ -584,6 +594,29 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       await server.stop("test");
       rmSync(cwd, { recursive: true, force: true });
       rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it("reopens a session as soon as its closed event is announced", async () => {
+    const { server, key, dir } = setup(60, true, undefined, { LYKOS_TEST_CHILD_EXIT_DELAY_MS: "1000" });
+    const cwd = project();
+    await server.listen();
+    try {
+      const client = await connectEngine(server.address, key);
+      await client.request("subscribe");
+      const first = await client.request<SessionSummary>("session.start", { cwd, resume: "s1" });
+      await client.request("session.options", { session: first.id, wake: true });
+      const closed = collect(client, (events) => events.some((event) =>
+        event.session === first.id && event.data.type === "session.status" && event.data.session.status === "closed"));
+      await client.request("session.close", { session: first.id });
+      await closed;
+      const reopened = await client.request<SessionSummary>("session.start", { cwd, resume: "s1" });
+      assert.equal(reopened.ledgerSessionId, "s1");
+      client.close();
+    } finally {
+      await server.stop("test");
+      await rm(cwd, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true });
     }
   });
 

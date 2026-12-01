@@ -24,7 +24,7 @@
 // four are the reason the result has a footer.
 //
 // **The tool is `read`-tier and reaches no gate**, which is the same answer
-// `search.ts` records for `grep`: Lykos has never gated a read, Pi's own
+// `search.ts` records for `grep`: Lykos has never gated a read, Engine's own
 // `read` is ungated, and the interaction-mode policy auto-allows the `read`
 // tier everywhere but Manual.
 //
@@ -42,7 +42,7 @@
 // has the before-number already written down instead of reconstructed.
 
 import { Type } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import {
   AST_SUPPORTED_EXTENSIONS,
   AstPatternError,
@@ -102,7 +102,7 @@ export const AST_GREP_PARAMETERS = Type.Object({
 
 export interface AstGrepOpts {
   cwd: string;
-  /** The walk. Injectable so a test need not shell out to `fd`; the default is Pi's `find`. */
+  /** The walk. Injectable so a test need not shell out to `fd`; the default is Engine's `find`. */
   walk?: AstWalk;
 }
 
@@ -201,9 +201,9 @@ export function renderAstGrepResult(r: AstGrepRender): string {
 }
 
 /**
- * P10.4 D7: Pi has no structural search, so unlike the rest of ticket 13 and
+ * P10.4 D7: Engine has no structural search, so unlike the rest of ticket 13 and
  * 14 this one is Lykos's own definition rather than a wrapper. Everything it
- * could reuse, it does: the walk is Pi's `find`, the matcher is
+ * could reuse, it does: the walk is Engine's `find`, the matcher is
  * `@ast-grep/napi`, and the tag is P10.3's `recordSnapshot`.
  */
 export function buildAstGrepTool(opts: AstGrepOpts): ToolDefinition {

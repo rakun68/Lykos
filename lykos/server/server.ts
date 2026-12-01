@@ -15,7 +15,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createWriteStream, existsSync, readFileSync, rmSync, statSync, type WriteStream } from "node:fs";
-import { homedir } from "node:os";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,9 +23,10 @@ import { tuiColors, tuiKeybinds } from "../config/keybinds.js";
 import { sessionDefaults } from "../session/session-options.js";
 import { discoverSpecialists, primarySpecialists } from "../config/specialists.js";
 import { globalConfigPath, loadConfig, projectConfigPath } from "../config/load.js";
+import { lykosHomeDir } from "../config/home.js";
 import { providerCatalog } from "../config/provider-catalog.js";
 import { baseUrlProblem, CUSTOM_PROVIDER_APIS, modelIds, providerIdProblem, writeModelToConfig, writeProviderToConfig } from "../config/provider-add.js";
-import { BUILTIN_PROVIDERS, PI_NATIVE_PROVIDERS } from "../config/provider-table.js";
+import { BUILTIN_PROVIDERS, ENGINE_NATIVE_PROVIDERS } from "../config/provider-table.js";
 import { defaultCredentialDbPath, openCredentialDb } from "../credentials/db.js";
 import { disableCredential, listEnabled } from "../credentials/pool.js";
 import { addToPool } from "../credentials/login-flow.js";
@@ -314,7 +314,7 @@ export class EngineServer {
         }
         const root = resolvePath(cwd);
         // The file that declares the provider: the project's wins, as it does when the config loads.
-        const files = [projectConfigPath(root), globalConfigPath(this.opts.globalDir ?? join(homedir(), ".lykos"))];
+        const files = [projectConfigPath(root), globalConfigPath(this.opts.globalDir ?? lykosHomeDir())];
         const path = files.find((f) => declares(f, provider));
         if (path === undefined) throw new Error(`${provider} is not declared in a config file`);
         writeModelToConfig(path, provider, model.trim());
@@ -326,13 +326,13 @@ export class EngineServer {
         if (typeof id !== "string" || typeof api !== "string" || typeof baseUrl !== "string" || typeof models !== "string") throw new Error("provider.add needs id, api, baseUrl and models");
         const root = resolvePath(cwd);
         const { resolved } = loadConfig({ cwd: root, ...this.globalOpt() });
-        const taken = [...Object.keys(BUILTIN_PROVIDERS), ...PI_NATIVE_PROVIDERS, ...Object.keys(resolved.providers)];
+        const taken = [...Object.keys(BUILTIN_PROVIDERS), ...ENGINE_NATIVE_PROVIDERS, ...Object.keys(resolved.providers)];
         const problem =
           providerIdProblem(id, taken) ??
           (CUSTOM_PROVIDER_APIS.some((a) => a.value === api) ? undefined : `"${api}" is not one of the API kinds offered`) ??
           baseUrlProblem(baseUrl);
         if (problem !== undefined) throw new Error(problem);
-        const path = scope === "global" ? globalConfigPath(this.opts.globalDir ?? join(homedir(), ".lykos")) : projectConfigPath(root);
+        const path = scope === "global" ? globalConfigPath(this.opts.globalDir ?? lykosHomeDir()) : projectConfigPath(root);
         writeProviderToConfig(path, { id, api, baseUrl, models: modelIds(models) });
         return { path };
       }
@@ -340,7 +340,7 @@ export class EngineServer {
         // The effort levels and specialists a new session would offer, `{ cwd, model? }`, for the lists before one runs.
         if (typeof params.cwd !== "string" || params.cwd === "") throw new Error("session.preview needs cwd");
         const root = resolvePath(params.cwd);
-        const globalDir = this.opts.globalDir ?? join(homedir(), ".lykos");
+        const globalDir = this.opts.globalDir ?? lykosHomeDir();
         const model = typeof params.model === "string" && params.model !== "" ? params.model : sessionDefaults(root, this.opts.globalDir).model;
         const { resolved } = loadConfig({ cwd: root, ...this.globalOpt() });
         const { catalogRuntime, effortsOf } = await import("../session/provider-models.js");
@@ -631,13 +631,13 @@ export class EngineServer {
       ...(params.autoApprove === true ? { autoApprove: true } : {}),
     };
     const ended = (): void => {
-      if (live.summary.status !== "closed") this.setStatus(live, "closed");
       for (const settle of live.asides.values()) settle({ kind: "aside", id: "", error: "the session ended" });
       live.asides.clear();
       live.held = undefined;
       if (resume !== undefined) this.resuming.delete(resume);
       this.sessions.delete(id);
-      this.checkIdle();
+      if (live.summary.status !== "closed") this.setStatus(live, "closed");
+      else this.checkIdle();
       exited();
     };
     if (resume !== undefined) {
@@ -786,7 +786,7 @@ export class EngineServer {
         return;
       case "exit":
         if (!msg.ok) this.emit(s, { type: "system", text: `the session could not start: ${msg.message ?? "unknown error"}` });
-        this.setStatus(s, "closed");
+        // The child's exit handler releases ownership and then the session can be reopened.
         return;
       default:
         return;

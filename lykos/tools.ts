@@ -22,7 +22,7 @@ export {
   canonicalToolName,
   MOUNTED_SUBAGENT_TOOLS,
   MOUNTED_TOOLS,
-  PI_DELEGATE_OMIT_TOOLS,
+  ENGINE_DELEGATE_OMIT_TOOLS,
   REGISTRY_TOOL_RISKS,
   RUNTIME_AVAILABLE_TOOLS,
   SUBAGENT_WORKFLOW_TOOL,
@@ -58,7 +58,7 @@ export {
 
 export { buildGatedTools, POWERSHELL_TOOL_NAME } from "./tools/gated.js";
 
-// P10.4: search and navigation. All four are Pi's implementations — `glob` is
+// P10.4: search and navigation. All four are Engine's implementations — `glob` is
 // `find` renamed (D1) and `grep` is `grep`. (It carried a snapshot tag until T168 removed the anchored editor.)
 export {
   FIND_TOOL_NAME,

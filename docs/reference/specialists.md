@@ -24,7 +24,7 @@ collapse itself untouched. There is one vocabulary and one file.
 
 ## 0. Principles: curation, not a second engine
 
-Specialists compose with Pi's native agent and extension models rather than inventing a parallel
+Specialists compose with Engine's native agent and extension models rather than inventing a parallel
 runtime.
 
 A specialist is a **YAML file named for the specialist**, discovered from three layers, nearest first:
@@ -50,7 +50,7 @@ whose file is invalid, fails before a model call, a ledger row, or a session boo
 ADR-0037 and ADR-0043 (amending ADR-0015). The table is the count;
 anything quoting a number quotes this table or quotes no number.
 
-### 1.1 Pi-compatible fields (5)
+### 1.1 engine-compatible fields (5)
 
 | Field | Meaning |
 | --- | --- |
@@ -60,8 +60,7 @@ anything quoting a number quotes this table or quotes no number.
 | `tools` | The active tool set, replacing the default. Stated positively, never by subtraction |
 | `instructions` | Text injected into the system prompt |
 
-These five translate into Pi's own `Preset` shape and are written to `.pi/presets.json` by
-`lykos specialist export-pi` — translation at the boundary, never a patch to Pi. A specialist's `provider:` is accepted when the provider is in `providers:`, has its env var set, or has a `lykos login` in the pool.
+These five are the fields Engine's own `Preset` shape shares. A specialist's `provider:` is accepted when the provider is in `providers:`, has its env var set, or has a `lykos login` in the pool.
 
 ### 1.2 Lykos-owned fields (14)
 

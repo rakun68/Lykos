@@ -58,7 +58,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { Type } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import {
   invalidateMemoryEntry,
   isEntryValid,

@@ -44,7 +44,7 @@ The `lykos` executable provides the following commands:
 |---|---|
 | `init` | Initialize `.lykos/` in current directory and register in `~/.lykos/projects.json` |
 | `doctor` | Local verification of declared extensions, auth, ledger, and configuration, and of the container runtime containment would use: each candidate's version, and whether the first that answers can start a container with memory and cpu limits using the arguments a session uses (a runtime that is absent is a warning, a failure under `containment.level: required`; an invalid `containment.runtime` is a failing check). On Windows a Podman machine that is rootless or not on the `cgroupfs` manager gets the fix printed (T178; containers/podman#29749, microsoft/WSL#41492). It fails with "git is not installed" when no `git` binary is on `PATH`, since checkpoints, project identity, the repo map and `commit` all need one (T170, T179). It names the resolved bash, the one every delegated host shell and harness check runs in, and fails with the fix when none resolves (T247). It also reports, among other things, how many flaky tests the session gate has recorded (a warning, never a failure; T167) |
-| `run <prompt>` | Execute a prompt as a delegated session (flags: `--interactive`, `--yes`, `--model`, `--tools`, `--budget`, `--containment off|auto|required`, `--network open|none`, `--mode manual|accept-edits|auto`, `--in-place`, `--task`, `--specialist`, `--output-style`, `--subagents`, `--trust-workspace`). A delegated session is the standalone session (same boot, gate, extensions, P4 mechanisms, ledger and credential pool) whose containment defaults to `off`; the `--interactive` conversation defaults to `off`. Containment resolves from `--containment`, the specialist, project config, user config, then that default (the parent session joins after the argument with `spawn`, T182, #35). A level below `containment.minimum` is refused before boot, naming the floor and the file that set it. The output ends with the level used and the runtime (`containment: auto in docker 29.6.2, image ...`, or `containment: off (commands ran on this machine)`). `--shape` is retired (T185, #38): it is refused with a message pointing here, and `--containment off` is what `--shape standalone` did. `--containment` and `--network` are refused by `--interactive` (exit 1), which takes `containment.level` and `containment.network` from config. A delegated session runs in an explicit permission mode (`--mode`, default `auto`: `manual`, `accept-edits`, `auto`; ADR-0041). A read-only session (e.g. `readOnly: true` or review specialist) gets a read-only mount. `auto` approves its writes with nobody to ask, because the session works on a worktree and `lykos/` branch of its own (T184, #37): the output names the branch and its commits, and the caller's tree is not touched. `--in-place` writes in the caller's tree instead. Outside a git repository a writing session is refused unless `--in-place` is set, which writes with no commits. An MCP call starts the same session with the mode its tool names (`docs/reference/mcp.md`). `--in-place` is refused by `--interactive` (which operates on the working tree directly). `--mode` is accepted with `--interactive` and persists as the project's permission mode (ADR-0041). `lykos init` leaves `containment.level` unset; a project that already carries `level: off` keeps it only when the user store trusts the project (#49), and otherwise a delegated session ignores it and keeps the level the user's layers give (the delegated default `auto` when they name none). The task can also come from `@path` files (each added as Pi's `<file name="…">` block; an image is sent as an image part, T268) and piped stdin (read for a lone `-`, or when stdin is a pipe and nothing else gave a task), in the order stdin, files, argument; after `--` the next argument is the task verbatim. An `@path` written inside the prompt attaches the file too, under the workspace's path rules; a missing one is an error, and a model without image input refuses an image (`docs/reference/sessions-and-archive.md` §2.5). On Windows a multi-line task goes in as `@task.md`: a `.cmd` launcher (`npm run`, `npx`, `lykos.cmd`) cuts an argument at its first newline and drops the rest (`lykos/cli/brief.ts`) |
+| `run <prompt>` | Execute a prompt as a delegated session (flags: `--interactive`, `--yes`, `--model`, `--tools`, `--budget`, `--containment off|auto|required`, `--network open|none`, `--mode manual|accept-edits|auto`, `--in-place`, `--task`, `--specialist`, `--output-style`, `--subagents`, `--trust-workspace`). A delegated session is the standalone session (same boot, gate, extensions, P4 mechanisms, ledger and credential pool) whose containment defaults to `off`; the `--interactive` conversation defaults to `off`. Containment resolves from `--containment`, the specialist, project config, user config, then that default (the parent session joins after the argument with `spawn`, T182, #35). A level below `containment.minimum` is refused before boot, naming the floor and the file that set it. The output ends with the level used and the runtime (`containment: auto in docker 29.6.2, image ...`, or `containment: off (commands ran on this machine)`). `--shape` is retired (T185, #38): it is refused with a message pointing here, and `--containment off` is what `--shape standalone` did. `--containment` and `--network` are refused by `--interactive` (exit 1), which takes `containment.level` and `containment.network` from config. A delegated session runs in an explicit permission mode (`--mode`, default `auto`: `manual`, `accept-edits`, `auto`; ADR-0041). A read-only session (e.g. `readOnly: true` or review specialist) gets a read-only mount. `auto` approves its writes with nobody to ask, because the session works on a worktree and `lykos/` branch of its own (T184, #37): the output names the branch and its commits, and the caller's tree is not touched. `--in-place` writes in the caller's tree instead. Outside a git repository a writing session is refused unless `--in-place` is set, which writes with no commits. An MCP call starts the same session with the mode its tool names (`docs/reference/mcp.md`). `--in-place` is refused by `--interactive` (which operates on the working tree directly). `--mode` is accepted with `--interactive` and persists as the project's permission mode (ADR-0041). `lykos init` leaves `containment.level` unset; a project that already carries `level: off` keeps it only when the user store trusts the project (#49), and otherwise a delegated session ignores it and keeps the level the user's layers give (the delegated default `auto` when they name none). The task can also come from `@path` files (each added as Engine's `<file name="…">` block; an image is sent as an image part, T268) and piped stdin (read for a lone `-`, or when stdin is a pipe and nothing else gave a task), in the order stdin, files, argument; after `--` the next argument is the task verbatim. An `@path` written inside the prompt attaches the file too, under the workspace's path rules; a missing one is an error, and a model without image input refuses an image (`docs/reference/sessions-and-archive.md` §2.5). On Windows a multi-line task goes in as `@task.md`: a `.cmd` launcher (`npm run`, `npx`, `lykos.cmd`) cuts an argument at its first newline and drops the rest (`lykos/cli/brief.ts`) |
 | `run` | `lykos run <task.md \| brief>` (T243): a delegated session through the delegation core, owned by this process, which blocks until the result and prints it as JSON (the MCP result contract, with `next`); progress goes to stderr. Meant to run in a coordinator's background shell. A `.md` argument that exists is a task file (§3.1): its body, the issues it names, and its verification command form the brief; `steps:` is the step cap, `files:` and `scope:` the scope. `--max-steps n` caps model turns and the result reports `steps` from the same count (R13); five turns before a cap over ten the session is steered once to finish the edit in hand and record its claims or findings (Boxie's `WRAP_MIN`); `--request-id id` makes a retry return the session it started; `--base ref`; `--rulings-from id[,id]` hands the new session the spec-check rulings of those sessions (T259). The brief travels on the session child's stdin, never as an argument (G19). An unknown flag is an error (R19); no arguments with nothing piped prints the usage (G12). Refused when no bash resolves (T247). `--interactive` is the terminal UI and prints no JSON |
 | `status` | `lykos status <id>... \| --all` (T243): delegated sessions' state, owner (`run` or `mcp`, its pid and liveness), question, result, context pack (T248) the harness's verdicts on the session's claims (`claims`, T234) and its spec check (`spec_check`, T259), read from the project ledger, so a session any process started is seen. A review cycle's id (`cycle-xxxxxxxx`) is read the same way: its row is returned beside the sessions as `cycles` (`state` `running`/`stopped`/`done`/`crashed`, `stop`, `rounds`, `fixes`, the step it is in, its result), and a cycle whose process died is `crashed` with `next recover`, with `--all` too. JSON with `next`: `recover` for a session or a cycle whose owner is gone (`crashed`), `answer_question`, `wait`, or the result's own. No arguments prints the usage |
 | `wait` | `lykos wait <id>... [--any] [--questions] [--timeout s]` (T243): blocks until the sessions end (with `--any`, the first), from any process; a session whose owner died wakes it as `crashed` with `next recover` (R4). With `--questions` (T244) it returns as soon as one asks a question nobody has answered, never on one already answered (G8), with `questions` and `next answer_question`. JSON with `next` |
@@ -67,7 +67,7 @@ The `lykos` executable provides the following commands:
 | `search <query>` | Substring search across archived session transcripts |
 | `archive` | Compress historical sessions past retention hint |
 | `verify` | Run configured gate verification command and record outcome |
-| `extensions [list\|install]` | `list` shows every extension declared in `extensions:` and `lykos_extensions:`, which list it came from, its version, whether it is installed on this host, and whether it is a default extension shipped inside Lykos. `install` installs every declared-but-missing one at its exact version into the Pi host directory; defaults are never installed, and a second run does nothing |
+| `extensions [list\|install]` | `list` shows every extension declared in `extensions:` and `lykos_extensions:`, which list it came from, its version, whether it is installed on this host, and whether it is a default extension shipped inside Lykos. `install` installs every declared-but-missing one at its exact version into the Engine host directory; defaults are never installed, and a second run does nothing |
 | `rewind` | Git checkpoint inspection and rollback; each checkpoint is listed with its hash and the session and turn it belongs to. `lykos rewind <hash>` restores by any unambiguous hash prefix of at least 4 characters; `lykos rewind <n>` by index (0 is the newest), which shifts as checkpoints are written. An unknown or ambiguous hash restores nothing. Inside an interactive session, `/rewind` (and Esc Esc) rewinds code, conversation or both to before an earlier prompt, including one from before a `lykos resume`, which rebuilds the session from its transcript, or summarizes the conversation from it (`sessions-and-archive.md` §2.2.1; T263, T264, T265) |
 | `seal [subcommand]` | Sealed TDD operations: `key init` (generate Ed25519 keypair, commit public key at `.lykos/seals/keys/<key_id>.pub`, save private key to `~/.lykos/seal-keys/<key_id>.pem`), `create [<commit>] [--branch <name>]` (verify all sealed tests fail with assertion failures in clean worktree using detected reporter adapter (`node:test`, `vitest`, `cargo`, or the weaker exit-code fallback), prune merged seal files whose seal commit is reachable from base and supersede active seals in history whose tests changed, commit `.lykos/seals/<branch>.json`, record ledger event), `status [--branch <name>] [--json]` (verify active seals against committed public keys and check for staleness/tampering), `verify [--branch <name>] [--commit <sha>] [--working-tree]` (verify active seals via git and signature checks, exit non-zero on tampering, and record verified/tampered ledger event; `--working-tree` (T232) also compares the explicit sealed paths in the working tree and the index against the seal commit, which the commit comparison alone cannot see), and `hook install` (install or update a Git `pre-push` hook running `lykos seal verify` for every pushed ref without overwriting custom hooks) |
 | `cost` | Rollup and analysis of session costs (`--since`, `--compare`, `--by`) |
@@ -82,7 +82,7 @@ The `lykos` executable provides the following commands:
 | `budget [show\|set]` | Show current caps or set cap values in `.lykos/config.yaml` |
 | `memory [list\|add\|forget]` | Manage project mistake memory entries |
 | `prompt --show` | Display the assembled system prompt head block and tool schemas (flags: `--specialist`, `--output-style`, `--context`, `--tools`, `--subagents`, `--json`); also prints the specialist stream message in its own labelled section (ADR-0044) |
-| `version` / `--version` | Print Lykos version and pinned Pi runtime version |
+| `version` / `--version` | Print Lykos version and pinned Engine runtime version |
 | `help` / `-h` | Display usage and command help |
 
 ---
@@ -159,7 +159,7 @@ In interactive sessions, the `/permissions` slash command (and `/mode`) manages 
 ```yaml
 version: "0.1.0"
 
-# Third-party Pi extension declarations
+# Third-party Engine extension declarations
 extensions:
   - name: "pi-cache-optimizer"
     version: "2.8.6"
@@ -202,9 +202,9 @@ providers:
 
 # Models and routing defaults
 models:
-  default: "deepseek/deepseek-v4-flash"
+  default: "deepseek/deepseek-flash"
   roles:
-    scout: "deepseek/deepseek-v4-flash"
+    scout: "deepseek/deepseek-flash"
     worker: "deepseek/deepseek-v4-pro"   # a session whose specialist has no role of its own
     # T239: a role named after a specialist is that specialist's model, below --model and the
     # specialist file's own provider/model. The P18 roles default to Boxie's models (boxie.conf,
@@ -253,15 +253,15 @@ flags:
 # default and prompt-cache-guarded: a result is rewritten only when at most
 # 8 000 tokens follow it, or once the last model response is older than the
 # cache retention plus a minute's margin. Retention: 5 minutes on the Anthropic
-# api and 1 hour elsewhere; with `PI_CACHE_RETENTION=long`, 1 hour on Anthropic
+# api and 1 hour elsewhere; with `LYKOS_CACHE_RETENTION=long`, 1 hour on Anthropic
 # and 24 hours elsewhere. The rules run in the `lykos-prune` default extension:
 # its entry in `extensions:` is its only on/off switch. See ADR-0039.
 # `method_order` is the compaction methods in the order they are tried when a
 # compaction runs, each falling through to the next when it fails or has nothing
 # to give: `note` (the compaction an agent's `self_compact` note asked for),
 # `handoff` (a side call, with no tools and the live turn's cache key, that
-# writes the note from the template when Pi compacts and the agent left none),
-# `shake` (drops old tool results, no model call) and `summary` (Pi's own
+# writes the note from the template when Engine compacts and the agent left none),
+# `shake` (drops old tool results, no model call) and `summary` (Engine's own
 # summary, always the end whether listed or not). Unknown names are ignored,
 # with a line on stderr. It runs in `lykos-self-compact`, so it applies where
 # self-compact is the active context strategy. See ADR-0040.
@@ -334,22 +334,22 @@ web:
     key_env: ""               # explicit provider only; e.g. "BRAVE_SEARCH_API_KEY"
 
 # The context strategy (T150): what a session does as its window fills.
-# Exactly one runs; Pi's own compaction stays underneath all three as the last
-# resort (it fires at contextWindow - reserveTokens, Pi's own setting).
+# Exactly one runs; Engine's own compaction stays underneath all three as the last
+# resort (it fires at contextWindow - reserveTokens, Engine's own setting).
 #   self-compact  the agent writes its own note to self and compacts (the
 #                 default, and this repository's). Needs lykos-self-compact
 #                 declared. Gauge (T151) and handoff (T152): past the cutoff
 #                 only the self_compact tool runs; it saves the note, compacts
 #                 once the turn ends, and returns the note word for word.
 #                 `/self-compact` asks for it now. Below the smallest tier of
-#                 self_compact.tiers it is off: `pi`, said.
+#                 self_compact.tiers it is off: `engine`, said.
 #   continue      the lykos-continuation default extension stops the session at
 #                 compaction.threshold; if the gate is not green, the task list
 #                 has open items and the session moved, a fresh session
 #                 continues from disk. Needs lykos-continuation declared, or
-#                 it falls back to `pi` and says so.
-#   pi            Pi's own compaction only.
-# An unknown value also falls back to `pi` and says so.
+#                 it falls back to `engine` and says so.
+#   engine            Engine's own compaction only.
+# An unknown value also falls back to `engine` and says so.
 context_strategy: "self-compact"
 
 # self-compact's thresholds (T151), by the model's context-window tier: a
@@ -386,9 +386,9 @@ self_compact:
   models: {}
   specialists: {}
   # How much recent context every compaction keeps behind the summary and the
-  # note, in tokens (a positive count, "20k" allowed). 20000 is Pi's
-  # default. Passed to Pi's compaction settings for the session as
-  # an override — nothing is written under .pi/. Only while self-compact is the
+  # note, in tokens (a positive count, "20k" allowed). 20000 is Engine's
+  # default. Passed to Engine's compaction settings for the session as
+  # an override — nothing is written under .lykos/. Only while self-compact is the
   # active strategy.
   keep_recent_tokens: 20000
 
@@ -558,7 +558,7 @@ containment:
   # image: ""
   # containment.global_image is reserved for the loader (it holds the global
   # config's image); a file that sets it fails to load.
-  # Also: .git, .lykos and .pi are read-only inside the container in every mode.
+  # Also: `.git`, `.lykos` and `.pi` are read-only inside the container in every mode.
 
 # Interception hooks
 hooks: []
@@ -614,7 +614,7 @@ delegation:
                               # {tests} = Gradle `--tests` filters of its Java tests; {dirs} = their directories.
                               # e.g. "./gradlew :app:test {tests}". Empty: a task without `test:` has no command;
                               # one is never guessed from file names or the project's layout (R10).
-  shell_path: ""              # T247: the bash every delegated host shell runs in, before Pi's order (Git Bash,
+  shell_path: ""              # T247: the bash every delegated host shell runs in, before Engine's order (Git Bash,
                               # then bash on PATH). `lykos doctor` names the one that resolves; `lykos run`
                               # refuses with the fix when none does.
   powershell: false           # T247: give a delegated session the `powershell` tool. Off: one shell.
@@ -712,8 +712,9 @@ other reporter reruns nothing.
    `node --test` or `tsx --test` invocation** (optionally `npx tsx --test`). The runner and every flag,
    with its value (`--import tsx`, `--test-concurrency=4`, `--test-reporter spec`), are kept in order;
    every other argument (the script's file globs and directories) is dropped; the failed files are
-   appended. `tsx` runs as `npx --no-install tsx`. This repository's `tsx --test "lykos/**/*.test.ts"`
-   becomes `npx --no-install tsx --test lykos/tools/lsp.test.ts`. Refused: `&&`, `;`, pipes, redirects,
+   appended. `tsx` runs as `npx --no-install tsx`. This repository's
+   `tsx --test --test-timeout=600000 --test-force-exit "lykos/**/*.test.ts"` becomes
+   `npx --no-install tsx --test --test-timeout=600000 --test-force-exit lykos/tools/lsp.test.ts`. Refused: `&&`, `;`, pipes, redirects,
    an environment prefix, `--watch`, `--eval`, a runner other than node and tsx, and a script with no
    `--test`.
 3. Neither: no rerun.
@@ -859,7 +860,59 @@ These environment variables participate in the standard config precedence hierar
 - `LYKOS_TUI_RELEASE_URL`: Where `npm install` fetches `lykos-tui` and `SHA256SUMS` from (default the GitHub release `tui-v<version>`).
 - `LYKOS_TUI_SKIP_DOWNLOAD`: If `1`, `npm install` fetches no `lykos-tui`.
 - `LYKOS_ENGINE_CHILD`, `LYKOS_RECORD_EVENTS`: Tests only (engine-server.md §5).
-- `PI_CODING_AGENT_DIR`: Root for Pi packages and agent definitions.
+- `LYKOS_HOME_DIR`: User settings, engine packages, and agent definitions (default `~/.lykos`). The CLI sets `LYKOS_CODING_AGENT_DIR` to this directory for the engine.
 - `DEEPSEEK_API_KEY`: API credential for DeepSeek provider.
 - `ANTHROPIC_API_KEY`: API credential for Anthropic provider.
 - `TERM`: Terminal capability detection.
+
+---
+
+## 5. Engine Settings in `config.yaml` (ADR-0065, #66)
+
+`config.yaml` (`~/.lykos/config.yaml` global, `<cwd>/.lykos/config.yaml` project) is the **only** runtime settings file. Lykos feeds the engine through `SettingsManager.fromStorage(new ConfigYamlSettingsStorage(...))`. Where Lykos already owns a key, Lykos's key is the only one and maps bidirectionally to the engine.
+
+| `config.yaml` key | Engine setting | Notes |
+| --- | --- | --- |
+| `models.default` (`provider/model`) | `defaultProvider`, `defaultModel` | Lykos key wins |
+| `compaction.enabled` | `compaction.enabled` | Lykos key wins |
+| `compaction.reserve_tokens` | `compaction.reserveTokens` | Reserve tokens for compaction |
+| `compaction.keep_recent_tokens` | `compaction.keepRecentTokens` | Lykos key wins |
+| `compaction.model_overrides.<provider/model>` | `compaction.modelOverrides` | `{ reserve_tokens?, keep_recent_tokens? }` |
+| `retry.enabled` | `retry.enabled` | Transient-failure retry toggle |
+| `retry.max_retries` | `retry.maxRetries` | Maximum agent retry attempts |
+| `retry.base_delay_ms` | `retry.baseDelayMs` | Exponential backoff base delay (ms) |
+| `retry.max_agent_delay_ms` | `retry.maxAgentDelayMs` | Maximum agent backoff delay (ms) |
+| `retry.provider.{timeout_ms, max_retries, max_retry_delay_ms}` | `retry.provider.*` | Provider-level retry limits |
+| `engine.thinking_level` | `defaultThinkingLevel` | `off \| minimal \| low \| medium \| high \| xhigh` |
+| `engine.model_thinking_levels` | `modelThinkingLevels` | Per-model thinking level map |
+| `engine.thinking_budgets.{minimal, low, medium, high}` | `thinkingBudgets.*` | Token budgets per thinking level |
+| `engine.transport` | `transport` | `sse \| websocket \| auto` |
+| `engine.enabled_models` | `enabledModels` | Model cycling allowlist |
+| `engine.shell_path` | `shellPath` | Custom shell executable |
+| `engine.shell_command_prefix` | `shellCommandPrefix` | Prefix prepended to shell commands |
+| `engine.steering_mode` | `steeringMode` | `all \| one-at-a-time` |
+| `engine.follow_up_mode` | `followUpMode` | `all \| one-at-a-time` |
+| `engine.cache_warming` | `cacheWarming` | `off \| streaming \| idle` |
+| `engine.http_idle_timeout_ms` | `httpIdleTimeoutMs` | Idle socket timeout (ms) or `"disabled"` |
+| `engine.branch_summary.{reserve_tokens, skip_prompt}` | `branchSummary.*` | Branch summarization settings |
+| `engine.images.{auto_resize, block_images}` | `images.*` | Image handling settings |
+| `engine.terminal.{show_images, image_width_cells, clear_on_shrink, show_terminal_progress, hyperlinks, images, true_color}` | `terminal.*` | Terminal rendering capabilities |
+| `engine.markdown.{code_block_indent, mermaid}` | `markdown.*` | Markdown rendering settings |
+| `engine.notices.{cache_misses, cache_warming, compaction_costs, reasoning_drops}` | `notices.*` | Runtime notice toggles |
+| `engine.codemode.{mode, inline_budget}` | `codemode.*` | Codemode settings |
+
+### Upgrading an existing Lykos home (#69)
+
+Before the first session or engine server starts, Lykos copies the legacy host's `auth.json`,
+`models-store.json`, `bin/`, and `npm/` into `~/.lykos/`. It imports usable credentials into the Lykos
+credential pool and translates supported settings into `config.yaml`. Existing YAML values, provider
+pools, and installed packages take precedence. Installed packages still load through the user's
+`extensions:` declarations, with any old package installation settings kept in the backup.
+Sessions use an existing project model catalog in `.lykos/cache/` first. Providers missing from it
+use the user-level catalog.
+
+Lykos renames the entire original directory to `~/.lykos/legacy-host-backup/` after migration succeeds.
+Files and settings that cannot be merged remain in that backup. `lykos doctor` reports pending or
+completed migration, preserved conflicts, and each legacy project file's destination when there is one.
+Doctor lists the project names without opening the files. The one-time migration reads settings only
+from the old user directory. The engine uses `config.yaml` during sessions.

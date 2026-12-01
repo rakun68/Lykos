@@ -25,8 +25,8 @@ import { googleCcaProviders } from "./register.js";
 import { decodeRuleValue, GOOGLE_OAUTH_RULES, type GoogleOAuthRule } from "./rules.js";
 import type { GoogleCcaProviderId, OAuthCredentials } from "./types.js";
 
-// Ticket 08: keep Pi's agent dir (piHostDir) off the real ~/.lykos/pi-host.
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+// Ticket 08: keep Engine's agent dir (lykosHomeDir) off the real ~/.lykos.
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 const dirs: string[] = [];
 function tmp(prefix: string): string {

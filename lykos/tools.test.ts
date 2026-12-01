@@ -47,7 +47,7 @@ describe("tools/ interface: what names a session carries", () => {
     ]);
   });
 
-  it("puts todo, ask and exit_plan on the standalone default, never the pi-subagents trio", () => {
+  it("puts todo, ask and exit_plan on the standalone default, never the engine-subagents trio", () => {
     assert.deepEqual(resolveSessionTools({ standalone: true }), [
       "read",
       "bash",
@@ -148,7 +148,7 @@ describe("tools/ interface: loadTools", () => {
       modelProvider: "deepseek",
       modelId: "deepseek-v4-flash",
     });
-    // P10.3: `read` joined the shadowed set. T168 (ADR-0031): Pi's read is wrapped
+    // P10.3: `read` joined the shadowed set. T168 (ADR-0031): Engine's read is wrapped
     // so it numbers every line, and `edit` is Lykos's own text replacement.
     //
     // P10.4 (ticket 13): `powershell` joined the gated shells, and the four

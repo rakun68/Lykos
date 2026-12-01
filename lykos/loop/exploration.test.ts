@@ -43,14 +43,14 @@ const ARCHIVE_COMMANDS: ReadonlyArray<{ command: string; expect: "explore" | "ot
   },
   {
     command:
-      'grep -rn "mode" "C:\\Workspace\\Projects\\Lykos\\node_modules\\@earendil-works\\pi-coding-agent\\README.md" | head -20; echo ---; grep -rln "mode" "C:\\Workspace\\Projects\\Lykos\\node_modules\\@earendil-works\\pi-coding-agent\\docs" 2>/dev/null | head',
+      'grep -rn "mode" "C:\\Workspace\\Projects\\Lykos\\packages\\coding-agent\\README.md" | head -20; echo ---; grep -rln "mode" "C:\\Workspace\\Projects\\Lykos\\packages\\coding-agent\\docs" 2>/dev/null | head',
     expect: "explore",
     why: "backslashes inside a quoted Windows path must not break tokenization",
   },
   { command: 'env | grep -i -E "pi_|model" | head -20', expect: "explore", why: "env is inspection; the pipe splits cleanly" },
   {
     command:
-      "env | grep -i '^PI_' ; echo '---' ; node -e \"console.log(process.env.PI_MODEL || 'no PI_MODEL')\" 2>/dev/null",
+      "env | grep -i '^PI_' ; echo '---' ; node -e \"console.log(process.env.LYKOS_CODING_AGENT_DIR || 'no LYKOS_CODING_AGENT_DIR')\" 2>/dev/null",
     expect: "other",
     why: "the conservative rule: a chain that also runs node is not exploration",
   },

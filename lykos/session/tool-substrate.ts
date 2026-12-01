@@ -57,7 +57,7 @@ export function emptyToolSubstrate(): ToolSubstrate {
   return { callCounts: {}, actualCallCounts: {}, errorCounts: {}, adjacentPairs: 0, switchSameTarget: 0 };
 }
 
-/** The one error test, matching `edit-retry.ts`'s: Pi marks a failed tool call `state: "error"`. */
+/** The one error test, matching `edit-retry.ts`'s: Engine marks a failed tool call `state: "error"`. */
 function isError(call: SubstrateToolCall): boolean {
   return call.state === "error";
 }

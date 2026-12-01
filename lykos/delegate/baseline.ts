@@ -190,7 +190,7 @@ export async function measureBaseline(input: RunBaselineInput): Promise<Measurem
   } catch (err) {
     return { status: "unmeasured", reason: `could not check out the base commit: ${err instanceof Error ? err.message : String(err)}` };
   }
-  // The shell line runs in the bash Pi resolves (T247). Without one the local executor falls back to cmd.exe, whose
+  // The shell line runs in the bash Engine resolves (T247). Without one the local executor falls back to cmd.exe, whose
   // "command not found" is exit 1 and cannot be told from a failing run, so nothing is measured.
   if (executor === localExecutor) {
     const bash = resolveHostBash();

@@ -12,9 +12,10 @@
 // node start, docs/07-ui-and-hud.md §8), to pay that cost before `main()`
 // even runs.
 
-// ADR-0027: a tiny module (node:fs, node:os, node:path only), so the static
-// import costs nothing on the hot path.
-import { adoptPiHost, ensurePiHost } from "./config/pi-host.js";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { LEGACY_HOST_DIRECTORY } from "./compat/pi-extensions.js";
+import { adoptLykosHome, ensureLykosHome } from "./config/home.js";
 import { stderrWrite } from "./io-mode.js";
 
 /** Set by a command that must end by draining the event loop rather than `process.exit` (`usage --refresh`). */
@@ -24,25 +25,26 @@ async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   const cwd = process.cwd();
 
-  // ADR-0027 (P14 ticket 08, D2): Pi's agent directory is the Lykos pi-host,
-  // decided once for the whole process and BEFORE any command imports Pi.
-  // Pi's `getAgentDir()` reads `PI_CODING_AGENT_DIR` on every call and caches
-  // nothing (`dist/config.js`), so an extension asking it later agrees with
-  // the `agentDir` `session/boot.ts` passes explicitly. Set even over an
-  // inherited value; `LYKOS_PI_HOST_DIR` is the only override. Every command
-  // that builds a session in this process — the TUI, `run`, `resume`, `mcp`
-  // — dispatches from here, so they all inherit it.
-  const piHost = adoptPiHost(process.env);
-  // The generated settings file is written only by the commands that build a
-  // Pi session (bare `lykos`, `run`, `resume`, `mcp`). Everything else — `hud`
-  // on the S1 hot path, `usage`, `doctor` — pays for the variable only and
-  // never writes into the home.
-  if (command === "run" || command === "resume" || command === "mcp" || command === "session-child" || command === "server-session") {
+  // ADR-0065 decision 7: one home per level (`~/.lykos`), decided once for the
+  // whole process before any command imports the engine.
+  const lykosHome = adoptLykosHome(process.env);
+  const startsSession = command === "run" || command === "resume" || command === "mcp" || command === "session-child" || command === "server-session";
+  if ((startsSession || command === "serve" || command === "extensions" || command === "login" || command === "logout") &&
+      existsSync(join(lykosHome, LEGACY_HOST_DIRECTORY))) {
     try {
-      ensurePiHost({ dir: piHost });
+      const { migrateLegacyHome } = await import("./compat/legacy-home.js");
+      await migrateLegacyHome(lykosHome);
+    } catch (error) {
+      stderrWrite(`lykos: legacy home migration pending — ${error instanceof Error ? error.message : String(error)}\n`);
+      return 1;
+    }
+  }
+  if (startsSession) {
+    try {
+      ensureLykosHome({ dir: lykosHome });
     } catch (err) {
       stderrWrite(
-        `lykos: could not prepare Pi's agent directory ${piHost}: ${(err as Error).message} — sessions run on Pi's defaults\n`,
+        `lykos: could not prepare home directory ${lykosHome}: ${(err as Error).message}\n`,
       );
     }
   }
@@ -51,7 +53,7 @@ async function main(argv: string[]): Promise<number> {
   // standalone terminal UI"; nothing implemented it, so a bare `lykos`
   // answered `unknown command "undefined"`. Found 2026-09-07 while looking
   // into UI feedback item 3, which begins "if we just start lykos".
-  // P5 #52: bare `lykos` is the Rust TUI, whose server prepares Pi's directory.
+  // P5 #52: bare `lykos` is the Rust TUI, whose server prepares Engine's directory.
   if (command === undefined) {
     const { runTui } = await import("./cli/tui.js");
     return runTui(cwd);

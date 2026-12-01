@@ -4,15 +4,15 @@
 // (`config/extensions.ts`) resolves a path per machine and reports a
 // declared-but-missing package. What it cannot do is install one, because
 // installation was the retired delegate image's job — it npm-installed a pinned
-// set into Pi's own package prefix — and the machine a person sits at has no
+// set into Engine's own package prefix — and the machine a person sits at has no
 // image. So on the host, `hostExtensionNotice()` has been able to say
 // "DECLARED BUT NOT INSTALLED" and offer nothing to do about it.
 //
 // **IT MIRRORS THE IMAGE'S COMMAND, IT DOES NOT INVENT ONE.** The image
-// ran `npm install --prefix "${PI_CODING_AGENT_DIR}/npm" --no-fund --no-audit
+// ran `npm install --prefix "${LYKOS_CODING_AGENT_DIR}/npm" --no-fund --no-audit
 // <name>@<version>`, and so does this, against this machine's own agent
-// directory instead of the container's — which, since ADR-0027, is the
-// Lykos-generated `~/.lykos/pi-host/`, never `~/.pi/agent`. That is AGENTS.md rule 7 in the
+// directory instead of the container's — which, since ADR-0065, is `~/.lykos`
+// itself (`LYKOS_HOME_DIR` overrides it). That is AGENTS.md rule 7 in the
 // ordinary direction: the host resolves its own path from the same rule rather
 // than being handed the retired container's extension root, which was a path
 // inside that container and means nothing here.
@@ -37,7 +37,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join, win32 } from "node:path";
-import { piHostDir } from "../config/pi-host.js";
+import { lykosHomeDir } from "../config/home.js";
 import {
   hostExtensionPath,
   type HostExtension,
@@ -54,7 +54,7 @@ export interface HostInstallCommand {
   prefix: string;
 }
 
-/** Where Pi keeps its packages on the host, and the npm prefix that writes there. */
+/** Where Engine keeps its packages on the host, and the npm prefix that writes there. */
 export function hostInstallPrefix(agentDir: string): string {
   return join(agentDir.replace(/[\\/]+$/, ""), "npm");
 }
@@ -271,13 +271,12 @@ export function renderHostInstall(results: readonly HostInstallResult[]): string
 }
 
 /**
- * Where Pi keeps its agent directory on THIS machine.
+ * Where Engine keeps its agent directory on THIS machine.
  *
- * ADR-0027: that is the generated `~/.lykos/pi-host/` (`config/pi-host.ts`),
- * no longer `~/.pi/agent`. Kept as a name here so the install path and the
+ * ADR-0065: that is `~/.lykos` itself (`config/home.ts`, `lykosHomeDir`). Kept as a name here so the install path and the
  * doctor row cannot come to different answers about which directory a
  * declaration resolves against; both ask the one resolver.
  */
 export function hostAgentDir(env: NodeJS.ProcessEnv = process.env): string {
-  return piHostDir(env);
+  return lykosHomeDir(env);
 }

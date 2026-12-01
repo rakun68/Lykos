@@ -10,7 +10,7 @@
 // The most recent 16 000 tokens are kept whole, and nothing is done unless it
 // frees at least 4 000. Both are starting values, unmeasured.
 //
-// **Persisted by decision, like a prune** (ADR-0039). Pi's session is
+// **Persisted by decision, like a prune** (ADR-0039). Engine's session is
 // append-only and a model request is built from it afresh, so a shake is a
 // `lykos-shake` record -- which tool calls, how many tokens -- applied to every
 // later request (`applyShakes`) and never reconsidered. The content stays in
@@ -18,7 +18,7 @@
 // so unlike a prune it does not mind the prompt cache: it rewrites the warm
 // prefix, which is why it sits after the methods that keep one.
 //
-// The estimate is Pi's chars/4, the same one the prune and the suffix guard
+// The estimate is Engine's chars/4, the same one the prune and the suffix guard
 // use. `tokens_saved` is therefore an estimate and never a measurement
 // (AGENTS.md rule 4).
 
@@ -50,7 +50,7 @@ export interface ShakeRecord {
   ts: string;
   /** The tool calls whose results were dropped. */
   tool_call_ids: string[];
-  /** Estimated at Pi's chars/4 -- never a measurement. */
+  /** Estimated at Engine's chars/4 -- never a measurement. */
   tokens_saved: number;
 }
 
@@ -105,7 +105,7 @@ export function planShake(
   return { id: randomUUID(), ts: new Date(now).toISOString(), tool_call_ids: ids.reverse(), tokens_saved: saved };
 }
 
-/** Every shake record in a Pi session's entries, in order. */
+/** Every shake record in an Engine session's entries, in order. */
 export function shakeRecordsFromEntries(
   entries: ReadonlyArray<{ type: string; customType?: string; data?: unknown }>,
 ): ShakeRecord[] {

@@ -1,10 +1,10 @@
-// The one bash resolver for every host shell Lykos runs (T247, spec decision 19). Pi's own `getShellConfig`: an
+// The one bash resolver for every host shell Lykos runs (T247, spec decision 19). Engine's own `getShellConfig`: an
 // explicit shell path, else Git Bash in its known places on Windows, else bash on PATH (`sh` on POSIX last). Kept
 // free of other Lykos imports: `tools/executor.ts` reads it.
 
-import { getShellConfig } from "@earendil-works/pi-coding-agent";
+import { getShellConfig } from "@lykos/coding-agent";
 
-/** Pi's shell config: `shell`, `args`, and `commandTransport` (`stdin` for a legacy WSL bash). Pi does not export the name. */
+/** Engine's shell config: `shell`, `args`, and `commandTransport` (`stdin` for a legacy WSL bash). Engine does not export the name. */
 export type ResolvedShell = ReturnType<typeof getShellConfig>;
 
 export type ShellResolution = { ok: true; resolved: ResolvedShell } | { ok: false; message: string };
@@ -19,7 +19,7 @@ export function useConfiguredShellPath(shellPath: string | undefined): void {
   configuredShellPath = shellPath !== undefined && shellPath.trim() !== "" ? shellPath : undefined;
 }
 
-/** The bash Pi resolves, with `shellPath` (else the configured `delegation.shell_path`) first when set. Never throws. */
+/** The bash Engine resolves, with `shellPath` (else the configured `delegation.shell_path`) first when set. Never throws. */
 export function resolveHostBash(shellPath?: string): ShellResolution {
   try {
     const explicit = shellPath !== undefined && shellPath.trim() !== "" ? shellPath : configuredShellPath;

@@ -2,7 +2,7 @@
 //
 // `cursorProvider()` returns what `registerProvider` takes: api `cursor-agent`,
 // the base URL and models from ticket 03's generated table (zero cost, rule 5),
-// Lykos's own `streamSimple`, and the OAuth login and refresh. Pi is not patched.
+// Lykos's own `streamSimple`, and the OAuth login and refresh. Engine is not patched.
 
 import { BUILTIN_PROVIDERS } from "../../config/provider-table.js";
 import type { ProviderConfigInput } from "../google-cca/types.js";

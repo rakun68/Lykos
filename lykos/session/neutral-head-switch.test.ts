@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import type { ModelRuntime, createAgentSession } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime, createAgentSession } from "@lykos/coding-agent";
 import { boot, type BootConfig } from "./boot.js";
 import { runInteractiveLoop, type InteractiveSession, type LineSource } from "./interactive.js";
 import { loadConfig } from "../config/load.js";
@@ -17,7 +17,7 @@ import { createSpecialistSwitcher } from "../surface/interactive-surface.js";
 import type { StandaloneSessionState } from "./session.js";
 import type { AgentUi } from "../surface/s0.js";
 
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 function project(): string {
   const cwd = mkdtempSync(join(tmpdir(), "lykos-t215-sw-"));

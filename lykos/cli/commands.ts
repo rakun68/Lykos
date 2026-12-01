@@ -278,11 +278,11 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "specialist",
     help: [
-      "  specialist inspect or export specialists [list|show <name>|export-pi]",
+      "  specialist inspect specialists [list|show <name>]",
       "            [--context session-start|switch|subagent]",
     ],
     run: async (rest, { cwd }) => {
-      const { defaultGlobalDir, runSpecialistExportPi, runSpecialistList, runSpecialistShow } = await import("./specialist.js");
+      const { defaultGlobalDir, runSpecialistList, runSpecialistShow } = await import("./specialist.js");
       const { SPECIALIST_VALUED_FLAGS } = await import("./args.js");
       const globalDir = defaultGlobalDir();
       const [sub, name] = positionals(rest, SPECIALIST_VALUED_FLAGS);
@@ -298,7 +298,6 @@ export const COMMANDS: readonly Command[] = [
         }
       }
       if (sub === undefined || sub === "list") return runSpecialistList(cwd, globalDir);
-      if (sub === "export-pi") return runSpecialistExportPi(cwd, globalDir);
       if (sub === "show") {
         if (!name) {
           process.stderr.write("lykos specialist show: expected a specialist name, e.g. `lykos specialist show plan`\n");
@@ -309,7 +308,7 @@ export const COMMANDS: readonly Command[] = [
           ...(contextRaw !== undefined ? { context: contextRaw } : {}),
         });
       }
-      process.stderr.write(`lykos specialist: unknown subcommand "${sub}". Use "list", "show <name>", or "export-pi".\n`);
+      process.stderr.write(`lykos specialist: unknown subcommand "${sub}". Use "list" or "show <name>".\n`);
       return 1;
     },
   },
@@ -990,13 +989,13 @@ export const COMMANDS: readonly Command[] = [
     name: "--version",
     aliases: ["version"],
     help: [
-      "  --version print the lykos and pinned pi version",
+      "  --version print the lykos and pinned engine version",
     ],
     run: async () => {
       try {
         const pkg = await readPackageJson();
-        const pi = pkg.dependencies?.["@earendil-works/pi-coding-agent"];
-        stdoutWrite(`lykos ${pkg.version} (pi ${pi ?? "unknown"} pinned)\n`);
+        const engine = pkg.dependencies?.["@lykos/coding-agent"];
+        stdoutWrite(`lykos ${pkg.version} (engine ${engine ?? "unknown"} pinned)\n`);
       } catch {
         stdoutWrite("lykos (version unreadable)\n");
       }

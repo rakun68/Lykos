@@ -47,7 +47,7 @@ const GATED_WRITERS: Readonly<Record<string, readonly string[]>> = {
 };
 
 describe("T143: the file-changing tool set is declared once", () => {
-  it("is exactly the declared rows plus the Pi-package edit tools", () => {
+  it("is exactly the declared rows plus the Engine-package edit tools", () => {
     const declared = TOOL_REGISTRY.filter((e) => e.changesFiles !== undefined).map((e) => e.name);
     assert.deepEqual(declared.sort(), ["ast_edit", "edit", "lsp", "write"]);
     assert.deepEqual(fileChangingToolNames().sort(), [...declared, ...PACKAGE_FILE_CHANGING_TOOLS].sort());

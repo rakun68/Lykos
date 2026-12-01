@@ -2,25 +2,13 @@
 // roster.
 //
 // Ticket 04 gave the interactive `/specialist` command its listing and its
-// switch. This file is the non-interactive half, and it exists for one
-// checkbox ticket 02 could not close on its own:
-//
-//   "The five fields Pi's own preset format shares remain readable by it: a
-//    Lykos specialist file is valid input to Pi's preset extension for those
-//    five."
-//
-// Pi's preset extension reads ONE JSON map at `<cwd>/.pi/presets.json`
-// (`examples/extensions/preset.ts`, `loadPresets()`); a Lykos specialist is one
-// YAML file per name under `.lykos/specialists/`. The two shapes cannot be the
-// same file, so `config/pi-preset-export.ts` translates at the boundary —
-// AGENTS.md rule 7. That translator was written but nothing called it, which
-// made the checkbox unmet in practice: no command ever produced the file Pi
-// reads. `lykos specialist export-pi` is that command.
+// switch. This file is the non-interactive half: `lykos specialist list` and
+// `show`. The export to Engine's preset file was removed with that example
+// extension in the fork (ADR-0065).
 
-import { homedir } from "node:os";
+import { lykosHomeDir } from "../config/home.js";
 import { join } from "node:path";
 import { discoverSpecialists, shippedSpecialistsDir } from "../config/specialists.js";
-import { writePiPresetsFile } from "../config/pi-preset-export.js";
 import { formatSpecialistList } from "../session/specialist-switch.js";
 import { stdoutWrite } from "../io-mode.js";
 import { loadConfig } from "../config/load.js";
@@ -34,7 +22,7 @@ import { applyToolDeltas, resolveStandaloneTools } from "../tools.js";
 
 /** `~/.lykos` — the same default `loadConfig` uses when no override is given. */
 export function defaultGlobalDir(): string {
-  return join(homedir(), ".lykos");
+  return lykosHomeDir();
 }
 
 /**
@@ -46,23 +34,6 @@ export function runSpecialistList(cwd: string, globalDir: string, shippedDir: st
   const locations = discoverSpecialists(cwd, globalDir, shippedDir);
   stdoutWrite(`${formatSpecialistList(locations, undefined)}\n`);
   return 0;
-}
-
-/**
- * `lykos specialist export-pi` — translate the specialist roster into Pi's own
- * `presets.json` for the five fields the two formats share.
- *
- * A specialist that fails to resolve is reported and skipped rather than
- * aborting the export: one broken file should not deny Pi every other
- * specialist. The exit code is non-zero when anything was skipped, so a script
- * can tell a partial export from a clean one.
- */
-export function runSpecialistExportPi(cwd: string, globalDir: string, shippedDir: string = shippedSpecialistsDir()): number {
-  const { path, written, errors } = writePiPresetsFile(cwd, globalDir, shippedDir);
-  const names = written.length > 0 ? written.join(", ") : "(none)";
-  stdoutWrite(`lykos: wrote ${written.length} specialist(s) to ${path} for Pi's preset extension: ${names}\n`);
-  for (const err of errors) process.stderr.write(`lykos specialist export-pi: skipped — ${err}\n`);
-  return errors.length > 0 ? 1 : 0;
 }
 
 

@@ -8,6 +8,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { UPSTREAM_HASHLINE_EDIT_PACKAGE } from "../compat/pi-extensions.js";
 import { call, lastToolResult, reply, runScriptedSession, say } from "./scripted-session.js";
 import { READ_MIN_LINES } from "../tools/read.js";
 
@@ -40,7 +41,7 @@ describe("T168: read numbers, edit replaces, and everything that watches an edit
           return reply(call("edit", { path: "a.ts", edits: [{ oldText: '"hi " + name', newText: '"salute " + name' }] }));
         },
         (context) => {
-          // The post-edit loop appends its verdict to the result Pi's one-liner opens.
+          // The post-edit loop appends its verdict to the result Engine's one-liner opens.
           assert.match(
             lastToolResult(context).text,
             /^Successfully replaced 1 block\(s\) in a\.ts\.\n\nlykos: `node check\.cjs` runs after every edit and currently passes\./,
@@ -69,7 +70,7 @@ describe("T168: read numbers, edit replaces, and everything that watches an edit
     assert.match(run.show(), /turn 1 {2}a\.ts {2}checkpoint [0-9a-f]{8}/);
   });
 
-  it("a failing edit is counted as a failed edit, and the model is told why in Pi's words", async () => {
+  it("a failing edit is counted as a failed edit, and the model is told why in Engine's words", async () => {
     const run = await runScriptedSession({
       files: { "a.ts": A_TS },
       script: [
@@ -171,7 +172,7 @@ describe("T168: read numbers, edit replaces, and everything that watches an edit
     assert.equal(run.unusedSteps, 0);
   });
 
-  it("the model is shown Pi's edit schema plus replaceAll, and a read that says the prefix is not content", async () => {
+  it("the model is shown Engine's edit schema plus replaceAll, and a read that says the prefix is not content", async () => {
     const run = await runScriptedSession({
       files: { "a.ts": "x\n" },
       script: [reply(say("hello"))],
@@ -199,15 +200,15 @@ describe("T168: the removed editor is refused loudly", () => {
     assert.equal(run.modelCalls, 0, "refused before the model was asked anything");
   });
 
-  it("a config that still declares pi-hashline-edit boots, drops it, and says so on stderr", async () => {
+  it("a config that still declares the hashline edit package boots, drops it, and says so on stderr", async () => {
     const run = await runScriptedSession({
       files: { "a.ts": "x\n" },
-      config: "extensions:\n  - { name: pi-hashline-edit, version: 0.8.3 }\n",
+      config: `extensions:\n  - { name: ${UPSTREAM_HASHLINE_EDIT_PACKAGE}, version: 0.8.3 }\n`,
       script: [reply(say("hi"))],
     });
     assert.equal(run.result.status, "ok", JSON.stringify(run.result));
-    assert.match(run.stderr, /lykos: pi-hashline-edit was not loaded: .*\(ADR-0031\)/);
+    assert.match(run.stderr, new RegExp(`lykos: ${UPSTREAM_HASHLINE_EDIT_PACKAGE} was not loaded: .*\\(ADR-0031\\)`));
     // Not loaded, so not recorded as loaded.
-    assert.doesNotMatch(String(run.session().extensions ?? ""), /pi-hashline-edit/);
+    assert.doesNotMatch(String(run.session().extensions ?? ""), new RegExp(UPSTREAM_HASHLINE_EDIT_PACKAGE));
   });
 });

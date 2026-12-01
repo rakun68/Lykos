@@ -35,7 +35,7 @@
 // `capture_mode` NULL on every pre-T53 session.
 //
 // Computed host-side from the snapshot's existing tool-call trace — the same
-// trace `edit-retry.ts` reads. No new hook, no patch to Pi
+// trace `edit-retry.ts` reads. No new hook, no patch to Engine
 // (AGENTS.md rules 3 and 6), and no new tool schema (rule 3's per-turn tax).
 
 /** The v1 definition, kept so `explore_metric_version = 1` means something specific. Not used to count new rows. */

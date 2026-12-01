@@ -4,8 +4,7 @@
 > commands and configuration may change without notice, and some providers are untested against
 > live accounts. Use it on code you have committed, and expect rough edges.
 
-Lykos is a coding agent for the terminal, built on the [Pi](https://github.com/earendil-works/pi)
-runtime. It is built to be delegated to: an orchestrator hands it a task, and Lykos does the work
+Lykos is a coding agent for the terminal. Lykos is a fork of Pi `v1.6.1`. It is built to be delegated to: an orchestrator hands it a task, and Lykos does the work
 behind an approval gate, records every model call, and reports what it verified.
 
 - **Made for orchestrator–worker workflows.** Over MCP, an orchestrator starts sessions without
@@ -160,8 +159,6 @@ Configuration is layered: shipped defaults, then `~/.lykos/config.yaml`, then th
 ## Coming next
 
 - **Rust where it counts.** Rewriting hot-path modules in Rust for startup time and speed.
-- **Detaching from Pi.** Lykos becomes its own fork of Pi rather than depending on it. It runs
-  alongside an existing Pi install and no longer needs a `.pi/` directory.
 - **Lykos orchestrating Lykos.** Running a task, then a whole phase of tickets, through review
   cycles from the CLI.
 - **A rebuilt terminal UI** with a command palette, model picker and inline diffs, then a desktop

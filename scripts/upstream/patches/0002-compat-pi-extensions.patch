@@ -1,0 +1,170 @@
+diff --git a/packages/coding-agent/src/core/extensions/loader.ts b/packages/coding-agent/src/core/extensions/loader.ts
+index 7014d2d..1b0286d 100644
+--- a/packages/coding-agent/src/core/extensions/loader.ts
++++ b/packages/coding-agent/src/core/extensions/loader.ts
+@@ -59,7 +59,27 @@ function getCreateJiti(): Promise<typeof createJiti> {
+ let virtualModulesPromise: Promise<Record<string, unknown>> | undefined;
+ 
+ function getVirtualModules(): Promise<Record<string, unknown>> {
+-	virtualModulesPromise ??= import("./virtual-modules.ts").then((module) => module.VIRTUAL_MODULES);
++	virtualModulesPromise ??= import("./virtual-modules.ts").then((module) => {
++		const base = { ...module.VIRTUAL_MODULES };
++		const virtualTargets: ExtensionAliasTargets = {
++			codingAgent: "@lykos/coding-agent",
++			codingAgentInteractive: "@lykos/coding-agent/interactive",
++			agentCore: "@lykos/agent-core",
++			tui: "@lykos/tui",
++			aiCompat: "@lykos/ai/compat",
++			aiModels: "@lykos/ai/models",
++			aiOauth: "@lykos/ai/oauth",
++			aiProviders: "@lykos/ai/providers/all",
++		};
++		for (const provider of extraAliasProviders) {
++			for (const [alias, target] of Object.entries(provider(virtualTargets))) {
++				if (target in base) {
++					base[alias] = base[target];
++				}
++			}
++		}
++		return base;
++	});
+ 	return virtualModulesPromise;
+ }
+ 
+@@ -69,6 +89,29 @@ function getVirtualModules(): Promise<Record<string, unknown>> {
+  */
+ let _aliases: Record<string, string> | null = null;
+ 
++export interface ExtensionAliasTargets {
++	codingAgent: string;
++	codingAgentInteractive: string;
++	agentCore: string;
++	tui: string;
++	aiCompat: string;
++	aiModels: string;
++	aiOauth: string;
++	aiProviders: string;
++}
++
++type ExtensionImportAliasProvider = (targets: ExtensionAliasTargets) => Record<string, string>;
++const extraAliasProviders: ExtensionImportAliasProvider[] = [];
++
++/** Register additional module import aliases for extension loading (e.g. legacy compatibility). */
++export function registerExtensionImportAliasProvider(provider: ExtensionImportAliasProvider): void {
++	if (!extraAliasProviders.includes(provider)) {
++		extraAliasProviders.push(provider);
++		_aliases = null;
++		virtualModulesPromise = undefined;
++	}
++}
++
+ function getAliases(): Record<string, string> {
+ 	if (_aliases) return _aliases;
+ 
+@@ -89,6 +132,7 @@ function getAliases(): Record<string, string> {
+ 	};
+ 
+ 	const piCodingAgentEntry = packageIndex;
++	const piCodingAgentInteractiveEntry = path.resolve(__dirname, "../..", "interactive.js");
+ 	const piAgentCoreEntry = resolveWorkspaceOrImport("agent/dist/index.js", "@lykos/agent-core");
+ 	const piTuiEntry = resolveWorkspaceOrImport("tui/dist/index.js", "@lykos/tui");
+ 	// Extensions resolve the lykos-ai root to the extension view: the compat
+@@ -103,7 +147,24 @@ function getAliases(): Record<string, string> {
+ 		"@lykos/ai/providers/all",
+ 	);
+ 
++	const targets: ExtensionAliasTargets = {
++		codingAgent: piCodingAgentEntry,
++		codingAgentInteractive: piCodingAgentInteractiveEntry,
++		agentCore: piAgentCoreEntry,
++		tui: piTuiEntry,
++		aiCompat: piAiCompatEntry,
++		aiModels: piAiModelsEntry,
++		aiOauth: piAiOauthEntry,
++		aiProviders: piAiProvidersEntry,
++	};
++	const extraAliases: Record<string, string> = {};
++	for (const provider of extraAliasProviders) {
++		Object.assign(extraAliases, provider(targets));
++	}
++
+ 	_aliases = {
++		...extraAliases,
++		"@lykos/coding-agent/interactive": piCodingAgentInteractiveEntry,
+ 		"@lykos/coding-agent": piCodingAgentEntry,
+ 		"@lykos/agent-core": piAgentCoreEntry,
+ 		"@lykos/tui": piTuiEntry,
+diff --git a/packages/coding-agent/src/core/lykos-manifest.ts b/packages/coding-agent/src/core/lykos-manifest.ts
+index 7903882..a79c6b8 100644
+--- a/packages/coding-agent/src/core/lykos-manifest.ts
++++ b/packages/coding-agent/src/core/lykos-manifest.ts
+@@ -10,6 +10,16 @@ export interface LykosManifest {
+ }
+ 
+ const RESOURCE_FIELDS = ["extensions", "skills", "prompts", "themes"] as const;
++const extraManifestKeys: string[] = [];
++
++/** Register additional package.json manifest keys to check alongside `"lykos"`. */
++export function registerExtraManifestKeys(keys: readonly string[]): void {
++	for (const key of keys) {
++		if (key && key !== "lykos" && !extraManifestKeys.includes(key)) {
++			extraManifestKeys.push(key);
++		}
++	}
++}
+ 
+ function isObject(value: unknown): value is Record<string, unknown> {
+ 	return typeof value === "object" && value !== null && !Array.isArray(value);
+@@ -18,19 +28,33 @@ function isObject(value: unknown): value is Record<string, unknown> {
+ export function readLykosManifest(packageJsonPath: string): LykosManifest | null {
+ 	try {
+ 		const pkg: unknown = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8")));
+-		if (!isObject(pkg) || !isObject(pkg.lykos)) {
++		if (!isObject(pkg)) {
++			return null;
++		}
++		let section: Record<string, unknown> | undefined;
++		if (isObject(pkg.lykos)) {
++			section = pkg.lykos;
++		} else {
++			for (const key of extraManifestKeys) {
++				if (isObject(pkg[key])) {
++					section = pkg[key];
++					break;
++				}
++			}
++		}
++		if (!section) {
+ 			return null;
+ 		}
+ 
+ 		const manifest: LykosManifest = {};
+ 		for (const field of RESOURCE_FIELDS) {
+-			const entries = pkg.lykos[field];
++			const entries = section[field];
+ 			if (Array.isArray(entries) && entries.every((entry) => typeof entry === "string")) {
+ 				manifest[field] = entries;
+ 			}
+ 		}
+ 
+-		const changelogPath = pkg.lykos.changelogPath;
++		const changelogPath = section.changelogPath;
+ 		if (typeof changelogPath === "string") {
+ 			manifest.changelogPath = changelogPath;
+ 		}
+diff --git a/packages/coding-agent/src/index.ts b/packages/coding-agent/src/index.ts
+index 9d55dca..0599947 100644
+--- a/packages/coding-agent/src/index.ts
++++ b/packages/coding-agent/src/index.ts
+@@ -24,6 +24,11 @@ export {
+ 	type SessionStats,
+ } from "./core/agent-session.ts";
+ export { readStoredCredential } from "./core/auth-storage.ts";
++export {
++	type ExtensionAliasTargets,
++	registerExtensionImportAliasProvider,
++} from "./core/extensions/loader.ts";
++export { registerExtraManifestKeys } from "./core/lykos-manifest.ts";
+ export type { CacheWarmingDecision, CacheWarmingStatus } from "./core/cache-warmer.ts";
+ // Compaction
+ export {

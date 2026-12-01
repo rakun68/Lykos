@@ -2,14 +2,14 @@
 // (`docs/10-phase2-tasks.md`, `02-plan.md` §4 D2.3).
 //
 // Trim, do not rewrite. Removing a tool from the hop-0 surface is in
-// scope; optimising an existing Pi tool is not (AGENTS.md rule 3).
-// Lykos owns the allowlist passed to `createAgentSession`; Pi keeps the
+// scope; optimising an existing Engine tool is not (AGENTS.md rule 3).
+// Lykos owns the allowlist passed to `createAgentSession`; Engine keeps the
 // implementations.
 //
 // T20.1 (measure the tax) is T4.1: `calls.tool_schema_tokens`,
 // `v_schema_tax.share_of_prompt`, `schemaShareOfPrompt()`, `lykos cost`.
 // This module does not rebuild that path. It is the trim (T20.2) and the
-// keep-or-reconsider of `@tintinweb/pi-subagents` against the same number
+// keep-or-reconsider of `@tintinweb/engine-subagents` against the same number
 // (T20.3).
 //
 // The surface is the `tools` array passed to the session, a caller-ordered allowlist.
@@ -24,12 +24,12 @@
 // tool_search and tool_call are wired (P10.2). RUNTIME_AVAILABLE_TOOLS
 // makes availability explicit.
 import {
-  PI_DEFAULT_PLUS_SUBAGENTS,
+  ENGINE_DEFAULT_PLUS_SUBAGENTS,
   measureSpecialist,
   measureToolset,
   type ToolSchemaMeasurement,
 } from "../ledger/tool-schema.js";
-import { PI_READ_ROW, TOOL_CATALOG } from "../ledger/tool-catalog.js";
+import { ENGINE_READ_ROW, TOOL_CATALOG } from "../ledger/tool-catalog.js";
 // Type-only, and it must stay type-only: `tool-risk.ts` imports this
 // module's `REGISTRY_TOOL_RISKS` as a value, so a value import back would be a
 // runtime cycle. `import type` is erased, so there is none.
@@ -91,7 +91,7 @@ export const TOOL_REGISTRY: readonly ToolRegistryEntry[] = [
     name: "read",
     residency: "resident",
     promptPresence: "full",
-    rationale: "The worker has to see files. Pi's read with every text line numbered (T168, ADR-0031); the rest is Pi's.",
+    rationale: "The worker has to see files. Engine's read with every text line numbered (T168, ADR-0031); the rest is Engine's.",
     risk: { tier: "read", idempotent: true, openWorld: false },
   },
   {
@@ -109,7 +109,7 @@ export const TOOL_REGISTRY: readonly ToolRegistryEntry[] = [
     name: "edit",
     residency: "resident",
     promptPresence: "full",
-    rationale: "The worker has to change existing files. Pi's semantics, plus replaceAll (T168, ADR-0031): Lykos's own over Pi's matching.",
+    rationale: "The worker has to change existing files. Engine's semantics, plus replaceAll (T168, ADR-0031): Lykos's own over Engine's matching.",
     // Not idempotent: an edit matches text that its own first application removes.
     risk: { tier: "soft-write", idempotent: false, openWorld: false },
     changesFiles: true,
@@ -118,7 +118,7 @@ export const TOOL_REGISTRY: readonly ToolRegistryEntry[] = [
     name: "write",
     residency: "resident",
     promptPresence: "full",
-    rationale: "The worker has to create files. Pi ships this; we do not rewrite it.",
+    rationale: "The worker has to create files. Engine ships this; we do not rewrite it.",
     risk: { tier: "soft-write", idempotent: true, openWorld: false },
     changesFiles: true,
   },
@@ -155,7 +155,7 @@ export const TOOL_REGISTRY: readonly ToolRegistryEntry[] = [
     residency: "mounted",
     promptPresence: "named",
     rationale:
-      "In-process steering is why Pi was the base runtime. Mid-run redirect beats abort-and-rebrief; the schema is small next to Agent.",
+      "In-process steering is why Engine was the base runtime. Mid-run redirect beats abort-and-rebrief; the schema is small next to Agent.",
     // Writes nothing itself, and redirects a running child into arbitrary work.
     risk: { tier: "hard-write", idempotent: false, openWorld: true },
   },
@@ -196,7 +196,7 @@ export const TOOL_REGISTRY: readonly ToolRegistryEntry[] = [
     residency: "off",
     promptPresence: "hidden",
     rationale:
-      "T4.1: 7453 of the 8164-token pi-subagents catalog is this one description. Phase 6 orchestration, not daily hop-0 work. Keep the extension; drop this tool from the allowlist.",
+      "T4.1: 7453 of the 8164-token engine-subagents catalog is this one description. Phase 6 orchestration, not daily hop-0 work. Keep the extension; drop this tool from the allowlist.",
     risk: { tier: "hard-write", idempotent: false, openWorld: true },
   },
   {
@@ -588,7 +588,7 @@ export const TOOL_REGISTRY: readonly ToolRegistryEntry[] = [
 ];
 
 /**
- * P4 T143: file-changing tools a Pi package registers that this table has no
+ * P4 T143: file-changing tools an Engine package registers that this table has no
  * row for — the multi-edit and patch tools some edit extensions ship. They
  * were in the post-edit loop's own list before the declaration moved here,
  * and a tool this project does not own still changes the tree when it runs.
@@ -641,7 +641,7 @@ export function fileChangingToolNames(): string[] {
 export const AGENT_TOOL_NAME = "agent" as const;
 export const SUBAGENT_WORKFLOW_TOOL = "subagent_workflow" as const;
 
-/** Pi's registered spellings. An allowlist that still says these is the same tool. */
+/** Engine's registered spellings. An allowlist that still says these is the same tool. */
 const LEGACY_TOOL_NAMES: Readonly<Record<string, string>> = {
   Agent: AGENT_TOOL_NAME,
   SubagentWorkflow: SUBAGENT_WORKFLOW_TOOL,
@@ -652,9 +652,9 @@ export function canonicalToolName(name: string): string {
 }
 
 /**
- * What the retired third-party Pi delegate server (ADR-0036) registered when
+ * What the retired third-party Engine delegate server (ADR-0036) registered when
  * its `tools` argument was OMITTED. It is the hop-0 surface T20 replaced — the
- * "before" side of that trim's measured number — and it is not Pi's
+ * "before" side of that trim's measured number — and it is not Engine's
  * `createAgentSession` default, which is read/bash/edit/write.
  *
  * P10.4 (ticket 13, D6) re-examined this and the reasoning survives, though
@@ -670,7 +670,7 @@ export function canonicalToolName(name: string): string {
  * rewrite a recorded measurement into something that was never measured
  * (AGENTS.md rule 4).
  */
-export const PI_DELEGATE_OMIT_TOOLS = ['read', 'grep', 'find', 'ls'] as const;
+export const ENGINE_DELEGATE_OMIT_TOOLS = ['read', 'grep', 'find', 'ls'] as const;
 
 export const LYKOS_TOOL_NAMES = [
   'todo',
@@ -698,9 +698,9 @@ export const RUNTIME_AVAILABLE_TOOLS: ReadonlySet<string> = new Set([
   'exit_plan',
   'tool_search',
   'tool_call',
-  // P10.4 (ticket 13): the five this ticket wired. Each is a Pi definition
+  // P10.4 (ticket 13): the five this ticket wired. Each is an Engine definition
   // registered by `loadTools()` — `grep` with the snapshot tag, `glob` as
-  // Pi's `find` under a second name, `powershell` through the approval gate,
+  // Engine's `find` under a second name, `powershell` through the approval gate,
   // and `find`/`ls` mounted for `tool_call`. They enter this set at the
   // moment they became reachable and not before: that is the whole job of
   // this set, which is why the registry declared them long before today.
@@ -842,11 +842,11 @@ export function workerSurfaceMeasurement(): ReturnType<typeof measureSpecialist>
   return measureSpecialist(DEFAULT_RESIDENT_TOOLS);
 }
 
-// Priced with Pi's own `read` row, not the live one: this is the recorded before-state of what
-// the retired Pi delegate server registered when `tools` was omitted, and that package's `read` carried no
+// Priced with Engine's own `read` row, not the live one: this is the recorded before-state of what
+// the retired Engine delegate server registered when `tools` was omitted, and that package's `read` carried no
 // numbering sentence (T168). The figure is unchanged by this ticket, deliberately.
 export function omitToolsMeasurement(): ReturnType<typeof measureSpecialist> {
-  return measureSpecialist(PI_DELEGATE_OMIT_TOOLS, { ...TOOL_CATALOG, read: PI_READ_ROW });
+  return measureSpecialist(ENGINE_DELEGATE_OMIT_TOOLS, { ...TOOL_CATALOG, read: ENGINE_READ_ROW });
 }
 
 export function workerPlusHostMeasurement(): ReturnType<typeof measureSpecialist> {
@@ -854,7 +854,7 @@ export function workerPlusHostMeasurement(): ReturnType<typeof measureSpecialist
 }
 
 export function fullSubagentsMeasurement(): ReturnType<typeof measureSpecialist> {
-  return measureSpecialist(PI_DEFAULT_PLUS_SUBAGENTS);
+  return measureSpecialist(ENGINE_DEFAULT_PLUS_SUBAGENTS);
 }
 
 export function workflowOnlyMeasurement(): ToolSchemaMeasurement {

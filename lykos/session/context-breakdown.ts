@@ -1,12 +1,12 @@
 /**
  * What fills a session's context window, part by part: `/context`'s report and the TUI's Context window.
  *
- * One number is measured: Pi's `getContextUsage()` total, which is what Pi compacts against. Every part is an
+ * One number is measured: Engine's `getContextUsage()` total, which is what Engine compacts against. Every part is an
  * estimate at 4 characters per token, and a surface that shows one says so. The system prompt holds the memory files
- * and the skill list, so those two are taken out of it rather than counted twice. Before the first answer Pi has no
+ * and the skill list, so those two are taken out of it rather than counted twice. Before the first answer Engine has no
  * total, and the messages are then estimated from their text.
  */
-import type { ToolInfo } from "@earendil-works/pi-coding-agent";
+import type { ToolInfo } from "@lykos/coding-agent";
 
 /** A tool as the context counts it: what the provider is sent for it. */
 export type ContextTool = Pick<ToolInfo, "name" | "description" | "parameters">;
@@ -24,7 +24,7 @@ export interface ContextPart {
 export interface ContextBreakdown {
   model: string | null;
   window: number | null;
-  /** Pi's total; null before the first answer and right after a compaction. */
+  /** Engine's total; null before the first answer and right after a compaction. */
   measured: number | null;
   parts: ContextPart[];
 }

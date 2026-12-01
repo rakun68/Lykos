@@ -8,9 +8,9 @@
 //            userinfo https://auth.x.ai/oauth2/userinfo
 // Refresh with userinfo to update accountId and email.
 //
-// Credential shape (plan D2): Pi 0.84.3's xai.js stores `type`, `access`, `refresh`, `expires`
+// Credential shape (plan D2): Engine 0.84.3's xai.js stores `type`, `access`, `refresh`, `expires`
 // (5-minute skew). The account id comes from `sub` and the email from userinfo.
-// Old and new rows resolve through Pi's toAuth ({ apiKey: credential.access }).
+// Old and new rows resolve through Engine's toAuth ({ apiKey: credential.access }).
 
 import {
   type FetchLike,

@@ -4,9 +4,9 @@
 // The person does this, never the agent: the loop calls it from `/rewind` and
 // Esc Esc, and there is no tool for it, for the reason `cli/rewind.ts` gives.
 //
-// CONVERSATION is Pi's own tree: `navigateTree` to the prompt's user message
+// CONVERSATION is Engine's own tree: `navigateTree` to the prompt's user message
 // moves the leaf to its parent and leaves every entry where it was. What
-// follows is an undone branch: still in Pi's tree for this process, still in
+// follows is an undone branch: still in Engine's tree for this process, still in
 // the transcript, its calls still in the ledger. There is no redo.
 //
 // CODE is the whole tree from the turn checkpoint the prompt's first turn
@@ -17,7 +17,7 @@
 // checkpointed first and a file the checkpoint did not have is reported, not
 // deleted.
 //
-// SUMMARIZE FROM HERE (T265) is the conversation rewind with Pi's branch
+// SUMMARIZE FROM HERE (T265) is the conversation rewind with Engine's branch
 // summarizer: `navigateTree(target, { summarize, customInstructions })` writes
 // the turns from the prompt onward as one summary at the prompt's parent, so
 // the next request carries the turns before it verbatim, then the summary. The
@@ -29,22 +29,22 @@
 // `calls` row of phase `compact`; the files are not touched.
 //
 // PAST A RESUME (T264): a resumed session's earlier turns arrived as one
-// replayed message, so Pi's tree has no entry to move to. Its earlier prompts
+// replayed message, so Engine's tree has no entry to move to. Its earlier prompts
 // come from the transcript's active branch instead (`earlierPrompts`), and the
 // picker lists them before this process's own. Choosing one writes the rewind
 // event, restores the code as above, and asks for a rebuild: the loop ends the
 // session as `/exit` does and `lykos resume` reopens it, same id, ordinary
 // frozen head, the active branch — which the event has cut at that prompt —
 // replayed after it, and the prompt in the input box. Summarize from here does
-// not reach past a resume: Pi's summarizer reads Pi's tree, which does not
+// not reach past a resume: Engine's summarizer reads Engine's tree, which does not
 // hold those turns.
 //
 // UNDO AND REDO (P5 #42, OpenCode `session.undo` and `session.redo`): undo is a
 // rewind of code and conversation to before the last prompt, its event marked
 // `undo`; each undo goes one prompt further back. Redo takes back every undo
 // since the last prompt at once, as OpenCode clears its whole revert: the tree
-// from the first undo's safety checkpoint, the conversation by moving Pi's leaf
-// back to where it was (the undone entries are still in Pi's tree). A prompt
+// from the first undo's safety checkpoint, the conversation by moving Engine's leaf
+// back to where it was (the undone entries are still in Engine's tree). A prompt
 // sent after an undo ends the chain, and redo then refuses, as OpenCode's does.
 // Past a rebuild the chain is the transcript's (`pendingUndos`): the redo event
 // is written and the session rebuilt, since the active branch honours it.
@@ -75,7 +75,7 @@ export const REWIND_RESTORES: ReadonlyArray<{ restore: RewindRestore; label: str
 /** T265: what a picker asks once summarize is chosen; an empty answer is no note. */
 export const SUMMARIZE_NOTE_PROMPT = "add context for the summary (optional)";
 
-/** The slice of Pi's `Usage` (pi-ai, a dependency of Pi's, not of Lykos's) a summarizer call reports. */
+/** The slice of Engine's `Usage` (`@lykos/ai`) a summarizer call reports. */
 export interface SummarizerUsage {
   input?: number;
   output?: number;
@@ -93,14 +93,14 @@ export interface SummarizerCall {
   latencyMs: number;
 }
 
-/** The slice of Pi's session entries a rewind reads. */
+/** The slice of Engine's session entries a rewind reads. */
 interface BranchEntry {
   id: string;
   type: string;
   message?: { role?: string };
 }
 
-/** The slice of Pi's `AgentSession` a rewind needs; the real class satisfies it. */
+/** The slice of Engine's `AgentSession` a rewind needs; the real class satisfies it. */
 export interface RewindableSession {
   readonly sessionManager?: { getLeafId(): string | null; getBranch(): BranchEntry[]; getEntry?(id: string): BranchEntry | undefined };
   navigateTree?(
@@ -161,7 +161,7 @@ export interface EarlierPrompt {
 }
 
 interface PromptRecord extends RewindPoint {
-  /** Pi's leaf just before the prompt was sent; null at the root. */
+  /** Engine's leaf just before the prompt was sent; null at the root. */
   leafBefore: string | null | undefined;
   /** The checkpoint holding the tree the prompt's first turn started from. */
   checkpoint: string | undefined;
@@ -279,7 +279,7 @@ export class LiveRewind {
       const started = Date.now();
       let moved: Awaited<ReturnType<NonNullable<RewindableSession["navigateTree"]>>>;
       try {
-        // A summarize goes to the entry before the prompt, not the prompt's own: Pi summarizes what lies
+        // A summarize goes to the entry before the prompt, not the prompt's own: Engine summarizes what lies
         // after the target, so only then is the prompt itself in the summary. The leaf lands in the same
         // place either way. A prompt at the root has no entry before it, and its own text is left out.
         moved = summarize
@@ -289,7 +289,7 @@ export class LiveRewind {
             })
           : await session.navigateTree!(target!);
       } catch (err) {
-        // Pi moves the leaf only once it has the summary, so a failed summarizer changed nothing.
+        // Engine moves the leaf only once it has the summary, so a failed summarizer changed nothing.
         if (!summarize) throw err;
         lines.push(`lykos: summarize failed — ${err instanceof Error ? err.message : String(err)}; the conversation is unchanged`);
         return { ok: false, lines };

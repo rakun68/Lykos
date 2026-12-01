@@ -9,8 +9,8 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { lykosHomeDir } from "./home.js";
 import { SHIPPED_DEFAULTS } from "./defaults.js";
 import { readYamlObjectFile } from "./yaml-file.js";
 import { resolveSpecialistLayer, shippedSpecialistsDir } from "./specialists.js";
@@ -318,6 +318,25 @@ function applyLayer(current: ResolvedConfig, layer: ConfigFile): ResolvedConfig 
     reviewer: mergeSection(current.reviewer, layer.reviewer as Required<ReviewerConfig> | undefined),
     // T173: scalars; a layer that sets only `level` keeps the shipped caps.
     containment: mergeSection(current.containment, layer.containment as Required<ContainmentConfig> | undefined),
+    ...(layer.retry !== undefined || current.retry !== undefined
+      ? {
+          retry: {
+            ...(current.retry ?? {}),
+            ...(layer.retry ?? {}),
+            ...(current.retry?.provider !== undefined || layer.retry?.provider !== undefined
+              ? { provider: { ...(current.retry?.provider ?? {}), ...(layer.retry?.provider ?? {}) } }
+              : {}),
+          },
+        }
+      : {}),
+    ...(layer.engine !== undefined || current.engine !== undefined
+      ? {
+          engine: {
+            ...(current.engine ?? {}),
+            ...(layer.engine ?? {}),
+          },
+        }
+      : {}),
     // T223: MCP worker settings.
     mcp: mergeSection(current.mcp, layer.mcp as Required<McpConfig> | undefined),
     tui: mergeSection(current.tui, layer.tui as Required<TuiConfig> | undefined),
@@ -375,7 +394,7 @@ function reservedKeyProblem(layer: ConfigLayer): string | undefined {
 }
 
 /**
- * T168 (ADR-0031): `edit.mode` chose between Lykos's anchored editor and Pi's
+ * T168 (ADR-0031): `edit.mode` chose between Lykos's anchored editor and Engine's
  * text-replacement one. There is one editor now, so a layer that still sets it
  * is refused rather than ignored: a silently ignored `mode: anchored` would
  * leave a project believing it still had line-anchored editing.
@@ -723,8 +742,8 @@ function validatePathRules(layer: ConfigLayer): void {
 /** Resolves config across all six layers. Never throws on a missing file — a missing config.yaml is normal before `lykos init`. Throws when `specialistName` names a specialist that does not resolve (see `LoadConfigOptions.specialistName`). */
 export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
   const cwd = opts.cwd ?? process.cwd();
-  const globalDir = opts.globalDir ?? join(homedir(), ".lykos");
   const env = opts.env ?? process.env;
+  const globalDir = opts.globalDir ?? lykosHomeDir(env);
 
   const layers: ConfigLayer[] = [
     { name: "defaults", present: true, value: SHIPPED_DEFAULTS as ConfigFile },

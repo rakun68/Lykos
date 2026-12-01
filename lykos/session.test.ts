@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
-import { ModelRuntime, SettingsManager, createAgentSession } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime, SettingsManager, createAgentSession } from "@lykos/coding-agent";
 import { SHIPPED_DEFAULTS } from "./config/defaults.js";
 import { AutoApproveGate } from "./gate/approval.js";
 import { ASK_TOOL_NAME, EXIT_PLAN_TOOL_NAME } from "./tools.js";
@@ -54,12 +54,12 @@ async function bootWith(
   resourceLoader: unknown;
 }> {
   const cwd = overrides.cwd ?? mkdtempSync(join(tmpdir(), "lykos-boot-"));
-  // ADR-0027: boot asks `piHostDir()`, whose only override is LYKOS_PI_HOST_DIR;
-  // PI_CODING_AGENT_DIR is set too because Pi's own defaults still read it.
-  const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
-  const prevPiHost = process.env.LYKOS_PI_HOST_DIR;
-  process.env.PI_CODING_AGENT_DIR = join(cwd, "pi-agent");
-  process.env.LYKOS_PI_HOST_DIR = join(cwd, "pi-agent");
+  // ADR-0027: boot asks `lykosHomeDir()`, whose only override is LYKOS_HOME_DIR;
+  // LYKOS_CODING_AGENT_DIR is set too because Engine's own defaults still read it.
+  const prevAgentDir = process.env.LYKOS_CODING_AGENT_DIR;
+  const prevPiHost = process.env.LYKOS_HOME_DIR;
+  process.env.LYKOS_CODING_AGENT_DIR = join(cwd, "engine-agent");
+  process.env.LYKOS_HOME_DIR = join(cwd, "engine-agent");
   const captured = {
     tools: [] as string[],
     custom: [] as string[],
@@ -108,25 +108,25 @@ async function bootWith(
       resourceLoader: captured.resourceLoader,
     };
   } finally {
-    if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
-    if (prevPiHost === undefined) delete process.env.LYKOS_PI_HOST_DIR;
-    else process.env.LYKOS_PI_HOST_DIR = prevPiHost;
+    if (prevAgentDir === undefined) delete process.env.LYKOS_CODING_AGENT_DIR;
+    else process.env.LYKOS_CODING_AGENT_DIR = prevAgentDir;
+    if (prevPiHost === undefined) delete process.env.LYKOS_HOME_DIR;
+    else process.env.LYKOS_HOME_DIR = prevPiHost;
   }
 }
 
 describe("boot(config) without a TTY", () => {
-  it("P14 ticket 08 D2: passes Pi the pi-host as agentDir, with one explicit SettingsManager shared by loader and session", async () => {
+  it("P14 ticket 08 D2: passes Engine the lykos-home as agentDir, with one explicit SettingsManager shared by loader and session", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "lykos-boot-pihost-"));
     const { agentDir, settingsManager, resourceLoader } = await bootWith({ cwd });
-    assert.equal(agentDir, join(cwd, "pi-agent"), "LYKOS_PI_HOST_DIR, as bootWith sets it");
+    assert.equal(agentDir, join(cwd, "engine-agent"), "LYKOS_HOME_DIR, as bootWith sets it");
     assert.ok(settingsManager instanceof SettingsManager, "an explicit SettingsManager reaches createAgentSession");
     assert.equal(
       (resourceLoader as { settingsManager?: unknown }).settingsManager,
       settingsManager,
       "the resource loader reads the same settings the session does",
     );
-    assert.equal((resourceLoader as { agentDir?: string }).agentDir, join(cwd, "pi-agent"));
+    assert.equal((resourceLoader as { agentDir?: string }).agentDir, join(cwd, "engine-agent"));
   });
 
   it("subagents registers Agent as mounted, not on the boot allowlist", async () => {

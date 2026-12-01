@@ -1,0 +1,72 @@
+diff --git a/packages/coding-agent/src/core/resource-loader.ts b/packages/coding-agent/src/core/resource-loader.ts
+--- a/packages/coding-agent/src/core/resource-loader.ts
++++ b/packages/coding-agent/src/core/resource-loader.ts
+@@ -190,7 +190,7 @@
+ 	getSystemPromptSource(): { path: string } | undefined;
+ 	getAppendSystemPrompt(): string[];
+ 	getAppendSystemPromptSources(): Array<{ path: string }>;
+-	extendResources(paths: ResourceExtensionPaths): void;
++	extendResources(paths: ResourceExtensionPaths): void | Promise<void>;
+ 	reload(options?: ResourceLoaderReloadOptions): Promise<void>;
+ }
+ 
+@@ -498,7 +498,7 @@
+ 		return this.appendSystemPromptSourcePaths.map((path) => ({ path }));
+ 	}
+ 
+-	extendResources(paths: ResourceExtensionPaths): void {
++	async extendResources(paths: ResourceExtensionPaths): Promise<void> {
+ 		const skillPaths = this.normalizeExtensionPaths(paths.skillPaths ?? []);
+ 		const promptPaths = this.normalizeExtensionPaths(paths.promptPaths ?? []);
+ 		const themePaths = this.normalizeExtensionPaths(paths.themePaths ?? []);
+@@ -534,7 +534,7 @@
+ 				this.lastThemePaths,
+ 				themePaths.map((entry) => entry.path),
+ 			);
+-			void this.updateThemesFromPaths(this.lastThemePaths, this.resourceMetadataByPath);
++			await this.updateThemesFromPaths(this.lastThemePaths, this.resourceMetadataByPath);
+ 		}
+ 	}
+ 
+diff --git a/packages/coding-agent/src/core/agent-session.ts b/packages/coding-agent/src/core/agent-session.ts
+--- a/packages/coding-agent/src/core/agent-session.ts
++++ b/packages/coding-agent/src/core/agent-session.ts
+@@ -3470,7 +3470,7 @@
+ 			themePaths: this.buildExtensionResourcePaths(themePaths),
+ 		};
+ 
+-		this._resourceLoader.extendResources(extensionPaths);
++		await this._resourceLoader.extendResources(extensionPaths);
+ 		this._rebuildSystemPrompt(this.getActiveToolNames());
+ 	}
+ 
+diff --git a/packages/coding-agent/test/resource-loader.test.ts b/packages/coding-agent/test/resource-loader.test.ts
+--- a/packages/coding-agent/test/resource-loader.test.ts
++++ b/packages/coding-agent/test/resource-loader.test.ts
+@@ -748,7 +748,7 @@
+ 			const loader = new DefaultResourceLoader({ cwd, agentDir });
+ 			await loader.reload();
+ 
+-			loader.extendResources({
++			await loader.extendResources({
+ 				skillPaths: [
+ 					{
+ 						path: extraSkillDir,
+@@ -802,7 +802,7 @@
+ 			const loader = new DefaultResourceLoader({ cwd, agentDir });
+ 			await loader.reload();
+ 
+-			loader.extendResources({
++			await loader.extendResources({
+ 				skillPaths: [
+ 					{
+ 						path: pathToFileURL(extraSkillDir).href,
+@@ -897,7 +897,7 @@
+ 				scope: "temporary",
+ 				origin: "top-level",
+ 			} as const;
+-			loader.extendResources({
++			await loader.extendResources({
+ 				skillPaths: [{ path: extensionSkillDir, metadata: extensionMetadata }],
+ 				promptPaths: [{ path: extensionPromptsDir, metadata: extensionMetadata }],
+ 				themePaths: [{ path: extensionThemesDir, metadata: extensionMetadata }],

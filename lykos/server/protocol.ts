@@ -156,7 +156,7 @@ export interface DelegatedInfo {
   specialist: string | null;
 }
 
-/** The status line's numbers, read from Pi and the ledger as the old TUI's HUD reads them (`deriveHud`). */
+/** The status line's numbers, read from Engine and the ledger as the old TUI's HUD reads them (`deriveHud`). */
 export interface UsageData {
   model: string | null;
   effort: string | null;
@@ -247,7 +247,7 @@ export interface CommandInfo {
   /** As typed, with its slash. */
   name: string;
   description: string;
-  /** "builtin", "skill", "extension" or "pi-extension". */
+  /** "builtin", "skill", "extension" or "engine-extension". */
   source: string;
 }
 

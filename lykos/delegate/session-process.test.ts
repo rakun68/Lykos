@@ -76,7 +76,7 @@ function world(extraConfig = ""): World {
     root,
     home,
     workspace,
-    env: { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, ".pi", "agent"), LYKOS_CREDENTIALS_DB: dbPath, LYKOS_SESSION_PROGRESS_MS: "50" },
+    env: { HOME: home, USERPROFILE: home, LYKOS_CODING_AGENT_DIR: join(home, ".lykos", "agent"), LYKOS_CREDENTIALS_DB: dbPath, LYKOS_SESSION_PROGRESS_MS: "50" },
   };
 }
 

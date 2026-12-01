@@ -60,7 +60,7 @@ describe("resolveRunBrief", () => {
     assert.equal(src.stdinReads, 0, "a harness whose stdin is an open pipe must not be waited on");
   });
 
-  it("an @file arrives whole, newlines and quotes intact, in Pi's <file> block", async () => {
+  it("an @file arrives whole, newlines and quotes intact, in Engine's <file> block", async () => {
     const dir = workspace({ "task.md": TASK });
     const r = await resolveRunBrief({ files: ["task.md"], stdin: false }, sources(dir));
     assert.ok("brief" in r);
@@ -72,14 +72,14 @@ describe("resolveRunBrief", () => {
     assert.deepEqual(r, { brief: TASK.trim(), fromStdin: true, files: [], images: [] });
   });
 
-  it("orders stdin, then files, then the argument, as Pi does", async () => {
+  it("orders stdin, then files, then the argument, as Engine does", async () => {
     const dir = workspace({ "ctx.md": "context" });
     const r = await resolveRunBrief({ message: "the ask", files: ["ctx.md"], stdin: true }, sources(dir, { tty: false, stdin: "piped" }));
     assert.ok("brief" in r);
     assert.equal(r.brief, `piped\n<file name="${resolve(dir, "ctx.md")}">\ncontext\n</file>\nthe ask`);
   });
 
-  it("an empty @file is skipped, as in Pi", async () => {
+  it("an empty @file is skipped, as in Engine", async () => {
     const dir = workspace({ "empty.md": "" });
     const r = await resolveRunBrief({ message: "x", files: ["empty.md"], stdin: false }, sources(dir));
     assert.deepEqual(r, { brief: "x", fromStdin: false, files: [], images: [] });
@@ -217,7 +217,7 @@ describe("resolveRunBrief — @path mentions in the prompt (T268)", () => {
     assert.equal(r.error.includes("TOKEN=x"), false);
   });
 
-  it("an @-mentioned PNG becomes an image part, with Pi's empty <file> block naming it in the text", async () => {
+  it("an @-mentioned PNG becomes an image part, with Engine's empty <file> block naming it in the text", async () => {
     const dir = workspace();
     writeFileSync(join(dir, "shot.png"), png1x1());
     const r = await resolveRunBrief({ message: "what is in @shot.png", files: [], stdin: false }, sources(dir));

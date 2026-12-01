@@ -7,7 +7,7 @@
 
 ## 0. Extension Principles
 
-Lykos composes existing Pi runtime extensions where they fit, acting as:
+Lykos composes existing Engine runtime extensions where they fit, acting as:
 1. **A measurement layer:** Tracking token throughput, cache utilization, and counterfactuals.
 2. **A curation:** An opinionated, measured bundle.
 3. **A policy layer:** Enforcing budgets, specialist defaults, and safety clamps.
@@ -35,7 +35,7 @@ An extension is adopted only if it clears **all** six criteria:
 - `@tintinweb/pi-subagents`: Subagent spawning and capability isolation.
 - `pi-cache-optimizer`: Cache-stable prompt mutation and key stabilization (pinned v2.8.6).
 - `pi-hashline-edit` (0.8.3, MIT): per-line `LINE#HASH:content` anchors, registering its own `read` and
-  `edit` under Pi's tool names. **Not shipped, and never loaded (T168, ADR-0031).** Lykos has one editor:
+  `edit` under Engine's tool names. **Not shipped, and never loaded (T168, ADR-0031).** Lykos has one editor:
   `read` numbers every line and `edit` is exact text replacement with `replaceAll`, both registered
   under the same two names. The extension is out of the shipped list and the scaffold, and boot drops
   it from a config that still declares it, with a one-line notice on stderr naming the ADR — see
@@ -45,9 +45,9 @@ An extension is adopted only if it clears **all** six criteria:
 
 ---
 
-**A declared Pi extension's tools reach the model (T155).** Pi drops any tool whose name is not on
+**A declared Engine extension's tools reach the model (T155).** Engine drops any tool whose name is not on
 the session's `tools:` allowlist, so an extension's `registerTool` would otherwise do nothing.
-Declaring a Pi extension is consent for all of its tools: at boot, after Pi's resource loader has
+Declaring an Engine extension is consent for all of its tools: at boot, after Engine's resource loader has
 loaded the declared extensions (each registers its tools while loading), every tool they registered
 is admitted, in load order, to the one final tool list — so it is on the wire, in the frozen head's
 `tools:` line and in the drift baseline alike. A read-only child still keeps only its read tools.
@@ -57,12 +57,12 @@ still has to pass the same allowlist, so the tool list never changes mid-session
 
 ## 3. The Lykos Extension API
 
-`lykos/extensions/api.ts`. Two surfaces, not a wrapper: Pi extensions keep loading through the
+`lykos/extensions/api.ts`. Two surfaces, not a wrapper: Engine extensions keep loading through the
 declaration path in `lykos/config/extensions.ts`, unchanged. The host exposes Lykos lifecycle events
-and a pre-dispatch `tool_call` veto handler (mirroring Pi's `tool_call` event to allow extensions
+and a pre-dispatch `tool_call` veto handler (mirroring Engine's `tool_call` event to allow extensions
 like `lykos-seal` to veto operations before execution).
 
-**Eleven lifecycle events**, the moments Pi has no concept of: `post_edit_check`, `verification_verdict`,
+**Eleven lifecycle events**, the moments Engine has no concept of: `post_edit_check`, `verification_verdict`,
 `specialist_switch`, `budget_threshold`, `checkpoint_written`, `memory_injected`,
 `approval_decided`, `task_list_changed`, `credential_rotated`, `session_end`, `job_end`. Each fires from the one place that
 already computed its payload. `verification_verdict` carries `status`, `outcome`, `command` and `exitCode` (the gate command's own exit code), and, when the gate reran its failed test files (T167, ADR-0030), `rerun: { command, exitCode, flakyTests }` — the rerun's exit code and the tests that failed then passed, each `{ file, name, editedBySession }`. `flakyTests` is empty when the rerun failed too, and a flaky test with `editedBySession` is why `outcome` can be `fail` beside a rerun that passed. `credential_rotated` carries provider, from-label, to-label and
@@ -71,7 +71,7 @@ failure like a throw.
 
 **`job_end` (T232)** fires when a background job ends, however it ended (`exited`, `stopped`, `capped`, `failed`), with `jobId`, `command`, `status` and `exitCode`. It is awaited: the job counts as done, and `stop`/`stopAll` return, only after the handlers ran. `lykos-seal` restores sealed paths the job changed there.
 
-**`tool_result` (T232)** is registered like `tool_call`, with `api.on("tool_result", handler)`, and runs after every tool call with `{ toolName, input, isError }`. A handler may return `{ note }`; the notes are appended to the result the model reads, ahead of the harness's own notes. It uses Pi's `tool_result` hook (the harness extension), so it needs no patch to Pi.
+**`tool_result` (T232)** is registered like `tool_call`, with `api.on("tool_result", handler)`, and runs after every tool call with `{ toolName, input, isError }`. A handler may return `{ note }`; the notes are appended to the result the model reads, ahead of the harness's own notes. It uses Engine's `tool_result` hook (the harness extension), so it needs no patch to Engine.
 
 **`session_end` (P4 T149)** fires once per top-level session, after the gate, from the session
 owner (`session/session.ts`, `session/interactive.ts`). It carries the session id and model, how
@@ -89,9 +89,9 @@ session. A child session fires none; its parent's covers the task.
   message — it never throws. The child is a real session with its own ledger row (`parent_session_id`
   the parent, `agent_role` `specialist ?? extension:<declared name>`). By default, it runs a
   **read-only child session**: read-only is enforced by the session, not asked of the model; its
-  tools are cut to `read`, `grep`, `find`, `ls` (Pi's own read-only planner set); its gate is
+  tools are cut to `read`, `grep`, `find`, `ls` (Engine's own read-only planner set); its gate is
   `ReadOnlyGate`, which refuses every non-read action whatever `--yes` said; the harness blocks on
-  Pi's `tool_call` any call that changes a file or whose tier is not `read`, including a tool a Pi
+  Engine's `tool_call` any call that changes a file or whose tier is not `read`, including a tool an Engine
   package registered; and it takes no checkpoints. When `writable` is true (T204), it runs a
   writable child gated as a spawned specialist under `specialist` (defaulting to `test-writer`),
   requiring a parent approval gate and inheriting the parent's read-only posture. A child session's
@@ -144,20 +144,20 @@ message, on a counter the session prints at the end.
 adding it later is additive; an extension that can draw interface is an extension that can break a
 product surface.
 
-**The escape hatch: anything this API does not cover, write a Pi extension and Lykos will load it.**
+**The escape hatch: anything this API does not cover, write an Engine extension and Lykos will load it.**
 
 ### Declaring a Lykos extension in `config.yaml`
 
-`lykos_extensions:` (T147, backlog D25) is the Pi list's twin: the same `{ name, version, scope }`
+`lykos_extensions:` (T147, backlog D25) is the Engine list's twin: the same `{ name, version, scope }`
 entries, validated by the same `resolveExtensions` (exact version, legal package name, no
-duplicates, order is load order), resolved to the same `<pi-host>/npm/node_modules/<name>`,
+duplicates, order is load order), resolved to the same `<lykos-home>/npm/node_modules/<name>`,
 reported by the same stderr notice when declared but absent (`lykos extensions DECLARED BUT NOT
 INSTALLED on this host: …`), reconciled by `lykos doctor`, and installed by the host install path
 below. `lykos/extensions/load.ts` is the only new part:
 
-- **Entry**, Pi's rule with Pi's key swapped for ours: `package.json` `"lykos": { "extensions":
-  ["./main.js"] }`, else `index.ts`, else `index.js`. One package can carry a Pi half under `"pi"`
-  and a Lykos half under `"lykos"`.
+- **Entry**, Engine's rule with Engine's key swapped for ours: `package.json` `"lykos": { "extensions":
+  ["./main.js"] }`, else `index.ts`, else `index.js`. Engine's loader and Lykos's read the same `"lykos"` key;
+  `compat/pi-extensions.ts` adds `"pi"` so community packages load. Nothing reads `"engine"`.
 - **Export**: the module's default export is either `register(api)` or an object with
   `register(api)`. The declared name, not anything the module says, is the extension's name on the
   host and in the failure count.
@@ -198,9 +198,9 @@ A **default extension** (see `GLOSSARY.md`) ships inside Lykos's own package, ca
 prefix, uses only an API a third party could use, and is switched only by its entry in the extension
 list, like any other extension (ADR-0028). Most are declared in the shipped configuration; one may
 ship off — absent from the shipped list — until a project lists it. The gate is never one. They live in `lykos/extensions/defaults/`; the table in
-`index.ts` names each one and the API it is written against (`pi` or `lykos`).
+`index.ts` names each one and the API it is written against (`engine` or `lykos`).
 
-**Declared, and removed, the ordinary way.** A default Pi extension is an entry in the shipped
+**Declared, and removed, the ordinary way.** A default Engine extension is an entry in the shipped
 `extensions:` list at **Lykos's own package version**. Switching it off is writing an `extensions:`
 list without it, exactly as for a third-party package; the list replaces, it does not merge. A
 default extension's entry may **omit `version`**, which means the build that ships with this Lykos
@@ -218,9 +218,9 @@ container (ADR-0036).
 
 ### `lykos-repo-map`
 
-The T69 repo map, moved out of the head blocks into a Pi extension
-(`lykos/extensions/defaults/lykos-repo-map.ts`). It uses Pi's public `before_agent_start` hook to
-append the outline to the assembled system prompt — the same mechanism as Pi's
+The T69 repo map, moved out of the head blocks into an Engine extension
+(`lykos/extensions/defaults/lykos-repo-map.ts`). It uses Engine's public `before_agent_start` hook to
+append the outline to the assembled system prompt — the same mechanism as Engine's
 `examples/extensions/claude-rules.ts` — plus `appendEntry` to record what it added, which is what
 the ledger's `repo_map_*` columns and `flag_retrieval` now read. The map is built once, on the
 first model request, and the same bytes are appended on every later one, so the prompt never
@@ -255,26 +255,26 @@ its setting is off. The old in-core path (`loop/reviewer.ts`) is deleted.
 Its setting is `reviewer: { enabled, model }`, handed to it by `LYKOS_REVIEWER_POLICY` at boot;
 `model` empty means the reviewed session's own model. Shipped **off**; this repository turns it on
 in `.lykos/config.yaml`. Switched off by the setting or by a `lykos_extensions:` list without it.
-Pi's own `examples/extensions/subagent` ships a reviewer agent too, but as a separate `pi` process
+Engine's own `examples/extensions/subagent` ships a reviewer agent too, but as a separate `engine` process
 with `bash` on its surface — which can write — so it is not read-only and is not adopted.
 
 ### `lykos-continuation`
 
-The T109 continuation, moved out of the `lykos-harness` inline extension into a Pi extension
+The T109 continuation, moved out of the `lykos-harness` inline extension into an Engine extension
 (`lykos/extensions/defaults/lykos-continuation.ts`). It is the `continue` value of the **context
 strategy** (`context_strategy`, `lykos/loop/context-strategy.ts`), and it is declared everywhere
-but inert unless that strategy is the active one — exactly one strategy runs in a session. On Pi's
-public `turn_end` it reads `ctx.getContextUsage()` (the watch Pi's own
+but inert unless that strategy is the active one — exactly one strategy runs in a session. On Engine's
+public `turn_end` it reads `ctx.getContextUsage()` (the watch Engine's own
 `examples/extensions/trigger-compact.ts` uses); once the share reaches `compaction.threshold` it
-records the crossing with `appendEntry` and calls `ctx.abort()`, before Pi's next request and
-before Pi's own threshold compaction. Whether a successor starts is still the session owner's call
+records the crossing with `appendEntry` and calls `ctx.abort()`, before Engine's next request and
+before Engine's own threshold compaction. Whether a successor starts is still the session owner's call
 (`decideContinuation`: the gate, the persisted task list, `continuation.max`, and the stagnation
 brake), because an extension cannot start a session; the owner reads the crossing back from the
 session's entries. Its policy crosses to it by `LYKOS_CONTINUATION_POLICY` at boot.
 
-Pi's compaction is never switched off by any strategy. If `continue` is chosen but this extension is
+Engine's compaction is never switched off by any strategy. If `continue` is chosen but this extension is
 not declared, or `self-compact` is chosen without `lykos-self-compact` declared (or on a model below
-its smallest tier), the session falls back to `pi` and prints one line saying so. Pi's `examples/extensions/handoff.ts` is the nearest thing Pi ships; it
+its smallest tier), the session falls back to `engine` and prints one line saying so. Engine's `examples/extensions/handoff.ts` is the nearest thing Engine ships; it
 hands off by a model-written summary on a human's command, where continuation hands off from disk
 facts at a measured threshold, so it is not adopted.
 
@@ -282,7 +282,7 @@ facts at a measured threshold, so it is not adopted.
 
 The `self-compact` value of the context strategy (`lykos/extensions/defaults/lykos-self-compact.ts`,
 pure rules in `lykos/loop/self-compact.ts`). **Part 1, the gauge (T151)**: the agent sees its own
-context filling. On Pi's public `context` event — which hands an extension the messages of one
+context filling. On Engine's public `context` event — which hands an extension the messages of one
 provider request and uses what it returns for that request only — it reads `ctx.getContextUsage()`
 and `ctx.model`, looks up the thresholds (`self_compact.tiers`, then a `models` override, then a
 `specialists` override), and when the window first reaches the notice or the warning line it
@@ -294,14 +294,14 @@ prompts are read from `.lykos/prompts/self-compact/` (project, then home) and de
 **Part 2, the handoff (T152).** `self_compact({ note })` records the note with `appendEntry` and the
 turn that called it ends at `turn_end` (`ctx.abort()`, as continuation does), so no further model
 call is made on the full context. At `agent_settled` the extension compacts through `ctx.compact()`
-(Pi's summariser, told the note will follow) and then sends the note back with `pi.sendMessage` as
+(Engine's summariser, told the note will follow) and then sends the note back with `engine.sendMessage` as
 a custom message whose second text block is the note byte for byte; that message starts the next
 turn. Past the cutoff a `tool_call` handler refuses every other tool with a reason naming
 `self_compact`. A failed compaction is retried up to three times in a row; a cancelled one, or one
-that failed every attempt, leaves the note pending for the next idle moment; one Pi declines as
+that failed every attempt, leaves the note pending for the next idle moment; one Engine declines as
 unnecessary ("Nothing to compact") ends the handoff by returning the note. **`/self-compact`**
-(`pi.registerCommand`) asks the agent to write its note and compact now, or retries a pending
-compaction; in the TUI it is typed like any prompt and Pi dispatches it (it is not offered by Tab).
+(`engine.registerCommand`) asks the agent to write its note and compact now, or retries a pending
+compaction; in the TUI it is typed like any prompt and Engine dispatches it (it is not offered by Tab).
 
 **The note has fixed sections (T189).** The note is written under six `##` headings, a handoff
 document: Goal, Constraints & Preferences, Progress (Done, In Progress,
@@ -313,20 +313,20 @@ sections is never refused: it is saved and returned word for word, and its hando
 level ignored). The field is absent when none is missing.
 
 **Resume.** The host copies every record to `self-compact.jsonl` in the session directory as it is
-appended (Pi's `entry_appended`). `lykos resume` re-appends an unfinished handoff to the resumed
+appended (Engine's `entry_appended`). `lykos resume` re-appends an unfinished handoff to the resumed
 session's entries before its first turn; the extension finds it with `getEntries()` and returns the
 note once, with the first message, recording it `delivered` (`via: "resume"`) so a later resume
 does not return it again. The resumed context is rebuilt from disk, so no compaction is run or
 recorded for it. The delivered note is also a `self_compact_note` transcript event, which a replay
 carries unclipped.
 
-**The ledger.** Each compaction attempt — the handoff's, and Pi's own while this strategy is active
+**The ledger.** Each compaction attempt — the handoff's, and Engine's own while this strategy is active
 — is a record the host writes to the `compactions` table at the session's end (telemetry.md §2.1).
 
-It registers two tools with Pi's `registerTool`, **`self_compact`** (above) and **`context_usage`** (no arguments; returns tokens,
-window, percent, tier, the thresholds and where they came from, and the level). Pi drops any tool
+It registers two tools with Engine's `registerTool`, **`self_compact`** (above) and **`context_usage`** (no arguments; returns tokens,
+window, percent, tier, the thresholds and where they came from, and the level). Engine drops any tool
 whose name is not on the session's `tools:` allowlist; both reach the model through the general
-admission of every declared Pi extension's tools (§2, T155) — there is no by-name case — and `ledger/tool-catalog.ts`
+admission of every declared Engine extension's tools (§2, T155) — there is no by-name case — and `ledger/tool-catalog.ts`
 carries both schemas so the schema tax stays measured. Its policy crosses by `LYKOS_SELF_COMPACT_POLICY`;
 it is enabled only when `self-compact` is the active strategy of a top-level session on a model whose
 window reaches the smallest tier, and otherwise loads inert with no handler and no tool.

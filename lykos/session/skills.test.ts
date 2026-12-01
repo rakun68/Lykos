@@ -37,7 +37,7 @@ function writeSkill(dir: string, filename: string, frontmatter: string): string 
 }
 
 describe("lykosSkillsDir", () => {
-  it("is .lykos/skills and never .pi/skills (rule 6)", () => {
+  it("is .lykos/skills and never .lykos/skills (rule 6)", () => {
     assert.equal(lykosSkillsDir("/repo"), join("/repo", ".lykos", "skills"));
   });
 });
@@ -46,7 +46,7 @@ describe("resolveSkillsPolicy", () => {
   it("passes no path at all when the project has no skills directory", () => {
     const dir = mkdtempSync(join(tmpdir(), "lykos-skills-"));
     try {
-      // Passing a non-existent directory would make Pi emit a diagnostic on
+      // Passing a non-existent directory would make Engine emit a diagnostic on
       // every boot for a state that is simply the default.
       assert.deepEqual(resolveSkillsPolicy(dir).paths, []);
     } finally {
@@ -225,7 +225,7 @@ describe("discoverSkills / discoverSkillNames (specialists ticket 05)", () => {
     }
   });
 
-  it("derives a skill's name from its frontmatter name, NOT the .md basename — matching Pi's loader", () => {
+  it("derives a skill's name from its frontmatter name, NOT the .md basename — matching Engine's loader", () => {
     const dir = mkdtempSync(join(tmpdir(), "lykos-skills-"));
     try {
       writeSkill(dir, "a.md", "---\nname: alpha\ndescription: does alpha\n---\n# body\n");
@@ -237,11 +237,11 @@ describe("discoverSkills / discoverSkillNames (specialists ticket 05)", () => {
     }
   });
 
-  it("falls back to the parent directory name when a direct .md has no frontmatter name — again matching Pi", () => {
+  it("falls back to the parent directory name when a direct .md has no frontmatter name — again matching Engine", () => {
     const dir = mkdtempSync(join(tmpdir(), "lykos-skills-"));
     try {
       writeSkill(dir, "no-name.md", "---\ndescription: has a description but no name\n---\n# body\n");
-      // Pi derives `parentDirName` (= "skills") for a direct child with no
+      // Engine derives `parentDirName` (= "skills") for a direct child with no
       // frontmatter name, so every such file collides to "skills" and the
       // loader dedupes to one.
       assert.deepEqual(discoverSkillNames(dir), ["skills"]);
@@ -321,7 +321,7 @@ describe("formatSkillsBlockText (specialists ticket 05)", () => {
     assert.equal(formatSkillsBlockText([]), "");
   });
 
-  it("reproduces Pi's <available_skills> XML with name, description and location", () => {
+  it("reproduces Engine's <available_skills> XML with name, description and location", () => {
     const text = formatSkillsBlockText([skill("reviewer", "/repo/.lykos/skills/reviewer.md")]);
     assert.ok(text.includes("<available_skills>"));
     assert.ok(text.includes("<name>reviewer</name>"));
@@ -329,13 +329,13 @@ describe("formatSkillsBlockText (specialists ticket 05)", () => {
     assert.ok(text.includes("<location>/repo/.lykos/skills/reviewer.md</location>"));
   });
 
-  it("escapes XML metacharacters exactly as Pi's formatSkillsForPrompt does", () => {
+  it("escapes XML metacharacters exactly as Engine's formatSkillsForPrompt does", () => {
     const text = formatSkillsBlockText([skill("a<b>&c", "/repo/x.md")]);
     assert.ok(text.includes("<name>a&lt;b&gt;&amp;c</name>"));
     assert.ok(!text.includes("<name>a<b>&c</name>"));
   });
 
-  it("hides a disable-model-invocation skill, exactly as Pi's formatSkillsForPrompt does", () => {
+  it("hides a disable-model-invocation skill, exactly as Engine's formatSkillsForPrompt does", () => {
     const visible = skill("reviewer");
     const hidden = { ...skill("internal"), disableModelInvocation: true };
     const text = formatSkillsBlockText([visible, hidden]);

@@ -45,7 +45,7 @@ import { findSealedPathMatch } from "../extensions/defaults/lykos-seal.js";
 import { commandPathAccesses } from "../gate/bash-paths.js";
 import type { BootDeps } from "../session/boot.js";
 import { markCutOff } from "../session/live-capture.js";
-import { createAgentSession, type AgentSession } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, type AgentSession } from "@lykos/coding-agent";
 
 const DEFAULT_PROGRESS_INTERVAL_MS = 15_000;
 

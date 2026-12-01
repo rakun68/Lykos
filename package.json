@@ -1,26 +1,36 @@
 {
   "name": "lykos",
   "version": "0.0.1",
-  "description": "A strong, customizable coding agent built on the Pi runtime.",
+  "description": "A customizable coding agent with standalone and MCP worker modes.",
   "license": "MIT",
   "private": true,
   "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
   "bin": {
     "lykos": "./dist/cli.js"
   },
   "scripts": {
-    "build": "tsc && node scripts/copy-ledger-assets.mjs",
+    "build": "node scripts/build-engine.mjs && tsc && node scripts/copy-ledger-assets.mjs",
+    "build:engine": "node scripts/build-engine.mjs",
     "dev": "tsx lykos/cli.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test \"lykos/**/*.test.ts\"",
-    "postinstall": "node scripts/tui/install.mjs"
+    "test": "tsx --test --test-timeout=600000 \"lykos/**/*.test.ts\"",
+    "test:full": "tsx scripts/test-run.ts",
+    "test:engine": "node scripts/test-engine.mjs",
+    "check:catalog": "npm --workspace @lykos/ai run check:model-data -- --strict-health",
+    "postinstall": "node scripts/tui/install.mjs && node scripts/test-hermetic/install-tools.mjs",
+    "setup:test-tools": "node scripts/test-hermetic/install-tools.mjs"
   },
   "engines": {
     "node": ">=22"
   },
   "dependencies": {
     "@ast-grep/napi": "0.45.3",
-    "@earendil-works/pi-coding-agent": "0.84.3",
+    "@lykos/agent-core": "1.6.1",
+    "@lykos/ai": "1.6.1",
+    "@lykos/coding-agent": "1.6.1",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@mozilla/readability": "0.6.0",
     "better-sqlite3": "^13.0.3",

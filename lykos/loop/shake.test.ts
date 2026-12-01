@@ -8,7 +8,7 @@ import { applyShakes, planShake, SHAKE_NOTICE, shakeRecordsFromEntries, shakenId
 
 const CONFIG: ShakeConfig = { protectTokens: 1_000, minSavings: 500, protectedTools: ["self_compact"] };
 
-/** A tool result of about `tokens` tokens (Pi's chars/4). */
+/** A tool result of about `tokens` tokens (Engine's chars/4). */
 function result(id: string, tokens: number, toolName = "read", extra: object[] = []) {
   return { role: "toolResult", toolCallId: id, toolName, isError: false, content: [{ type: "text", text: "x".repeat(tokens * 4) }, ...extra] };
 }

@@ -30,7 +30,7 @@ export interface SelectCredentialInput {
   /** Look without writing the sticky row or advancing the round-robin counter. */
   peek?: boolean;
   /**
-   * The model the request is for, when known (rotation knows it; Pi's bare
+   * The model the request is for, when known (rotation knows it; Engine's bare
    * `read` does not). Scopes usage ranking:
    * a Codex plan requirement, the Spark meter, a Claude model family.
    */

@@ -4,15 +4,11 @@
 // a cause; nothing here deletes a row. Listings used for output never carry
 // the `data` column.
 
-import type { CredentialStore } from "../session/model-runtime.js";
+import type { ApiKeyCredential, Credential, OAuthCredential } from "@lykos/ai";
 import type { CredentialDb } from "./db.js";
 import { apiKeyIdentityKey, oauthDisplayEmail, oauthIdentityKey } from "./identity.js";
 export { poolSummary, summaryPoolSizes, type PoolCounts } from "./presence.js";
-
-/** Pi's `Credential` (`ApiKeyCredential | OAuthCredential`), derived because `@earendil-works/pi-ai` is not resolvable here. */
-export type Credential = NonNullable<Awaited<ReturnType<CredentialStore["read"]>>>;
-export type OAuthCredential = Extract<Credential, { type: "oauth" }>;
-export type ApiKeyCredential = Extract<Credential, { type: "api_key" }>;
+export type { ApiKeyCredential, Credential, OAuthCredential };
 
 export type CredentialType = "api_key" | "oauth";
 
@@ -157,6 +153,16 @@ export function upsertCredential(
   const { id, inserted } = run.immediate();
   const row = listCredentials(db, provider).find((r) => r.id === id)!;
   return { row, inserted };
+}
+
+/** Called inside the migration transaction. Existing credentials, including disabled ones, win. */
+export function importLegacyCredential(db: CredentialDb, provider: string, credential: Credential): "imported" | "present" | "retained" {
+  const data = serializeCredentialData(credential);
+  const rows = listCredentials(db, provider);
+  if (rows.some((row) => row.type === credential.type && row.disabledCause === null && readCredentialById(db, row.id)?.data === data)) return "present";
+  if (rows.length > 0) return "retained";
+  upsertCredential(db, provider, credential);
+  return "imported";
 }
 
 /** Soft-disable one row. Returns whether an enabled row was disabled. */

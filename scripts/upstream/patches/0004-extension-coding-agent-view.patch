@@ -1,0 +1,45 @@
+diff --git a/packages/coding-agent/src/core/extensions/coding-agent-extension-view.ts b/packages/coding-agent/src/core/extensions/coding-agent-extension-view.ts
+new file mode 100644
+index 0000000..ea76f7a
+--- /dev/null
++++ b/packages/coding-agent/src/core/extensions/coding-agent-extension-view.ts
+@@ -0,0 +1,6 @@
++// Extension import view for @lykos/coding-agent (and legacy compat aliases):
++// re-exports both the headless root and the interactive UI/theme exports so
++// extensions importing UI components or theme helpers from the package root
++// keep working while normal headless sessions never load @lykos/tui.
++export * from "../../index.ts";
++export * from "../../interactive.ts";
+diff --git a/packages/coding-agent/src/core/extensions/loader.ts b/packages/coding-agent/src/core/extensions/loader.ts
+index 1b0286d..2667c93 100644
+--- a/packages/coding-agent/src/core/extensions/loader.ts
++++ b/packages/coding-agent/src/core/extensions/loader.ts
+@@ -116,7 +116,6 @@ function getAliases(): Record<string, string> {
+ 	if (_aliases) return _aliases;
+ 
+ 	const __dirname = path.dirname(fileURLToPath(import.meta.url));
+-	const packageIndex = path.resolve(__dirname, "../..", "index.js");
+ 
+ 	const typeboxEntry = require.resolve("typebox");
+ 	const typeboxCompileEntry = require.resolve("typebox/compile");
+@@ -131,7 +130,7 @@ function getAliases(): Record<string, string> {
+ 		return fileURLToPath(import.meta.resolve(specifier));
+ 	};
+ 
+-	const piCodingAgentEntry = packageIndex;
++	const piCodingAgentEntry = path.resolve(__dirname, "coding-agent-extension-view.js");
+ 	const piCodingAgentInteractiveEntry = path.resolve(__dirname, "../..", "interactive.js");
+ 	const piAgentCoreEntry = resolveWorkspaceOrImport("agent/dist/index.js", "@lykos/agent-core");
+ 	const piTuiEntry = resolveWorkspaceOrImport("tui/dist/index.js", "@lykos/tui");
+diff --git a/packages/coding-agent/src/core/extensions/virtual-modules.ts b/packages/coding-agent/src/core/extensions/virtual-modules.ts
+index 5af4318..3fbfd6d 100644
+--- a/packages/coding-agent/src/core/extensions/virtual-modules.ts
++++ b/packages/coding-agent/src/core/extensions/virtual-modules.ts
+@@ -31,6 +31,6 @@ export const VIRTUAL_MODULES: Record<string, unknown> = {
+ 	"@lykos/ai/models": bundledPiAiModels,
+ 	"@lykos/ai/oauth": bundledPiAiOauth,
+ 	"@lykos/ai/providers/all": bundledPiAiProviders,
+-	"@lykos/coding-agent": bundledPiCodingAgent,
++	"@lykos/coding-agent": { ...bundledPiCodingAgent, ...bundledPiCodingAgentInteractive },
+ 	"@lykos/coding-agent/interactive": bundledPiCodingAgentInteractive,
+ };

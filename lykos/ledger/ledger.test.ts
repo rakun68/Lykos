@@ -7,7 +7,8 @@ import { describe, it } from "node:test";
 import Database from "better-sqlite3";
 import { Ledger } from "./ledger.js";
 import { currentPriceTable, priceCall } from "./prices.js";
-import { PI_DEFAULT_TOOLS, SCHEMA_TOKENS_BASIS, measureToolset } from "./tool-schema.js";
+import { LEGACY_PREFIX_FINGERPRINT_SOURCE } from "../compat/pi-extensions.js";
+import { ENGINE_DEFAULT_TOOLS, SCHEMA_TOKENS_BASIS, measureToolset } from "./tool-schema.js";
 import { DenialLog } from "../gate/approval.js";
 
 const OFF_PEAK = new Date("2026-08-29T12:00:00Z"); // Saturday — DeepSeek off-peak
@@ -444,7 +445,7 @@ describe("Ledger: T4.1 tool-schema tax", () => {
   it("records the catalog measurement for a known toolset", () => {
     const db = Ledger.open(":memory:");
     const sessionId = db.startSession({ harnessCommit: "x" });
-    const names = [...PI_DEFAULT_TOOLS];
+    const names = [...ENGINE_DEFAULT_TOOLS];
     const expected = measureToolset(names);
     db.recordCall({ sessionId, ...OFF_PEAK_CALL, toolNames: names });
     const row = db.db.prepare(`SELECT tool_schema_tokens, tool_count, tool_schema_hash, prefix_changed FROM calls`).get() as {
@@ -463,8 +464,8 @@ describe("Ledger: T4.1 tool-schema tax", () => {
   it("sets prefix_changed=0 on the first measured call and =1 when the hash shifts", () => {
     const db = Ledger.open(":memory:");
     const sessionId = db.startSession({ harnessCommit: "x" });
-    const four = [...PI_DEFAULT_TOOLS];
-    const five = [...PI_DEFAULT_TOOLS, "grep"];
+    const four = [...ENGINE_DEFAULT_TOOLS];
+    const five = [...ENGINE_DEFAULT_TOOLS, "grep"];
     db.recordCall({
       sessionId,
       ...OFF_PEAK_CALL,
@@ -498,8 +499,8 @@ describe("Ledger: T4.1 tool-schema tax", () => {
   it("excludes unmeasured calls from v_schema_tax's average", () => {
     const db = Ledger.open(":memory:");
     const sessionId = db.startSession({ harnessCommit: "x" });
-    const expected = measureToolset([...PI_DEFAULT_TOOLS]);
-    db.recordCall({ sessionId, ...OFF_PEAK_CALL, toolNames: [...PI_DEFAULT_TOOLS] });
+    const expected = measureToolset([...ENGINE_DEFAULT_TOOLS]);
+    db.recordCall({ sessionId, ...OFF_PEAK_CALL, toolNames: [...ENGINE_DEFAULT_TOOLS] });
     db.recordCall({ sessionId, ...OFF_PEAK_CALL });
     const tax = db.db.prepare(`SELECT measured_calls, avg_schema_tokens FROM v_schema_tax WHERE session_id = ?`).get(sessionId) as {
       measured_calls: number;
@@ -574,7 +575,7 @@ describe("Ledger: T4.1 tool-schema tax", () => {
     assert.ok(views.has("v_prefix_breaks"));
 
     const sessionId = ledger.startSession({ harnessCommit: "migrated" });
-    ledger.recordCall({ sessionId, ...OFF_PEAK_CALL, toolNames: [...PI_DEFAULT_TOOLS] });
+    ledger.recordCall({ sessionId, ...OFF_PEAK_CALL, toolNames: [...ENGINE_DEFAULT_TOOLS] });
     const row = ledger.db.prepare(`SELECT tool_schema_tokens FROM calls`).get() as { tool_schema_tokens: number };
     assert.ok(row.tool_schema_tokens > 0);
     ledger.close();
@@ -738,7 +739,7 @@ describe("Ledger: T16.2 real prefix fingerprint", () => {
       prefix_fingerprint_changed: number;
     };
     assert.equal(row.prefix_fingerprint, "abc123");
-    assert.equal(row.prefix_fingerprint_source, "pi_delegate_mcp_worker_host_state");
+    assert.equal(row.prefix_fingerprint_source, LEGACY_PREFIX_FINGERPRINT_SOURCE);
     assert.equal(row.prefix_fingerprint_changed, 0);
     db.close();
   });
@@ -749,7 +750,7 @@ describe("Ledger: T16.2 real prefix fingerprint", () => {
     // Same tool set on every call (T4.1's prefix_changed stays 0 throughout),
     // but the real observed head still drifts on the third call — the exact
     // case a catalog reconstruction of the tools alone cannot see.
-    const four = [...PI_DEFAULT_TOOLS];
+    const four = [...ENGINE_DEFAULT_TOOLS];
     db.recordCall({
       sessionId, ...OFF_PEAK_CALL, toolNames: four, prefixFingerprint: "head-a",
       ts: new Date("2026-08-29T12:00:00Z"),
@@ -975,7 +976,7 @@ describe("Ledger: T29 extension set and schema-tax columns", () => {
     const db = Ledger.open(":memory:");
     const withExt = db.startSession({
       harnessCommit: "x",
-      extensions: JSON.stringify([{ name: "pi-hashline-edit", version: "0.8.3" }]),
+      extensions: JSON.stringify([{ name: "engine-hashline-edit", version: "0.8.3" }]),
       extensionSet: "abc123def456",
       extensionSchemaTokens: 120,
       extensionSchemaShare: 0.14,
@@ -991,7 +992,7 @@ describe("Ledger: T29 extension set and schema-tax columns", () => {
       extension_schema_tokens: number;
       extension_schema_share: number;
     };
-    assert.match(row.extensions, /pi-hashline-edit/);
+    assert.match(row.extensions, /engine-hashline-edit/);
     assert.equal(row.extension_set, "abc123def456");
     assert.equal(row.extension_schema_tokens, 120);
     assert.equal(row.extension_schema_share, 0.14);

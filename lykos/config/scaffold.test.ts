@@ -60,8 +60,8 @@ describe("scaffoldLykosDir", () => {
     // what was missing, so it must not appear a second time.
     assert.equal(gitignore.split(/\r?\n/).filter((l) => l === ".lykos/ledger.db").length, 1);
     assert.ok(result.created.some((c) => c.includes(".gitignore") && c.includes("7 Lykos")));
-    // #47: nothing generates `.pi/agents/` any more, so there is nothing there to ignore.
-    assert.ok(!gitignore.includes(".pi/agents/"));
+    // #47: nothing generates `.lykos/agents/` any more, so there is nothing there to ignore.
+    assert.ok(!gitignore.includes(".lykos/agents/"));
 
     const second = scaffoldLykosDir(dir);
     assert.ok(second.skipped.some((s) => s.includes(".gitignore")));

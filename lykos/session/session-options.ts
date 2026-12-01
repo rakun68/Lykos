@@ -4,7 +4,7 @@
  * specialist file written since boot shows up. Choosing one is the slash command the session already runs
  * (`/model`, `/effort`, `/specialist`, `/login`), so it takes effect on the next request as typing it does.
  */
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@lykos/coding-agent";
 import type { ProvidersConfig } from "../config/types.js";
 import { DEFAULT_SPECIALIST, discoverSpecialists, primarySpecialists } from "../config/specialists.js";
 import { loadConfig } from "../config/load.js";
@@ -58,15 +58,15 @@ export interface OptionsSession {
 }
 
 /**
- * Pi's own effort when nothing sets one: `DEFAULT_THINKING_LEVEL` in `@earendil-works/pi-coding-agent`
+ * Engine's own effort when nothing sets one: `DEFAULT_THINKING_LEVEL` in `@lykos/coding-agent`
  * `dist/core/defaults.js`, which the package does not export.
  */
-export const PI_DEFAULT_EFFORT = "medium";
+export const ENGINE_DEFAULT_EFFORT = "medium";
 
 /**
  * #58 item 10: the model, effort and specialist a new session in `cwd` boots with, resolved as
  * `runInteractiveStandaloneSession` resolves them (the default specialist's layers, its model, the role's model, the
- * configured default), so a client shows them before a session runs. Effort is the config's, else Pi's default; a
+ * configured default), so a client shows them before a session runs. Effort is the config's, else Engine's default; a
  * model without effort levels shows none once its session reports so.
  */
 export function sessionDefaults(cwd: string, globalDir?: string): { model: string; effort: string; specialist: string } {
@@ -78,7 +78,7 @@ export function sessionDefaults(cwd: string, globalDir?: string): { model: strin
     defaultModel: config.models.default,
     ...(roleModel !== undefined ? { roleModel } : {}),
   });
-  return { model: boot.spec, effort: config.thinkingLevel ?? PI_DEFAULT_EFFORT, specialist: DEFAULT_SPECIALIST };
+  return { model: boot.spec, effort: config.thinkingLevel ?? ENGINE_DEFAULT_EFFORT, specialist: DEFAULT_SPECIALIST };
 }
 
 export function sessionOptions(input: {

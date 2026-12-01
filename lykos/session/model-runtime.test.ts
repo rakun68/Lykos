@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime } from "@lykos/coding-agent";
 import { BUILTIN_PROVIDERS } from "../config/provider-table.js";
 import { openCredentialDb } from "../credentials/db.js";
 import { anthropicProhibitionWarning, type LoginSurface, runLoginFlow, sanctionWarning } from "../credentials/login-flow.js";
@@ -22,9 +22,8 @@ import { createLykosModelRuntime, type Provider } from "./model-runtime.js";
 // it at a tmp path that is never created so no test reads the real home.
 process.env.LYKOS_CREDENTIALS_DB = join(mkdtempSync(join(tmpdir(), "lykos-model-runtime-creds-")), "absent.db");
 
-// Ticket 08: the factory keeps models.json and models-store.json under the
-// pi-host, so point it at a tmp dir rather than the real ~/.lykos/pi-host.
-process.env.LYKOS_PI_HOST_DIR = mkdtempSync(join(tmpdir(), "lykos-pi-host-"));
+// Keep the dynamic model catalog and planted legacy settings under a temporary home.
+process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 describe("createLykosModelRuntime (Ticket 01)", () => {
   it("ModelRuntime.create({ is only called in lykos/session/model-runtime.ts", () => {
@@ -85,12 +84,78 @@ describe("createLykosModelRuntime (Ticket 01)", () => {
     }
   });
 
+  it("loads custom models only from the generated config path", async () => {
+    const modelsPath = join(process.env.LYKOS_HOME_DIR!, "models.json");
+    const legacy = {
+      providers: {
+        "legacy-provider": {
+          baseUrl: "http://127.0.0.1:9/v1",
+          api: "openai-completions",
+          models: [{ id: "legacy-model" }],
+        },
+      },
+    };
+    writeFileSync(modelsPath, JSON.stringify(legacy));
+    try {
+      const runtime = await createLykosModelRuntime();
+      assert.equal(runtime.getModel("legacy-provider", "legacy-model"), undefined);
+      assert.deepEqual(JSON.parse(readFileSync(modelsPath, "utf8")), legacy);
+    } finally {
+      rmSync(modelsPath, { force: true });
+    }
+  });
+
+  it("restores user catalog providers missing from an established project catalog", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-model-runtime-catalog-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const modelsPath = join(dir, "models.json");
+    const storePath = join(dir, "models-store.json");
+    const userStore = join(process.env.LYKOS_HOME_DIR!, "models-store.json");
+    t.after(() => rmSync(userStore, { force: true }));
+    const contents = JSON.stringify({
+      openrouter: {
+        models: [{
+          id: "project-catalog-model", name: "Project catalog model", provider: "openrouter", api: "openai-completions",
+          baseUrl: "http://127.0.0.1:9", reasoning: false, input: ["text"], contextWindow: 100_000, maxTokens: 4096,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        }],
+      },
+    });
+    writeFileSync(modelsPath, "{}");
+    writeFileSync(userStore, contents.replace("project-catalog-model", "user-catalog-model"));
+    const unrelated = JSON.stringify({ anthropic: { models: [] } });
+    writeFileSync(storePath, unrelated);
+    const missingProvider = await createLykosModelRuntime({ modelsPath });
+    assert.equal(missingProvider.getModel("openrouter", "user-catalog-model")?.baseUrl, "http://127.0.0.1:9");
+    assert.equal(readFileSync(storePath, "utf8"), unrelated);
+    writeFileSync(storePath, contents);
+    const runtime = await createLykosModelRuntime({ modelsPath });
+    assert.equal(runtime.getModel("openrouter", "project-catalog-model")?.baseUrl, "http://127.0.0.1:9");
+    assert.equal(runtime.getModel("openrouter", "user-catalog-model"), undefined);
+    assert.equal(readFileSync(storePath, "utf8"), contents);
+  });
+
+  it("keeps old Azure provider and DeepSeek Flash model references usable", async () => {
+    const runtime = await createLykosModelRuntime();
+    const azure = runtime.getModels("azure")[0];
+    assert.ok(azure);
+    const legacyAzure = runtime.getModel("azure-openai-responses", azure.id);
+    assert.equal(legacyAzure?.provider, "azure-openai-responses");
+    assert.equal(legacyAzure?.api, azure.api);
+    const flash = runtime.getModel("deepseek", "deepseek-flash");
+    assert.ok(flash);
+    const legacyFlash = runtime.getModel("deepseek", "deepseek-v4-flash");
+    assert.deepEqual(legacyFlash, { ...flash, id: "deepseek-v4-flash" });
+  });
+
   it("registers nativeProviders and makes them retrievable", async () => {
     // Constructing a full native Provider with stream/complete functions is impractical and unnecessary
     // here because getRegisteredNativeProvider only indexes by provider id in the runtime.
     const fakeProvider = {
       id: "fake-native-provider",
       name: "Fake Native Provider",
+      // Engine 1.6.1 reads the provider's auth when it registers one.
+      auth: {},
     } as unknown as Provider;
 
     const runtime = await createLykosModelRuntime({
@@ -140,13 +205,13 @@ describe("createLykosModelRuntime (Ticket 01)", () => {
     );
   });
 
-  it("wraps streamSimple for rotation as an own property, leaving Pi's prototype untouched (ticket 05)", async () => {
+  it("wraps streamSimple for rotation as an own property, leaving Engine's prototype untouched (ticket 05)", async () => {
     const protoStream = ModelRuntime.prototype.streamSimple;
     const runtime = await createLykosModelRuntime({ providers: {} });
     assert.ok(Object.prototype.hasOwnProperty.call(runtime, "streamSimple"));
     assert.equal(ModelRuntime.prototype.streamSimple, protoStream);
 
-    // A foreign store (login's capture store, say) gets Pi's own stream path.
+    // A foreign store (login's capture store, say) gets Engine's own stream path.
     const foreign = await createLykosModelRuntime({
       providers: {},
       credentials: {

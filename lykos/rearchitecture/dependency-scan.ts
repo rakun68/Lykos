@@ -1,16 +1,15 @@
 // Dependency-rule scan against the target module map. Each rule is encoded
 // with a pending state naming the work that turns it green.
 
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 export type RuleId =
   | "no-domain-imports-cli"
   | "no-tui-directory"
   | "only-ledger-opens-database"
-  | "only-boundary-names-pi-paths"
   | "no-core-directory"
-  | "only-pi-host-names-home-pi-agent";
+  | "no-engine-outside-compat";
 
 export type RuleStatus = "green" | "pending";
 
@@ -40,18 +39,13 @@ export const DEPENDENCY_RULES: readonly RuleSpec[] = [
     status: "green",
   },
   {
-    id: "only-boundary-names-pi-paths",
-    name: "Only boundary modules name .pi/ paths",
-    status: "green",
-  },
-  {
     id: "no-core-directory",
     name: "Nothing named core/ exists",
     status: "green",
   },
   {
-    id: "only-pi-host-names-home-pi-agent",
-    name: "Only config/pi-host.ts builds ~/.pi/agent",
+    id: "no-engine-outside-compat",
+    name: "No module names Pi outside compat/ and the .pi/** guards",
     status: "green",
   },
 ] as const;
@@ -82,16 +76,16 @@ export function isDomainModule(relativePath: string): boolean {
   return true;
 }
 
-/** Boundary modules that may name Lykos-managed `.pi/` workspace paths. */
-export const BOUNDARY_MODULES = new Set([
-  "config/extensions.ts",
-  "config/providers.ts",
-  "config/scaffold.ts",
-  "cli/doctor.ts",
-]);
+/** The one compatibility module allowed to name Engine (ADR-0065 decision 6). */
+export const COMPAT_MODULES = new Set(["compat/pi-extensions.ts"]);
 
-/** Agent-facing tool schema prose — not Lykos constructing runtime paths. */
-export const PI_PATH_PROSE_EXEMPT = new Set(["ledger/tool-catalog.ts"]);
+/** Modules carrying the `.pi/**` protection guards (ADR-0065 decision 7). */
+export const LEGACY_GUARD_MODULES = new Set([
+  "gate/path-rules.ts",
+  "tools/commit.ts",
+  "containment/containment.ts",
+  "containment/runtime.ts",
+]);
 
 const IMPORT_FROM =
   /(?:import|export)\s+(?:type\s+)?(?:[\w*{}\s,$]+\s+from\s+)?['"]([^'"]+)['"]/g;
@@ -100,20 +94,15 @@ const DYNAMIC_IMPORT = /import\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
 const LEDGER_OPEN_APIS = /\b(openLedgerWithRetry|Ledger\.open)\s*\(/;
 const BETTER_SQLITE_IMPORT = /import\s+(?:[\w*{}\s,]+\s+from\s+)?['"]better-sqlite3['"]/;
 
-const PI_WORKSPACE_PATH = /\.pi\/(?:agents|workflows)\b/;
-
-/**
- * P14 ticket 08 (ADR-0027): Pi's agent directory is the Lykos pi-host, resolved
- * in one place. What this catches is a module BUILDING the old default —
- * `join(homedir(), ".pi", "agent")` or a path starting with a `".pi/agent"`
- * segment — not prose that mentions `~/.pi/agent`, and not the container's
- * absolute `/home/node/.pi/agent`, which is the container image's own path and stays.
- * Comments, line or block, are allowed.
- */
-const HOME_PI_AGENT_DIR = /["'`]\.pi["'`]\s*,\s*["'`]agent\b|["'`]\.pi[\\/]agent\b/;
-
-/** The resolver, which names the legacy directory only so `lykos doctor` can report it. */
-export const PI_HOST_RESOLVER_MODULES = new Set(["config/pi-host.ts"]);
+/** Banned engine-origin patterns outside compat/ and the `.pi/**` guards (ADR-0065, #65). */
+const BANNED_PI_PATTERNS: readonly { name: string; re: RegExp }[] = [
+  { name: "\\.pi\\b", re: /\.pi\b/ },
+  { name: "~\\/\\.pi", re: /~\/\.pi/ },
+  { name: "\\bPI_[A-Z]", re: /\bPI_[A-Z]/ },
+  { name: "@earendil-works", re: /@earendil-works/i },
+  { name: "@mariozechner", re: /@mariozechner/i },
+  { name: "\\bpi\\b", re: /\bpi\b/i },
+];
 
 export function parseImportEdges(source: string): ParsedImport[] {
   const edges: ParsedImport[] = [];
@@ -241,31 +230,29 @@ export function scanFile(relativePath: string, source: string): Violation[] {
     });
   }
 
-  if (!BOUNDARY_MODULES.has(file) && !PI_PATH_PROSE_EXEMPT.has(file)) {
+  if (!COMPAT_MODULES.has(file) && file !== "rearchitecture/dependency-scan.ts") {
     source.split("\n").forEach((rawLine, index) => {
-      const line = stripLineComment(rawLine);
-      if (PI_WORKSPACE_PATH.test(line)) {
-        violations.push({
-          file,
-          line: index + 1,
-          rule: "only-boundary-names-pi-paths",
-          detail: `${file} names a .pi/ workspace path`,
-        });
+      // Mask JavaScript Math.PI, the Inflection 3 model id, and the intentional `.pi/**` guard patterns.
+      let line = rawLine.replaceAll("Math.PI", "Math.__CONST__").replaceAll("inflection-3-pi", "inflection-3-__MODEL__");
+      if (LEGACY_GUARD_MODULES.has(file)) {
+        line = line
+          .replace(/\.pi\/\*\*/g, "__GUARD__")
+          .replace(/\.pi\//g, "__GUARD__/")
+          .replace(/"\.pi"/g, '"__GUARD__"')
+          .replace(/`\.pi`/g, "`__GUARD__`");
       }
-    });
-  }
-
-  if (!PI_HOST_RESOLVER_MODULES.has(file) && !PI_PATH_PROSE_EXEMPT.has(file)) {
-    source.split("\n").forEach((rawLine, index) => {
-      if (/^\s*(?:\/\*|\*)/.test(rawLine)) return;
-      const line = stripLineComment(rawLine);
-      if (HOME_PI_AGENT_DIR.test(line)) {
-        violations.push({
-          file,
-          line: index + 1,
-          rule: "only-pi-host-names-home-pi-agent",
-          detail: `${file} builds ~/.pi/agent instead of asking config/pi-host.ts`,
-        });
+      // Allow importing the compat module itself.
+      line = line.replaceAll("compat/pi-extensions", "compat/__compat__");
+      for (const { name, re } of BANNED_PI_PATTERNS) {
+        if (re.test(line)) {
+          violations.push({
+            file,
+            line: index + 1,
+            rule: "no-engine-outside-compat",
+            detail: `${file} matches ${name} outside compat/`,
+          });
+          break;
+        }
       }
     });
   }
@@ -297,6 +284,73 @@ export function scanProductionRoot(lykosRoot: string): Violation[] {
   for (const rel of walkProductionTs(lykosRoot)) {
     const source = readFileSync(join(lykosRoot, rel), "utf8");
     violations.push(...scanFile(rel, source));
+  }
+  return violations;
+}
+
+/**
+ * Names a reference doc may print because they are real and outside Lykos's control: the `.pi/`
+ * protection guard (ADR-0065 decision 7), third-party package names, the `"pi"` manifest key the
+ * compat module registers, stored ledger values, and the LaTeX Greek letter.
+ */
+function maskAllowedDocNames(line: string): string {
+  return line
+    .replace(/(?<!~\/)`\.pi(\/(\*\*)?)?`/g, "`__GUARD__`")
+    .replace(/(?<![~\w]\/|\w)\.pi\/(\*\*)?/g, "__GUARD__")
+    .replace(/`"pi"`/g, "`__MANIFEST_KEY__`")
+    .replaceAll("compat/pi-extensions", "compat/__compat__")
+    .replace(/\bpi-(cache-optimizer|subagents|hashline-edit|threshold|overflow)\b/g, "__NAME__-$1")
+    .replaceAll("self-compact-pi-agent", "self-compact-__NAME__-agent")
+    .replaceAll("\\pi", "\\__LATEX__");
+}
+
+function walkMarkdown(root: string, prefix = ""): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(root)) {
+    const full = join(root, entry);
+    const rel = prefix ? `${prefix}/${entry}` : entry;
+    if (statSync(full).isDirectory()) {
+      out.push(...walkMarkdown(full, rel));
+      continue;
+    }
+    if (entry.endsWith(".md")) out.push(rel);
+  }
+  return out;
+}
+
+/**
+ * Scan repository reference docs (`docs/reference/`, `README.md`, `GLOSSARY.md`)
+ * for banned Pi references (#65). Historical ADRs (`docs/adr/`) and the single
+ * fork-attribution sentence in `README.md` are the named exceptions.
+ */
+export function scanRepoDocsRoot(repoRoot: string): Violation[] {
+  const files: string[] = [];
+  for (const top of ["README.md", "GLOSSARY.md"]) {
+    if (existsSync(join(repoRoot, top))) files.push(top);
+  }
+  const refDir = join(repoRoot, "docs", "reference");
+  if (existsSync(refDir)) {
+    files.push(...walkMarkdown(refDir, "docs/reference"));
+  }
+  const violations: Violation[] = [];
+  for (const rel of files) {
+    const lines = readFileSync(join(repoRoot, rel), "utf8").split("\n");
+    lines.forEach((rawLine, index) => {
+      // Named exception: the one fork-attribution line in README.md (AGENTS.md).
+      if (rel === "README.md" && /Lykos is a fork of Pi\b/.test(rawLine)) return;
+      const line = maskAllowedDocNames(rawLine);
+      for (const { name, re } of BANNED_PI_PATTERNS) {
+        if (re.test(line)) {
+          violations.push({
+            file: rel,
+            line: index + 1,
+            rule: "no-engine-outside-compat",
+            detail: `${rel} matches ${name} outside historical ADRs and README fork line`,
+          });
+          break;
+        }
+      }
+    });
   }
   return violations;
 }

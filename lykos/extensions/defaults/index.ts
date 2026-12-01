@@ -3,11 +3,11 @@
 // (GLOSSARY.md, "Default extension").
 //
 // **Declared like any other extension.** A default extension appears in
-// `SHIPPED_DEFAULTS.extensions` (a Pi extension) or `lykos_extensions` (a
+// `SHIPPED_DEFAULTS.extensions` (an Engine extension) or `lykos_extensions` (a
 // Lykos one) with an exact version, exactly as a third-party package does, so
 // switching it off is the ordinary syntax: write the list without it. The only
 // difference is WHERE the declaration resolves — to a file in this package
-// rather than to `<pi-host>/npm/node_modules/<name>` — and that difference
+// rather than to `<lykos-home>/npm/node_modules/<name>` — and that difference
 // lives in one place, `resolveHostExtensions`, which asks this module first.
 //
 // **Its version is Lykos's.** It ships in this package, so the package version
@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
 import { lykosVersion } from "../../version.js";
 
 /** Which API a default extension is written against, and so which list declares it. */
-export type DefaultExtensionKind = "pi" | "lykos";
+export type DefaultExtensionKind = "engine" | "lykos";
 
 export interface DefaultExtension {
   /** Always `lykos-`-prefixed. */
@@ -60,11 +60,11 @@ export const SEAL_EXTENSION = "lykos-seal";
 
 /** Every default extension Lykos ships. Order is irrelevant; load order is the configuration's. */
 export const DEFAULT_EXTENSIONS: readonly DefaultExtension[] = [
-  { name: REPO_MAP_EXTENSION, kind: "pi", file: "lykos-repo-map" },
+  { name: REPO_MAP_EXTENSION, kind: "engine", file: "lykos-repo-map" },
   { name: REVIEWER_EXTENSION, kind: "lykos", file: "lykos-reviewer" },
-  { name: CONTINUATION_EXTENSION, kind: "pi", file: "lykos-continuation" },
-  { name: SELF_COMPACT_EXTENSION, kind: "pi", file: "lykos-self-compact" },
-  { name: PRUNE_EXTENSION, kind: "pi", file: "lykos-prune" },
+  { name: CONTINUATION_EXTENSION, kind: "engine", file: "lykos-continuation" },
+  { name: SELF_COMPACT_EXTENSION, kind: "engine", file: "lykos-self-compact" },
+  { name: PRUNE_EXTENSION, kind: "engine", file: "lykos-prune" },
   { name: SEAL_EXTENSION, kind: "lykos", file: "lykos-seal" },
 ];
 
@@ -89,7 +89,7 @@ export function isDefaultExtension(name: string): boolean {
 export function defaultExtensionPath(
   name: string,
   version: string,
-  kind: DefaultExtensionKind = "pi",
+  kind: DefaultExtensionKind = "engine",
 ): string | undefined {
   const ext = findDefaultExtension(name);
   if (ext === undefined || ext.kind !== kind || version !== defaultExtensionVersion()) return undefined;

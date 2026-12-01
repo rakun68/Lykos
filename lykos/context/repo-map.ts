@@ -20,7 +20,7 @@
 //
 // **No model call, and no new tool schema.** The map is one frozen block in
 // the head, not a tool the model calls — so it costs zero schema tokens, and
-// T68's central finding (that `pi-fovea` would add ~797 schema tokens, +112%
+// T68's central finding (that `engine-fovea` would add ~797 schema tokens, +112%
 // on a 711-token surface) does not apply to it. The cost is exactly the
 // block's own tokens, once per session at cache-write rates and thereafter
 // at cache-read.
@@ -33,15 +33,15 @@
 //      block that changed mid-session would break the prefix on every call
 //      and cost more than the exploration it replaces.
 //   2. **Invalidated by content, not by clock.** The cache key is the git
-//      HEAD plus a hash of the tracked file list. Harvested from `pi-fovea`
-//      (`docs/21-pi-fovea-intake.md` §1 Q4): an edit from `bash`, from a
+//      HEAD plus a hash of the tracked file list. Harvested from `engine-fovea`
+//      (`docs/21-engine-fovea-intake.md` §1 Q4): an edit from `bash`, from a
 //      subagent, or from the user's editor has to look the same as an edit
 //      from the `edit` tool, and only content hashing gives that.
 //   3. **A hard token cap, enforced here.** `problems/06` mitigation 3, and
 //      its early-warning signal is explicit: a map averaging more than
 //      ~2,000 tokens has failed, because at that size it IS the context
 //      pollution retrieval exists to remove. The default cap is 1,500.
-//   4. **Truncation names what it dropped.** Also from `pi-fovea`: an
+//   4. **Truncation names what it dropped.** Also from `engine-fovea`: an
 //      overflow footer that says how many entries were omitted is strictly
 //      better than a silent cap, because the model can then ask rather than
 //      assume it saw everything.
@@ -416,8 +416,8 @@ export function buildRepoMap(cwd: string, policy: RepoMapPolicy): RepoMap {
 // ---------------------------------------------------------------------------
 // T148 — the map as the `lykos-repo-map` default extension.
 //
-// The map is no longer a Lykos head block. It is added by a Pi extension
-// (`extensions/defaults/lykos-repo-map.ts`) through Pi's public
+// The map is no longer a Lykos head block. It is added by an Engine extension
+// (`extensions/defaults/lykos-repo-map.ts`) through Engine's public
 // `before_agent_start` hook, so everything below is the boundary between that
 // extension and the session that loads it: the policy travels in by one env
 // var, and what the extension added travels out as one custom session entry.

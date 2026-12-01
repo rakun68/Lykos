@@ -14,7 +14,7 @@ const send = (msg: FromChild): void => {
 let jobs: JobRegistry | undefined;
 let shellAbort: AbortController | undefined;
 /** Prints a line every 200 ms until it is killed. */
-const ticking = `${JSON.stringify(process.execPath)} -e "let n=0;setInterval(()=>console.log('tick '+(++n)),200)"`;
+const ticking = `${JSON.stringify(process.execPath)} -e "let n=0;setInterval(()=>console.log('tick '+(++n)+' pid '+process.pid),200)"`;
 let holding = false;
 let asked: string | undefined;
 let ledgerSessionId = "ledger-1";
@@ -183,7 +183,9 @@ process.on("message", (msg: ToChild) => {
     case "close":
       void (jobs?.stopAll() ?? Promise.resolve()).then(() => {
         send({ kind: "exit", ok: true, ledgerSessionId });
-        process.disconnect();
+        const delay = Number(process.env.LYKOS_TEST_CHILD_EXIT_DELAY_MS ?? 0);
+        if (delay > 0) setTimeout(() => process.disconnect(), delay);
+        else process.disconnect();
       });
       break;
     default:

@@ -3,6 +3,7 @@
 // .lykos/config.yaml -> env -> flags. Every field here is required so
 // resolveConfig() never has to guess a missing value.
 
+import { UPSTREAM_CACHE_OPTIMIZER_PACKAGE } from "../compat/pi-extensions.js";
 import type { ResolvedConfig } from "./types.js";
 import {
   CONTINUATION_EXTENSION,
@@ -87,24 +88,24 @@ export const DEFAULT_SEAL_WEAKENING_PATTERNS: readonly string[] = [
 
 export const SHIPPED_DEFAULTS: ResolvedConfig = {
   version: 1,
-  // T29: `pi-cache-optimizer` is a DECLARATION now, not a hardcoded path in
+  // T29: `engine-cache-optimizer` is a DECLARATION now, not a hardcoded path in
   // the session boot. It is here rather than special-cased because the point
   // of the surface is that the extension Lykos already ships goes through it
   // like any other. `lykos extensions install` installs, config.yaml
   // activates, and `lykos doctor` reconciles the two.
-  // T168 (ADR-0031): `pi-hashline-edit` is no longer shipped. It registers
-  // its own `read` and `edit` under Pi's tool names, which would replace the
+  // T168 (ADR-0031): `engine-hashline-edit` is no longer shipped. It registers
+  // its own `read` and `edit` under Engine's tool names, which would replace the
   // numbered `read` and the text-replacement `edit` Lykos carries, and there
   // is one editor now. `config/extensions.ts` drops it if a config still
   // declares it.
   extensions: [
-    { name: "pi-cache-optimizer", version: "2.8.6", scope: ["hop0"] },
+    { name: UPSTREAM_CACHE_OPTIMIZER_PACKAGE, version: "2.8.6", scope: ["hop0"] },
     // T158 (ADR-0028): `lykos-repo-map`, the first default extension, ships
     // OFF — it is not in this list. Its entry in a project's `extensions:` is
     // its only switch: listed, it loads and adds the map; unlisted, it does not.
     // T150: the `continue` context strategy. Loaded everywhere and inert unless
     // `context_strategy` below is `continue`; removing it from this list makes
-    // `continue` fall back to Pi's compaction, and the session says so.
+    // `continue` fall back to Engine's compaction, and the session says so.
     { name: CONTINUATION_EXTENSION, version: defaultExtensionVersion(), scope: ["hop0"] },
     // T151: the `self-compact` context strategy — the gauge now, the handoff in
     // ticket 12. Inert unless `self-compact` is the ACTIVE strategy; its
@@ -132,11 +133,11 @@ export const SHIPPED_DEFAULTS: ResolvedConfig = {
     deepseek: { auth: "api_key", priced: true },
   },
   models: {
-    default: "deepseek-v4-flash",
+    default: "deepseek-flash",
     roles: {
-      worker: "deepseek-v4-flash",
-      scout: "deepseek-v4-flash",
-      watcher: "deepseek-v4-flash",
+      worker: "deepseek-flash",
+      scout: "deepseek-flash",
+      watcher: "deepseek-flash",
       // T239: the P18 roles on Boxie's models (boxie.conf ROLE_*, read 2026-11-06 at Boxie 5e8561c). Each
       // role is the specialist of the same name. Boxie reaches these through OmniRoute; Lykos needs an
       // `omniroute` provider (and `opencode` for the free lane) declared under `providers:`.
@@ -179,7 +180,7 @@ export const SHIPPED_DEFAULTS: ResolvedConfig = {
     threshold: 0.8,
     supersede_reads: true,
     drop_useless: true,
-    // T190: the chain, in the order spec #15 names. Pi's summary is the end of it.
+    // T190: the chain, in the order spec #15 names. Engine's summary is the end of it.
     method_order: [...DEFAULT_METHOD_ORDER],
   },
   // T69: parameters only. T158 (ADR-0028): the map is the `lykos-repo-map`
@@ -217,7 +218,7 @@ export const SHIPPED_DEFAULTS: ResolvedConfig = {
     rerun_command: "",
   },
   // T102 shipped a cap of twelve here. ADR-0029 removed it: no `max:` key
-  // means every discovered skill loads, as in Pi, and
+  // means every discovered skill loads, as in Engine, and
   // `skills.max` stays as a ceiling a project can opt into.
   skills: {
     enabled: true,
@@ -298,9 +299,9 @@ export const SHIPPED_DEFAULTS: ResolvedConfig = {
     },
   },
   // T150 (spec stories 36-40): the one setting that picks what a session does
-  // as its window fills — `self-compact`, `continue` or `pi`. Exactly one runs
-  // and Pi's own compaction stays underneath all three. `self-compact` falls
-  // back to `pi` and says so until ticket 12 builds it.
+  // as its window fills — `self-compact`, `continue` or `engine`. Exactly one runs
+  // and Engine's own compaction stays underneath all three. `self-compact` falls
+  // back to `engine` and says so until ticket 12 builds it.
   context_strategy: DEFAULT_CONTEXT_STRATEGY,
   // T151 (spec stories 47-53): the `lykos-self-compact` tier table and the
   // per-model and per-specialist overrides on top of it. Validated at boot
@@ -309,7 +310,7 @@ export const SHIPPED_DEFAULTS: ResolvedConfig = {
     tiers: DEFAULT_SELF_COMPACT_TIERS.map((t) => ({ ...t })),
     models: {},
     specialists: {},
-    // T157: the recent context every compaction keeps; Pi's own default.
+    // T157: the recent context every compaction keeps; Engine's own default.
     keep_recent_tokens: DEFAULT_KEEP_RECENT_TOKENS,
   },
   // T109: the cap for the `continue` strategy. A continuation starts a new
