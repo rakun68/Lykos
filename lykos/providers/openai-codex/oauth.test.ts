@@ -210,7 +210,7 @@ describe("Codex device login (ticket 15, D3)", () => {
 });
 
 describe("Codex refresh (ticket 15, D3)", () => {
-  it("refreshes a Engine-shaped row with the three form parameters, keeping every stored field", async () => {
+  it("refreshes an Engine-shaped row with the three form parameters, keeping every stored field", async () => {
     const fake = await fakeCodex();
     try {
       // Engine 0.84.3's `credentialsFromToken` shape: type, access, refresh, expires, accountId.

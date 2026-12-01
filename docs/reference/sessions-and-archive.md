@@ -246,7 +246,7 @@ is resumable like any other.
 Lykos runs in-process on Node using its `@lykos/coding-agent` SDK directly via
 `createAgentSession()`.
 
-### 3.1 Zero Patches to Engine
+### 3.1 Zero Runtime Patches to Engine
 The standalone engine runs without monkey-patching Engine or runtime internals:
 - **Streaming & Events:** Subscribes to `AgentSessionEvent` for real-time tokens and tool events.
 - **Token Accounting:** Extracts input, output, `cacheRead`, and `cacheWrite` counts directly from

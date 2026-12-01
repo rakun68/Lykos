@@ -603,7 +603,7 @@ for (const name of RUNTIMES) {
       const inspected = spawnSync(name, ["inspect", "--format", "{{json .Mounts}}", id], { encoding: "utf8" });
       assert.equal(inspected.status, 0, inspected.stderr);
       const mounts = JSON.parse(inspected.stdout) as { Source: string; Destination: string }[];
-      assert.ok(mounts.length >= 4, `positive control: the workspace, .git, .lykos, .lykos and the shadow are mounted (${mounts.length})`);
+      assert.ok(mounts.length >= 4, `positive control: the workspace, .git, .lykos, .pi and the shadow are mounted (${mounts.length})`);
       // Podman on Windows reports sources as /mnt/c/Users/...; compare in one notation.
       const normalised = (p: string) => p.replace(/\\/g, "/").replace(/^([a-z]):/i, "/mnt/$1").toLowerCase();
       const home = normalised(homedir());

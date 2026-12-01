@@ -219,7 +219,7 @@ describe("commit in a session (T179)", () => {
     const committed = git(run.workspace, "show", "--name-only", "--format=", "HEAD").split("\n");
     assert.ok(committed.includes("a.txt"));
     assert.deepEqual(
-      committed.filter((f) => f.startsWith(".lykos/") || f.startsWith(".lykos/")),
+      committed.filter((f) => f.startsWith(".lykos/") || f.startsWith(".pi/")),
       [],
       `runtime state was committed: ${committed.join(", ")}`,
     );

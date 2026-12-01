@@ -76,7 +76,7 @@ export interface ScriptedInteraction {
 }
 
 /**
- * A Engine login interaction. `answer` returns a prompt's answer, or undefined to leave it
+ * An Engine login interaction. `answer` returns a prompt's answer, or undefined to leave it
  * pending until its signal aborts (the manual-paste prompt while the browser completes).
  */
 export function scriptedInteraction(

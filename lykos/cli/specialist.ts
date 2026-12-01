@@ -2,20 +2,9 @@
 // roster.
 //
 // Ticket 04 gave the interactive `/specialist` command its listing and its
-// switch. This file is the non-interactive half, and it exists for one
-// checkbox ticket 02 could not close on its own:
-//
-//   "The five fields Engine's own preset format shares remain readable by it: a
-//    Lykos specialist file is valid input to Engine's preset extension for those
-//    five."
-//
-// Engine's preset extension reads ONE JSON map at `<cwd>/.lykos/presets.json`
-// (`examples/extensions/preset.ts`, `loadPresets()`); a Lykos specialist is one
-// YAML file per name under `.lykos/specialists/`. The two shapes cannot be the
-// same file, so `config/engine-preset-export.ts` translates at the boundary —
-// AGENTS.md rule 7. That translator was written but nothing called it, which
-// made the checkbox unmet in practice: no command ever produced the file Engine
-// reads. `lykos specialist export-engine` is that command.
+// switch. This file is the non-interactive half: `lykos specialist list` and
+// `show`. The export to Engine's preset file was removed with that example
+// extension in the fork (ADR-0065).
 
 import { lykosHomeDir } from "../config/home.js";
 import { join } from "node:path";

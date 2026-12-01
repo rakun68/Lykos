@@ -32,9 +32,9 @@ An extension is adopted only if it clears **all** six criteria:
 
 ## 2. Adopted Extensions
 
-- `@tintinweb/engine-subagents`: Subagent spawning and capability isolation.
-- `engine-cache-optimizer`: Cache-stable prompt mutation and key stabilization (pinned v2.8.6).
-- `engine-hashline-edit` (0.8.3, MIT): per-line `LINE#HASH:content` anchors, registering its own `read` and
+- `@tintinweb/pi-subagents`: Subagent spawning and capability isolation.
+- `pi-cache-optimizer`: Cache-stable prompt mutation and key stabilization (pinned v2.8.6).
+- `pi-hashline-edit` (0.8.3, MIT): per-line `LINE#HASH:content` anchors, registering its own `read` and
   `edit` under Engine's tool names. **Not shipped, and never loaded (T168, ADR-0031).** Lykos has one editor:
   `read` numbers every line and `edit` is exact text replacement with `replaceAll`, both registered
   under the same two names. The extension is out of the shipped list and the scaffold, and boot drops
@@ -47,7 +47,7 @@ An extension is adopted only if it clears **all** six criteria:
 
 **A declared Engine extension's tools reach the model (T155).** Engine drops any tool whose name is not on
 the session's `tools:` allowlist, so an extension's `registerTool` would otherwise do nothing.
-Declaring a Engine extension is consent for all of its tools: at boot, after Engine's resource loader has
+Declaring an Engine extension is consent for all of its tools: at boot, after Engine's resource loader has
 loaded the declared extensions (each registers its tools while loading), every tool they registered
 is admitted, in load order, to the one final tool list — so it is on the wire, in the frozen head's
 `tools:` line and in the drift baseline alike. A read-only child still keeps only its read tools.
@@ -91,7 +91,7 @@ session. A child session fires none; its parent's covers the task.
   **read-only child session**: read-only is enforced by the session, not asked of the model; its
   tools are cut to `read`, `grep`, `find`, `ls` (Engine's own read-only planner set); its gate is
   `ReadOnlyGate`, which refuses every non-read action whatever `--yes` said; the harness blocks on
-  Engine's `tool_call` any call that changes a file or whose tier is not `read`, including a tool a Engine
+  Engine's `tool_call` any call that changes a file or whose tier is not `read`, including a tool an Engine
   package registered; and it takes no checkpoints. When `writable` is true (T204), it runs a
   writable child gated as a spawned specialist under `specialist` (defaulting to `test-writer`),
   requiring a parent approval gate and inheriting the parent's read-only posture. A child session's
@@ -144,7 +144,7 @@ message, on a counter the session prints at the end.
 adding it later is additive; an extension that can draw interface is an extension that can break a
 product surface.
 
-**The escape hatch: anything this API does not cover, write a Engine extension and Lykos will load it.**
+**The escape hatch: anything this API does not cover, write an Engine extension and Lykos will load it.**
 
 ### Declaring a Lykos extension in `config.yaml`
 
@@ -156,8 +156,8 @@ INSTALLED on this host: …`), reconciled by `lykos doctor`, and installed by th
 below. `lykos/extensions/load.ts` is the only new part:
 
 - **Entry**, Engine's rule with Engine's key swapped for ours: `package.json` `"lykos": { "extensions":
-  ["./main.js"] }`, else `index.ts`, else `index.js`. One package can carry a Engine half under `"engine"`
-  and a Lykos half under `"lykos"`.
+  ["./main.js"] }`, else `index.ts`, else `index.js`. Engine's loader and Lykos's read the same `"lykos"` key;
+  `compat/pi-extensions.ts` adds `"pi"` so community packages load. Nothing reads `"engine"`.
 - **Export**: the module's default export is either `register(api)` or an object with
   `register(api)`. The declared name, not anything the module says, is the extension's name on the
   host and in the failure count.
@@ -218,7 +218,7 @@ container (ADR-0036).
 
 ### `lykos-repo-map`
 
-The T69 repo map, moved out of the head blocks into a Engine extension
+The T69 repo map, moved out of the head blocks into an Engine extension
 (`lykos/extensions/defaults/lykos-repo-map.ts`). It uses Engine's public `before_agent_start` hook to
 append the outline to the assembled system prompt — the same mechanism as Engine's
 `examples/extensions/claude-rules.ts` — plus `appendEntry` to record what it added, which is what
@@ -260,7 +260,7 @@ with `bash` on its surface — which can write — so it is not read-only and is
 
 ### `lykos-continuation`
 
-The T109 continuation, moved out of the `lykos-harness` inline extension into a Engine extension
+The T109 continuation, moved out of the `lykos-harness` inline extension into an Engine extension
 (`lykos/extensions/defaults/lykos-continuation.ts`). It is the `continue` value of the **context
 strategy** (`context_strategy`, `lykos/loop/context-strategy.ts`), and it is declared everywhere
 but inert unless that strategy is the active one — exactly one strategy runs in a session. On Engine's
@@ -335,7 +335,7 @@ It is the shipped default strategy and this repository's (`.lykos/config.yaml`);
 full handoff cycle are proven through the scripted-model session (`cli/scripted-self-compact.test.ts`,
 `cli/scripted-self-compact-handoff.test.ts`). The table is
 validated at every startup regardless of strategy, and a wrong value refuses the session by name.
-The design follows `disler/self-compact-engine-agent` (no code copied); Lykos takes its thresholds from
+The design follows `disler/self-compact-pi-agent` (no code copied); Lykos takes its thresholds from
 a tier table in `config.yaml` rather than a flat percentage.
 
 ### `lykos-seal`

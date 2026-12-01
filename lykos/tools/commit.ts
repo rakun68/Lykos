@@ -242,7 +242,7 @@ export function buildCommitTool(opts: CommitToolOpts): ToolDefinition {
         if (!made.ok) failure(gitFailure("git commit", made));
 
         // Only now bring the REAL index up to date for the committed paths: they are, by construction, what HEAD
-        // now has. Whatever the person staged elsewhere, or under `.lykos/` and `.lykos/`, is not matched.
+        // now has. Whatever the person staged elsewhere, or under `.lykos/` and `.pi/`, is not matched.
         const synced = git([...only, "reset", "-q", ...confine], opts.cwd);
         if (!synced.ok) notes += `\nlykos: the commit was made, but your index could not be brought up to date: ${synced.stderr}`;
 

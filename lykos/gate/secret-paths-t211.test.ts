@@ -37,7 +37,7 @@ describe("T211: shipped secret paths", () => {
 
 describe("T211: protected paths", () => {
   it("can be read and ask on write, marked protected", () => {
-    for (const d of [".git", ".config/git", ".vscode", ".idea", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn", ".lykos", ".lykos", ".github/workflows"]) {
+    for (const d of [".git", ".config/git", ".vscode", ".idea", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn", ".lykos", ".pi", ".github/workflows"]) {
       assert.equal(decidePath(`/work/proj/${d}/x`, "read", SHIPPED(), CTX).decision, "allow", `read ${d}`);
       const w = decidePath(`/work/proj/${d}/x`, "write", SHIPPED(), CTX);
       assert.equal(w.decision, "ask", `write ${d}`);
@@ -77,7 +77,7 @@ describe("T211: the container uses the same rules", () => {
   it("shadows the secret patterns and protects the protected dirs of the host rules", () => {
     const plan = containmentPathPlan(SHIPPED());
     for (const p of ["*.env", ".npmrc", "*.pem", "*.key", "id_*"]) assert.ok(plan.secretPatterns.includes(p), p);
-    for (const d of [".git", ".lykos", ".lykos", ".vscode", ".github/workflows"]) assert.ok(plan.protectedDirs.includes(d), d);
+    for (const d of [".git", ".lykos", ".pi", ".vscode", ".github/workflows"]) assert.ok(plan.protectedDirs.includes(d), d);
   });
 
   it("follows a removal and a user addition, from one config", () => {

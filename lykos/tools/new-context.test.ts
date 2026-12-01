@@ -20,7 +20,7 @@ import { measureToolset } from "../ledger/tool-schema.js";
 import { riskForTool, tierForTool } from "./tool-risk.js";
 import { DEFAULT_RESIDENT_TOOLS, MOUNTED_TOOLS, RUNTIME_AVAILABLE_TOOLS, TOOL_REGISTRY } from "./tool-surface.js";
 
-// Ticket 08: keep Engine's agent dir (lykosHomeDir) off the real ~/.lykos/lykos-home.
+// Ticket 08: keep Engine's agent dir (lykosHomeDir) off the real ~/.lykos.
 process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 async function call(

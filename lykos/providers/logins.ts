@@ -2,7 +2,7 @@
 // Devin.
 //
 // Exports `loginProviders(opts)` returning ProviderConfigInput for the seven providers.
-// For Z.ai (a Engine builtin) only `oauth` is registered, keeping Engine's native stream and models.
+// For Z.ai (an Engine builtin) only `oauth` is registered, keeping Engine's native stream and models.
 // For Kilo, GitLab Duo, and Muse, the registration carries api, baseUrl, models (unpriced, rule 5),
 // and oauth. GitLab Duo also carries Lykos's own `streamSimple` delegating to Anthropic.
 

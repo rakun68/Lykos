@@ -130,7 +130,7 @@ export interface PrunePlan {
   record: PruneRecord;
 }
 
-/** The slice of a Engine message this module reads and writes. */
+/** The slice of an Engine message this module reads and writes. */
 export interface MessageLike {
   role?: string;
   content?: unknown;
@@ -372,7 +372,7 @@ export function pruneNotice(
   );
 }
 
-/** Every prune record in a Engine session's entries, in order. */
+/** Every prune record in an Engine session's entries, in order. */
 export function pruneRecordsFromEntries(
   entries: ReadonlyArray<{ type: string; customType?: string; data?: unknown }>,
 ): PruneRecord[] {

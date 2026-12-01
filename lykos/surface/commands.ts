@@ -40,7 +40,7 @@ export interface CommandSpec {
   args?: readonly string[];
   /**
    * Where it came from. The completion popup shows this, so a `/foo` is never ambiguous about its origin.
-   * T163: `engine-extension` is a command a Engine extension registered through Engine's `registerCommand`; typing
+   * T163: `engine-extension` is a command an Engine extension registered through Engine's `registerCommand`; typing
    * it sends it to Engine, which runs it.
    */
   source: CommandSource;
@@ -232,7 +232,7 @@ export function setExtensionCommands(specs: readonly ExtensionCommandSpec[]): vo
 }
 
 /**
- * T163: a command a Engine extension registered (`engine.registerCommand`), as Engine's
+ * T163: a command an Engine extension registered (`engine.registerCommand`), as Engine's
  * extension runner resolves it — `name` is Engine's invocation name, which Engine
  * already suffixes (`foo:1`, `foo:2`) when two Engine extensions register the
  * same word. Handled by Engine: a typed one is sent to the session as text, and

@@ -329,7 +329,7 @@ describe("P10.9 D3 a throwing extension is reported and counted", () => {
 // ---------------------------------------------------------------------------
 
 describe("P10.9 D1 two surfaces, no mirroring", () => {
-  it("the eleven events are Lykos's own names and none of them is a Engine event name", () => {
+  it("the eleven events are Lykos's own names and none of them is an Engine event name", () => {
     assert.deepEqual([...LYKOS_EVENTS], [
       "post_edit_check",
       "verification_verdict",
@@ -344,7 +344,7 @@ describe("P10.9 D1 two surfaces, no mirroring", () => {
       "job_end",
     ]);
     // Engine's own event vocabulary, as `loop/harness-extension.ts` uses it. If a
-    // name ever appeared in both lists, a Engine release could change a Lykos
+    // name ever appeared in both lists, an Engine release could change a Lykos
     // extension's payload — which is the coupling D1 exists to prevent.
     const piEvents = [
       "turn_start",
@@ -362,7 +362,7 @@ describe("P10.9 D1 two surfaces, no mirroring", () => {
     const host = hostWith(new RecordingGate());
     let fired = 0;
     host.install({ name: "x", register: (api) => api.on("checkpoint_written", () => (fired += 1)) });
-    // A Engine event passing through the runtime never enters this bus at all;
+    // An Engine event passing through the runtime never enters this bus at all;
     // emitting something nothing listens for is simply a no-op.
     host.emit("memory_injected", { ids: [], count: 0, tokens: 0, skipped: 0, stale: 0, available: 0 });
     assert.equal(fired, 0);
@@ -435,7 +435,7 @@ describe("P10.9 D6 interface registration exists and refuses", () => {
     assert.match(INTERFACE_REGISTRATION_REFUSAL, /break a product surface/);
     // D8's escape hatch is named in the refusal itself, where somebody who
     // just hit the boundary is standing.
-    assert.match(INTERFACE_REGISTRATION_REFUSAL, /write a Engine\s+extension/);
+    assert.match(INTERFACE_REGISTRATION_REFUSAL, /write an Engine\s+extension/);
   });
 });
 

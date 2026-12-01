@@ -8,7 +8,8 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
+import { UPSTREAM_SUBAGENTS_PACKAGE } from "../compat/pi-extensions.js";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sessionsDir } from "../ledger/live.js";
@@ -21,10 +22,8 @@ import {
   type ResolvedExtension,
 } from "../config/extensions.js";
 import {
-  HOST_INSTALL_FLAGS,
   hostAgentDir,
   hostInstallCommand,
-  hostInstallPrefix,
   renderInstallCommand,
 } from "../extensions/host-install.js";
 import { gitStateReason, gitVersion } from "../git/host-git.js";
@@ -117,7 +116,7 @@ export function reconcileHostExtensions(
       status: "warn",
       label:
         `declared but NOT installed on this host: ${host.missing.map((e) => `${e.name}@${e.version}`).join(", ")} — ` +
-        `sessions run from ${agentDir} (Lykos's Engine host, ADR-0027) and will start without them ` +
+        `sessions run from ${agentDir} (Lykos's Engine host, ADR-0065) and will start without them ` +
         "(they say so on stderr). Install them with " +
         `\`lykos extensions install\`, or one by hand with ${missingInstallHint(host.missing[0]!, agentDir)}`,
     });
@@ -333,10 +332,10 @@ export function checkGit(version: string | undefined): Check {
  * limits.
  *
  * Read-only on purpose. `SettingsManager.setRetryEnabled()` calls `save()`
- * and writes Engine's global settings. Since ADR-0027 that file is the generated
- * `<lykos-home>/settings.json`, which carries no `retry` block, so Engine's own
- * defaults are what a session runs with and what this reports; a hand edit to
- * that file is still reported, and still never repaired here.
+ * and writes Engine's global settings. Since ADR-0065 that is the `retry` section
+ * of `<lykos-home>/config.yaml`; without one, Engine's own defaults are what a
+ * session runs with and what this reports. A hand edit is reported, never
+ * repaired here.
  */
 /** T247: the bash every delegated host shell runs in, the one Engine resolves; none is a failure, with the fix. */
 export function checkHostBash(shellPath: string | undefined, resolve: typeof resolveHostBash = resolveHostBash): Check {
@@ -574,7 +573,7 @@ function checkToolSchemaCatalog(): Check {
     return {
       status: "ok",
       label:
-        `tool-schema catalog Engine ${meta.piVersion} / engine-subagents ${meta.piSubagentsVersion}: ` +
+        `tool-schema catalog Engine ${meta.piVersion} / ${UPSTREAM_SUBAGENTS_PACKAGE} ${meta.piSubagentsVersion}: ` +
         `${without.tokens} without / ${withExt.tokens} with (+${delta}); T20 hop-0 worker ${without.tokens} / +host ${workerPlusHostMeasurement().tokens} (no SubagentWorkflow); basis ${SCHEMA_TOKENS_BASIS}`,
     };
   } catch (err) {

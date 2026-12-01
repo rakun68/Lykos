@@ -16,7 +16,7 @@ import { activeCooldowns, defaultCredentialDbPath, openCredentialDb, upsertCoold
 import { disableCredential, listCredentials, listEnabled, readCredentialById, upsertCredential } from "./pool.js";
 import { LykosCredentialStore } from "./engine-store.js";
 
-// Ticket 08: keep Engine's agent dir (lykosHomeDir) off the real ~/.lykos/lykos-home.
+// Ticket 08: keep Engine's agent dir (lykosHomeDir) off the real ~/.lykos.
 process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 const here = dirname(fileURLToPath(import.meta.url));

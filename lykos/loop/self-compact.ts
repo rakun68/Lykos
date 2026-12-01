@@ -531,7 +531,7 @@ export function asSelfCompactRecord(value: unknown): SelfCompactRecord | undefin
   return undefined;
 }
 
-/** Every record in a Engine session's entries, in order. */
+/** Every record in an Engine session's entries, in order. */
 export function selfCompactRecordsFromEntries(
   entries: ReadonlyArray<{ type: string; customType?: string; data?: unknown }>,
 ): SelfCompactRecord[] {

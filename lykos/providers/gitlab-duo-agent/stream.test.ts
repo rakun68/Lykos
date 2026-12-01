@@ -210,7 +210,7 @@ describe("gitlab-duo-agent stream (ticket 13, D6.2)", () => {
     assert.equal(start.flowConfig.prompts[0]!.prompt_template.system, "You are Lykos.");
   });
 
-  it("a runMCPTool action becomes a Engine tool call; the next call's tool result goes back as the actionResponse on the same socket", async () => {
+  it("a runMCPTool action becomes an Engine tool call; the next call's tool result goes back as the actionResponse on the same socket", async () => {
     const rest = duoRest();
     let actionResponse: unknown;
     server = await startFakeDuoServer({

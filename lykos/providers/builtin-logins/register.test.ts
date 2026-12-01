@@ -113,7 +113,7 @@ describe("the builtin-login wrapper delegates to Engine's provider (ticket 15, D
 });
 
 describe("rows written by Engine's flow keep working (ticket 15, D2, D5.2)", () => {
-  it("Anthropic: a Engine-shaped row resolves through Engine's toAuth and refreshes through Lykos's refresh, in place", async () => {
+  it("Anthropic: an Engine-shaped row resolves through Engine's toAuth and refreshes through Lykos's refresh, in place", async () => {
     const fake = await startFakeAuthServer((req) =>
       req.path === "/v1/oauth/token"
         ? { body: { access_token: "refreshed-anthropic-access", refresh_token: "rotated-anthropic-refresh", expires_in: 28_800, account: { uuid: "acct-1", email_address: "a@example.com" } } }
@@ -151,7 +151,7 @@ describe("rows written by Engine's flow keep working (ticket 15, D2, D5.2)", () 
     }
   });
 
-  it("Codex: a Engine-shaped row resolves and refreshes in place", async () => {
+  it("Codex: an Engine-shaped row resolves and refreshes in place", async () => {
     const access = (marker: string): string => jwt({ "https://api.openai.com/auth": { chatgpt_account_id: "acct-9" }, marker });
     const fake = await startFakeAuthServer((req) =>
       req.path === "/oauth/token" ? { body: { access_token: access("new"), refresh_token: "rotated-codex-refresh", expires_in: 3600 } } : undefined,
@@ -182,7 +182,7 @@ describe("rows written by Engine's flow keep working (ticket 15, D2, D5.2)", () 
     }
   });
 
-  it("Copilot: a Engine-shaped row resolves to the baseUrl Engine's toAuth computes, and refreshes by re-exchange", async () => {
+  it("Copilot: an Engine-shaped row resolves to the baseUrl Engine's toAuth computes, and refreshes by re-exchange", async () => {
     const newToken = "tid=new;exp=9;proxy-ep=proxy.business.githubcopilot.com;";
     const fake = await startFakeAuthServer((req) => {
       if (req.path === "/copilot_internal/v2/token") return { body: { token: newToken, expires_at: Math.floor(Date.now() / 1000) + 1800 } };
@@ -250,7 +250,7 @@ describe("rows written by Engine's flow keep working (ticket 15, D2, D5.2)", () 
     }
   });
 
-  it("OpenRouter: a Engine-shaped row resolves through Engine's toAuth without refresh (ticket 16, D2, D5.2)", async () => {
+  it("OpenRouter: an Engine-shaped row resolves through Engine's toAuth without refresh (ticket 16, D2, D5.2)", async () => {
     // Engine 0.84.3 openrouter.js: { type, access, refresh, expires }.
     const { dir, dbPath } = tmpDb({
       openrouter: { type: "oauth", access: "engine-openrouter-key", refresh: "", expires: Number.MAX_SAFE_INTEGER },
@@ -265,7 +265,7 @@ describe("rows written by Engine's flow keep working (ticket 15, D2, D5.2)", () 
     }
   });
 
-  it("Kimi: a Engine-shaped row resolves to Authorization header and refreshes in place (ticket 16, D2, D5.2)", async () => {
+  it("Kimi: an Engine-shaped row resolves to Authorization header and refreshes in place (ticket 16, D2, D5.2)", async () => {
     const fake = await startFakeAuthServer((req) =>
       req.path === "/api/oauth/token"
         ? { body: { access_token: "refreshed-kimi-access", refresh_token: "rotated-kimi-refresh", expires_in: 3600 } }
@@ -296,7 +296,7 @@ describe("rows written by Engine's flow keep working (ticket 15, D2, D5.2)", () 
     }
   });
 
-  it("xAI: a Engine-shaped row resolves and refreshes in place with userinfo (ticket 16, D2, D5.2)", async () => {
+  it("xAI: an Engine-shaped row resolves and refreshes in place with userinfo (ticket 16, D2, D5.2)", async () => {
     const fake = await startFakeAuthServer((req) => {
       if (req.path === "/oauth2/token") {
         return { body: { access_token: "refreshed-xai-access", refresh_token: "rotated-xai-refresh", expires_in: 3600 } };

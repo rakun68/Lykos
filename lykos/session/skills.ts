@@ -89,7 +89,7 @@ let piLoader: typeof LoadSkillsFromDir | undefined;
  * Engine's loader, loaded on first use. Config validation reaches this module (a specialist's skills roster is checked
  * against these names), and a static import of Engine's root costs every `lykos` command about 2 s at startup, `serve`
  * among them; its skills module alone costs 0.4 s and only a roster needs it. Engine exports only its root, and loading
- * the root through `require` fails under tsx, so the module is required by its file, next to the root's: a Engine
+ * the root through `require` fails under tsx, so the module is required by its file, next to the root's: an Engine
  * that moves it fails here, by name, the first time a roster is checked (`lykos/cli/prompt.test.ts` covers it).
  */
 function piLoadSkillsFromDir(): typeof LoadSkillsFromDir {
@@ -384,7 +384,7 @@ export interface ListedSkill {
 /**
  * Every skill a session started in `cwd` would offer, without starting one: Engine's own loader, given what `boot()`
  * gives it (the lykos-home agent directory, `.lykos/skills`, the cap), so it finds what a session finds in
- * `~/.lykos/lykos-home/skills`, `.lykos/skills`, `.agents/skills` and `~/.agents/skills`. A specialist's roster narrows it
+ * `~/.lykos/skills`, `.lykos/skills`, `.agents/skills` and `~/.agents/skills`. A specialist's roster narrows it
  * further in a session. Engine is loaded here, not at startup.
  */
 export async function listSkills(cwd: string, config?: SkillsConfig): Promise<ListedSkill[]> {

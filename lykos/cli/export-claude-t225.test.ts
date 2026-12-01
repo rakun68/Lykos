@@ -67,7 +67,7 @@ function exportClaude(sb: Sandbox, extra: string[] = []): SpawnSyncReturns<strin
       ...process.env,
       HOME: sb.home,
       USERPROFILE: sb.home,
-      LYKOS_HOME_DIR: join(sb.home, ".lykos", "lykos-home"),
+      LYKOS_HOME_DIR: join(sb.home, ".lykos"),
     },
     timeout: 60_000,
   });

@@ -3,7 +3,7 @@
 // (GLOSSARY.md, "Default extension").
 //
 // **Declared like any other extension.** A default extension appears in
-// `SHIPPED_DEFAULTS.extensions` (a Engine extension) or `lykos_extensions` (a
+// `SHIPPED_DEFAULTS.extensions` (an Engine extension) or `lykos_extensions` (a
 // Lykos one) with an exact version, exactly as a third-party package does, so
 // switching it off is the ordinary syntax: write the list without it. The only
 // difference is WHERE the declaration resolves — to a file in this package

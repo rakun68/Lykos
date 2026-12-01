@@ -44,7 +44,7 @@ describe("describeRetryPolicy", () => {
   it("names Engine as the owner so no report implies Lykos chose the numbers", () => {
     const line = describeRetryPolicy(readRetryPolicy(undefined));
     assert.ok(line.includes("3 attempts"));
-    assert.ok(line.includes("not by .lykos/config.yaml"));
+    assert.ok(line.includes("engine built-in default, owned by Engine"));
   });
 
   it("says OFF loudly, because a disabled retry is a capability loss", () => {

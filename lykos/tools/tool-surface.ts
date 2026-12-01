@@ -588,7 +588,7 @@ export const TOOL_REGISTRY: readonly ToolRegistryEntry[] = [
 ];
 
 /**
- * P4 T143: file-changing tools a Engine package registers that this table has no
+ * P4 T143: file-changing tools an Engine package registers that this table has no
  * row for — the multi-edit and patch tools some edit extensions ship. They
  * were in the post-edit loop's own list before the declaration moved here,
  * and a tool this project does not own still changes the tree when it runs.
@@ -698,7 +698,7 @@ export const RUNTIME_AVAILABLE_TOOLS: ReadonlySet<string> = new Set([
   'exit_plan',
   'tool_search',
   'tool_call',
-  // P10.4 (ticket 13): the five this ticket wired. Each is a Engine definition
+  // P10.4 (ticket 13): the five this ticket wired. Each is an Engine definition
   // registered by `loadTools()` — `grep` with the snapshot tag, `glob` as
   // Engine's `find` under a second name, `powershell` through the approval gate,
   // and `find`/`ls` mounted for `tool_call`. They enter this set at the

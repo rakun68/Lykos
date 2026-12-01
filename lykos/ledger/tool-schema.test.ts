@@ -49,7 +49,7 @@ describe("measureToolset", () => {
     assert.equal(m.count, 2);
   });
 
-  it("looks up a Engine builtin by name", () => {
+  it("looks up an Engine builtin by name", () => {
     const read = lookupCatalogTool("read");
     assert.ok(read);
     assert.equal(read.source, "lykos");

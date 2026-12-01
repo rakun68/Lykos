@@ -2,7 +2,7 @@
 //
 // The repo map (T69, `context/repo-map.ts`) used to be a Lykos head block,
 // switched by `flags.retrieval` and assembled inside `session/boot.ts`. It is
-// now a Engine extension that ships inside Lykos's package and is switched like a
+// now an Engine extension that ships inside Lykos's package and is switched like a
 // third-party package: by being listed in `extensions:` (GLOSSARY.md, "Default
 // extension").
 //

@@ -1234,7 +1234,7 @@ ${note}
       ...piExtensionToolNames(resourceLoader),
     ]);
     const names = activeToolNames.filter((n) => defined.has(n));
-    // T155: declaring a Engine extension is consent for all of its tools. Engine drops
+    // T155: declaring an Engine extension is consent for all of its tools. Engine drops
     // any tool whose name is not on `tools:`, so every tool the loaded Engine
     // extensions registered — `lykos-self-compact`'s `context_usage` and
     // `self_compact` among them — is admitted here, in load order, fixed at
@@ -1369,7 +1369,7 @@ ${note}
   // across. The predecessor's records were copied to its session directory as
   // they were appended (`startLiveCapture`); the one still open is appended to
   // THIS session's entries before any turn, where the extension finds it with
-  // `getEntries()` exactly as it would in a Engine session reopened from its file.
+  // `getEntries()` exactly as it would in an Engine session reopened from its file.
   // Only while self-compact is the active strategy: under any other the
   // extension is inert and a carried note would be read by nothing.
   if (opts.resumeHandoffFrom !== undefined && selfCompactPolicy.enabled) {

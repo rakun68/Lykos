@@ -5,6 +5,7 @@
 // as such).
 
 import { existsSync } from "node:fs";
+import { UPSTREAM_SUBAGENTS_PACKAGE } from "../compat/pi-extensions.js";
 import {
   extensionSetLabel,
   HOP0_SCOPE,
@@ -78,13 +79,13 @@ function writeCatalogBaselines(): void {
   const delta = withExt.tokens - without.tokens;
   stdoutWrite("\ntool-schema tax (catalog, not billed)\n");
   stdoutWrite(
-    `  Engine ${meta.piVersion} / engine-subagents ${meta.piSubagentsVersion}  basis ${SCHEMA_TOKENS_BASIS}\n`,
+    `  Engine ${meta.piVersion} / ${UPSTREAM_SUBAGENTS_PACKAGE} ${meta.piSubagentsVersion}  basis ${SCHEMA_TOKENS_BASIS}\n`,
   );
   stdoutWrite(
-    `  without engine-subagents  ${without.tokens} tokens  (${without.count} tools)\n`,
+    `  without ${UPSTREAM_SUBAGENTS_PACKAGE}  ${without.tokens} tokens  (${without.count} tools)\n`,
   );
   stdoutWrite(
-    `  with engine-subagents     ${withExt.tokens} tokens  (${withExt.count} tools)\n`,
+    `  with ${UPSTREAM_SUBAGENTS_PACKAGE}     ${withExt.tokens} tokens  (${withExt.count} tools)\n`,
   );
   stdoutWrite(`  delta                 ${delta} tokens\n`);
   stdoutWrite(

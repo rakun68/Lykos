@@ -1,6 +1,6 @@
 # Lykos
 
-A coding agent, a fork of Engine. It runs standalone, as a worker under another agent, and under a
+A coding agent with its own engine. It runs standalone, as a worker under another agent, and under a
 desktop supervisor.
 
 ## Language
@@ -64,7 +64,7 @@ _Avoid_: callback, middleware, interceptor, plugin
 
 **Lykos extension**:
 An extension written against Lykos's own API, which covers moments Engine has no concept of. Distinct
-from a Engine extension, which Lykos loads unchanged through its declaration surface.
+from an Engine extension, which Lykos loads unchanged through its declaration surface.
 _Avoid_: plugin, addon
 
 **Default extension**:
@@ -663,12 +663,12 @@ _Avoid_: light theme, dark mode (that is one half of the pair)
 ### The fork
 
 **Fork point**:
-The Engine release Lykos's engine was last imported from: tag `v1.6.1` (ADR-0065). Every engine change after
+The upstream release Lykos's engine was last imported from: tag `v1.6.1` (ADR-0065). Every engine change after
 it is a Lykos change, made through the upstream import or the patch series.
 _Avoid_: base version, Engine version
 
 **Upstream import**:
-One run of `scripts/upstream/` on a Engine tag: the tag lands unmodified on the `upstream` branch, is
+One run of `scripts/upstream/` on an Engine tag: the tag lands unmodified on the `upstream` branch, is
 dropped, renamed and patched into Lykos source, and merged. It runs only on the maintainer's word.
 _Avoid_: sync, rebase, update from Engine
 

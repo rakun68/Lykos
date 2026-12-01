@@ -1,7 +1,7 @@
 // `lykos agents` — T11 (docs/09-phase1-tasks.md). Shares `parseAgentFile()`
 // with `config/generate-agents.ts` rather than writing a second parser, and
 // reads `.lykos/agents/` directly — the committed source of truth. (T10 also
-// generated a `.lykos/agents/` copy for the retired delegate container; that
+// generated a `.pi/agents/` copy for the retired delegate container; that
 // generator was removed in #47.)
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";

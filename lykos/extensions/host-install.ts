@@ -11,8 +11,8 @@
 // **IT MIRRORS THE IMAGE'S COMMAND, IT DOES NOT INVENT ONE.** The image
 // ran `npm install --prefix "${LYKOS_CODING_AGENT_DIR}/npm" --no-fund --no-audit
 // <name>@<version>`, and so does this, against this machine's own agent
-// directory instead of the container's — which, since ADR-0027, is the
-// Lykos-generated `~/.lykos/lykos-home/`, never `~/.lykos`. That is AGENTS.md rule 7 in the
+// directory instead of the container's — which, since ADR-0065, is `~/.lykos`
+// itself (`LYKOS_HOME_DIR` overrides it). That is AGENTS.md rule 7 in the
 // ordinary direction: the host resolves its own path from the same rule rather
 // than being handed the retired container's extension root, which was a path
 // inside that container and means nothing here.
@@ -273,8 +273,7 @@ export function renderHostInstall(results: readonly HostInstallResult[]): string
 /**
  * Where Engine keeps its agent directory on THIS machine.
  *
- * ADR-0027: that is the generated `~/.lykos/lykos-home/` (`config/lykos-home.ts`),
- * no longer `~/.lykos`. Kept as a name here so the install path and the
+ * ADR-0065: that is `~/.lykos` itself (`config/home.ts`, `lykosHomeDir`). Kept as a name here so the install path and the
  * doctor row cannot come to different answers about which directory a
  * declaration resolves against; both ask the one resolver.
  */

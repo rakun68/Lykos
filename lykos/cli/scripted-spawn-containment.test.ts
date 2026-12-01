@@ -19,7 +19,7 @@ import { buildAgentTool, type SpawnContext } from "../tools/spawn.js";
 import { standInRuntime, type StandInRuntime } from "./scripted-container.js";
 import { mounted, reply, runScriptedSession, say, SCRIPTED_MODEL } from "./scripted-session.js";
 
-// Keep Engine's agent dir off the real ~/.lykos/lykos-home, as spawn.test.ts does.
+// Keep Engine's agent dir off the real ~/.lykos, as spawn.test.ts does.
 process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 const stubSession = (async (opts: CreateAgentSessionOptions = {}) => ({

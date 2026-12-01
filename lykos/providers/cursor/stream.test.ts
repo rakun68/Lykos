@@ -179,7 +179,7 @@ describe("cursor-agent stream (D3, D6.3)", () => {
     assert.equal(req.conversationState?.rootPromptMessagesJson.length, 1, "the system prompt blob id");
   });
 
-  it("surfaces an MCP call as a Engine tool call, answers the exec frame with the handoff, and advertises Engine's tools", async () => {
+  it("surfaces an MCP call as an Engine tool call, answers the exec frame with the handoff, and advertises Engine's tools", async () => {
     const fake = await serve(async (ctx) => {
       await ctx.waitFor((m) => m.message.case === "runRequest");
       ctx.send(exec(1, { case: "requestContextArgs", value: create(RequestContextArgsSchema, {}) }));

@@ -1,6 +1,6 @@
 // T179 round 3 — the person's index is theirs: a failed commit leaves it exactly
 // as it was, a successful one brings only the committed paths up to date, and
-// what they staged under .lykos/ or .lykos/ survives either way. Plus the ledger
+// what they staged under .lykos/ or .pi/ survives either way. Plus the ledger
 // failure message and the protected-directory check's case handling.
 // Real git throughout, no .gitignore.
 

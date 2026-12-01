@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { UPSTREAM_SUBAGENTS_PACKAGE } from "../compat/pi-extensions.js";
 import { describe, it } from "node:test";
 import { Ledger } from "../ledger/ledger.js";
 import { ENGINE_DEFAULT_TOOLS, measureToolset } from "../ledger/tool-schema.js";
@@ -29,8 +30,8 @@ describe("runCost", () => {
     const { code, out } = captureStdout(() => runCost(ledgerPath));
     assert.equal(code, 0);
     assert.match(out, /no ledger at/);
-    assert.match(out, /without engine-subagents/);
-    assert.match(out, /with engine-subagents/);
+    assert.match(out, new RegExp(`without ${UPSTREAM_SUBAGENTS_PACKAGE}`));
+    assert.match(out, new RegExp(`with ${UPSTREAM_SUBAGENTS_PACKAGE}`));
     assert.match(out, /T20 hop-0 worker/);
     assert.match(out, /T20 before \(omit\)/);
     assert.match(out, /T20 \+ subagent host/);

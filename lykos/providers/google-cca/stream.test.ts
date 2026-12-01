@@ -21,7 +21,7 @@ import { createLykosModelRuntime } from "../../session/model-runtime.js";
 import { googleCcaProviders } from "./register.js";
 import { sanitizeToolSchema } from "./stream.js";
 
-// Ticket 08: keep Engine's agent dir (lykosHomeDir) off the real ~/.lykos/lykos-home.
+// Ticket 08: keep Engine's agent dir (lykosHomeDir) off the real ~/.lykos.
 process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 interface Reply {

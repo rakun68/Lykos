@@ -23,7 +23,7 @@ export interface AsideAnswer {
   model: string;
 }
 
-/** The parts of a Engine session an aside reads. `AgentSession` has them all. */
+/** The parts of an Engine session an aside reads. `AgentSession` has them all. */
 export type AsideSession = Pick<AgentSession, "model" | "modelRuntime" | "messages" | "systemPrompt" | "sessionId">;
 
 export async function askAside(session: AsideSession, state: StandaloneSessionState, question: string): Promise<AsideAnswer> {

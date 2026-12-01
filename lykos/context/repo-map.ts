@@ -416,7 +416,7 @@ export function buildRepoMap(cwd: string, policy: RepoMapPolicy): RepoMap {
 // ---------------------------------------------------------------------------
 // T148 — the map as the `lykos-repo-map` default extension.
 //
-// The map is no longer a Lykos head block. It is added by a Engine extension
+// The map is no longer a Lykos head block. It is added by an Engine extension
 // (`extensions/defaults/lykos-repo-map.ts`) through Engine's public
 // `before_agent_start` hook, so everything below is the boundary between that
 // extension and the session that loads it: the policy travels in by one env

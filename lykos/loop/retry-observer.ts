@@ -93,8 +93,8 @@ export function readRetryPolicy(settings: RetrySettingsReader | undefined): Retr
 /** One line for `lykos doctor` / `lykos prompt --show`. Names the owner, because Lykos is not it. */
 export function describeRetryPolicy(view: RetryPolicyView): string {
   const state = view.enabled ? "on" : "OFF";
-  const origin = view.source === "engine_settings" ? "engine settings" : "engine built-in default";
-  return `transient-failure retry ${state}: ${view.maxRetries} attempts, ${view.baseDelayMs}ms base backoff (owned by ${origin}, not by .lykos/config.yaml)`;
+  const origin = view.source === "engine_settings" ? "config.yaml `retry`" : "engine built-in default";
+  return `transient-failure retry ${state}: ${view.maxRetries} attempts, ${view.baseDelayMs}ms base backoff (${origin}, owned by Engine)`;
 }
 
 /** What a session observed. Every field is a count of something that actually happened. */

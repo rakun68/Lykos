@@ -60,8 +60,7 @@ anything quoting a number quotes this table or quotes no number.
 | `tools` | The active tool set, replacing the default. Stated positively, never by subtraction |
 | `instructions` | Text injected into the system prompt |
 
-These five translate into Engine's own `Preset` shape and are written to `.lykos/presets.json` by
-`lykos specialist export-engine` — translation at the boundary, never a patch to Engine. A specialist's `provider:` is accepted when the provider is in `providers:`, has its env var set, or has a `lykos login` in the pool.
+These five are the fields Engine's own `Preset` shape shares. A specialist's `provider:` is accepted when the provider is in `providers:`, has its env var set, or has a `lykos login` in the pool.
 
 ### 1.2 Lykos-owned fields (14)
 

@@ -8,7 +8,7 @@
 ## 0. Filesystem & State Layout
 
 Lykos stores all local runtime state inside `.lykos/` at the repository root and `~/.lykos/` globally.
-It never writes its own state to `.lykos/`.
+It never writes its own state to `.pi/`.
 
 ```text
 ~/.lykos/
@@ -161,7 +161,7 @@ version: "0.1.0"
 
 # Third-party Engine extension declarations
 extensions:
-  - name: "engine-cache-optimizer"
+  - name: "pi-cache-optimizer"
     version: "2.8.6"
     scope: ["hop0"]
   - name: "lykos-repo-map"     # a default extension: ships in Lykos, at its version; omit it to switch it off
@@ -413,7 +413,7 @@ reviewer:
 #   - In workspace: `*.env`, `*.env.*` (except `*.env.example`), `.npmrc`, `*.pem`, `*.key`, `id_*`
 #   - In home: `~/.ssh/**`, `~/.aws/**`, `~/.gnupg/**`, `~/.netrc`, `~/.docker/config.json`, `~/.config/gh/**`, `~/.lykos/credentials.db*`
 # Protected writes (e.g. `.git/**`, `.config/git/**`, `.vscode/**`, `.idea/**`, `.husky/**`,
-# `.cargo/**`, `.devcontainer/**`, `.yarn/**`, `.mvn/**`, `.lykos/**`, `.lykos/**`,
+# `.cargo/**`, `.devcontainer/**`, `.yarn/**`, `.mvn/**`, `.lykos/**`, `.pi/**`,
 # `.github/workflows/**`, `~/.lykos/**`) always prompt for human approval (offering only
 # session allow) and cannot be pre-approved by `allow` rules, extra directories, or remembered approvals.
 # Exceptions to protected writes: Lykos worktrees (`~/.lykos/worktrees/**`) and memory files
@@ -473,7 +473,7 @@ path_rules:
 # way `edit` asks. It is offered only in a git repository; a folder without one, or a machine
 # without git, has no `commit` and the session's one notice says so.
 # With no paths it commits the workspace's changes (not the repository above it) and never
-# `.lykos/` or `.lykos/`; it is absent from a surface without `edit` or `write`.
+# `.lykos/` or `.pi/`; it is absent from a surface without `edit` or `write`.
 #   level: off       commands run here (default)
 #          auto      a container when a runtime answers; otherwise run here and say so
 #          required  refuse to start when no runtime answers
@@ -558,7 +558,7 @@ containment:
   # image: ""
   # containment.global_image is reserved for the loader (it holds the global
   # config's image); a file that sets it fails to load.
-  # Also: .git, .lykos and .lykos are read-only inside the container in every mode.
+  # Also: .git, .lykos and .pi are read-only inside the container in every mode.
 
 # Interception hooks
 hooks: []

@@ -196,7 +196,7 @@ export interface HarnessExtensionOpts {
    * call that would change a file (T143's one declaration) or whose declared
    * tier is not `read` is blocked on Engine's `tool_call`, before the tool runs —
    * the last of the read-only layers, catching what the tool list and the
-   * gate did not: a tool a Engine package registered, reached by any route.
+   * gate did not: a tool an Engine package registered, reached by any route.
    */
   readOnly?: boolean;
   /** T199: the extension host for tool_call veto handlers (lykos-seal, etc.). */

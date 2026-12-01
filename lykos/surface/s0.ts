@@ -177,7 +177,7 @@ export function parseInteractiveInput(line: string): ParsedInput {
   if (extensionCommand !== undefined) {
     return { kind: "extension-command", command: extensionCommand, args: arg };
   }
-  // T163: a Engine extension's command is Engine's to run — sent as text, as before
+  // T163: an Engine extension's command is Engine's to run — sent as text, as before
   // it was completable, so Engine's prompt path dispatches it.
   if (resolvePiCommandName(name) !== undefined) return { kind: "prompt", text: trimmed };
   if (!isOwnedName(name)) return { kind: "prompt", text: trimmed };

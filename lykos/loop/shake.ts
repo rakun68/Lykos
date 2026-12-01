@@ -105,7 +105,7 @@ export function planShake(
   return { id: randomUUID(), ts: new Date(now).toISOString(), tool_call_ids: ids.reverse(), tokens_saved: saved };
 }
 
-/** Every shake record in a Engine session's entries, in order. */
+/** Every shake record in an Engine session's entries, in order. */
 export function shakeRecordsFromEntries(
   entries: ReadonlyArray<{ type: string; customType?: string; data?: unknown }>,
 ): ShakeRecord[] {

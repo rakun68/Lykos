@@ -247,8 +247,8 @@ previous, and the palette stays open. Skills are one `Skills` row with their cou
 own, the name on the left and the description on the right over two rows, cut with `…` past them, searched by name
 and description; `Enter`
 puts the skill in the prompt. With no session, or before one has listed its skills, the engine server's `skills.list`
-runs Engine's loader as a session boots it: `~/.lykos/lykos-home/skills`, `.lykos/skills`, and in a trusted project
-`.lykos/skills` and `.agents/skills` up to the git root, and `~/.agents/skills`; a specialist's roster narrows it in a
+runs Engine's loader as a session boots it: `~/.lykos/skills`, `.lykos/skills`, and in a trusted project
+`.agents/skills` up to the git root, and `~/.agents/skills`; a specialist's roster narrows it in a
 session. `~/.claude/skills` is not read. A palette search finds commands, not skills. A slash command that does what an action does is that action's row,
 its name shown on the right when no key is bound (`Connect a provider` · `/connect`). `/help` lists every key of every group and
 the layer that set it.
@@ -467,7 +467,7 @@ The transcript (#44) follows OpenCode's `routes/session/grouping/` and `message-
   their whole width). The inline HTML a model writes (`<b>`, `<i>`,
   `<s>`, `<mark>`, `<a href>`, `<sub>`, `<sup>`, `<br>`, `<img>`, `<h1>`…, `<details>`) and entities are drawn
   too. LaTeX (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`) loses its delimiters and takes a background of its own;
-  what has a character is drawn as it (`\engine` → π, `\leq` → ≤, `x^2` → x², `x_1` → x₁, `\frac{a}{b}` → a/b,
+  what has a character is drawn as it (`\pi` → π, `\leq` → ≤, `x^2` → x², `x_1` → x₁, `\frac{a}{b}` → a/b,
   `\sqrt{x}` → √x, `\mathbb{R}` → ℝ), and a display formula is centred. `$5 and $10` stays as it is.
 - **The turn's word:** while the model works, a word from `BUSY_WORDS` (`transcript.rs`: `Prowling`, `Noodling`,
   `Hornswoggling`…) stands where `Thinking` would, the same one a turn in the transcript and beside the spinner in
@@ -588,7 +588,7 @@ question at a session's end are the session's system lines, as in the old TUI. `
 `/permissions`, `/output-style` and `/credential` are palette actions (Agent) that send the command;
 `/login` is `Connect a provider` and `/specialist` is `List specialists`.
 
-**The old TUI's last commands (#55).** `/handoff` (a skill), `/self-compact` (a Engine extension command),
+**The old TUI's last commands (#55).** `/handoff` (a skill), `/self-compact` (an Engine extension command),
 `/context` and `/followup` are not the TUI's, so it sends them to the session as typed and the session
 runs them as the old TUI's did (section 2.2). `/mode` holds: the session `lykos-tui` drives applies the
 interaction modes (section 3), which before #55 only the old TUI's approval prompt did. The old session

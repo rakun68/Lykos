@@ -35,7 +35,7 @@ import { createSpecialistGuardHandler } from "../tools/specialist-guard-extensio
 import type { ModelRuntime, CreateAgentSessionOptions, ToolCallEvent, createAgentSession } from "@lykos/coding-agent";
 import type { ResolvedConfig } from "../config/types.js";
 
-// Ticket 08: boot resolves Engine's agent dir through lykosHomeDir(); keep it off the real ~/.lykos/lykos-home.
+// Ticket 08: boot resolves Engine's agent dir through lykosHomeDir(); keep it off the real ~/.lykos.
 process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
 
 const FROZEN: BootArtifacts = {

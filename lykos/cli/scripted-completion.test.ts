@@ -35,7 +35,7 @@ const V = defaultExtensionVersion();
 
 describe("every slash command is in Tab completion (T163)", () => {
   it("offers built-ins, skills, Lykos extension commands and Engine extension commands, each with its source", async () => {
-    // A Engine extension, written against Engine's own API. Its `/help` collides with
+    // An Engine extension, written against Engine's own API. Its `/help` collides with
     // the built-in and can never run, so it is reported rather than offered.
     installPackage("demo-engine-cmd", {
       "index.js": [
