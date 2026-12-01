@@ -165,7 +165,7 @@ describe("AgentSession prompt characterization", () => {
 		expect(sawImage).toBe(true);
 	});
 
-	// Regression test for https://github.com/rakun68/Lykos/issues/9631
+	// Regression test for upstream issue #9631
 	it("uses the model selected by before_agent_start for image normalization", async () => {
 		let strictModel: Model<string> | undefined;
 		const harness = await createHarness({

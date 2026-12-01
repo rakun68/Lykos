@@ -78,6 +78,7 @@ const DROP_PATHS = [
 	"packages/coding-agent/src/main.ts",
 	"packages/coding-agent/src/rpc-entry.ts",
 	"packages/coding-agent/src/bun",
+	"packages/coding-agent/test/restore-sandbox-env.test.ts",
 	"packages/coding-agent/src/cli/setup.ts",
 	"packages/ai/src/cli.ts",
 	// Tests that invoke Pi's dropped CLI main / cli.ts directly
@@ -189,6 +190,10 @@ const REPLACEMENTS = [
 	[/@earendil-works\b/g, "@lykos"],
 	[/@mariozechner\b/g, "@lykos"],
 
+	// Upstream issue and pull request links point at Pi's tracker: keep the number, drop the link.
+	[/https:\/\/github\.com\/earendil-works\/pi\/issues\/(\d+)/g, "upstream issue #$1"],
+	[/https:\/\/github\.com\/earendil-works\/pi\/pull\/(\d+)/g, "upstream PR #$1"],
+
 	// GitHub repository URLs
 	[/https:\/\/github\.com\/earendil-works\/pi/g, "https://github.com/rakun68/Lykos"],
 	[/github\.com\/earendil-works\/pi/g, "github.com/rakun68/Lykos"],
@@ -208,6 +213,7 @@ const REPLACEMENTS = [
 
 	// Environment variables: PI_* -> LYKOS_*
 	[/\bPI_([A-Z0-9_]+)\b/g, "LYKOS_$1"],
+	[/\bPI_\*/g, "LYKOS_*"],
 
 	// Renamed file paths / import specifiers
 	[/\bpi-decision\.lazy\b/g, "lykos-decision.lazy"],
@@ -341,11 +347,13 @@ function renameFiles() {
 function transformText(content, file) {
 	const isLatexMath = LATEX_MATH_FILES.has(file);
 	const MATH_PI_TOKEN = "__LYKOS_PROTECTED_MATH_PI__";
+	// Unicode property escape `\p{Pi}` (initial punctuation), used by the vendored marked.
+	const UNICODE_PI_TOKEN = "__LYKOS_PROTECTED_UNICODE_PI__";
 	const LATEX_SLASH_PI_TOKEN = "__LYKOS_PROTECTED_LATEX_SLASH_PI__";
 	const LATEX_KEY_TOKEN = "__LYKOS_PROTECTED_LATEX_KEY__";
 	const LATEX_SYM_TOKEN = "__LYKOS_PROTECTED_LATEX_SYM__";
 
-	let text = content.replaceAll("Math.PI", MATH_PI_TOKEN);
+	let text = content.replaceAll("Math.PI", MATH_PI_TOKEN).replaceAll("\\p{Pi}", UNICODE_PI_TOKEN);
 	if (isLatexMath) {
 		text = text
 			.replaceAll("\\pi", LATEX_SLASH_PI_TOKEN)
@@ -361,7 +369,7 @@ function transformText(content, file) {
 		text = text.replaceAll("π", "lykos");
 	}
 
-	text = text.replaceAll(MATH_PI_TOKEN, "Math.PI");
+	text = text.replaceAll(MATH_PI_TOKEN, "Math.PI").replaceAll(UNICODE_PI_TOKEN, "\\p{Pi}");
 	if (isLatexMath) {
 		text = text
 			.replaceAll(LATEX_SLASH_PI_TOKEN, "\\pi")

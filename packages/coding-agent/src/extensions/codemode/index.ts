@@ -8,6 +8,7 @@
 
 import type { ExtensionAPI, ExtensionFactory, ToolRenderers } from "../../core/extensions/types.ts";
 import { SETTINGS_DEFAULTS } from "../../core/settings-defaults.ts";
+import { withFallbackRenderers } from "../../core/tools/renderers/fallback.ts";
 import type { CodemodeMode } from "../../core/settings-manager.ts";
 import { CODEMODE_TOOL_NAME, createCodemodeToolDefinition } from "./tool.ts";
 
@@ -40,7 +41,7 @@ export function createCodemodeExtension(options: CodemodeExtensionOptions = {}):
 		});
 		lykos.registerToolRenderer((toolName, next) => {
 			if (toolName !== CODEMODE_TOOL_NAME) return next();
-			return next() ?? codemodeToolRenderers;
+			return withFallbackRenderers(next(), codemodeToolRenderers);
 		});
 		lykos.registerTool({
 			...createCodemodeToolDefinition({

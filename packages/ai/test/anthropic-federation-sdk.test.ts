@@ -8,7 +8,7 @@ import { normalizeContext } from "../src/utils/transcript.ts";
 
 // Runs the real Anthropic SDK against a fake fetch to check how often the
 // workload identity federation token exchange happens.
-// https://github.com/rakun68/Lykos/issues/10177
+// upstream issue #10177
 
 function sseResponse(): Response {
 	const body = [

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
@@ -121,6 +122,26 @@ describe("P0.5 dependency scan against the target map", () => {
       [],
       violations.length > 0 ? `doc Pi violations:\n${violations.map(formatViolation).join("\n")}` : undefined,
     );
+  });
+
+  it("reference docs may name the guard, third-party packages and LaTeX, never the engine home", () => {
+    const root = mkdtempSync(join(tmpdir(), "lykos-doc-scan-"));
+    try {
+      mkdirSync(join(root, "docs", "reference"), { recursive: true });
+      const allowed = [
+        "It never writes its own state to `.pi/`.",
+        "# `.lykos/**`, `.pi/**`, and `.git`",
+        "- `pi-cache-optimizer` and `@tintinweb/pi-subagents` and `pi-hashline-edit`",
+        "`compat/pi-extensions.ts` adds `\"pi\"`; triggers `pi-threshold`, `pi-overflow`",
+        "follows `disler/self-compact-pi-agent`; `\\pi` → π",
+      ];
+      const banned = ["state lives in `~/.pi/agent`", "the pi engine", "a .pi folder"];
+      writeFileSync(join(root, "docs", "reference", "x.md"), [...allowed, ...banned].join("\n"));
+      const lines = scanRepoDocsRoot(root).map((v) => v.line);
+      assert.deepEqual(lines, [6, 7, 8]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("the root package manifest stays clean of Pi references (#65)", () => {

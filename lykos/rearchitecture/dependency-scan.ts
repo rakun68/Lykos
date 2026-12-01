@@ -288,6 +288,22 @@ export function scanProductionRoot(lykosRoot: string): Violation[] {
   return violations;
 }
 
+/**
+ * Names a reference doc may print because they are real and outside Lykos's control: the `.pi/`
+ * protection guard (ADR-0065 decision 7), third-party package names, the `"pi"` manifest key the
+ * compat module registers, stored ledger values, and the LaTeX Greek letter.
+ */
+function maskAllowedDocNames(line: string): string {
+  return line
+    .replace(/(?<!~\/)`\.pi(\/(\*\*)?)?`/g, "`__GUARD__`")
+    .replace(/(?<![~\w]\/|\w)\.pi\/(\*\*)?/g, "__GUARD__")
+    .replace(/`"pi"`/g, "`__MANIFEST_KEY__`")
+    .replaceAll("compat/pi-extensions", "compat/__compat__")
+    .replace(/\bpi-(cache-optimizer|subagents|hashline-edit|threshold|overflow)\b/g, "__NAME__-$1")
+    .replaceAll("self-compact-pi-agent", "self-compact-__NAME__-agent")
+    .replaceAll("\\pi", "\\__LATEX__");
+}
+
 function walkMarkdown(root: string, prefix = ""): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(root)) {
@@ -322,8 +338,9 @@ export function scanRepoDocsRoot(repoRoot: string): Violation[] {
     lines.forEach((rawLine, index) => {
       // Named exception: the one fork-attribution line in README.md (AGENTS.md).
       if (rel === "README.md" && /Lykos is a fork of Pi\b/.test(rawLine)) return;
+      const line = maskAllowedDocNames(rawLine);
       for (const { name, re } of BANNED_PI_PATTERNS) {
-        if (re.test(rawLine)) {
+        if (re.test(line)) {
           violations.push({
             file: rel,
             line: index + 1,

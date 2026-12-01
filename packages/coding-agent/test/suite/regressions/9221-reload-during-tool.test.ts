@@ -13,7 +13,7 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 	return { promise, resolve };
 }
 
-// Regression for https://github.com/rakun68/Lykos/issues/9221.
+// Regression for upstream issue #9221.
 describe("reload during an active session operation", () => {
 	let harness: Harness | undefined;
 

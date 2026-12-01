@@ -10,9 +10,9 @@ Lykos forks Pi (`earendil-works/pi`) and tracks upstream only on the maintainer'
   1. Optionally updates `upstream` from `--pi-repo` and `--tag`.
   2. Restores `packages/` and `LICENSE-PI` cleanly from `upstream` (preserving hydrated model data under `packages/ai/src/providers/data/`).
   3. Drops self-update, installer, share viewer, Pi's CLI `main`, docs/examples/changelogs, and their tests.
-  4. Mechanically renames Pi package names (`@earendil-works/pi-*` → `@lykos/*`), paths (`~/.pi/agent` → `~/.lykos`, `.pi` → `.lykos`), env vars (`PI_*` → `LYKOS_*`), `piConfig` → `lykosConfig`, filenames, identifiers, and strings. The vendored JSON Schema conformance fixtures retain their original input data.
+  4. Mechanically renames Pi package names (`@earendil-works/pi-*` → `@lykos/*`), paths (`~/.pi/agent` → `~/.lykos`, `.pi` → `.lykos`), env vars (`PI_*` → `LYKOS_*`), `piConfig` → `lykosConfig`, filenames, identifiers, and strings. Links to Pi's issues and pull requests become `upstream issue #N` / `upstream PR #N`: Lykos's tracker has no such numbers. The vendored JSON Schema conformance fixtures retain their original input data.
   5. Applies every `*.patch` in `scripts/upstream/patches/` in sorted order. If a patch fails to apply, the run stops immediately and names the failing patch.
-  6. Runs `verify-clean.mjs` to assert zero remaining matches for `\.pi\b`, `~/\.pi`, `\bPI_[A-Z]`, `@earendil-works`, `@mariozechner`, `pi\.dev`, `\bpi\b`, or `π`. The verifier allows JavaScript `Math.PI`, LaTeX Greek `\pi`/`π`, and the Greek letter in JSON Schema conformance fixtures.
+  6. Runs `verify-clean.mjs` to assert zero remaining matches for `\.pi\b`, `~/\.pi`, `\bPI_(?:[A-Z]|\*)`, `@earendil-works`, `@mariozechner`, `pi\.dev`, `\bpi\b`, or `π`. The rename and the verifier keep JavaScript `Math.PI` and the Unicode class `\p{Pi}`. The verifier also allows LaTeX Greek `\pi`/`π` and the Greek letter in JSON Schema conformance fixtures.
 - `verify-clean.mjs` — Standalone clean-tree verifier run automatically at the end of `sync.mjs`.
 - `patches/` — Ordered unified diff patches (`0001-*.patch`, ...) applied after the mechanical drop and rename.
 

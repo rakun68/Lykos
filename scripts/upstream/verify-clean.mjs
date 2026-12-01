@@ -34,7 +34,7 @@ export const SCHEMA_CONFORMANCE_FIXTURES = "packages/schema/test/fixtures/json-s
 const CHECKS = [
 	{ name: "\\.pi\\b", re: /\.pi\b/ },
 	{ name: "~\\/\\.pi", re: /~\/\.pi/ },
-	{ name: "\\bPI_[A-Z]", re: /\bPI_[A-Z]/ },
+	{ name: "\\bPI_(?:[A-Z]|\\*)", re: /\bPI_(?:[A-Z]|\*)/ },
 	{ name: "@earendil-works", re: /@earendil-works/i },
 	{ name: "@mariozechner", re: /@mariozechner/i },
 	{ name: "pi\\.dev", re: /pi\.dev/i },
@@ -81,7 +81,8 @@ export function verifyCleanPackages(repoRoot = process.cwd()) {
 		for (let i = 0; i < lines.length; i++) {
 			const line = lines[i];
 			// Mask JavaScript `Math.PI` before checking `\bpi\b`.
-			let scrubbed = line.replaceAll("Math.PI", "Math.__MATH_CONST__");
+			// Mask the Unicode property escape `\p{Pi}` (initial punctuation).
+			let scrubbed = line.replaceAll("Math.PI", "Math.__MATH_CONST__").replaceAll("\\p{Pi}", "\\p{__UNICODE_CLASS__}");
 			if (isLatexMath) {
 				// Mask LaTeX Greek letter `\pi`, `pi: "π"`, and math `π`.
 				scrubbed = scrubbed

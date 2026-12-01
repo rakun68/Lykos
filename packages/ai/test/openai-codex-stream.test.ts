@@ -283,7 +283,7 @@ describe("openai-codex streaming", () => {
 		expect(providerEventModels).toEqual([model, model, model, model, model]);
 	});
 
-	// Regression test for https://github.com/rakun68/Lykos/issues/9047
+	// Regression test for upstream issue #9047
 	it("processes a terminal SSE event without a trailing blank line", async () => {
 		const token = mockToken();
 		const sse = buildSSEPayload({ status: "completed" }).trimEnd();
@@ -1073,7 +1073,7 @@ describe("openai-codex streaming", () => {
 		expect(requestedToolChoice).toBe("required");
 	});
 
-	// Regression test for https://github.com/rakun68/Lykos/issues/12273
+	// Regression test for upstream issue #12273
 	it("sends the system prompt as a leading developer item instead of instructions", async () => {
 		const token = mockToken();
 		const requestBodies = captureSSERequestBodies();
@@ -2460,7 +2460,7 @@ describe("openai-codex streaming", () => {
 		});
 	});
 
-	// Regression test for https://github.com/rakun68/Lykos/issues/12269
+	// Regression test for upstream issue #12269
 	it("keeps sending input deltas in websocket-cached mode when the thinking level changes", async () => {
 		const token = mockToken();
 		const sentBodies: Array<{ input: unknown[]; previous_response_id?: string; reasoning?: unknown }> = [];

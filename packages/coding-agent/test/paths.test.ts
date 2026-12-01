@@ -41,7 +41,7 @@ describe("path comparison", () => {
 		Object.defineProperty(process, "platform", { value: platform });
 	}
 
-	// Regression test for https://github.com/rakun68/Lykos/issues/10488
+	// Regression test for upstream issue #10488
 	it("treats drive letters and path components case-insensitively on Windows", () => {
 		simulatePlatform("win32");
 		expect(getPathComparisonKey("c:\\Users\\me\\.agents\\skills")).toBe(

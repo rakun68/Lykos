@@ -80,6 +80,7 @@ import {
 } from "./compaction/index.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "./defaults.ts";
 import type { ToolHtmlRenderer } from "./export-html/index.ts";
+import { withFallbackRenderers } from "./tools/renderers/fallback.ts";
 import {
 	type AgentActivityOutcome,
 	type BoundaryContextPreview,
@@ -4485,15 +4486,14 @@ export class AgentSession {
 
 		// Create tool renderer if we have an extension runner (for custom tool HTML rendering)
 		const toolRenderer: ToolHtmlRenderer = createToolHtmlRenderer({
-			getToolRenderers: (name) => {
-				const resolved = withBuiltInRenderers(
-					name,
-					this._extensionRunner.resolveToolRenderers(name, () => this.getToolDefinition(name)),
-				);
-				if (resolved) return resolved;
-				if (name === "codemode") return codemodeRenderers;
-				return getMcpToolRenderers(name);
-			},
+			getToolRenderers: (name) =>
+				withFallbackRenderers(
+					withBuiltInRenderers(
+						name,
+						this._extensionRunner.resolveToolRenderers(name, () => this.getToolDefinition(name)),
+					),
+					name === "codemode" ? codemodeRenderers : getMcpToolRenderers(name),
+				),
 			theme,
 			cwd: this.sessionManager.getCwd(),
 		});

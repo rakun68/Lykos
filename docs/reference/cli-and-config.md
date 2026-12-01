@@ -558,7 +558,7 @@ containment:
   # image: ""
   # containment.global_image is reserved for the loader (it holds the global
   # config's image); a file that sets it fails to load.
-  # Also: .git, .lykos and .pi are read-only inside the container in every mode.
+  # Also: `.git`, `.lykos` and `.pi` are read-only inside the container in every mode.
 
 # Interception hooks
 hooks: []
