@@ -54,3 +54,4 @@ desktop.ini
 
 # The prebuilt lykos-tui npm install fetches (scripts/tui/install.mjs)
 vendor/tui/
+vendor/test-tools/

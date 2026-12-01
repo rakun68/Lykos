@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll } from "vitest";
 
 const SECRET_ENV = /_API_KEY$|_TOKEN$|_BASE_URL$|^AWS_|^CLOUDFLARE_|^GOOGLE_APPLICATION_CREDENTIALS$|^LYKOS_RADIUS_GATEWAY$/;
@@ -12,8 +13,9 @@ if (!nodeOptions.includes(MODEL_DATA_IMPORT)) {
 	process.env.NODE_OPTIONS = nodeOptions ? `${nodeOptions} ${MODEL_DATA_IMPORT}` : MODEL_DATA_IMPORT;
 }
 
-const originalHome = homedir();
-const toolsDir = join(originalHome, ".lykos", "bin");
+// fd and rg from `npm install` (scripts/test-hermetic/install-tools.mjs), inside this checkout, so the
+// find and grep tests do not depend on the real home folder.
+const toolsDir = fileURLToPath(new URL("../../vendor/test-tools/bin", import.meta.url));
 if (existsSync(toolsDir)) {
 	const pathKey = Object.keys(process.env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
 	const pathValue = process.env[pathKey] ?? "";

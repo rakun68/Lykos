@@ -20,7 +20,8 @@
     "test:full": "tsx scripts/test-run.ts",
     "test:engine": "node scripts/test-engine.mjs",
     "check:catalog": "npm --workspace @lykos/ai run check:model-data -- --strict-health",
-    "postinstall": "node scripts/tui/install.mjs"
+    "postinstall": "node scripts/tui/install.mjs && node scripts/test-hermetic/install-tools.mjs",
+    "setup:test-tools": "node scripts/test-hermetic/install-tools.mjs"
   },
   "engines": {
     "node": ">=22"
