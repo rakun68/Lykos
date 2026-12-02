@@ -663,9 +663,20 @@ export interface EngineSettingsConfig {
     compaction_costs?: boolean;
     reasoning_drops?: boolean;
   };
+  /** P24: Code Mode. `mode` and `inline_budget` also reach the engine; the rest are Lykos's own (`lykos/codemode/settings.ts`). */
   codemode?: {
+    /** Load the `codemode` tool, decided once at boot (D5). */
+    enabled?: boolean;
     mode?: "on" | "only";
     inline_budget?: number;
+    /** A script still running after this many milliseconds moves to the background (D7); 0 keeps it in the foreground. */
+    background_after_ms?: number;
+    /** At most this many background scripts at once; a new script is refused at start past it (D14). */
+    max_background?: number;
+    /** Consecutive counted script failures that turn Code Mode off for the session (D3). */
+    breaker_failures?: number;
+    /** Ask once before every script, showing the whole script (S8). */
+    ask?: boolean;
   };
 }
 

@@ -1588,7 +1588,7 @@ mod tests {
     #[test]
     fn the_old_slash_commands_are_palette_actions_that_send_them() {
         let mut app = app_with_session();
-        for (id, text) in [("lykos.mode", "/mode"), ("lykos.permissions", "/permissions"), ("lykos.output_style", "/output-style"), ("lykos.credential", "/credential")] {
+        for (id, text) in [("lykos.mode", "/mode"), ("lykos.permissions", "/permissions"), ("lykos.output_style", "/output-style"), ("lykos.codemode", "/codemode"), ("lykos.credential", "/credential")] {
             assert!(app.palette("").iter().any(|d| d.id == id), "{id} is in the palette");
             let actions = app.run(id, std::time::Instant::now(), 10);
             assert!(matches!(actions.as_deref(), Some([crate::app::Action::Prompt { text: t, .. }]) if t == text), "{id}: {actions:?}");
@@ -1733,7 +1733,7 @@ mod tests {
         let s = screen(&buf);
         assert!(s.contains("Press ctrl+p to see all available actions"), "{s}");
         assert!(s.contains("Leader") && s.contains("ctrl+x · default"), "{s}");
-        app.dialog = Some(Dialog::Help { scroll: 120 });
+        app.dialog = Some(Dialog::Help { scroll: 121 });
         draw(&app, &mut buf);
         assert!(screen(&buf).contains("Undo in input"), "scrolled to the input actions");
     }

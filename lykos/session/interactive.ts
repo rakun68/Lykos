@@ -382,6 +382,8 @@ export interface RunInteractiveLoopOpts {
   listOutputStyles?: () => string;
   /** T217: `/output-style <name>`. Switches output style mid-session via stream notice. */
   switchOutputStyle?: (name: string) => Promise<{ ok: true; report: string } | { ok: false; message: string }> | { ok: true; report: string } | { ok: false; message: string };
+  /** P24 T310: `/codemode [args]`. Shows the settings with their sources, or writes them; never changes this session. */
+  codemode?: (args: string) => string;
   /** T217: Drains a pending output-style-switch notice and style text to prepend to next turn. */
   takeOutputStyleNotice?: () => string | undefined;
   /**
@@ -1113,6 +1115,9 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         say(outcome.ok ? outcome.report : `lykos: specialist switch refused — ${outcome.message}`);
         return "ok";
       }
+      case "codemode":
+        say(opts.codemode ? opts.codemode(parsed.args) : "lykos: /codemode is not available on this session");
+        return "ok";
       case "output-style-list":
         if (!opts.listOutputStyles) {
           say("lykos: output style listing is not available on this session");

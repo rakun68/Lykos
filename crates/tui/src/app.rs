@@ -2464,6 +2464,7 @@ impl App {
             "lykos.mode" => return Some(self.command("/mode".into())),
             "lykos.permissions" => return Some(self.command("/permissions".into())),
             "lykos.output_style" => return Some(self.command("/output-style".into())),
+            "lykos.codemode" => return Some(self.command("/codemode".into())),
             "lykos.credential" => return Some(self.command("/credential".into())),
             "theme.switch" => return Some(self.open_list(List::Themes { initial: theme::c().name })),
             "theme.switch_mode" => self.switch_mode(),

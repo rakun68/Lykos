@@ -79,6 +79,7 @@ These five are the fields Engine's own `Preset` shape shares. A specialist's `pr
 | `rules` | Which **stream rules** load for this session (lands with P11) |
 | `delegate` | Whether this specialist may configure a delegated agent. When false, spawning as a subagent is refused. **No tool ceiling** — the specialist's own tool set is the answer, and containment does the limiting |
 | `containment` | Where this specialist's commands run: `level` (`off`, `auto`, `required`), `network` (`open`, `none`) and `image`, each optional. Unset means no opinion: project config, global config, then the default decide. A coordinator's stated level overrides it |
+| `codemode` | Code Mode for this specialist's sessions: `on`, `only` or `off`. Overrides `engine.codemode.enabled` and `mode` in both directions, so `off` turns it off where the project turned it on |
 | `memory` | Which memory backend this specialist uses. Local by default; an embeddings backend is a value here rather than a prohibition |
 
 `rules` and `memory` are **inert until their phases land**. `delegate` is enforced at spawn time: a specialist declaring `delegate: false` declines to configure a delegated agent. No shipped specialist sets an inert field,

@@ -191,6 +191,9 @@ import { currentPriceTable } from "../ledger/prices.js";
 import { AUTO_SEARCH_PROVIDER, resolveAutoSearchKeys, resolveSearchApiKey, type SearchBackendKeys } from "../tools/web-search.js";
 import { assembleOutputStyleHead, resolveOutputStyle } from "../config/output-styles.js";
 import { LiveRewind } from "./rewind.js";
+import { createLykosCodemodeExtension } from "../codemode/extension.js";
+import { resolveCodemode } from "../codemode/settings.js";
+import { EVAL_CODEMODE_NOTE, EVAL_TOOL_NAME } from "../tools/eval.js";
 
 /**
  * T86: the model's context window, if the registry knows it. Never guesses:
@@ -1205,6 +1208,16 @@ ${note}
   // tools_mode: override, or read-only) is exact — a resident extension tool
   // joins activeToolNames only if that explicit list names it.
   customTools.push(...extensionHost.toolDefinitions());
+  // P24 (T310): Code Mode, decided once here from the resolved config (a specialist's `codemode:` is a layer of it).
+  // A read-only child has its four read tools and nothing else, so it never loads. Its tool joins the final list
+  // the way every engine-extension tool does (`piExtensionToolNames`), fixed at boot.
+  const codemodeSettings = resolveCodemode(opts.resolvedConfig ?? {});
+  const codemodeExtension =
+    codemodeSettings.enabled && opts.readOnly !== true ? createLykosCodemodeExtension({ settings: codemodeSettings }) : undefined;
+  if (codemodeExtension !== undefined) {
+    const evalTool = customTools.find((t) => t.name === EVAL_TOOL_NAME);
+    if (evalTool !== undefined) evalTool.description = `${evalTool.description} ${EVAL_CODEMODE_NOTE}`;
+  }
   const explicitToolSet =
     opts.explicitToolNames !== undefined
       ? new Set(opts.explicitToolNames.map(canonicalToolName))
@@ -1277,7 +1290,7 @@ ${note}
     cwd,
     agentDir,
     settingsManager,
-    extensionFactories: [harnessExtension],
+    extensionFactories: codemodeExtension !== undefined ? [harnessExtension, codemodeExtension] : [harnessExtension],
     noExtensions: true,
     noThemes: true,
     additionalExtensionPaths: [...hostExtensions.paths, specialistGuardExtensionPath()],

@@ -67,6 +67,7 @@ Commands are dispatched locally without incurring LLM turns:
 - `/rewind`: Pick an earlier prompt, then restore code and conversation, conversation only, or code only, or summarize from here (or cancel). Summarize asks for an optional note ("add context for the summary (optional)"; Enter with none, Esc back) and makes one model call; the prompt and the turns after it become one summary in context, the files untouched (T265). A conversation rewind or a summarize puts the prompt back in the input box; nothing is deleted and `/rewind` has no redo (`sessions-and-archive.md` §2.2.1). A resumed session lists its prompts from before the resume too; rewinding the conversation to one ends the session and resumes it from its transcript there, same id, the prompt in the input box; summarize is refused for those (T264). Refused while a turn runs.
 - `/undo`, `/redo`: Undo the last prompt, code and conversation, the prompt back in the input box; each `/undo` goes one further. `/redo` takes back every undo since the last prompt at once and is refused once a prompt has been sent (OpenCode `session.undo`, `session.redo`; P5 #42, `sessions-and-archive.md` §2.2.1). Refused while a turn runs.
 - `/export [file]`: Write this session's conversation as Markdown to `file` (relative to the working directory), or with no file put it on the clipboard through OSC 52. Read from the transcript (sessions-and-archive §2.4). A session too large for the terminal's clipboard is refused with a message, never claimed as copied; the file form still works.
+- `/codemode [on|off|only] [--project|--global]`: Show Code Mode's settings, each with the layer that set it, and whether this session runs it (bare); or write `engine.codemode` for the next session. The session's tool list never changes (P24 T310).
 - `/output-style [name]`: List available output styles (bare) or switch active output style in stream (`<name>`).
 - `/fork`: End this session and continue in a copy of it, a new session forked from it at its last turn; the turns a rewind undid are not copied, and this session is kept as it is (`sessions-and-archive.md` §2.1.1; T266). Refused while a turn runs.
 - `/close-session`: Mark current session closed and exit.
@@ -585,7 +586,7 @@ verification_command`, or `unverified`) and each alert with its remedy. Every nu
 server's (`UsageData`, [engine-server.md](engine-server.md)), formatted as the old TUI formats it; the
 TUI opens no ledger and derives no number. The gate's verdict, the seal's checks and the outcome
 question at a session's end are the session's system lines, as in the old TUI. `/mode`,
-`/permissions`, `/output-style` and `/credential` are palette actions (Agent) that send the command;
+`/permissions`, `/output-style`, `/codemode` and `/credential` are palette actions (Agent) that send the command;
 `/login` is `Connect a provider` and `/specialist` is `List specialists`.
 
 **The old TUI's last commands (#55).** `/handoff` (a skill), `/self-compact` (an Engine extension command),

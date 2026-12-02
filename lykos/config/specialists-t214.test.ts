@@ -24,8 +24,9 @@ function project(yaml: string, name = "probe"): { cwd: string; globalDir: string
 }
 
 describe("T214: the vocabulary", () => {
-  it("is nineteen fields: mode gone, read_only and role in", () => {
-    assert.equal(SPECIALIST_FIELD_NAMES.length, 19);
+  // P24 added `codemode` (D9), the twentieth field; what T214 pins (mode out, read_only and role in) is unchanged.
+  it("is twenty fields: mode gone, read_only and role in", () => {
+    assert.equal(SPECIALIST_FIELD_NAMES.length, 20);
     const names = SPECIALIST_FIELD_NAMES as readonly string[];
     assert.ok(names.includes("read_only"));
     assert.ok(names.includes("role"));

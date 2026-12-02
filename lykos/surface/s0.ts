@@ -110,6 +110,8 @@ export type ParsedInput =
   | { kind: "output-style-list" }
   /** T217: `/output-style <name>` — switch output style mid-session. */
   | { kind: "output-style-switch"; name: string }
+  /** P24 T310: `/codemode [on|off|only] [--project|--global]` — show Code Mode's settings, or write them for the next session. */
+  | { kind: "codemode"; args: string }
   | { kind: "refuse-model"; spec?: string; persist?: boolean }
   /** P14.6 ticket 06: `/login <provider> [--api-key]` — the same flow as `lykos login`. `provider` is empty when none was typed. */
   | { kind: "login"; provider: string; apiKey: boolean }
@@ -206,6 +208,7 @@ export function parseInteractiveInput(line: string): ParsedInput {
   if (name === "compact") return { kind: "compact", hint: arg };
   if (name === "followup") return { kind: "followup", text: arg };
   if (name === "specialist") return arg.length > 0 ? { kind: "specialist-switch", name: arg } : { kind: "specialist-list" };
+  if (name === "codemode") return { kind: "codemode", args: arg };
   if (name === "output-style") return arg.length > 0 ? { kind: "output-style-switch", name: arg } : { kind: "output-style-list" };
   if (name === "login") {
     const words = arg.split(/\s+/).filter((w) => w.length > 0);
