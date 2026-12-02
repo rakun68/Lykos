@@ -1299,6 +1299,13 @@ export function refuseImages(model: { provider: string; id: string; input: reado
   return `${model.provider}/${model.id} takes no image input, so ${images.map((i) => i.path).join(", ")} cannot be attached`;
 }
 
+// The engine does not throw from `prompt()` when the provider fails: the turn ends with an assistant message
+// whose `stopReason` is "error". Unread, a 402 or 404 finished as an "ok" run with an empty answer.
+function throwOnProviderError(session: AgentSession): void {
+  const last = [...session.messages].reverse().find((m) => m.role === "assistant");
+  if (last?.role === "assistant" && last.stopReason === "error") throw new Error(last.errorMessage ?? "the model call failed");
+}
+
 export async function runStandaloneTask(input: RunStandaloneTaskInput): Promise<RunStandaloneTaskResult> {
   // T183: the caller is told what was skipped on every outcome, not only a finished session. A delegated session
   // always ends in a result (a throw becomes an `error`), so that does not depend on whether anything was skipped.
@@ -1815,6 +1822,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
   try {
     await session.prompt(input.prompt, promptImages !== undefined ? { images: promptImages } : undefined);
     await settle.settled();
+    throwOnProviderError(session);
   } catch (err) {
     runState = "error";
     sawError = err instanceof Error ? err.message : String(err);
@@ -1852,6 +1860,7 @@ ${decision.note}
         // the note above already said so.
         await session.prompt(input.prompt, promptImages !== undefined ? { images: promptImages } : undefined);
         await settle.settled();
+        throwOnProviderError(session);
         runState = "done";
         sawError = undefined;
       } catch (fallbackErr) {
