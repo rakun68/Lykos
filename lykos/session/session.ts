@@ -307,6 +307,8 @@ export interface RunStandaloneTaskInput {
   containmentRecord?: ContainmentRecord;
   /** T182: who passed `containmentLevel` to a child, named when the floor refuses it. Default `--containment`. */
   containmentAskedFrom?: string;
+  /** P24 T325: override `engine.codemode` settings for this run (used by `lykos_script`). */
+  codemodeOverride?: NonNullable<NonNullable<ResolvedConfig["engine"]>["codemode"]>;
   /**
    * T173: the container runtimes to consider when `containment.level` asks for
    * one — tests only. Absent means Podman and Docker as installed on this
@@ -1370,6 +1372,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
                 },
               }
             : {}),
+          ...(input.codemodeOverride !== undefined ? { engine: { codemode: input.codemodeOverride } } : {}),
           ...(input.outputStyle !== undefined ? { output_style: input.outputStyle } : {}),
         };
         return Object.keys(flags).length > 0 ? { flags } : {};

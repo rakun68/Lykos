@@ -253,8 +253,8 @@ export function specialistToolName(name: string): string {
   return "lykos_" + name.replace(/[^A-Za-z0-9_.-]/g, "_");
 }
 
-/** T223: the four asynchronous orchestration MCP tool names. */
-export const ASYNC_TOOL_NAMES: ReadonlySet<string> = new Set(["lykos_start", "lykos_status", "lykos_steer", "lykos_stop", "lykos_decide", "lykos_review_session", "lykos_cycle"]);
+/** T223/T325: the reserved asynchronous & script orchestration MCP tool names. */
+export const ASYNC_TOOL_NAMES: ReadonlySet<string> = new Set(["lykos_start", "lykos_status", "lykos_steer", "lykos_stop", "lykos_decide", "lykos_review_session", "lykos_cycle", "lykos_script"]);
 
 /** Whether a tool name matches one of the reserved asynchronous orchestration tools. */
 export function isReservedAsyncTool(toolName: string): boolean {
