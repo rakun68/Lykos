@@ -1307,4 +1307,19 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
       ["plan_id"],
     ),
   },
+  delegate: {
+    name: "delegate",
+    source: "lykos",
+    description:
+      "Delegate a batch of ambiguous cases to a specialist child session and validate each returned decision against a JSON Schema.",
+    parameters: objectSchema(
+      {
+        specialist: str("Specialist name to run the child session as (e.g. 'review', 'explore', 'general')."),
+        question: str("Question or decision rule the specialist must apply to every case."),
+        cases: { type: "array", description: "Ordered list of cases to decide." },
+        schema: { type: "object", description: "JSON Schema that every decision element must satisfy." },
+      },
+      ["specialist", "question", "cases", "schema"],
+    ),
+  },
 };

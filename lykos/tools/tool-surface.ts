@@ -241,6 +241,13 @@ export const TOOL_REGISTRY: readonly ToolRegistryEntry[] = [
     changesFiles: true,
   },
   {
+    name: "delegate",
+    residency: "mounted",
+    promptPresence: "hidden",
+    rationale: "P24 T324: delegate ambiguous cases to a specialist child session with JSON Schema validation, bounded by delegation.max_sessions.",
+    risk: { tier: "hard-write", idempotent: false, openWorld: true },
+  },
+  {
     name: "lsp",
     residency: "mounted",
     promptPresence: "hidden",
@@ -733,6 +740,8 @@ export const RUNTIME_AVAILABLE_TOOLS: ReadonlySet<string> = new Set([
   // P24 T323: preview-then-apply edit plans, mounted with `hidden` presence.
   'edit_plan',
   'apply_plan',
+  // P24 T324: structured case delegation from scripts and tool_call, mounted with `hidden` presence.
+  'delegate',
   // P10.4 (ticket 15, D9): the language-server client. Mounted with `hidden`
   // presence, so its schema is off the wire and `tool_call` is the only way
   // in. It enters this set at the moment it became reachable and not before.

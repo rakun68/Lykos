@@ -18,6 +18,7 @@ import { buildAstEditTool } from "./ast-edit.js";
 import { buildCommitTool, COMMIT_TOOL_NAME, CommitLog, type CommitRecord } from "./commit.js";
 import { buildAstGrepTool } from "./ast-grep.js";
 import { buildEditPlanTools, EditPlanStore } from "./edit-plan.js";
+import { buildDelegateCasesTool } from "./delegate-cases.js";
 import {
   buildCheckpointTools,
   newCheckpointProposalState,
@@ -610,6 +611,10 @@ export function loadTools(names: readonly string[], deps: LoadToolsDeps): Loaded
   const newContext = buildNewContextTool({
     ...(deps.spawnContext !== undefined ? { spawn: deps.spawnContext } : {}),
   });
+  // P24 T324: `delegate` mounted tool for structured case delegation from scripts and `tool_call`.
+  const delegateCases = buildDelegateCasesTool({
+    ...(deps.spawnContext !== undefined ? { spawn: deps.spawnContext } : {}),
+  });
   const yieldTool = buildYieldTool({
     state: yielded,
     ...(deps.yieldSchema !== undefined ? { schema: deps.yieldSchema } : {}),
@@ -655,6 +660,7 @@ export function loadTools(names: readonly string[], deps: LoadToolsDeps): Loaded
     ...checkpoints,
     ...context,
     newContext,
+    delegateCases,
     ...skills,
     yieldTool,
     ...(agentToolDef !== undefined ? [agentToolDef] : []),
