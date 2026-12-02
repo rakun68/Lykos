@@ -11,7 +11,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** The platforms a release has a binary for, by Node's platform-arch. */
-export const ASSETS = { "win32-x64": "lykos-tui-win32-x64.exe", "linux-x64": "lykos-tui-linux-x64" };
+export const ASSETS = {
+  "win32-x64": "lykos-tui-win32-x64.exe",
+  "linux-x64": "lykos-tui-linux-x64",
+  "darwin-arm64": "lykos-tui-darwin-arm64",
+  "darwin-x64": "lykos-tui-darwin-x64",
+};
 
 export function workspaceVersion(root) {
   const m = /\[workspace\.package\][^[]*?\nversion\s*=\s*"([^"]+)"/.exec(readFileSync(join(root, "Cargo.toml"), "utf8"));

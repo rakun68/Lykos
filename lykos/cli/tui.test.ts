@@ -99,7 +99,7 @@ describe("P5 #52: lykos opens lykos-tui", () => {
       const again = await install({ root, platform: "linux", arch: "x64", env, log: () => {} });
       assert.equal(again.cached, true);
       assert.equal(hits.length, 2, "the same version is not fetched again");
-      assert.match((await install({ root, platform: "darwin", arch: "arm64", env, log: () => {} })).error ?? "", /no prebuilt lykos-tui for darwin-arm64/);
+      assert.match((await install({ root, platform: "freebsd", arch: "x64", env, log: () => {} })).error ?? "", /no prebuilt lykos-tui for freebsd-x64/);
     } finally {
       server.close();
     }

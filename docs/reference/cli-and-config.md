@@ -94,7 +94,8 @@ The `lykos` executable provides the following commands:
 first, and passes `--trust-workspace` when the trust was not read from the store. The
 binary is `LYKOS_TUI_BIN`, else a source build at `target/release/`, else the prebuilt one `npm install`
 fetched into `vendor/tui/<platform>-<arch>/`. Its server command is this Node and this `lykos`, so it needs
-no `lykos` on `PATH`. Prebuilt binaries exist for `win32-x64` and `linux-x64` (static, musl): the `tui`
+no `lykos` on `PATH`. Prebuilt binaries exist for `win32-x64`, `linux-x64` (static, musl), `darwin-arm64` and
+`darwin-x64` (macOS is tested in CI only, never run by a maintainer): the `tui`
 workflow builds them and publishes them as the GitHub release `tui-v<version>` of the Cargo workspace's
 version, with `SHA256SUMS`; `scripts/tui/install.mjs` (the postinstall) checks the checksum and fetches
 once per version. A failed fetch leaves `npm install` passing and says how to get one.

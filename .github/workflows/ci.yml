@@ -1,4 +1,4 @@
-# Lykos's checks on every pull request and every push to main, on Linux. Each job has its own time limit
+# Lykos's checks on every pull request and every push to main, on Linux, and the Lykos suite on macOS too. Each job has its own time limit
 # (AGENTS.md, rule 11). The engine tests run here rather than on Windows, where 46 of them fail on symlink
 # permissions, path separators and line endings.
 #
@@ -52,8 +52,13 @@ jobs:
           git add -A packages LICENSE-PI
           git diff --cached --stat --exit-code
 
+  # macOS runs the Lykos suite here and nowhere else: no maintainer has a Mac.
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
