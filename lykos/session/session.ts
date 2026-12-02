@@ -326,7 +326,16 @@ export type RunStandaloneTaskResult =
   | { status: "ok"; sessionId: string; text: string | undefined; snapshot: DelegateSnapshot; containment?: ContainmentRecord; skippedExtensions?: string[]; denied?: DeniedAction[] }
   | { status: "blocked"; reason: string; skippedExtensions?: string[] }
   /** `sessionId` is present when the session got far enough to have a ledger row and a transcript. */
-  | { status: "error"; message: string; sessionId?: string; containment?: ContainmentRecord; skippedExtensions?: string[]; denied?: DeniedAction[] };
+  | {
+      status: "error";
+      message: string;
+      sessionId?: string;
+      /** The model call failed (a provider error or refused credentials): the task did not finish, whatever was verified. */
+      providerFailed?: true;
+      containment?: ContainmentRecord;
+      skippedExtensions?: string[];
+      denied?: DeniedAction[];
+    };
 
 /**
  * Waits until Engine is idle and no run's `agent_settled` handlers are still running. Engine's `waitForIdle` can
@@ -1301,9 +1310,10 @@ export function refuseImages(model: { provider: string; id: string; input: reado
 
 // The engine does not throw from `prompt()` when the provider fails: the turn ends with an assistant message
 // whose `stopReason` is "error". Unread, a 402 or 404 finished as an "ok" run with an empty answer.
+class ProviderCallError extends Error {}
 function throwOnProviderError(session: AgentSession): void {
   const last = [...session.messages].reverse().find((m) => m.role === "assistant");
-  if (last?.role === "assistant" && last.stopReason === "error") throw new Error(last.errorMessage ?? "the model call failed");
+  if (last?.role === "assistant" && last.stopReason === "error") throw new ProviderCallError(last.errorMessage ?? "the model call failed");
 }
 
 export async function runStandaloneTask(input: RunStandaloneTaskInput): Promise<RunStandaloneTaskResult> {
@@ -1813,6 +1823,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
 
   let runState: "done" | "aborted" | "error" = "done";
   let sawError: string | undefined;
+  let providerFailed = false;
   // T89: off unless `models.fallback.chain` is configured. Empty chain means
   // `decideFallback` returns "none" for every input, so this costs one
   // function call on the happy path and changes nothing else.
@@ -1826,6 +1837,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
   } catch (err) {
     runState = "error";
     sawError = err instanceof Error ? err.message : String(err);
+    providerFailed = err instanceof ProviderCallError || isAuthenticationError(err);
     if (isAuthenticationError(err)) {
       const envVar = resolveProviderEnvVar(model.provider, config.providers, modelRuntime);
       sawError = formatAuthenticationFailure(model.provider, envVar);
@@ -1863,6 +1875,7 @@ ${decision.note}
         throwOnProviderError(session);
         runState = "done";
         sawError = undefined;
+        providerFailed = false;
       } catch (fallbackErr) {
         // A failed fallback is reported as the ORIGINAL failure plus this
         // one. Replacing the first error with the second would hide why the
@@ -2076,6 +2089,7 @@ ${decision.note}
       status: "error",
       message: sawError ?? "standalone session ended in error",
       sessionId,
+      ...(providerFailed ? { providerFailed: true as const } : {}),
       ...(containment !== undefined ? { containment: containment.record } : {}),
       ...deniedOut,
     };

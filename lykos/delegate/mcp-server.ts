@@ -930,6 +930,10 @@ async function buildSessionOutcomeResult(
       }
     }
 
+    // T236 (G3, G4): a model call that failed (a provider outage mid-run, a 402) on a session that already has an ended
+    // row is still an error, whatever the verification says: the task did not finish. A cycle reads it as an environment
+    // error and never as a finished run. Other errors keep the result the store gives (T220).
+    const runEndedInError = outcome?.outcome === "error" && outcome.provider_error === true && stoppedReason === undefined;
     let finalOutcome: "ok" | "unverified" | "disputed" | "error" | "needs_answer";
     if (sealError !== undefined) {
       finalOutcome = "error";
@@ -939,6 +943,8 @@ async function buildSessionOutcomeResult(
       finalOutcome = "needs_answer";
     } else if (outcome?.outcome === "disputed") {
       finalOutcome = "disputed";
+    } else if (runEndedInError) {
+      finalOutcome = "error";
     } else if (sealReport?.status === "created") {
       finalOutcome = "ok";
     } else if (verification?.outcome === "failed") {
@@ -1056,7 +1062,7 @@ async function buildSessionOutcomeResult(
     let nextToken: NextToken;
     if (sealError !== undefined) {
       nextToken = "fix_environment";
-    } else if (finalOutcome === "error" && !hasEndedSession) {
+    } else if (finalOutcome === "error" && (!hasEndedSession || runEndedInError)) {
       nextToken = "fix_environment";
     } else if (sealReport?.status === "tampered" || sealReport?.status === "tamper_attempted") {
       nextToken = "inspect_seal";
@@ -1104,8 +1110,8 @@ async function buildSessionOutcomeResult(
       ...(outcome && "denied" in outcome && outcome.denied ? { denied: outcome.denied } : {}),
       ...(outcome && "refusals" in outcome && outcome.refusals ? { refusals: outcome.refusals } : {}),
       ...(unansweredQuestions && unansweredQuestions.length > 0 ? { unanswered_questions: unansweredQuestions } : {}),
-      // T236 (G3, G4): a run that ended in an error (a provider outage mid-run) on a session that already has an ended row
-      // is otherwise read from that row, as a run that finished. The error is said here, so a cycle never treats it as one.
+      // T236 (G3, G4): any other run that ended in an error on a session that already has an ended row is read from
+      // that row, as a run that finished. The error is said here, so a cycle never treats it as one.
       ...(outcome?.outcome === "error" && finalOutcome !== "error" && stoppedReason === undefined ? { runner_error: outcome.message } : {}),
     };
 

@@ -269,6 +269,28 @@ describe("T243: sessions are owned in the project ledger", () => {
     const result = await runDelegated(ws, { brief: "x" }, { trustSource: "flag", run });
     assert.equal(result.answer, "the last step");
   });
+
+  it("a provider error after the session ended is the run's outcome, with the provider's message", async () => {
+    const ws = workspace();
+    const run: SessionRunner = async ({ request }) => {
+      const id = request.newSessionId!;
+      const ledgerPath = defaultLedgerPath(ws);
+      mkdirSync(dirname(ledgerPath), { recursive: true });
+      const ledger = openLedgerSync(ledgerPath);
+      try {
+        ledger.startSession({ id, brief: "x", executionShape: "mcp_worker", runtime: "host", workspace: ws, captureMode: "stream" });
+        const file = new TranscriptWriter(ledgerPath, id).finalize();
+        ledger.endSession({ id, transcriptPath: file.path, transcriptSha256: file.sha256, transcriptBytes: file.bytes } as Parameters<typeof ledger.endSession>[0]);
+      } finally {
+        ledger.close();
+      }
+      return { outcome: "error", message: "402: Insufficient Balance", provider_error: true, sessionId: id };
+    };
+    const result = await runDelegated(ws, { brief: "x" }, { trustSource: "flag", run });
+    assert.equal(result.outcome, "error", JSON.stringify(result));
+    assert.equal(result.message, "402: Insufficient Balance");
+    assert.equal(result.next, "fix_environment");
+  });
 });
 
 describe("T243: the step cap is enforced and reported from one count (R13)", () => {
