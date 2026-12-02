@@ -56,6 +56,7 @@ function makeStub(): typeof createAgentSession {
         abort: () => {},
         subscribe: () => () => {},
         prompt: async () => {},
+        messages: [],
         waitForIdle: async () => {},
         dispose: () => {},
       },

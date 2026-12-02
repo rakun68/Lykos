@@ -378,6 +378,7 @@ function makeStub(onSession?: (opts: CreateAgentSessionOptions) => void): typeof
         abort: () => {},
         subscribe: () => () => {},
         prompt: async () => {},
+        messages: [],
         waitForIdle: async () => {},
         dispose: () => {},
       },

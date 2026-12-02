@@ -32,6 +32,7 @@ const stubSession = (async (opts: CreateAgentSessionOptions = {}) => ({
     abort: () => {},
     subscribe: () => () => {},
     prompt: async () => {},
+    messages: [],
     waitForIdle: async () => {},
     dispose: () => {},
   },
