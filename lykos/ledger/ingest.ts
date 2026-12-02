@@ -26,8 +26,9 @@ import { priceCall } from "./prices.js";
 import { formatSessionSummary, loadSessionSummary } from "./summary.js";
 import { estimateTokensChars4, measureToolset, piDefaultBaseline, schemaShareOfPrompt } from "./tool-schema.js";
 import { currentGitCommit, isGitDirty, resolveProject } from "../session/identity.js";
-import { TranscriptWriter, transcriptDir, writeSessionMeta, type ToolCallEvent } from "../session/transcript.js";
+import { readTranscript, TranscriptWriter, transcriptDir, writeSessionMeta, type ToolCallEvent } from "../session/transcript.js";
 import type { LiveTranscriptRecorder } from "../session/live-capture.js";
+import { summarizeScriptMetrics } from "../codemode/metrics.js";
 
 export interface DelegateUsageCall {
   hop?: string | number;
@@ -314,6 +315,11 @@ export interface DelegateSnapshot {
   };
   /** T34.3 (docs/15-phase3-tasks.md): count of `session.steer()` calls on the standalone interactive path — the first writer `sessions.human_interventions` has ever had. */
   humanInterventions?: number;
+  /** P24 T312/T313: Code Mode classified failure count (D3) and breaker trip state. */
+  codemode?: {
+    failures?: number;
+    breakerTripped?: boolean;
+  };
   /** T29 (docs/10-phase2-tasks.md, lykos/config/extensions.ts): which
    * declarative third-party extensions were in force this session. Written
    * host-side by the session engine, not by this module. */
@@ -1588,6 +1594,10 @@ function ingestSnapshotBody(
     );
   }
   const parentTranscript = parentWriter?.finalize();
+  const scriptMetrics =
+    parentTranscript !== undefined
+      ? summarizeScriptMetrics(readTranscript(parentTranscript.path).events, snap.codemode)
+      : undefined;
   ledger.endSession({
     ...end,
     // The run's real end (snap.finishedAt, falling back to "now" — same as
@@ -1600,6 +1610,7 @@ function ingestSnapshotBody(
           transcriptBytes: parentTranscript.bytes,
         }
       : {}),
+    ...(scriptMetrics !== undefined ? scriptMetrics : {}),
   });
 
   // T5.1: printed at the end of every run (stderr, from the caller — stdout is

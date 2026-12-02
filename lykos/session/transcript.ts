@@ -51,6 +51,10 @@ export interface ToolCallEvent {
    * same id. A start with no result is a call whose outcome is unknown.
    */
   tool_call_id?: string;
+  /** P24 T312: the enclosing `codemode` call's id, when this call ran inside a script. */
+  parent_tool_call_id?: string;
+  /** P24 T312/T318: the background job id, when a moved script made this call. */
+  job_id?: string;
 }
 
 export interface UsageEvent {
@@ -152,6 +156,10 @@ export interface ToolResultEvent {
   name: string;
   state: "ok" | "error";
   tool_call_id?: string;
+  /** P24 T312: the enclosing `codemode` call's id, when this result belongs to a nested call. */
+  parent_tool_call_id?: string;
+  /** P24 T312/T318: the background job id, when a moved script produced this result. */
+  job_id?: string;
   result?: unknown;
   /**
    * P4 T146: this call succeeded and is file-changing by the tool registry's

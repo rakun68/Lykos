@@ -808,6 +808,95 @@ function runCompareReport(ledger: Ledger, flag: string): number {
   return 0;
 }
 
+interface ScriptStatsModelRow {
+  model: string;
+  sessions: number;
+  script_calls: number;
+  script_failures: number;
+  script_nested_calls: number;
+  script_breaker_tripped: number;
+}
+
+/** P24 T312 (D3): script calls and failures per model, read from `sessions.script_*`. */
+export function writeScriptStatsByModel(ledger: Ledger, fromIso?: string): void {
+  const where = fromIso !== undefined ? "WHERE started_utc >= ? AND script_calls > 0" : "WHERE script_calls > 0";
+  const params = fromIso !== undefined ? [fromIso] : [];
+  let rows: ScriptStatsModelRow[];
+  try {
+    rows = ledger.db
+      .prepare(
+        `SELECT
+           COALESCE(model, '(unknown)') AS model,
+           COUNT(*)                     AS sessions,
+           SUM(script_calls)            AS script_calls,
+           SUM(COALESCE(script_failures, 0))        AS script_failures,
+           SUM(COALESCE(script_nested_calls, 0))    AS script_nested_calls,
+           SUM(COALESCE(script_breaker_tripped, 0)) AS script_breaker_tripped
+         FROM sessions
+         ${where}
+         GROUP BY COALESCE(model, '(unknown)')
+         ORDER BY script_calls DESC, model ASC`,
+      )
+      .all(...params) as ScriptStatsModelRow[];
+  } catch {
+    return;
+  }
+  if (rows.length === 0) return;
+  stdoutWrite("\ncode mode scripts by model\n");
+  for (const r of rows) {
+    const breaker = r.script_breaker_tripped > 0 ? `  breaker=${r.script_breaker_tripped}` : "";
+    stdoutWrite(
+      `  ${pad(truncate(r.model, 36), 36)}  scripts=${r.script_calls}  failures=${r.script_failures}  nested=${r.script_nested_calls}${breaker}\n`,
+    );
+  }
+}
+
+export function runStats(ledgerPath: string, opts: { since?: string } = {}): number {
+  if (!existsSync(ledgerPath)) {
+    stdoutWrite(`no ledger at ${ledgerPath} yet — nothing has been recorded.\n`);
+    return 0;
+  }
+  const ledger = openLedgerSync(ledgerPath);
+  try {
+    const days = opts.since !== undefined ? parseSinceDays(opts.since) : undefined;
+    if (opts.since !== undefined && days === null) {
+      stdoutWrite(`lykos stats: expected "<N>d" (e.g. "7d"), got "${opts.since}"\n`);
+      return 1;
+    }
+    const fromIso = days !== undefined && days !== null ? new Date(Date.now() - days * 86_400_000).toISOString() : undefined;
+    const rows = ledger.db
+      .prepare(
+        `SELECT
+           COALESCE(model, '(unknown)') AS model,
+           COUNT(*)                     AS sessions,
+           SUM(COALESCE(script_calls, 0))           AS script_calls,
+           SUM(COALESCE(script_failures, 0))        AS script_failures,
+           SUM(COALESCE(script_nested_calls, 0))    AS script_nested_calls,
+           SUM(COALESCE(script_breaker_tripped, 0)) AS script_breaker_tripped
+         FROM sessions
+         ${fromIso !== undefined ? "WHERE started_utc >= ? AND script_calls > 0" : "WHERE script_calls > 0"}
+         GROUP BY COALESCE(model, '(unknown)')
+         ORDER BY script_calls DESC, model ASC`,
+      )
+      .all(...(fromIso !== undefined ? [fromIso] : [])) as ScriptStatsModelRow[];
+    if (rows.length === 0) {
+      stdoutWrite("no Code Mode script runs recorded yet.\n");
+      return 0;
+    }
+    stdoutWrite("lykos stats — code mode scripts by model\n");
+    stdoutWrite("─".repeat(63) + "\n");
+    for (const r of rows) {
+      const breaker = r.script_breaker_tripped > 0 ? `  breaker=${r.script_breaker_tripped}` : "";
+      stdoutWrite(
+        `  ${pad(truncate(r.model, 36), 36)}  scripts=${r.script_calls}  failures=${r.script_failures}  nested=${r.script_nested_calls}${breaker}\n`,
+      );
+    }
+    return 0;
+  } finally {
+    ledger.close();
+  }
+}
+
 export function runCost(ledgerPath: string, opts: CostOptions = {}): number {
   const hasLedger = existsSync(ledgerPath);
 
@@ -889,6 +978,7 @@ export function runCost(ledgerPath: string, opts: CostOptions = {}): number {
     writeLedgerSchemaTax(ledger);
     writeExtensionSchemaTax(ledger, currentId?.id);
     writePriceBasisBreakdown(ledger);
+    writeScriptStatsByModel(ledger);
 
     return 0;
   } finally {

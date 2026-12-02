@@ -79,6 +79,14 @@ cleanly (killed, or a call with no result), a `recovery` event is written after 
 `git status --short`, `git diff --stat` and the ids of the interrupted calls. The replay ends with
 the same text.
 
+**Nested calls (P24 T312).** A tool call made from inside a `codemode` script carries
+`parent_tool_call_id` (and `job_id` when run from a moved background script) on both its `tool_call`
+and `tool_result` events. The full nested result is kept in `tool_result.result`, redacted like every
+other result. `lykos show <session>` prints nested calls indented under their parent `codemode` call,
+labels any unpaired `tool_call` (direct or nested, e.g. after a crash mid-script) as `state=unknown`,
+and `lykos show <session> --call <id>` prints one call with its nested calls and their full results.
+`--json` carries `parent_tool_call_id` on every nested event.
+
 Reopening a transcript drops a partial trailing record (a process killed mid-write) and continues
 the turn index and the artifact numbering. Because a resume continues the same transcript, a
 resumed run killed before its own ingest leaves the file longer than its recorded hash: the resume
