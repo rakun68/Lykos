@@ -69,8 +69,8 @@ export interface EventSource {
  * to run.
  */
 export interface TranscriptRecorder {
-  /** T264: `typed`, the prompt as typed, when `text` (as sent) differs from it. */
-  userMessage(text: string, typed?: string): void;
+  /** T264: `typed`, the prompt as typed, when `text` (as sent) differs from it. T319: `automatic` for job-wake turns. */
+  userMessage(text: string, typed?: string, opts?: { automatic?: boolean }): void;
   steer(text: string, mode?: "steer" | "follow_up"): void;
   answer(question: string, answer: string): void;
   intervention(action: string, detail?: string): void;
@@ -169,8 +169,13 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
     this.writer.append(event);
   }
 
-  userMessage(text: string, typed?: string): void {
-    this.append({ kind: "user_message", text, ...(typed !== undefined && typed !== text ? { typed } : {}) });
+  userMessage(text: string, typed?: string, opts?: { automatic?: boolean }): void {
+    this.append({
+      kind: "user_message",
+      text,
+      ...(typed !== undefined && typed !== text ? { typed } : {}),
+      ...(opts?.automatic === true ? { automatic: true as const } : {}),
+    });
   }
 
   steer(text: string, mode: "steer" | "follow_up" = "steer"): void {

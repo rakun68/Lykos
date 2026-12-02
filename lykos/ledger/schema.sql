@@ -360,6 +360,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   script_output_bytes         INTEGER,
   script_nested_result_bytes  INTEGER,
   script_breaker_tripped      INTEGER,
+  -- P24 T319 (D13): turns started automatically by background job completions.
+  -- NO DEFAULT: NULL on rows before T319 (never backfilled).
+  automatic_turns             INTEGER,
 
   -- T110 (docs/28-phase17-tasks.md): the reviewer that did not write the code.
   -- P4 T149: nothing writes these any more — the reviewer is the

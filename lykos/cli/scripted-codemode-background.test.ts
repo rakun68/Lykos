@@ -113,8 +113,10 @@ describe("P24 T318: background scripts", () => {
         script('return "FG_OK:" + (10 + 32)'),
         (ctx) => {
           assert.match(lastToolResult(ctx).text, /FG_OK:42/);
-          return reply(say("done"));
+          // Stop the remaining background script so D15 headless wait finishes cleanly.
+          return reply(call("tool_call", { name: "hub", arguments: { op: "stop", id: job2 } }));
         },
+        reply(say("done")),
       ],
     });
     assert.equal(run.unusedSteps, 0);
@@ -122,24 +124,36 @@ describe("P24 T318: background scripts", () => {
   });
 
   it("D14: two moved scripts do not block a third foreground script when max_background allows it", async () => {
+    let job1 = "";
+    let job2 = "";
     const run = await runScriptedSession({
       config: bgConfig(500, 4),
       files: { "a.txt": "ok\n" },
       script: [
         script(`await tools.bash({ command: ${JSON.stringify(sleepCmd(3000))} }); return "bg1"`),
         (ctx) => {
-          assert.match(lastToolResult(ctx).text, /still running in the background/);
+          const text = lastToolResult(ctx).text;
+          assert.match(text, /still running in the background/);
+          job1 = /job `(job-[^`]+)`/.exec(text)?.[1] ?? "";
+          assert.ok(job1);
           return script(`await tools.bash({ command: ${JSON.stringify(sleepCmd(3000))} }); return "bg2"`);
         },
         (ctx) => {
-          assert.match(lastToolResult(ctx).text, /still running in the background/);
+          const text = lastToolResult(ctx).text;
+          assert.match(text, /still running in the background/);
+          job2 = /job `(job-[^`]+)`/.exec(text)?.[1] ?? "";
+          assert.ok(job2);
           // Both foreground worker slots (pool size 2) would be blocked if moving hadn't released them.
           return script('return "THIRD_FG_RAN"');
         },
         (ctx) => {
           assert.match(lastToolResult(ctx).text, /THIRD_FG_RAN/);
-          return reply(say("done"));
+          return reply(
+            call("tool_call", { name: "hub", arguments: { op: "stop", id: job1 } }),
+            call("tool_call", { name: "hub", arguments: { op: "stop", id: job2 } }),
+          );
         },
+        reply(say("done")),
       ],
     });
     assert.equal(run.unusedSteps, 0);
@@ -174,14 +188,18 @@ describe("P24 T318: background scripts", () => {
         script(`await tools.bash({ command: ${JSON.stringify(sleepCmd(15000))} }); return "never"`),
         (ctx) => {
           assert.match(lastToolResult(ctx).text, /still running in the background/);
-          // End session immediately while the moved script is still running.
-          return reply(say("ending now"));
+          // Start a fast shell job so D15 wakes after ~150ms, hits end-of-script error, and triggers session-end `stopAll()` while the 15s script is still running.
+          return reply(call("tool_call", { name: "hub", arguments: { op: "start", command: sleepCmd(150) } }));
         },
+        reply(say("ending now")),
       ],
     });
-    assert.equal(run.unusedSteps, 0);
-    assert.equal(run.result.status, "ok", JSON.stringify(run.result));
-    const row = run.session();
+    assert.equal(run.result.status, "error");
+    const row = run.query(
+      "SELECT transcript_path, script_failures FROM sessions WHERE id = ?",
+      run.result.sessionId,
+    )[0] as { transcript_path: string; script_failures: number };
+    assert.ok(row?.transcript_path);
     const { events } = readTranscript(String(row.transcript_path));
     const cancelled = events.find(
       (e): e is typeof e & ToolResultEvent => e.kind === "tool_result" && e.name === "codemode" && e.job_id !== undefined,

@@ -208,6 +208,8 @@ export interface HarnessExtensionOpts {
   specCheck?: { recorded(): boolean };
   /** P24 T313: notified when a `tool_call` hook vetoes a nested call (seal, spec check, pre_tool hook, readOnly). */
   onNestedRefusal?: (parentToolCallId: string, toolCallId: string, reason: string) => void;
+  /** P24 T319 (D13): drains notices from background jobs that finished while a turn was running. */
+  drainJobNotices?: () => string[];
   /** Test seam. Defaults to the real environment. */
   env?: NodeJS.ProcessEnv;
 }
@@ -423,6 +425,11 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
           const actualName = resolveActualToolName(e.toolName, e.input) ?? e.toolName ?? "";
           const actualArgs = resolveActualToolArgs(e.toolName, e.input) ?? e.input ?? {};
           for (const n of await opts.extensionHost.runToolResult(actualName, actualArgs, e.isError === true)) pendingPreToolNotes.push(n);
+        }
+
+        // P24 T319 (D13): background jobs that ended while this turn ran ride the next top-level tool result.
+        if (opts.drainJobNotices !== undefined && (event as { parentToolCallId?: string }).parentToolCallId === undefined) {
+          for (const n of opts.drainJobNotices()) pendingPreToolNotes.push(n);
         }
 
         // T102: counted before anything else and affecting nothing — this is

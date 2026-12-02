@@ -590,7 +590,7 @@ export function loadTools(names: readonly string[], deps: LoadToolsDeps): Loaded
   const checkpointProposals = newCheckpointProposalState();
   const yielded = newYieldState();
   const context = buildContextTools({ scratch });
-  const checkpoints = buildCheckpointTools({ cwd: deps.cwd, state: checkpointProposals });
+  const checkpoints = buildCheckpointTools({ cwd: deps.cwd, state: checkpointProposals, jobs });
   const skills = buildSkillTools({
     cwd: deps.cwd,
     gate: deps.gate,

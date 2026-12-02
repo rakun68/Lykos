@@ -184,6 +184,7 @@ import {
   type RepoMapPolicy,
 } from "../context/repo-map.js";
 import { stderrWrite } from "../io-mode.js";
+import { JobWakeQueue } from "./job-wake.js";
 import { LiveTranscriptRecorder } from "./live-capture.js";
 import { readSessionMeta, transcriptDir, type SessionResumeContract } from "./transcript.js";
 import { currentGitCommit, gitStatus, isGitDirty } from "./identity.js";
@@ -556,6 +557,8 @@ export interface BootedStandaloneSession {
   specialistName?: string;
   /** T214 (ADR-0043): the read-only posture for live interactive switching. */
   readOnlyPosture?: ReadOnlyPosture;
+  /** P24 T319 (D13, D15): per-session background job wake queue. */
+  jobWake: JobWakeQueue;
   /** P24 T313/T318: per-session Code Mode breaker, `only`-mode trip message, and background completion sink. */
   codemode?: {
     breaker: CodemodeBreaker;
@@ -1077,6 +1080,8 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
   const codemodeBreaker = codemodeEnabled ? new CodemodeBreaker(codemodeSettings.breakerFailures, codemodeSettings.mode) : undefined;
   const codemodeRefusals = codemodeEnabled ? new NestedRefusalTracker() : undefined;
   let codemodeBreakerTripMsg: string | undefined;
+  // P24 (T319): one wake queue per session, fed by `JobRegistry.onEnd` for both scripts and shell jobs.
+  const jobWake = new JobWakeQueue();
   // T263: the live session's rewind, told by the harness which checkpoint each turn started from.
   const rewind = new LiveRewind(checkpointEnabled ? cwd : undefined);
   const harnessExtension = createHarnessExtension({
@@ -1095,6 +1100,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
             codemodeRefusals.recordRefusal(parentId, callId, reason),
         }
       : {}),
+    drainJobNotices: () => jobWake.drain(),
     ...((neutralHead ? bootArtifacts.toolNames : app.requestToolNames).includes(TASK_LIST_TOOL_NAME) ? { taskList } : {}),
     ...(postEditPolicy.enabled && postEditPolicy.command !== undefined
       ? { postEdit: { policy: postEditPolicy, state: postEditState, events, run: createCommandRunner(executor) } }
@@ -1145,8 +1151,11 @@ ${note}
     {
     cwd,
     ...(opts.stateRoot !== undefined ? { stateRoot: opts.stateRoot } : {}),
-    // T232: a job's end is an extension event; the seal guard restores what the job changed.
-    onJobEnd: (job) => extensionHost.emitJobEnd(job),
+    // T232 + T319: a job's end is an extension event (seal guard) and feeds the wake queue (D13).
+    onJobEnd: (job) => {
+      jobWake.onJobEnd(job);
+      return extensionHost.emitJobEnd(job);
+    },
     // T179: `commit` needs a repository and a git binary, which the one probe above already settled.
     commitEnabled: gitState === "repo",
     // T179: a commit is written to the ledger the moment it is made. A session that is killed has no
@@ -1491,6 +1500,7 @@ ${note}
     denials,
     lsp,
     jobs,
+    jobWake,
     executor,
     ...(opts.containment !== undefined ? { containment: opts.containment } : {}),
     ...(opts.withheld && opts.withheld.length > 0 ? { withheld: [...opts.withheld] } : {}),

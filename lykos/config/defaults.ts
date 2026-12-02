@@ -414,6 +414,10 @@ export const SHIPPED_DEFAULTS: ResolvedConfig = {
   },
   // T217: output style. Default is "default".
   output_style: "default",
+  // P24 T319 (D13, §9): consecutive automatic turns from background job completions before waiting for a user message.
+  jobs: {
+    max_automatic_turns: 5,
+  },
   // P24: Code Mode. Off while P24 is built; the commit that closes P24 turns it on (D5). `inline_budget` is left
   // to the engine's own default.
   engine: {

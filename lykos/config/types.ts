@@ -775,6 +775,11 @@ export interface ConfigFile {
    */
   /** T217 (issue #72, ADR-0045): output style name ("default", "minimal", etc.). */
   output_style?: string;
+  /** P24 T319 (D13): background job wake settings. */
+  jobs?: {
+    /** Consecutive automatic turns from background job completions before waiting for user input. Default 5. */
+    max_automatic_turns?: number;
+  };
   instructions?: string;
 
   // --- Specialists ticket 02 (ADR-0015): the remaining engine-compatible and
@@ -878,6 +883,10 @@ export interface ResolvedConfig {
   /** Specialists ticket 01. Empty string means no specialist instructions selected. */
   /** T217 (issue #72, ADR-0045): output style name ("default", "minimal", etc.). */
   output_style: string;
+  /** P24 T319 (D13): background job wake settings. */
+  jobs: {
+    max_automatic_turns: number;
+  };
   instructions: string;
 
   // --- Specialists ticket 02. Unlike every field above, these stay OPTIONAL on

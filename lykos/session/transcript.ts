@@ -97,6 +97,8 @@ export interface UserMessageEvent {
   text: string;
   /** T264: as the person typed it, when a notice was put before it; what a rewind puts back in the input box. */
   typed?: string;
+  /** P24 T319 (D13): set when a background job completion started this turn automatically. */
+  automatic?: true;
 }
 
 /**

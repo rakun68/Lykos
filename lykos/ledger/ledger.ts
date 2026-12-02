@@ -479,6 +479,8 @@ export interface EndSessionInput {
   scriptOutputBytes?: number;
   scriptNestedResultBytes?: number;
   scriptBreakerTripped?: number;
+  /** P24 T319: turns started automatically by background job completions. */
+  automaticTurns?: number;
   /**
    * T132: the loader surface. NULL when the session had no loader at all;
    * `toolLoaderEnabled: 1` with `toolLoaderActivations: 0` is the answer
@@ -1528,6 +1530,8 @@ function migrateSessionsTable(db: Database.Database): void {
     ["script_output_bytes", "INTEGER"],
     ["script_nested_result_bytes", "INTEGER"],
     ["script_breaker_tripped", "INTEGER"],
+    // P24 T319: turns started automatically by background job completions. No backfill.
+    ["automatic_turns", "INTEGER"],
   ];
   // T31.1: unlike T25's auth_mode/price_basis (which recordCall() ALWAYS
   // supplies going forward, so an unconditional backfill can never touch a
@@ -2282,7 +2286,8 @@ export class Ledger {
            script_nested_calls = COALESCE(@script_nested_calls, script_nested_calls),
            script_output_bytes = COALESCE(@script_output_bytes, script_output_bytes),
            script_nested_result_bytes = COALESCE(@script_nested_result_bytes, script_nested_result_bytes),
-           script_breaker_tripped = COALESCE(@script_breaker_tripped, script_breaker_tripped)
+           script_breaker_tripped = COALESCE(@script_breaker_tripped, script_breaker_tripped),
+           automatic_turns = COALESCE(@automatic_turns, automatic_turns)
          WHERE id = @id`,
       )
       .run({
@@ -2340,6 +2345,7 @@ export class Ledger {
         script_output_bytes: input.scriptOutputBytes ?? null,
         script_nested_result_bytes: input.scriptNestedResultBytes ?? null,
         script_breaker_tripped: input.scriptBreakerTripped ?? null,
+        automatic_turns: input.automaticTurns ?? null,
         reviewer_invocations: input.reviewerInvocations ?? null,
         reviewer_findings_count: input.reviewerFindingsCount ?? null,
         reviewer_model: input.reviewerModel ?? null,

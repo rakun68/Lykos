@@ -1594,9 +1594,11 @@ function ingestSnapshotBody(
     );
   }
   const parentTranscript = parentWriter?.finalize();
-  const scriptMetrics =
-    parentTranscript !== undefined
-      ? summarizeScriptMetrics(readTranscript(parentTranscript.path).events, snap.codemode)
+  const parentEvents = parentTranscript !== undefined ? readTranscript(parentTranscript.path).events : undefined;
+  const scriptMetrics = parentEvents !== undefined ? summarizeScriptMetrics(parentEvents, snap.codemode) : undefined;
+  const automaticTurns =
+    parentEvents !== undefined
+      ? parentEvents.filter((e) => e.kind === "user_message" && e.automatic === true).length
       : undefined;
   ledger.endSession({
     ...end,
@@ -1611,6 +1613,7 @@ function ingestSnapshotBody(
         }
       : {}),
     ...(scriptMetrics !== undefined ? scriptMetrics : {}),
+    ...(automaticTurns !== undefined ? { automaticTurns } : {}),
   });
 
   // T5.1: printed at the end of every run (stderr, from the caller — stdout is

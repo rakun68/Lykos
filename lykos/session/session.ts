@@ -1845,6 +1845,34 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
     await session.prompt(input.prompt, promptImages !== undefined ? { images: promptImages } : undefined);
     await settle.settled();
     throwOnProviderError(session);
+
+    // P24 T319 (D15): a headless run waits for its background jobs, within its existing bounds.
+    while (
+      booted.codemode?.breakerTripMessage() === undefined &&
+      (booted.jobs.list().some((j) => j.status === "running") || booted.jobWake.pendingCount > 0)
+    ) {
+      const notices = await booted.jobWake.waitNext();
+      if (!notices || notices.length === 0) break;
+      const noticeText = notices.join("\n\n");
+      const wakeBudget = checkStandaloneBudget({
+        prompt: noticeText,
+        ledgerPath,
+        config,
+        modelSpec,
+        ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
+      });
+      if (wakeBudget.tripped) {
+        const running = booted.jobs.list().filter((j) => j.status === "running");
+        const stoppedIds = running.map((j) => j.id).join(", ");
+        sawError = `${wakeBudget.reason}${stoppedIds ? ` (stopped jobs: ${stoppedIds})` : ""}`;
+        runState = "error";
+        break;
+      }
+      recorder?.userMessage(noticeText, undefined, { automatic: true });
+      await session.prompt(noticeText);
+      await settle.settled();
+      throwOnProviderError(session);
+    }
   } catch (err) {
     runState = "error";
     sawError = err instanceof Error ? err.message : String(err);
@@ -1913,6 +1941,7 @@ ${decision.note}
   // P10.5 (ticket 16, D6): and so do its background jobs, in the same place
   // and for the same reason. A job that outlives its session is an orphan
   // nobody will ever stop.
+  booted.jobWake.close();
   const jobs = await booted.jobs.stopAll();
   // T256: a job that did not stop is said, never dropped.
   for (const job of jobs.notStopped) stderrWrite(`lykos: background job ${job.id} (pid ${String(job.pid)}) did not stop: ${job.command}\n`);
