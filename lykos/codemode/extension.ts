@@ -11,6 +11,8 @@
 
 import { CODEMODE_TOOL_NAME, createCodemodeToolDefinition } from "@lykos/coding-agent";
 import type { CodemodeToolDetails, ExtensionAPI, InlineExtension, ToolDefinition, ToolLoadout, ToolLoadoutChanges } from "@lykos/coding-agent";
+import type { JobRegistry } from "../tools/job-runner.js";
+import { adoptBackgroundScript, checkBackgroundCapacity, type BackgroundScriptCompletionRecord } from "./background.js";
 import type { CodemodeBreaker } from "./breaker.js";
 import { formatEvidenceFooter } from "./footer.js";
 import { classifyScript, type NestedRefusalTracker } from "./refusals.js";
@@ -35,6 +37,10 @@ export interface LykosCodemodeOptions {
   getSessionId?: () => string;
   /** Called when the breaker trips in `only` mode so the session aborts the turn (D9). */
   onOnlyBreakerTrip?: (message: string) => void;
+  /** P24 T318: session job registry for background scripts (D7, D14). */
+  jobs?: JobRegistry;
+  /** P24 T318: called when a moved background script finishes or is cancelled, so the transcript records it. */
+  onBackgroundComplete?: (record: BackgroundScriptCompletionRecord) => void;
   /** Wraps the engine's `execute`. Later tickets compose theirs here; absent, the engine's runs as is. */
   wrapExecute?: (inner: CodemodeExecute) => CodemodeExecute;
 }
@@ -62,7 +68,7 @@ function textOfContent(content: unknown): string {
 }
 
 function withBreakerAndFooter(inner: CodemodeExecute, opts: LykosCodemodeOptions): CodemodeExecute {
-  const { breaker, refusals, getSessionId, onOnlyBreakerTrip, settings } = opts;
+  const { breaker, refusals, getSessionId, onOnlyBreakerTrip, settings, jobs } = opts;
   return async (toolCallId, params, signal, onUpdate, ctx) => {
     if (breaker?.isTripped) {
       return {
@@ -71,9 +77,22 @@ function withBreakerAndFooter(inner: CodemodeExecute, opts: LykosCodemodeOptions
         isError: true,
       };
     }
+    if (jobs !== undefined) {
+      const fullMsg = checkBackgroundCapacity(jobs, settings.maxBackground);
+      if (fullMsg !== undefined) {
+        return {
+          content: [{ type: "text", text: fullMsg }],
+          details: { calls: [], outcome: "aborted" },
+          isError: true,
+        };
+      }
+    }
 
     const res = await inner(toolCallId, params, signal, onUpdate, ctx);
     const details = res.details;
+    // P24 T318: a script that moved to the background will be classified and get its footer when it completes.
+    if (details?.backgroundJobId !== undefined) return res;
+
     const refusedTexts = refusals?.refusedErrorTexts(toolCallId) ?? [];
 
     if (breaker !== undefined) {
@@ -110,9 +129,28 @@ export function lykosCodemodeTool(engine: Pick<ExtensionAPI, "appendEntry" | "ge
     getToolGuidelines: () => new Map(engine.getAllTools().map((tool) => [tool.name, tool.promptGuidelines ?? []] as const)),
     getMode: () => settings.mode,
     getInlineBudget: () => settings.inlineBudget,
+    getBackgroundAfterMs: () => settings.backgroundAfterMs,
+    ...(opts.jobs !== undefined
+      ? {
+          onBackground: (job) =>
+            adoptBackgroundScript({
+              jobs: opts.jobs!,
+              job,
+              settings,
+              ...(opts.breaker !== undefined ? { breaker: opts.breaker } : {}),
+              ...(opts.refusals !== undefined ? { refusals: opts.refusals } : {}),
+              ...(opts.getSessionId !== undefined ? { getSessionId: opts.getSessionId } : {}),
+              ...(opts.onOnlyBreakerTrip !== undefined ? { onOnlyBreakerTrip: opts.onOnlyBreakerTrip } : {}),
+              ...(opts.onBackgroundComplete !== undefined ? { onComplete: opts.onBackgroundComplete } : {}),
+            }),
+        }
+      : {}),
   });
   const prepare = base.prepareLoadout;
-  const wrappedBase = opts.breaker !== undefined || opts.refusals !== undefined ? withBreakerAndFooter(base.execute, opts) : base.execute;
+  const wrappedBase =
+    opts.breaker !== undefined || opts.refusals !== undefined || opts.jobs !== undefined
+      ? withBreakerAndFooter(base.execute, opts)
+      : base.execute;
   return {
     ...base,
     prepareLoadout: (loadout: ToolLoadout): ToolLoadoutChanges => {

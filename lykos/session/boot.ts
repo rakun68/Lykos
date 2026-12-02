@@ -191,6 +191,7 @@ import { currentPriceTable } from "../ledger/prices.js";
 import { AUTO_SEARCH_PROVIDER, resolveAutoSearchKeys, resolveSearchApiKey, type SearchBackendKeys } from "../tools/web-search.js";
 import { assembleOutputStyleHead, resolveOutputStyle } from "../config/output-styles.js";
 import { LiveRewind } from "./rewind.js";
+import type { BackgroundScriptCompletionRecord } from "../codemode/background.js";
 import { CodemodeBreaker } from "../codemode/breaker.js";
 import { createLykosCodemodeExtension } from "../codemode/extension.js";
 import { NestedRefusalTracker } from "../codemode/refusals.js";
@@ -555,10 +556,11 @@ export interface BootedStandaloneSession {
   specialistName?: string;
   /** T214 (ADR-0043): the read-only posture for live interactive switching. */
   readOnlyPosture?: ReadOnlyPosture;
-  /** P24 T313: per-session Code Mode breaker and `only`-mode trip message, when Code Mode is enabled. */
+  /** P24 T313/T318: per-session Code Mode breaker, `only`-mode trip message, and background completion sink. */
   codemode?: {
     breaker: CodemodeBreaker;
     breakerTripMessage: () => string | undefined;
+    backgroundCompleteSink: { record?: (rec: BackgroundScriptCompletionRecord) => void };
   };
   /** T215: stream message to send with the first user turn when neutralHead is true. */
   specialistMessage?: string;
@@ -1231,18 +1233,21 @@ ${note}
   // P24 (T310, T313): Code Mode, decided once here from the resolved config (a specialist's `codemode:` is a layer of it).
   // A read-only child has its four read tools and nothing else, so it never loads. Its tool joins the final list
   // the way every engine-extension tool does (`piExtensionToolNames`), fixed at boot.
+  const codemodeBackgroundSink: { record?: (rec: BackgroundScriptCompletionRecord) => void } = {};
   const codemodeExtension =
     codemodeEnabled && codemodeBreaker !== undefined && codemodeRefusals !== undefined
       ? createLykosCodemodeExtension({
           settings: codemodeSettings,
           breaker: codemodeBreaker,
           refusals: codemodeRefusals,
+          jobs,
           getSessionId: () => sessionHolder.id?.() ?? "",
           onOnlyBreakerTrip: (message) => {
             codemodeBreakerTripMsg = message;
             stderrWrite(`\nlykos: ${message}\n`);
             abortHolder.abort?.();
           },
+          onBackgroundComplete: (rec) => codemodeBackgroundSink.record?.(rec),
         })
       : undefined;
   if (codemodeExtension !== undefined) {
@@ -1515,7 +1520,13 @@ ${note}
     hooks: hookRegistry,
     extensionHost,
     ...(codemodeBreaker !== undefined
-      ? { codemode: { breaker: codemodeBreaker, breakerTripMessage: () => codemodeBreakerTripMsg } }
+      ? {
+          codemode: {
+            breaker: codemodeBreaker,
+            breakerTripMessage: () => codemodeBreakerTripMsg,
+            backgroundCompleteSink: codemodeBackgroundSink,
+          },
+        }
       : {}),
     bootFingerprint,
     // The request's set, not the pre-specialist one: everything downstream that
@@ -1970,6 +1981,22 @@ export function startLiveCapture(opts: {
   // T264: each turn_start carries its checkpoint, so a later process can rewind the code to it. A stub has no rewind.
   const rewind: LiveRewind | undefined = opts.booted.rewind;
   if (rewind !== undefined) recorder.checkpointOf = (turn) => rewind.checkpointOf(turn);
+  // P24 T318: record moved background script completions/cancellations in the transcript with `job_id`.
+  if (opts.booted.codemode !== undefined) {
+    opts.booted.codemode.backgroundCompleteSink.record = (rec) => {
+      recorder.append({
+        kind: "tool_result",
+        name: "codemode",
+        state: rec.state,
+        tool_call_id: rec.toolCallId,
+        job_id: rec.jobId,
+        result: {
+          content: [{ type: "text", text: rec.resultText }],
+          ...(rec.details !== undefined ? { details: rec.details } : {}),
+        },
+      });
+    };
+  }
   const priorMeta = readSessionMeta(opts.ledgerPath, opts.session.sessionId);
   recorder.writeMeta({
     taskId: opts.taskId ?? null,

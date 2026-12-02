@@ -524,7 +524,19 @@ export async function executeCodemode(
 	};
 
 	const snapshot = (): CodemodeToolDetails => ({ calls: calls.map((call) => ({ ...call })) });
-	const publish = () => onUpdate?.({ content: [], details: snapshot() });
+	const updateListeners = new Set<(details: CodemodeToolDetails) => void>();
+	let movedToBackground = false;
+	const publish = () => {
+		const snap = snapshot();
+		if (!movedToBackground) onUpdate?.({ content: [], details: snap });
+		for (const listener of updateListeners) {
+			try {
+				listener(snap);
+			} catch {
+				// Listener errors must not break script execution.
+			}
+		}
+	};
 	// Show the script as running before its first nested call, so the row's timer starts.
 	publish();
 
@@ -591,89 +603,168 @@ export async function executeCodemode(
 	// The reservation covers the one worker this script starts. A launch that resumes after the result
 	// settled finds it released and starts no worker.
 	let reserved = true;
-
-	let sandbox: CodemodeSandbox | undefined;
-	let result: CodemodeResult;
-	try {
-		sandbox = new CodemodeSandbox({
-			tools: sandboxTools,
-			globals: [
-				...createDiscoveryGlobals(callable, samples, options),
-				...(options.models && ctx
-					? createModelGlobals(ctx.modelRegistry, toolCallId, calls, publish, addModelUsage, addGeneratedImages)
-					: []),
-			],
-			timeoutMs: Math.max(1, Math.round(deadline - waitedMs)),
-			memoryLimitBytes: CODEMODE_MEMORY_LIMIT_BYTES,
-			wasm: loadQuickJSWasm(getQuickJSWasmPath()),
-			workerUrl: getCodemodeWorkerSpecifier(),
-			acquireWorker: () => {
-				if (!reserved) throw new Error("The script already settled");
-				// From here the sandbox releases the slot when the worker actually exits.
-				reserved = false;
-				return releaseCodemodeWorker;
-			},
-		});
-		const store = ctx ? readCodemodeStore(ctx.sessionManager.getBranch()) : {};
-		result = await sandbox.execute(code, { signal, store });
-	} finally {
-		await sandbox?.close();
-		if (reserved) {
-			reserved = false;
+	let slotReleased = false;
+	const releaseSlotOnce = () => {
+		if (!slotReleased) {
+			slotReleased = true;
 			releaseCodemodeWorker();
 		}
-	}
-	// Calls still marked running were cut off by the script ending, a timeout, or an abort.
-	for (const call of calls) {
-		if (call.status === "running") call.status = "cancelled";
+	};
+
+	const scriptController = new AbortController();
+	const onTurnAbort = () => {
+		if (!movedToBackground) scriptController.abort(signal?.reason);
+	};
+	if (signal) {
+		if (signal.aborted) scriptController.abort(signal.reason);
+		else signal.addEventListener("abort", onTurnAbort, { once: true });
 	}
 
-	const scriptOutput = [...result.output];
-	if (result.ok) {
-		const { set, delete: deleted } = result.storeWrites;
-		if (Object.keys(set).length > 0 || deleted.length > 0) {
-			options.appendEntry?.(CODEMODE_STORE_ENTRY_TYPE, { set, delete: deleted });
+	const startLeafId = ctx ? ctx.sessionManager.getLeafId() : null;
+	const store = ctx ? readCodemodeStore(ctx.sessionManager.getBranch()) : {};
+
+	const runToCompletion = async (): Promise<AgentToolResult<CodemodeToolDetails>> => {
+		let sandbox: CodemodeSandbox | undefined;
+		let result: CodemodeResult;
+		try {
+			sandbox = new CodemodeSandbox({
+				tools: sandboxTools,
+				globals: [
+					...createDiscoveryGlobals(callable, samples, options),
+					...(options.models && ctx
+						? createModelGlobals(ctx.modelRegistry, toolCallId, calls, publish, addModelUsage, addGeneratedImages)
+						: []),
+				],
+				timeoutMs: Math.max(1, Math.round(deadline - waitedMs)),
+				memoryLimitBytes: CODEMODE_MEMORY_LIMIT_BYTES,
+				wasm: loadQuickJSWasm(getQuickJSWasmPath()),
+				workerUrl: getCodemodeWorkerSpecifier(),
+				acquireWorker: () => {
+					if (!reserved) throw new Error("The script already settled");
+					// From here the sandbox releases the slot when the worker actually exits (no-op if already released on background move).
+					reserved = false;
+					return releaseSlotOnce;
+				},
+			});
+			result = await sandbox.execute(code, { signal: scriptController.signal, store });
+		} finally {
+			signal?.removeEventListener("abort", onTurnAbort);
+			await sandbox?.close();
+			if (reserved) {
+				reserved = false;
+				releaseSlotOnce();
+			}
 		}
-		// lykos extension: a returned value is appended like text().
-		if (result.value !== undefined) scriptOutput.push({ type: "text", text: valueText(result.value) });
-	}
-	const items = formatOutput(scriptOutput);
-	if (!result.ok) items.push({ type: "text", text: `Script error:\n${formatError(result, calls)}` });
-	if (generatedImages > 0 && !items.some((item) => item.type === "image")) {
-		items.push({
-			type: "text",
-			text: `Note: models.generateImages() returned ${generatedImages} image${generatedImages === 1 ? "" : "s"} that the script did not show. Show each image block of result.output with image(block).`,
-		});
+		// Calls still marked running were cut off by the script ending, a timeout, or an abort.
+		for (const call of calls) {
+			if (call.status === "running") call.status = "cancelled";
+		}
+
+		const scriptOutput = [...result.output];
+		let droppedStoreWrites = false;
+		if (result.ok) {
+			const { set, delete: deleted } = result.storeWrites;
+			if (Object.keys(set).length > 0 || deleted.length > 0) {
+				const onSameBranch =
+					!movedToBackground ||
+					!ctx ||
+					startLeafId === null ||
+					ctx.sessionManager.getBranch().some((entry) => entry.id === startLeafId);
+				if (onSameBranch) {
+					options.appendEntry?.(CODEMODE_STORE_ENTRY_TYPE, { set, delete: deleted });
+				} else {
+					droppedStoreWrites = true;
+				}
+			}
+			// lykos extension: a returned value is appended like text().
+			if (result.value !== undefined) scriptOutput.push({ type: "text", text: valueText(result.value) });
+		}
+		const items = formatOutput(scriptOutput);
+		if (droppedStoreWrites) {
+			items.push({
+				type: "text",
+				text: "Note: store() writes were dropped because the session moved to another branch while the script ran in the background.",
+			});
+		}
+		if (!result.ok) items.push({ type: "text", text: `Script error:\n${formatError(result, calls)}` });
+		if (generatedImages > 0 && !items.some((item) => item.type === "image")) {
+			items.push({
+				type: "text",
+				text: `Note: models.generateImages() returned ${generatedImages} image${generatedImages === 1 ? "" : "s"} that the script did not show. Show each image block of result.output with image(block).`,
+			});
+		}
+
+		const truncated = await truncateOutput(
+			joinAdjacentText(items),
+			sourceOptions.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+		);
+		// After truncation, which joins the text items and moves images after them, so each path stays
+		// next to its image and is never cut.
+		const output = joinAdjacentText(await saveImages(truncated.items));
+		const wallTime = ((performance.now() - startedAt) / 1000).toFixed(1);
+		const header = `${result.ok ? "Script completed" : "Script failed"}\nWall time ${wallTime} seconds\nOutput:\n`;
+		const details = snapshot();
+		if (truncated.fullOutputPath) details.fullOutputPath = truncated.fullOutputPath;
+		if (result.ok) {
+			details.outcome = "ok";
+		} else if (result.error.kind === "timeout") {
+			details.outcome = "timeout";
+		} else if (result.error.kind === "aborted") {
+			details.outcome = "aborted";
+		} else if (result.error.kind === "sandbox") {
+			details.outcome = "sandbox";
+		} else {
+			details.outcome = result.error.name === "SyntaxError" ? "syntax" : "script";
+			details.errorText = result.error.message;
+		}
+		return {
+			content: [{ type: "text", text: header }, ...output],
+			details,
+			...(modelUsage ? { usage: modelUsage } : {}),
+			...(result.ok ? {} : { isError: true }),
+		};
+	};
+
+	const completion = runToCompletion();
+	const bgAfterMs = options.getBackgroundAfterMs?.();
+	if (bgAfterMs === undefined || bgAfterMs <= 0 || !options.onBackground) {
+		return completion;
 	}
 
-	const truncated = await truncateOutput(
-		joinAdjacentText(items),
-		sourceOptions.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
-	);
-	// After truncation, which joins the text items and moves images after them, so each path stays
-	// next to its image and is never cut.
-	const output = joinAdjacentText(await saveImages(truncated.items));
-	const wallTime = ((performance.now() - startedAt) / 1000).toFixed(1);
-	const header = `${result.ok ? "Script completed" : "Script failed"}\nWall time ${wallTime} seconds\nOutput:\n`;
-	const details = snapshot();
-	if (truncated.fullOutputPath) details.fullOutputPath = truncated.fullOutputPath;
-	if (result.ok) {
-		details.outcome = "ok";
-	} else if (result.error.kind === "timeout") {
-		details.outcome = "timeout";
-	} else if (result.error.kind === "aborted") {
-		details.outcome = "aborted";
-	} else if (result.error.kind === "sandbox") {
-		details.outcome = "sandbox";
-	} else {
-		details.outcome = result.error.name === "SyntaxError" ? "syntax" : "script";
-		details.errorText = result.error.message;
-	}
+	let bgTimer: ReturnType<typeof setTimeout> | undefined;
+	const raced = await Promise.race([
+		completion.then((res) => ({ kind: "done" as const, res })),
+		new Promise<{ kind: "background" }>((resolve) => {
+			bgTimer = setTimeout(() => resolve({ kind: "background" }), bgAfterMs);
+		}),
+	]);
+	if (bgTimer !== undefined) clearTimeout(bgTimer);
+	if (raced.kind === "done") return raced.res;
+
+	// Move to background: unlink from turn signal, release foreground worker slot, hand off to host.
+	movedToBackground = true;
+	signal?.removeEventListener("abort", onTurnAbort);
+	releaseSlotOnce();
+	const { jobId } = options.onBackground({
+		toolCallId,
+		code: input.code,
+		completion,
+		cancel: (reason: string) => scriptController.abort(new Error(reason)),
+		onUpdate: (listener) => {
+			updateListeners.add(listener);
+			return () => {
+				updateListeners.delete(listener);
+			};
+		},
+	});
 	return {
-		content: [{ type: "text", text: header }, ...output],
-		details,
-		...(modelUsage ? { usage: modelUsage } : {}),
-		...(result.ok ? {} : { isError: true }),
+		content: [
+			{
+				type: "text",
+				text: `Script still running in the background as job \`${jobId}\`. Its result arrives when it ends. Stop it with \`hub stop ${jobId}\`.`,
+			},
+		],
+		details: { ...snapshot(), outcome: "ok", backgroundJobId: jobId },
 	};
 }
 
