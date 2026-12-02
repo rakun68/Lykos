@@ -193,6 +193,7 @@ import { assembleOutputStyleHead, resolveOutputStyle } from "../config/output-st
 import { LiveRewind } from "./rewind.js";
 import { createLykosCodemodeExtension } from "../codemode/extension.js";
 import { resolveCodemode } from "../codemode/settings.js";
+import { exposeMountedToolsToScripts } from "../codemode/mounted.js";
 import { EVAL_CODEMODE_NOTE, EVAL_TOOL_NAME } from "../tools/eval.js";
 
 /**
@@ -1230,6 +1231,8 @@ ${note}
       }
     }
   }
+  // P24 T311: with Code Mode on, a script reaches every mounted tool through the dispatcher `tool_call` uses.
+  if (codemodeExtension !== undefined) exposeMountedToolsToScripts(customTools, activeToolNames, { gate: sessionGate, denials });
   // T154: the session's FINAL tool list — exactly what reaches the wire — is
   // decided once, here, and both the head block and the head contract's drift
   // baseline are built from it. It is computed lazily because the head block
