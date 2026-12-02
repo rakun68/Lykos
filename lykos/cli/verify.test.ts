@@ -254,8 +254,8 @@ describe("runVerificationCommand", () => {
     );
     const run = await runVerificationCommand("node --test broken.test.mjs", dir);
     assert.equal(run.exitCode, 1);
-    assert.match(run.output, /^ℹ tests 1$/m);
-    assert.match(run.output, /^ℹ fail 1$/m);
+    assert.match(run.output, /^(?:ℹ|#) tests 1$/m, "the spec or the tap summary");
+    assert.match(run.output, /^(?:ℹ|#) fail 1$/m);
   });
 
   it("runs in the given cwd, not the process's", async () => {

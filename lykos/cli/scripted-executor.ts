@@ -47,10 +47,15 @@ export class FakeChild extends EventEmitter implements ExecChild {
   readonly stderr = new PassThrough();
   readonly stdin = new PassThrough();
   private closed = false;
+  /** A running process is a handle that keeps the event loop alive. A hung stand-in holds one too, until it ends. */
+  private alive: NodeJS.Timeout | undefined;
 
   constructor(private readonly scripted: ScriptedProcess) {
     super();
-    if (this.scripted.hang === true) return;
+    if (this.scripted.hang === true) {
+      this.alive = setInterval(() => {}, 60_000);
+      return;
+    }
     setImmediate(() => {
       if (this.scripted.stdout) this.stdout.write(this.scripted.stdout);
       if (this.scripted.stderr) this.stderr.write(this.scripted.stderr);
@@ -61,6 +66,7 @@ export class FakeChild extends EventEmitter implements ExecChild {
   private finish(code: number | null, signal: NodeJS.Signals | null): void {
     if (this.closed) return;
     this.closed = true;
+    clearInterval(this.alive);
     this.stdout.end();
     this.stderr.end();
     setImmediate(() => this.emit("close", code, signal));

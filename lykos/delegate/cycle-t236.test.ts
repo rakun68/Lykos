@@ -191,8 +191,15 @@ async function rig(script: Script = {}, ws = repo(), files: Record<string, strin
       const got = new Promise<string>((r) => (answer = r));
       onSteerable?.((m) => answer?.(m));
       onQuestion?.(question);
-      if (answered) await got;
-      else await new Promise<void>((r) => (signal.aborted ? r() : signal.addEventListener("abort", () => r(), { once: true })));
+      // A real session is a child process, a handle that keeps the event loop alive while it waits; the owner's
+      // steer poll is unref'd. The stand-in holds a handle of its own, or node:test sees an empty loop and cancels.
+      const alive = setInterval(() => {}, 60_000);
+      try {
+        if (answered) await got;
+        else await new Promise<void>((r) => (signal.aborted ? r() : signal.addEventListener("abort", () => r(), { once: true })));
+      } finally {
+        clearInterval(alive);
+      }
     };
     if (req.review === true) {
       const step = full.reviews.shift() ?? {};
@@ -220,7 +227,10 @@ async function rig(script: Script = {}, ws = repo(), files: Record<string, strin
       await asks(step.unanswered, false);
       return { outcome: "error", message: "stopped", sessionId: req.sessionId } as SessionOutcome;
     }
-    if (step.until !== undefined) await step.until;
+    if (step.until !== undefined) {
+      const alive = setInterval(() => {}, 60_000);
+      await step.until.finally(() => clearInterval(alive));
+    }
     if (step.files !== undefined) commitOnBranch(ws, req.sessionId!, step.files, "fix");
     return { outcome: "ok", answer: "fixed", sessionId: req.sessionId, branch: `lykos/${req.sessionId}` } as SessionOutcome;
   };
