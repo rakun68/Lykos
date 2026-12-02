@@ -11,12 +11,14 @@
 
 import { CODEMODE_TOOL_NAME, createCodemodeToolDefinition } from "@lykos/coding-agent";
 import type { CodemodeToolDetails, ExtensionAPI, InlineExtension, ToolDefinition, ToolLoadout, ToolLoadoutChanges } from "@lykos/coding-agent";
+import type { ApprovalGate, ApprovalRequest } from "../gate/approval.js";
 import type { JobRegistry } from "../tools/job-runner.js";
 import { adoptBackgroundScript, checkBackgroundCapacity, type BackgroundScriptCompletionRecord } from "./background.js";
 import type { CodemodeBreaker } from "./breaker.js";
 import { formatEvidenceFooter } from "./footer.js";
 import { classifyScript, type NestedRefusalTracker } from "./refusals.js";
 import type { CodemodeSettings } from "./settings.js";
+import { CODEMODE_SHELL_PRELUDE, createShellExtraGlobals } from "./shell-tag.js";
 
 export const CODEMODE_EXTENSION_NAME = "lykos-codemode";
 
@@ -41,6 +43,8 @@ export interface LykosCodemodeOptions {
   jobs?: JobRegistry;
   /** P24 T318: called when a moved background script finishes or is cancelled, so the transcript records it. */
   onBackgroundComplete?: (record: BackgroundScriptCompletionRecord) => void;
+  /** P24 T320 (S8): session approval gate for `engine.codemode.ask: true` whole-script approval. */
+  gate?: ApprovalGate;
   /** Wraps the engine's `execute`. Later tickets compose theirs here; absent, the engine's runs as is. */
   wrapExecute?: (inner: CodemodeExecute) => CodemodeExecute;
 }
@@ -82,6 +86,25 @@ function withBreakerAndFooter(inner: CodemodeExecute, opts: LykosCodemodeOptions
       if (fullMsg !== undefined) {
         return {
           content: [{ type: "text", text: fullMsg }],
+          details: { calls: [], outcome: "aborted" },
+          isError: true,
+        };
+      }
+    }
+    // P24 T320 (S8): optional whole-script approval before running anything. Denying does not count toward the breaker.
+    if (settings.ask && opts.gate !== undefined) {
+      const req: ApprovalRequest = {
+        kind: "eval",
+        detail: "codemode script",
+        summary: "run Code Mode script",
+        body: params.code,
+        pathAsk: { rule: "engine.codemode.ask" },
+      };
+      const decision = await opts.gate.request(req);
+      if (decision === "deny") {
+        const reason = opts.gate.denialReason?.(req) ?? "lykos: the human declined running this Code Mode script.";
+        return {
+          content: [{ type: "text", text: reason }],
           details: { calls: [], outcome: "aborted" },
           isError: true,
         };
@@ -130,6 +153,8 @@ export function lykosCodemodeTool(engine: Pick<ExtensionAPI, "appendEntry" | "ge
     getMode: () => settings.mode,
     getInlineBudget: () => settings.inlineBudget,
     getBackgroundAfterMs: () => settings.backgroundAfterMs,
+    extraGlobals: createShellExtraGlobals,
+    prelude: CODEMODE_SHELL_PRELUDE,
     ...(opts.jobs !== undefined
       ? {
           onBackground: (job) =>
@@ -148,7 +173,7 @@ export function lykosCodemodeTool(engine: Pick<ExtensionAPI, "appendEntry" | "ge
   });
   const prepare = base.prepareLoadout;
   const wrappedBase =
-    opts.breaker !== undefined || opts.refusals !== undefined || opts.jobs !== undefined
+    opts.breaker !== undefined || opts.refusals !== undefined || opts.jobs !== undefined || settings.ask
       ? withBreakerAndFooter(base.execute, opts)
       : base.execute;
   return {

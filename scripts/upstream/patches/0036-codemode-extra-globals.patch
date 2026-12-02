@@ -1,0 +1,143 @@
+diff --git a/packages/coding-agent/src/extensions/codemode/execute.ts b/packages/coding-agent/src/extensions/codemode/execute.ts
+index c16e03d5..2584b982 100644
+--- a/packages/coding-agent/src/extensions/codemode/execute.ts
++++ b/packages/coding-agent/src/extensions/codemode/execute.ts
+@@ -546,34 +546,47 @@ export async function executeCodemode(
+ 	const samples = new Map(
+ 		callable.map((tool) => [tool.name, renderToolSample(toCodemodeDeclaration(tool, guidelines?.get(tool.name)))]),
+ 	);
++	const runNestedTool = async (
++		name: string,
++		args: unknown,
++		callSignal?: AbortSignal,
++	): Promise<AgentToolCallOutcome> => {
++		const record: CodemodeNestedCall = {
++			id: `${toolCallId}/?`,
++			name,
++			args: previewArgs(args),
++			status: "running",
++		};
++		calls.push(record);
++		publish();
++		const callStartedAt = performance.now();
++		if (!ctx) throw new Error("Tool calls need a session");
++		const outcome = await ctx.executeTool(name, args, callSignal ? { signal: callSignal } : undefined);
++		record.id = outcome.toolCall.id;
++		record.durationMs = performance.now() - callStartedAt;
++		if (outcome.isError) {
++			record.status = callSignal?.aborted ? "cancelled" : "error";
++			record.error = truncateText(textOf(outcome.result) || `Tool "${name}" failed`, ERROR_PREVIEW_CHARS);
++		} else {
++			record.status = "ok";
++		}
++		publish();
++		return outcome;
++	};
+ 	const sandboxTools: CodemodeTool[] = callable.map((tool) => ({
+ 		name: tool.name,
+ 		description: samples.get(tool.name),
+ 		execute: async (args, { signal: callSignal }) => {
+-			const record: CodemodeNestedCall = {
+-				id: `${toolCallId}/?`,
+-				name: tool.name,
+-				args: previewArgs(args),
+-				status: "running",
+-			};
+-			calls.push(record);
+-			publish();
+-			const callStartedAt = performance.now();
+-			// Only tools from ctx.tools are callable, so ctx is set here.
+-			if (!ctx) throw new Error("Tool calls need a session");
+-			const outcome = await ctx.executeTool(tool.name, args, { signal: callSignal });
+-			record.id = outcome.toolCall.id;
+-			record.durationMs = performance.now() - callStartedAt;
+-			if (outcome.isError) {
+-				record.status = callSignal.aborted ? "cancelled" : "error";
+-				record.error = truncateText(textOf(outcome.result) || `Tool "${tool.name}" failed`, ERROR_PREVIEW_CHARS);
+-			} else {
+-				record.status = "ok";
+-			}
+-			publish();
++			const outcome = await runNestedTool(tool.name, args, callSignal);
+ 			return toScriptValue(tool, outcome);
+ 		},
+ 	}));
++	const extraGlobals: CodemodeTool[] = options.extraGlobals
++		? options.extraGlobals({
++				toolCallId,
++				executeTool: (name, args, execOptions) => runNestedTool(name, args, execOptions?.signal),
++			})
++		: [];
+ 
+ 	// The wait for a worker counts toward the script's deadline.
+ 	const deadline = sourceOptions.timeoutMs ?? Number.POSITIVE_INFINITY;
+@@ -634,6 +647,7 @@ export async function executeCodemode(
+ 					...(options.models && ctx
+ 						? createModelGlobals(ctx.modelRegistry, toolCallId, calls, publish, addModelUsage, addGeneratedImages)
+ 						: []),
++					...extraGlobals,
+ 				],
+ 				timeoutMs: Math.max(1, Math.round(deadline - waitedMs)),
+ 				memoryLimitBytes: CODEMODE_MEMORY_LIMIT_BYTES,
+@@ -646,7 +660,8 @@ export async function executeCodemode(
+ 					return releaseSlotOnce;
+ 				},
+ 			});
+-			result = await sandbox.execute(code, { signal: scriptController.signal, store });
++			const sourceWithPrelude = options.prelude ? `${options.prelude}\n${code}` : code;
++			result = await sandbox.execute(sourceWithPrelude, { signal: scriptController.signal, store });
+ 		} finally {
+ 			signal?.removeEventListener("abort", onTurnAbort);
+ 			await sandbox?.close();
+diff --git a/packages/coding-agent/src/extensions/codemode/tool.ts b/packages/coding-agent/src/extensions/codemode/tool.ts
+index 707d557a..304f543c 100644
+--- a/packages/coding-agent/src/extensions/codemode/tool.ts
++++ b/packages/coding-agent/src/extensions/codemode/tool.ts
+@@ -22,7 +22,7 @@
+  */
+ 
+ import { join } from "node:path";
+-import type { AgentTool, AgentToolResult } from "@lykos/agent-core";
++import type { AgentTool, AgentToolCallOutcome, AgentToolResult } from "@lykos/agent-core";
+ import type { CodemodeJsonSchema, CodemodeTool } from "@lykos/codemode";
+ import {
+ 	renderToolOutputType,
+@@ -64,6 +64,15 @@ export interface CodemodeBackgroundJob {
+ 	onUpdate(listener: (details: CodemodeToolDetails) => void): () => void;
+ }
+ 
++export interface CodemodeExtraGlobalsContext {
++	toolCallId: string;
++	executeTool: (
++		name: string,
++		args: unknown,
++		options?: { signal?: AbortSignal },
++	) => Promise<AgentToolCallOutcome>;
++}
++
+ export interface CodemodeToolOptions {
+ 	/** Namespace of a tool, for `searchTools()` ranking and its `namespace` filter. */
+ 	getToolNamespace?: (toolName: string) => ToolNamespace | undefined;
+@@ -87,6 +96,10 @@ export interface CodemodeToolOptions {
+ 	getBackgroundAfterMs?: () => number | undefined;
+ 	/** Called when a script moves to the background; returns the adopted job id. */
+ 	onBackground?: (job: CodemodeBackgroundJob) => { jobId: string };
++	/** Additional host globals exposed to scripts alongside the built-in discovery/model globals. */
++	extraGlobals?: (ctx: CodemodeExtraGlobalsContext) => CodemodeTool[];
++	/** Sandbox JavaScript source run before the script body. */
++	prelude?: string;
+ }
+ 
+ const TEXT_OUTPUT_SCHEMA: CodemodeJsonSchema = { type: "string" };
+diff --git a/packages/coding-agent/src/index.ts b/packages/coding-agent/src/index.ts
+index c559979c..01e1519e 100644
+--- a/packages/coding-agent/src/index.ts
++++ b/packages/coding-agent/src/index.ts
+@@ -424,6 +424,7 @@ export {
+ export { type CodemodeExtensionOptions, createCodemodeExtension } from "./extensions/codemode/index.ts";
+ export type {
+ 	CodemodeBackgroundJob,
++	CodemodeExtraGlobalsContext,
+ 	CodemodeOutcome,
+ 	CodemodeStoreEntryData,
+ 	CodemodeToolDetails,

@@ -22,7 +22,7 @@
  */
 
 import { join } from "node:path";
-import type { AgentTool, AgentToolResult } from "@lykos/agent-core";
+import type { AgentTool, AgentToolCallOutcome, AgentToolResult } from "@lykos/agent-core";
 import type { CodemodeJsonSchema, CodemodeTool } from "@lykos/codemode";
 import {
 	renderToolOutputType,
@@ -64,6 +64,15 @@ export interface CodemodeBackgroundJob {
 	onUpdate(listener: (details: CodemodeToolDetails) => void): () => void;
 }
 
+export interface CodemodeExtraGlobalsContext {
+	toolCallId: string;
+	executeTool: (
+		name: string,
+		args: unknown,
+		options?: { signal?: AbortSignal },
+	) => Promise<AgentToolCallOutcome>;
+}
+
 export interface CodemodeToolOptions {
 	/** Namespace of a tool, for `searchTools()` ranking and its `namespace` filter. */
 	getToolNamespace?: (toolName: string) => ToolNamespace | undefined;
@@ -87,6 +96,10 @@ export interface CodemodeToolOptions {
 	getBackgroundAfterMs?: () => number | undefined;
 	/** Called when a script moves to the background; returns the adopted job id. */
 	onBackground?: (job: CodemodeBackgroundJob) => { jobId: string };
+	/** Additional host globals exposed to scripts alongside the built-in discovery/model globals. */
+	extraGlobals?: (ctx: CodemodeExtraGlobalsContext) => CodemodeTool[];
+	/** Sandbox JavaScript source run before the script body. */
+	prelude?: string;
 }
 
 const TEXT_OUTPUT_SCHEMA: CodemodeJsonSchema = { type: "string" };

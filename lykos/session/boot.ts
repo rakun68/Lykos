@@ -1250,6 +1250,7 @@ ${note}
           breaker: codemodeBreaker,
           refusals: codemodeRefusals,
           jobs,
+          gate,
           getSessionId: () => sessionHolder.id?.() ?? "",
           onOnlyBreakerTrip: (message) => {
             codemodeBreakerTripMsg = message;

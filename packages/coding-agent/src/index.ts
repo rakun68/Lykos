@@ -424,6 +424,7 @@ export {
 export { type CodemodeExtensionOptions, createCodemodeExtension } from "./extensions/codemode/index.ts";
 export type {
 	CodemodeBackgroundJob,
+	CodemodeExtraGlobalsContext,
 	CodemodeOutcome,
 	CodemodeStoreEntryData,
 	CodemodeToolDetails,
