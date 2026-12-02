@@ -4,7 +4,7 @@ import { extname, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Node strips TypeScript natively, but it does not apply the workspace source
-// aliases from tsconfig.json. Internal source processes preload this resolver so
+// aliases from packages/tsconfig.sources.json. Internal source processes preload this resolver so
 // they cannot silently fall through to stale package dist files.
 
 interface TsConfig {
@@ -21,7 +21,7 @@ interface SourceAlias {
 }
 
 const repositoryRoot = fileURLToPath(new URL("../../../..", import.meta.url));
-const tsconfigPath = resolve(repositoryRoot, "tsconfig.json");
+const tsconfigPath = resolve(repositoryRoot, "packages", "tsconfig.sources.json");
 const tsconfig = JSON.parse(readFileSync(tsconfigPath, "utf8")) as TsConfig;
 const paths = tsconfig.compilerOptions?.paths;
 if (!paths) throw new Error(`Source runtime requires compilerOptions.paths in ${tsconfigPath}`);

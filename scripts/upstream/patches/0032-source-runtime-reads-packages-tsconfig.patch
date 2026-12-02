@@ -1,0 +1,108 @@
+diff --git a/packages/coding-agent/src/experimental/source-resolver.ts b/packages/coding-agent/src/experimental/source-resolver.ts
+index 317bac4c..eddc2769 100644
+--- a/packages/coding-agent/src/experimental/source-resolver.ts
++++ b/packages/coding-agent/src/experimental/source-resolver.ts
+@@ -4,7 +4,7 @@ import { extname, resolve, sep } from "node:path";
+ import { fileURLToPath, pathToFileURL } from "node:url";
+ 
+ // Node strips TypeScript natively, but it does not apply the workspace source
+-// aliases from tsconfig.json. Internal source processes preload this resolver so
++// aliases from packages/tsconfig.sources.json. Internal source processes preload this resolver so
+ // they cannot silently fall through to stale package dist files.
+ 
+ interface TsConfig {
+@@ -21,7 +21,7 @@ interface SourceAlias {
+ }
+ 
+ const repositoryRoot = fileURLToPath(new URL("../../../..", import.meta.url));
+-const tsconfigPath = resolve(repositoryRoot, "tsconfig.json");
++const tsconfigPath = resolve(repositoryRoot, "packages", "tsconfig.sources.json");
+ const tsconfig = JSON.parse(readFileSync(tsconfigPath, "utf8")) as TsConfig;
+ const paths = tsconfig.compilerOptions?.paths;
+ if (!paths) throw new Error(`Source runtime requires compilerOptions.paths in ${tsconfigPath}`);
+diff --git a/packages/tsconfig.sources.json b/packages/tsconfig.sources.json
+new file mode 100644
+index 00000000..a09a2609
+--- /dev/null
++++ b/packages/tsconfig.sources.json
+@@ -0,0 +1,80 @@
++{
++	"//": "Workspace source aliases for the engine source runtime (src/experimental/source-resolver.ts). Paths are relative to the repository root.",
++	"compilerOptions": {
++		"paths": {
++			"@lykos/telemetry": [
++				"./packages/telemetry/src/index.ts"
++			],
++			"@lykos/telemetry/testing": [
++				"./packages/telemetry/src/testing/index.ts"
++			],
++			"@lykos/telemetry/render": [
++				"./packages/telemetry/src/render.ts"
++			],
++			"@lykos/codemode": [
++				"./packages/codemode/src/index.ts"
++			],
++			"@lykos/codemode/cloudflare": [
++				"./packages/codemode/src/cloudflare.ts"
++			],
++			"@lykos/codemode/declarations": [
++				"./packages/codemode/src/declarations.ts"
++			],
++			"@lykos/codemode/portable": [
++				"./packages/codemode/src/portable.ts"
++			],
++			"@lykos/codemode/source": [
++				"./packages/codemode/src/source.ts"
++			],
++			"@lykos/codemode/worker": [
++				"./packages/codemode/src/runtime/worker.ts"
++			],
++			"@lykos/schema": [
++				"./packages/schema/src/index.ts"
++			],
++			"@lykos/schema/formats": [
++				"./packages/schema/src/formats/index.ts"
++			],
++			"@lykos/mcp": [
++				"./packages/mcp/src/index.ts"
++			],
++			"@lykos/mcp/oauth": [
++				"./packages/mcp/src/oauth/index.ts"
++			],
++			"@lykos/mcp/testing": [
++				"./packages/mcp/src/testing/index.ts"
++			],
++			"@lykos/ai": [
++				"./packages/ai/src/index.ts"
++			],
++			"@lykos/ai/oauth": [
++				"./packages/ai/src/oauth.ts"
++			],
++			"@lykos/ai/*": [
++				"./packages/ai/src/*.ts",
++				"./packages/ai/src/providers/*.ts"
++			],
++			"@lykos/ai/dist/*": [
++				"./packages/ai/src/*"
++			],
++			"@lykos/agent-core": [
++				"./packages/agent/src/index.ts"
++			],
++			"@lykos/coding-agent": [
++				"./packages/coding-agent/src/index.ts"
++			],
++			"@lykos/coding-agent/hooks": [
++				"./packages/coding-agent/src/core/hooks/index.ts"
++			],
++			"@lykos/coding-agent/*": [
++				"./packages/coding-agent/src/*"
++			],
++			"@lykos/tui": [
++				"./packages/tui/src/index.ts"
++			],
++			"@lykos/tui/*": [
++				"./packages/tui/src/*"
++			]
++		}
++	}
++}
