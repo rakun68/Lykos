@@ -10,7 +10,7 @@
 // The command runs in a temporary worktree of the base, never in the session's tree.
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { hostGit } from "../git/host-git.js";
 import { createTemporaryWorktree } from "../seal/git.js";
@@ -143,13 +143,23 @@ export function baselineKey(repo: string, base: string, command: string, platfor
   return { base: resolved.stdout, command, lockfileHash: installed === undefined ? lockfiles : `${lockfiles}+installed-${installed}`, platform };
 }
 
+function resolvedOr(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
+  }
+}
+
 /** node:test's reporter events to the tests that failed, and how many ran. A file that failed to run is one failing entry, the file's path. */
 export function parseNodeTestFailures(stdout: string, dir: string): { failing: string[]; total: number } | undefined {
   const norm = (p: string): string => p.replace(/\\/g, "/");
-  const d = norm(dir).replace(/\/+$/, "");
+  // node:test names a file by its resolved path: on macOS `/var/...` is `/private/var/...`.
+  const dirs = [dir, resolvedOr(dir)].map((x) => norm(x).replace(/\/+$/, ""));
   const rel = (file: string): string => {
     const f = norm(file);
-    return f.startsWith(`${d}/`) ? f.slice(d.length + 1) : f;
+    const d = dirs.find((x) => f.startsWith(`${x}/`));
+    return d !== undefined ? f.slice(d.length + 1) : f;
   };
   const parsed = parseNodeTestStream(stdout, rel);
   if (!parsed.parsedAnyEvent) return undefined;

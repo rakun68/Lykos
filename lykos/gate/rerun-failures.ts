@@ -14,7 +14,7 @@
 // guess could turn a real failure into a pass, which is the one thing the
 // outcome column must never do.
 
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -108,11 +108,28 @@ export function parseFailedTests(output: string, cwd?: string): FailedTest[] {
   return found;
 }
 
+function resolvedOrUndefined(path: string): string | undefined {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return undefined;
+  }
+}
+
 function relativePath(raw: string, cwd: string | undefined): string {
   let path = raw.trim();
-  if (cwd !== undefined && isAbsolute(path)) {
-    const rel = relative(cwd, path);
-    if (rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel)) path = rel;
+  // node:test names a file by its resolved path, absolute or relative to cwd: on macOS `/var/...` is
+  // `/private/var/...`, so a file inside the workspace can read `../../private/var/...`.
+  if (cwd !== undefined && (isAbsolute(path) || path.startsWith(".."))) {
+    const absolute = resolve(cwd, path);
+    for (const base of [cwd, resolvedOrUndefined(cwd)]) {
+      if (base === undefined) continue;
+      const rel = relative(base, absolute);
+      if (rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel)) {
+        path = rel;
+        break;
+      }
+    }
   }
   path = path.replace(/\\/g, "/");
   while (path.startsWith("./")) path = path.slice(2);

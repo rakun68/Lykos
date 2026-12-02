@@ -22,7 +22,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -122,7 +122,8 @@ async function until(what: string, test: () => boolean, ms = 5000): Promise<void
   assert.fail(`timed out waiting for: ${what}`);
 }
 
-const samePath = (a: string, b: string): boolean => resolve(a).toLowerCase() === resolve(b).toLowerCase();
+/** A child reports its cwd resolved: on macOS a workspace under /var runs in /private/var. */
+const samePath = (a: string, b: string): boolean => realpathSync.native(a).toLowerCase() === realpathSync.native(b).toLowerCase();
 
 describe("T226 warm pool: a call is served by a child spawned before it", () => {
   it("(a) with a pool of K, the call is served by a child that was idle before the call was made", async () => {
