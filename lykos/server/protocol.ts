@@ -177,6 +177,8 @@ export interface UsageData {
   alerts: Alert[];
   /** P5 #53: the session's recorded outcome; `verified` only from a verification command or a human. */
   outcome: OutcomeView | null;
+  /** P24 T317: Code Mode breaker status text (e.g. "code mode paused — breaker tripped") when active. */
+  codemodeStatus?: string | null;
 }
 
 export interface RequestData {
@@ -205,8 +207,8 @@ export type EventData =
   | { type: "message.delta"; text: string }
   | { type: "message.end" }
   | { type: "thinking.delta"; text: string }
-  | { type: "tool.start"; toolId: string; name: string; summary: string; args: unknown }
-  | { type: "tool.end"; toolId: string; name: string; ok: boolean; preview?: string; diff?: DiffData }
+  | { type: "tool.start"; toolId: string; name: string; summary: string; args: unknown; parentId?: string }
+  | { type: "tool.end"; toolId: string; name: string; ok: boolean; preview?: string; diff?: DiffData; parentId?: string; durationMs?: number }
   | { type: "turn.end" }
   | { type: "system"; text: string }
   /** A slash command's answer: the TUI shows it in a popup (one line: a toast), out of the conversation. `/context` carries its parts. */
@@ -228,6 +230,8 @@ export interface JobInfo {
   status: "running" | "exited" | "stopped" | "capped" | "failed";
   startedAt: string;
   exitCode?: number | null;
+  /** P24 T317: `"shell"` or `"script"` (adopted background Code Mode scripts). */
+  kind?: "shell" | "script";
 }
 
 /** P5 #48: a shell call holding the turn, which `session.background` would move. */

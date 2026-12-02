@@ -16,11 +16,27 @@ import { headTokens } from "../session/context-breakdown.js";
 const PREVIEW_MAX = 8 * 1024;
 
 /** A tool call's end as the TUI draws it: its output's head and, for an edit, its diff. */
-export function toolEndData(toolId: string, name: string, args: unknown, result: unknown, isError: boolean): EventData {
+export function toolEndData(
+  toolId: string,
+  name: string,
+  args: unknown,
+  result: unknown,
+  isError: boolean,
+  extra?: { parentId?: string; durationMs?: number },
+): EventData {
   const diff = extractDiff(name, args, result);
   const full = previewResult(result);
   const preview = full !== undefined && full.length > PREVIEW_MAX ? `${full.slice(0, PREVIEW_MAX)}\n… ${full.length - PREVIEW_MAX} more characters in the transcript` : full;
-  return { type: "tool.end", toolId, name, ok: !isError, ...(preview !== undefined ? { preview } : {}), ...(diff !== undefined ? { diff } : {}) };
+  return {
+    type: "tool.end",
+    toolId,
+    name,
+    ok: !isError,
+    ...(preview !== undefined ? { preview } : {}),
+    ...(diff !== undefined ? { diff } : {}),
+    ...(extra?.parentId !== undefined ? { parentId: extra.parentId } : {}),
+    ...(extra?.durationMs !== undefined ? { durationMs: extra.durationMs } : {}),
+  };
 }
 
 export interface EventUiHooks {
@@ -31,6 +47,8 @@ export interface EventUiHooks {
 export function createEventUi(opts: AgentUiOptions, session: InteractiveSession, hooks: EventUiHooks): AgentUi {
   const view: ConversationView = { blocks: [], hud: null, toolsCollapsed: true, thinkingCollapsed: false };
   const toolNames = new Map<string, string>();
+  const toolParents = new Map<string, string>();
+  const toolStarts = new Map<string, number>();
   let streamed = false;
   let assistantOpen = false;
   let toolSeq = 0;
@@ -78,6 +96,10 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
       cache: vm.cache?.[0] ?? null,
       alerts: vm.alerts,
       outcome: vm.outcome,
+      ...(() => {
+        const s = opts.codemodeStatus?.();
+        return s !== undefined ? { codemodeStatus: s } : {};
+      })(),
     };
     hooks.emit({ type: "usage", usage: data });
     return vm;
@@ -140,14 +162,33 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
             const name = ev.toolName ?? "tool";
             const toolId = ev.toolCallId ?? `tool-${++toolSeq}`;
             toolNames.set(toolId, name);
-            hooks.emit({ type: "tool.start", toolId, name, summary: toolSummary(name, ev.args), args: ev.args ?? null });
+            toolStarts.set(toolId, Date.now());
+            if (ev.parentToolCallId !== undefined) toolParents.set(toolId, ev.parentToolCallId);
+            hooks.emit({
+              type: "tool.start",
+              toolId,
+              name,
+              summary: toolSummary(name, ev.args),
+              args: ev.args ?? null,
+              ...(ev.parentToolCallId !== undefined ? { parentId: ev.parentToolCallId } : {}),
+            });
             break;
           }
           case "tool_execution_end": {
             const toolId = ev.toolCallId ?? [...toolNames.keys()].reverse().find((id) => toolNames.get(id) === ev.toolName) ?? `tool-${toolSeq}`;
             const name = toolNames.get(toolId) ?? ev.toolName ?? "tool";
+            const parentId = ev.parentToolCallId ?? toolParents.get(toolId);
+            const startedAt = toolStarts.get(toolId);
+            const durationMs = startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : undefined;
             toolNames.delete(toolId);
-            hooks.emit(toolEndData(toolId, name, ev.args, ev.result, ev.isError === true));
+            toolParents.delete(toolId);
+            toolStarts.delete(toolId);
+            hooks.emit(
+              toolEndData(toolId, name, ev.args, ev.result, ev.isError === true, {
+                ...(parentId !== undefined ? { parentId } : {}),
+                ...(durationMs !== undefined ? { durationMs } : {}),
+              }),
+            );
             break;
           }
           case "compaction_start":

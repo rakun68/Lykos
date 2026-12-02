@@ -168,7 +168,14 @@ export function watchJobs(jobs: JobRegistry, emit: (data: EventData) => void): v
       queued = false;
       emit({
         type: "jobs",
-        jobs: jobs.list().map((j) => ({ id: j.id, command: j.command, status: j.status, startedAt: j.startedAt, ...(j.exitCode !== undefined ? { exitCode: j.exitCode } : {}) })),
+        jobs: jobs.list().map((j) => ({
+          id: j.id,
+          command: j.command,
+          status: j.status,
+          startedAt: j.startedAt,
+          ...(j.exitCode !== undefined ? { exitCode: j.exitCode } : {}),
+          ...(j.kind !== undefined ? { kind: j.kind } : {}),
+        })),
         foreground: jobs.foregroundShells().map((f) => ({ id: f.id, command: f.command })),
       });
     });

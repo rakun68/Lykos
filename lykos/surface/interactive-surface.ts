@@ -388,6 +388,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     ledgerPath,
     config,
     startedUtc: booted.startedAt,
+    ...(booted.codemode !== undefined ? { codemodeStatus: () => booted.codemode?.breaker.statusLine() } : {}),
   };
   const options = (): SessionOptions =>
     sessionOptions({

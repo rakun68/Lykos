@@ -123,6 +123,7 @@ pub enum Kind {
     Activity,
     Exploration,
     Reasoning,
+    Codemode,
 }
 
 /// A group, by its first item and kind: what a click opens and closes.
@@ -364,7 +365,7 @@ fn exploration_label(ctx: &Ctx, ids: &[usize], done: bool) -> String {
 fn render(ctx: &Ctx, node: &Node, indent: u16, rows: &mut Vec<Row>, heads: &mut Vec<(usize, GroupId)>) {
     let w = ctx.width.saturating_sub(indent as usize);
     match node {
-        Node::Leaf(i) => item_rows(ctx, *i, indent, rows),
+        Node::Leaf(i) => item_rows(ctx, *i, indent, rows, heads),
         Node::Group { kind, first, last, children } => {
             let id = (*first, *kind);
             let open = ctx.expanded(id);
@@ -431,6 +432,7 @@ fn render(ctx: &Ctx, node: &Node, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                         }
                     }
                 }
+                Kind::Codemode => {}
             }
         }
     }
@@ -461,7 +463,15 @@ pub fn prompt_rows(text: &str, width: usize, user: bool, rows: &mut Vec<Row>) {
     rows.push(Row::blank());
 }
 
-fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>) {
+fn fmt_duration(ms: u64) -> String {
+    if ms >= 1000 {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    } else {
+        format!("{ms}ms")
+    }
+}
+
+fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut Vec<(usize, GroupId)>) {
     let w = ctx.width.saturating_sub(indent as usize);
     match &ctx.items[i] {
         // A user message: a bar in the accent colour on a raised background, padded a row above and below.
@@ -493,13 +503,45 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>) {
             }
             rows.push(Row::blank());
         }
-        Item::Tool { name, summary, state, .. } => {
-            let (icon, style) = match state {
-                ToolState::Running => (ctx.spinner(), Style::fg(c().accent)),
-                ToolState::Ok => (tool_icon(name), theme::muted()),
-                ToolState::Error => ('✗', Style::fg(c().love)),
-            };
-            push_wrapped(rows, indent + 3, &format!("{icon} {name} {summary}"), w.saturating_sub(3), style);
+        Item::Tool { name, summary, state, duration_ms, children, .. } => {
+            if name == "codemode" || !children.is_empty() {
+                let id = (i, Kind::Codemode);
+                let open = ctx.expanded(id);
+                let total = children.len();
+                let failed = children.iter().filter(|c| c.state == ToolState::Error).count();
+                let (icon, style) = match state {
+                    ToolState::Running => (ctx.spinner(), Style::fg(c().accent)),
+                    ToolState::Ok => (if open { '−' } else { '+' }, theme::muted()),
+                    ToolState::Error => ('✗', Style::fg(c().love)),
+                };
+                let mut meta = format!("{total} call{}", if total == 1 { "" } else { "s" });
+                if failed > 0 {
+                    meta.push_str(&format!(", {failed} failed"));
+                }
+                if let Some(ms) = duration_ms {
+                    meta.push_str(&format!(", {}", fmt_duration(*ms)));
+                }
+                heads.push((rows.len(), id));
+                push_wrapped(rows, indent + 3, &format!("{icon} {name} ({meta})"), w.saturating_sub(3), style);
+                if open {
+                    for child in children {
+                        let (c_icon, c_status, c_style) = match child.state {
+                            ToolState::Running => (ctx.spinner(), "running", Style::fg(c().accent)),
+                            ToolState::Ok => (tool_icon(&child.name), "ok", theme::muted()),
+                            ToolState::Error => ('✗', "error", Style::fg(c().love)),
+                        };
+                        let c_dur = child.duration_ms.map(|ms| format!(" {}", fmt_duration(ms))).unwrap_or_default();
+                        push_wrapped(rows, indent + 5, &format!("{c_icon} {} {c_status}{c_dur}", child.name), w.saturating_sub(5), c_style);
+                    }
+                }
+            } else {
+                let (icon, style) = match state {
+                    ToolState::Running => (ctx.spinner(), Style::fg(c().accent)),
+                    ToolState::Ok => (tool_icon(name), theme::muted()),
+                    ToolState::Error => ('✗', Style::fg(c().love)),
+                };
+                push_wrapped(rows, indent + 3, &format!("{icon} {name} {summary}"), w.saturating_sub(3), style);
+            }
         }
         Item::System(text) => push_wrapped(rows, indent + 3, text, w.saturating_sub(3), theme::muted()),
     }
@@ -627,6 +669,7 @@ pub struct Cache {
     key: Key,
     opened: u64,
     items: usize,
+    tool_ends: u64,
     blocks: HashMap<usize, (usize, u64, Rc<Block>)>,
     head: Rc<Part>,
     head_items: usize,
@@ -636,7 +679,12 @@ pub struct Cache {
 /// A hash of which groups in `node` are open: a click lays the block out again.
 fn opened_sig(ctx: &Ctx, node: &Node) -> u64 {
     match node {
-        Node::Leaf(_) => 0,
+        Node::Leaf(i) => match &ctx.items[*i] {
+            Item::Tool { name, children, .. } if name == "codemode" || !children.is_empty() => {
+                (u64::from(ctx.expanded((*i, Kind::Codemode))) << 4) ^ (children.len() as u64)
+            }
+            _ => 0,
+        },
         Node::Group { kind, first, children, .. } => {
             let own = u64::from(ctx.expanded((*first, *kind))) << (*kind as u64);
             children.iter().fold(own.wrapping_mul(31).wrapping_add(*first as u64), |h, c| h.wrapping_mul(1_000_003) ^ opened_sig(ctx, c))
@@ -653,13 +701,14 @@ pub fn layout(cache: &RefCell<Cache>, session: &Session, look: Look, width: usiz
     let opened_hash = opened.map_or(0, |o| o.iter().fold(17u64, |h, ((i, k), on)| h.wrapping_mul(1_000_003) ^ ((*i as u64) << 3 | (*k as u64) << 1 | u64::from(*on))));
     let same = cache.key.session == session.summary.id && cache.key.width == width && cache.key.look == Some(look) && cache.key.theme == theme::version();
     // A session rebuilt shorter (an undo) has new items where the kept ones were.
-    if !same || items.len() < cache.items {
+    if !same || items.len() < cache.items || session.tool_ends != cache.tool_ends {
         cache.key = Key { session: session.summary.id.clone(), width, look: Some(look), theme: theme::version() };
         cache.blocks.clear();
     }
     // A click lays the settled run out again, from the kept blocks.
-    if !same || items.len() < cache.items || cache.opened != opened_hash {
+    if !same || items.len() < cache.items || cache.opened != opened_hash || session.tool_ends != cache.tool_ends {
         cache.opened = opened_hash;
+        cache.tool_ends = session.tool_ends;
         (cache.head, cache.head_items, cache.head_rows) = (Rc::default(), 0, 0);
     }
     cache.items = items.len();
@@ -718,7 +767,7 @@ mod tests {
     }
 
     fn tool(name: &str, state: ToolState) -> Item {
-        Item::Tool { id: name.into(), name: name.into(), summary: "x".into(), state, preview: None, diff: None }
+        Item::Tool { id: name.into(), name: name.into(), summary: "x".into(), state, preview: None, diff: None, duration_ms: None, children: Vec::new() }
     }
 
     fn session(items: Vec<Item>, status: SessionStatus) -> Session {
@@ -813,5 +862,90 @@ mod tests {
         assert!(Rc::ptr_eq(&first.head, &again.head), "the settled run is shared, not walked");
         assert_eq!((first.total, again.total), (again.total, first.blocks().count() * 3), "a blank, the text, a blank");
         assert_eq!(again.row(again.total - 2).map(|r| r.text.as_str()), Some("a9999"));
+    }
+
+    #[test]
+    fn codemode_with_200_nested_calls_renders_collapsed_and_expanded() {
+        let mut store = lykos_client::Store::default();
+        let summary = SessionSummary { id: "s1".into(), cwd: "/w".into(), status: SessionStatus::Idle, model: "m".into(), title: None, started_at: String::new(), origin: "tui".into(), ledger_session_id: None };
+        let mut seq = 0u64;
+        let mut push = |data: lykos_client::EventData| {
+            seq += 1;
+            assert!(store.apply(&lykos_client::Event { event: "e".into(), session: "s1".into(), seq, data }));
+        };
+        push(lykos_client::EventData::SessionStatus { session: summary });
+        push(lykos_client::EventData::MessageUser { text: "run script".into() });
+        push(lykos_client::EventData::ToolStart {
+            tool_id: "cm-1".into(),
+            name: "codemode".into(),
+            summary: "script".into(),
+            args: serde_json::Value::Null,
+            parent_id: None,
+        });
+        for idx in 1..=200u64 {
+            let cid = format!("cm-1/{idx}");
+            let name = if idx % 2 == 0 { "read" } else { "grep" };
+            push(lykos_client::EventData::ToolStart {
+                tool_id: cid.clone(),
+                name: name.into(),
+                summary: format!("arg-{idx}"),
+                args: serde_json::Value::Null,
+                parent_id: Some("cm-1".into()),
+            });
+            push(lykos_client::EventData::ToolEnd {
+                tool_id: cid,
+                name: name.into(),
+                ok: idx % 40 != 0,
+                preview: None,
+                diff: None,
+                parent_id: Some("cm-1".into()),
+                duration_ms: Some(5),
+            });
+        }
+        push(lykos_client::EventData::ToolEnd {
+            tool_id: "cm-1".into(),
+            name: "codemode".into(),
+            ok: true,
+            preview: Some("done".into()),
+            diff: None,
+            parent_id: None,
+            duration_ms: Some(1500),
+        });
+        push(lykos_client::EventData::MessageDelta { text: "finished".into() });
+
+        let s = &store.sessions["s1"];
+        let cm_children = match &s.items[1] {
+            Item::Tool { name, children, .. } if name == "codemode" => children.len(),
+            other => panic!("expected codemode tool at item 1, got {other:?}"),
+        };
+        assert_eq!(cm_children, 200);
+
+        let cache = RefCell::new(Cache::default());
+        let medium = Look { verbosity: Verbosity::Medium, ..Look::default() };
+
+        // Collapsed by default: one summary line with nested count, failed count (5), and duration (1.5s).
+        let collapsed = layout(&cache, s, medium, 80, 0, None);
+        let collapsed_rows = text(&collapsed);
+        assert!(
+            collapsed_rows.iter().any(|r| r.contains("+ codemode (200 calls, 5 failed, 1.5s)")),
+            "collapsed rows: {collapsed_rows:?}"
+        );
+        assert_eq!(collapsed_rows.len(), 3, "user + collapsed codemode + assistant");
+
+        let cm_head = (0..collapsed.total).find_map(|r| collapsed.head_at(r)).expect("codemode head");
+        assert_eq!(cm_head, (1, Kind::Codemode));
+
+        // Expanded: header switches to `−` and all 200 nested rows render with name, status, and duration.
+        let opened = BTreeMap::from([(cm_head, true)]);
+        let expanded = layout(&cache, s, medium, 80, 0, Some(&opened));
+        let expanded_rows = text(&expanded);
+        assert!(
+            expanded_rows.iter().any(|r| r.contains("− codemode (200 calls, 5 failed, 1.5s)")),
+            "expanded header: {:?}",
+            &expanded_rows[..3]
+        );
+        assert_eq!(expanded_rows.len(), 203, "user + codemode header + 200 nested rows + assistant");
+        assert!(expanded_rows.iter().any(|r| r.contains("read ok 5ms")), "ok nested row");
+        assert!(expanded_rows.iter().any(|r| r.contains("read error 5ms")), "failed nested row");
     }
 }

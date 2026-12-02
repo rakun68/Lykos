@@ -11,13 +11,32 @@ pub enum ToolState {
     Error,
 }
 
+/// P24 T317: a nested tool call executed inside a `codemode` script.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NestedTool {
+    pub id: String,
+    pub name: String,
+    pub summary: String,
+    pub state: ToolState,
+    pub duration_ms: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     User(String),
     Followup(String),
     Assistant(String),
     Thinking(String),
-    Tool { id: String, name: String, summary: String, state: ToolState, preview: Option<String>, diff: Option<DiffData> },
+    Tool {
+        id: String,
+        name: String,
+        summary: String,
+        state: ToolState,
+        preview: Option<String>,
+        diff: Option<DiffData>,
+        duration_ms: Option<u64>,
+        children: Vec<NestedTool>,
+    },
     System(String),
 }
 
@@ -80,17 +99,57 @@ impl Session {
                 }
             }
             EventData::MessageEnd | EventData::TurnEnd => self.close_stream(),
-            EventData::ToolStart { tool_id, name, summary, .. } => {
+            EventData::ToolStart { tool_id, name, summary, parent_id, .. } => {
+                if let Some(pid) = parent_id {
+                    if let Some(children) = self.items.iter_mut().rev().find_map(|it| match it {
+                        Item::Tool { id, children, .. } if id == pid => Some(children),
+                        _ => None,
+                    }) {
+                        children.push(NestedTool {
+                            id: tool_id.clone(),
+                            name: name.clone(),
+                            summary: summary.clone(),
+                            state: ToolState::Running,
+                            duration_ms: None,
+                        });
+                        self.tool_ends += 1;
+                        return;
+                    }
+                }
                 self.close_stream();
-                self.items.push(Item::Tool { id: tool_id.clone(), name: name.clone(), summary: summary.clone(), state: ToolState::Running, preview: None, diff: None });
+                self.items.push(Item::Tool {
+                    id: tool_id.clone(),
+                    name: name.clone(),
+                    summary: summary.clone(),
+                    state: ToolState::Running,
+                    preview: None,
+                    diff: None,
+                    duration_ms: None,
+                    children: Vec::new(),
+                });
             }
-            EventData::ToolEnd { tool_id, ok, preview: p, diff: d, .. } => {
+            EventData::ToolEnd { tool_id, ok, preview: p, diff: d, parent_id, duration_ms: dur, .. } => {
+                if let Some(pid) = parent_id {
+                    let child = self.items.iter_mut().rev().find_map(|it| match it {
+                        Item::Tool { id, children, .. } if id == pid => {
+                            children.iter_mut().rev().find(|c| c.id == *tool_id)
+                        }
+                        _ => None,
+                    });
+                    if let Some(c) = child {
+                        c.state = if *ok { ToolState::Ok } else { ToolState::Error };
+                        c.duration_ms = *dur;
+                        self.tool_ends += 1;
+                        return;
+                    }
+                }
                 let found = self.items.iter_mut().rev().find_map(|it| match it {
-                    Item::Tool { id, state, preview, diff, .. } if id == tool_id => Some((state, preview, diff)),
+                    Item::Tool { id, state, preview, diff, duration_ms, .. } if id == tool_id => Some((state, preview, diff, duration_ms)),
                     _ => None,
                 });
-                if let Some((state, preview, diff)) = found {
+                if let Some((state, preview, diff, duration_ms)) = found {
                     *state = if *ok { ToolState::Ok } else { ToolState::Error };
+                    *duration_ms = *dur;
                     self.tool_ends += 1;
                     *preview = p.clone();
                     if d.is_some() {

@@ -9,4 +9,4 @@ pub mod store;
 pub use client::{connect_or_start, try_connect_only, Client, Events, Options, Update};
 pub use conn::{Conn, Error, Result};
 pub use protocol::*;
-pub use store::{Item, Session, Store, ToolState};
+pub use store::{Item, NestedTool, Session, Store, ToolState};

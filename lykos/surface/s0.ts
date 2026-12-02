@@ -43,6 +43,8 @@ export interface StreamEvent {
   type: string;
   assistantMessageEvent?: { type?: string; delta?: string; content?: string };
   toolCallId?: string;
+  /** P24 T317: the enclosing `codemode` tool call id for a nested call. */
+  parentToolCallId?: string;
   toolName?: string;
   args?: unknown;
   result?: unknown;
@@ -353,6 +355,8 @@ export interface AgentUiOptions {
   ledgerPath: string;
   config: ResolvedConfig;
   startedUtc: string;
+  /** P24 T317: optional Code Mode breaker status text for the TUI status line. */
+  codemodeStatus?: () => string | undefined;
 }
 
 export interface AgentUi {
