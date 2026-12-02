@@ -17,6 +17,7 @@ import { defaultLedgerPath, recordSealEvent, openLedgerSync, type SealEventKind 
 import { matchesRule } from "../../gate/path-rules.js";
 import { matchGlob, matchAnyGlob } from "../../seal/matcher.js";
 import { isFileChangingCall, resolveActualToolArgs, resolveActualToolName } from "../../tools/tool-call.js";
+import { touchedPathsForApplyPlan } from "../../tools/edit-plan.js";
 import { verifySeals } from "../../seal/verify.js";
 import { runSealedTests } from "../../seal/runner.js";
 import { createTemporaryWorktree, getBranchOrNull, getChangedFilesBetween, getWorkingTreeModifiedFiles, getWorkingTreeUncommittedFiles, isAncestor, gitExec } from "../../seal/git.js";
@@ -179,6 +180,8 @@ function extractTouchedPaths(input: Record<string, unknown>): string[] {
       if (typeof p === "string") paths.push(p);
     }
   }
+  // P24 T323: `apply_plan({ plan_id })` declares all file paths in the plan so the seal checks every one.
+  paths.push(...touchedPathsForApplyPlan(input));
   return paths;
 }
 

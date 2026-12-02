@@ -157,11 +157,11 @@ describe("T20.3 engine-subagents keep-or-reconsider", () => {
   it("every mounted tool but the named host trio stays off the allowlist, including with subagents on", () => {
     assert.deepEqual(
       [...MOUNTED_TOOLS],
-      ['agent', 'get_subagent_result', 'steer_subagent', 'find', 'ls', 'ast_grep', 'ast_edit', 'lsp', 'eval', 'github', 'hub',
+      ['agent', 'get_subagent_result', 'steer_subagent', 'find', 'ls', 'ast_grep', 'ast_edit', 'edit_plan', 'apply_plan', 'lsp', 'eval', 'github', 'hub',
        'checkpoint', 'rewind', 'context_notes', 'new_context', 'manage_skill', 'skill', 'security_scan', 'yield', 'goal', 'think',
        'retain', 'recall', 'reflect', 'memory_edit', 'learn'],
     );
-    for (const hidden of ['find', 'ls', 'ast_grep', 'ast_edit', 'lsp', 'eval', 'github', 'hub',
+    for (const hidden of ['find', 'ls', 'ast_grep', 'ast_edit', 'edit_plan', 'apply_plan', 'lsp', 'eval', 'github', 'hub',
                           'checkpoint', 'rewind', 'context_notes', 'new_context', 'manage_skill', 'skill',
                           'security_scan', 'yield', 'goal', 'think',
                           'retain', 'recall', 'reflect', 'memory_edit', 'learn']) {
@@ -360,7 +360,7 @@ describe("catalog specialists used in DECISIONS.md T20", () => {
 
 describe('P10.1 registry residency and prompt presence', () => {
   it('every row in the registry carries risk, residency and promptPresence', () => {
-    assert.equal(TOOL_REGISTRY.length, 47);
+    assert.equal(TOOL_REGISTRY.length, 49);
     for (const entry of TOOL_REGISTRY) {
       assert.ok(entry.name && entry.name.length > 0, 'tool has a name');
       assert.ok(entry.rationale && entry.rationale.length > 0, entry.name + ' missing rationale');
@@ -374,7 +374,7 @@ describe('P10.1 registry residency and prompt presence', () => {
     }
   });
   it('every tool named in the spec set has a row', () => {
-    const expected = ['read', 'bash', 'edit', 'write', 'commit', 'agent', 'get_subagent_result', 'steer_subagent', 'grep', 'find', 'ls', 'powershell', 'subagent_workflow', 'glob', 'ast_grep', 'ast_edit', 'lsp', 'eval', 'github', 'hub', 'checkpoint', 'rewind', 'context_notes', 'new_context', 'manage_skill', 'skill', 'security_scan', 'web_search', 'web_fetch', 'yield', 'goal', 'think', 'retain', 'recall', 'reflect', 'memory_edit', 'learn', 'todo', 'ask', 'exit_plan', 'tool_search', 'tool_call', 'ask_coordinator', 'give_up', 'claim', 'finding', 'spec_checked'];
+    const expected = ['read', 'bash', 'edit', 'write', 'commit', 'agent', 'get_subagent_result', 'steer_subagent', 'grep', 'find', 'ls', 'powershell', 'subagent_workflow', 'glob', 'ast_grep', 'ast_edit', 'edit_plan', 'apply_plan', 'lsp', 'eval', 'github', 'hub', 'checkpoint', 'rewind', 'context_notes', 'new_context', 'manage_skill', 'skill', 'security_scan', 'web_search', 'web_fetch', 'yield', 'goal', 'think', 'retain', 'recall', 'reflect', 'memory_edit', 'learn', 'todo', 'ask', 'exit_plan', 'tool_search', 'tool_call', 'ask_coordinator', 'give_up', 'claim', 'finding', 'spec_checked'];
     const registered = TOOL_REGISTRY.map((e) => e.name);
     assert.deepEqual(registered, expected);
   });
@@ -398,7 +398,7 @@ describe('P10.1 registry residency and prompt presence', () => {
     // is for. P10.5 ticket 16 moved `hub` the same way, P10.6 ticket 18 the
     // memory five, ticket 19 `eval` and `github`, and ticket 20 the nine
     // session and context tools.
-    assert.deepEqual(mountedNames, ['agent', 'get_subagent_result', 'steer_subagent', 'find', 'ls', 'ast_grep', 'ast_edit', 'lsp', 'eval', 'github', 'hub',
+    assert.deepEqual(mountedNames, ['agent', 'get_subagent_result', 'steer_subagent', 'find', 'ls', 'ast_grep', 'ast_edit', 'edit_plan', 'apply_plan', 'lsp', 'eval', 'github', 'hub',
        'checkpoint', 'rewind', 'context_notes', 'new_context', 'manage_skill', 'skill', 'security_scan', 'yield', 'goal', 'think',
        'retain', 'recall', 'reflect', 'memory_edit', 'learn']);
     for (const row of mounted) {

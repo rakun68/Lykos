@@ -561,6 +561,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
         return {
           content: content as EngineToolResultEvent["content"],
           ...(applied.details !== undefined ? { details: applied.details } : {}),
+          ...(event.structuredContent !== undefined ? { structuredContent: event.structuredContent } : {}),
         };
       });
     },

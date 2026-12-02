@@ -1156,6 +1156,10 @@ ${note}
       jobWake.onJobEnd(job);
       return extensionHost.emitJobEnd(job);
     },
+    // P24 T323: `apply_plan` shows the enclosing `codemode` script's code in its approval body.
+    ...(codemodeRefusals !== undefined
+      ? { getParentScriptCode: (nestedCallId: string) => codemodeRefusals.parentCodeForNested(nestedCallId) }
+      : {}),
     // T179: `commit` needs a repository and a git binary, which the one probe above already settled.
     commitEnabled: gitState === "repo",
     // T179: a commit is written to the ledger the moment it is made. A session that is killed has no

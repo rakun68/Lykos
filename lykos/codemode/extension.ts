@@ -111,6 +111,7 @@ function withBreakerAndFooter(inner: CodemodeExecute, opts: LykosCodemodeOptions
       }
     }
 
+    refusals?.recordParentCode(toolCallId, params.code);
     const res = await inner(toolCallId, params, signal, onUpdate, ctx);
     const details = res.details;
     // P24 T318: a script that moved to the background will be classified and get its footer when it completes.

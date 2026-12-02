@@ -172,6 +172,8 @@ export interface ToolResultEvent {
   changes_files?: true;
   /** T146: the file it changed, when the call named one (`path`/`file_path`). */
   path?: string;
+  /** P24 T323: all files changed by a multi-file tool (`apply_plan`). */
+  paths?: string[];
 }
 
 /**

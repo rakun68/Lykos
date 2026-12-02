@@ -226,6 +226,21 @@ export const TOOL_REGISTRY: readonly ToolRegistryEntry[] = [
     changesFiles: true,
   },
   {
+    name: "edit_plan",
+    residency: "mounted",
+    promptPresence: "hidden",
+    rationale: "P24 T323: preview multi-file edits in memory without writing to disk; deferred-callable from scripts and tool_call.",
+    risk: { tier: "read", idempotent: true, openWorld: false },
+  },
+  {
+    name: "apply_plan",
+    residency: "mounted",
+    promptPresence: "hidden",
+    rationale: "P24 T323: atomically apply an unused edit_plan after hash verification and one gate approval; deferred-callable from scripts and tool_call.",
+    risk: { tier: "hard-write", idempotent: false, openWorld: false },
+    changesFiles: true,
+  },
+  {
     name: "lsp",
     residency: "mounted",
     promptPresence: "hidden",
@@ -715,6 +730,9 @@ export const RUNTIME_AVAILABLE_TOOLS: ReadonlySet<string> = new Set([
   // They enter this set at the moment they became reachable and not before.
   'ast_grep',
   'ast_edit',
+  // P24 T323: preview-then-apply edit plans, mounted with `hidden` presence.
+  'edit_plan',
+  'apply_plan',
   // P10.4 (ticket 15, D9): the language-server client. Mounted with `hidden`
   // presence, so its schema is off the wire and `tool_call` is the only way
   // in. It enters this set at the moment it became reachable and not before.

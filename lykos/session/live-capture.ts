@@ -305,6 +305,14 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
             target !== null && typeof target === "object"
               ? ((target as { path?: unknown }).path ?? (target as { file_path?: unknown }).file_path)
               : undefined;
+          const detailsPaths =
+            changed && ev.result !== null && typeof ev.result === "object"
+              ? (ev.result as { details?: { paths?: unknown } }).details?.paths
+              : undefined;
+          const paths =
+            Array.isArray(detailsPaths) && detailsPaths.every((p) => typeof p === "string")
+              ? (detailsPaths as string[])
+              : undefined;
           this.append({
             kind: "tool_result",
             name,
@@ -314,6 +322,7 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
             ...(ev.result !== undefined ? { result: ev.result } : {}),
             ...(changed ? { changes_files: true as const } : {}),
             ...(changed && typeof path === "string" ? { path } : {}),
+            ...(paths !== undefined && paths.length > 0 ? { paths } : {}),
           });
           break;
         }

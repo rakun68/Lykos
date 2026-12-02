@@ -10,6 +10,17 @@ import type { CodemodeOutcome, CodemodeToolDetails } from "@lykos/coding-agent";
 export class NestedRefusalTracker {
   private readonly refusedByParent = new Map<string, Map<string, string>>();
   private readonly argsByCallId = new Map<string, unknown>();
+  private readonly scriptCodeByCallId = new Map<string, string>();
+
+  recordParentCode(toolCallId: string, code: string): void {
+    this.scriptCodeByCallId.set(toolCallId, code);
+  }
+
+  parentCodeForNested(nestedCallId: string): string | undefined {
+    const slash = nestedCallId.lastIndexOf("/");
+    if (slash <= 0) return undefined;
+    return this.scriptCodeByCallId.get(nestedCallId.slice(0, slash));
+  }
 
   recordArgs(callId: string, args: unknown): void {
     this.argsByCallId.set(callId, args);

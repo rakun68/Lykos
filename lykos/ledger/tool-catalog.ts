@@ -1270,4 +1270,41 @@ export const TOOL_CATALOG: Record<string, CatalogTool> = {
       [],
     ),
   },
+  edit_plan: {
+    name: "edit_plan",
+    source: "lykos",
+    description:
+      "Preview a multi-file edit plan in memory without writing to disk. Returns a plan_id, grouped diffs, and per-file SHA-256 hashes for apply_plan.",
+    parameters: objectSchema(
+      {
+        edits: {
+          type: "array",
+          description: "Edits to preview in memory without writing to disk.",
+          items: objectSchema(
+            {
+              path: str("Workspace-relative or absolute path inside the project root."),
+              old_text: str("Exact text to replace."),
+              new_text: str("Replacement text."),
+              all: { type: "boolean", description: "Replace every exact occurrence instead of one unique match." },
+              group: str("Optional group label for the approval preview."),
+            },
+            ["path", "old_text", "new_text"],
+          ),
+        },
+      },
+      ["edits"],
+    ),
+  },
+  apply_plan: {
+    name: "apply_plan",
+    source: "lykos",
+    description:
+      "Apply an unused edit_plan from this session atomically after verifying every file hash is unchanged and obtaining one approval.",
+    parameters: objectSchema(
+      {
+        plan_id: str("Plan id returned by edit_plan in this session."),
+      },
+      ["plan_id"],
+    ),
+  },
 };
