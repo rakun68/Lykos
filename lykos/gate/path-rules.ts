@@ -479,13 +479,24 @@ export function decidePath(
   // "<cwd>/../../etc/x" is judged where it points rather than by its prefix.
   p = posix.normalize(p);
 
-  const result1 = decideSinglePath(p, access, rules, ctx, isWindows);
+  // The workspace has two spellings when a folder above it is a link (macOS's /var is /private/var): a path is
+  // judged against the spelling of the root it lies under, so a resolved path is not "outside" its own workspace.
+  // Relative rules are matched in that same spelling, so a deny is never lost to the other one.
+  const realCwd = getRealpath(ctx.cwd);
+  const realCtx: PathContext | undefined =
+    realCwd !== undefined && normalizeSlash(realCwd) !== normalizeSlash(ctx.cwd)
+      ? { ...ctx, cwd: realCwd, extraDirs: ctx.extraDirs.map((d) => getRealpath(d) ?? d) }
+      : undefined;
+  const viewOf = (q: string): PathContext =>
+    realCtx !== undefined && !isInside(q, ctx.cwd, isWindows) && isInside(q, realCtx.cwd, isWindows) ? realCtx : ctx;
+
+  const result1 = decideSinglePath(p, access, rules, viewOf(p), isWindows);
 
   const real = getRealpath(p);
   if (real !== undefined) {
     const realNorm = normalizeSlash(real);
     if (realNorm !== p) {
-      const result2 = decideSinglePath(realNorm, access, rules, ctx, isWindows);
+      const result2 = decideSinglePath(realNorm, access, rules, viewOf(realNorm), isWindows);
       return stricterDecision(result1, result2);
     }
   }

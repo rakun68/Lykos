@@ -1,5 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { collectPathRules, containmentPathPlan, decidePath, type PathContext } from "./path-rules.js";
 
 const CTX: PathContext = { cwd: "/work/proj", home: "/home/u", extraDirs: [], outside: { read: "ask", write: "ask" } };
@@ -62,5 +65,24 @@ describe("T211 regressions", () => {
     assert.equal(decidePath("/work/proj/secrets/key.txt", "read", rules, ctx).decision, "deny");
     const plan = containmentPathPlan(rules);
     assert.ok(plan.secretPatterns.length > 6);
+  });
+
+  // macOS's temp folder is /var/..., which is /private/var/...: a workspace reached through a link has two spellings.
+  it("a path in the workspace's resolved spelling is inside it, and a relative deny still holds there", () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "lykos-pathlink-")));
+    try {
+      mkdirSync(join(base, "real", "ws", "secrets"), { recursive: true });
+      writeFileSync(join(base, "real", "ws", "a.txt"), "a");
+      writeFileSync(join(base, "real", "ws", "secrets", "k.txt"), "k");
+      symlinkSync(join(base, "real"), join(base, "link"), "junction");
+      const ctx: PathContext = { cwd: join(base, "link", "ws"), home: join(base, "home"), extraDirs: [], outside: { read: "ask", write: "ask" } };
+      const rules = collectPathRules({ global: { read: { "secrets/**": "deny" } } }, true);
+      assert.equal(decidePath(join(base, "real", "ws", "a.txt"), "read", rules, ctx).decision, "allow");
+      assert.equal(decidePath(join(base, "link", "ws", "a.txt"), "read", rules, ctx).decision, "allow");
+      assert.equal(decidePath(join(base, "real", "ws", "secrets", "k.txt"), "read", rules, ctx).decision, "deny");
+      assert.equal(decidePath(join(base, "real", "other.txt"), "read", rules, ctx).decision, "ask");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });
