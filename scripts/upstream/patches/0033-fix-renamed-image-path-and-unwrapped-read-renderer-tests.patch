@@ -1,0 +1,43 @@
+diff --git a/packages/coding-agent/test/tools.test.ts b/packages/coding-agent/test/tools.test.ts
+index 7009b95c..c1273d6a 100644
+--- a/packages/coding-agent/test/tools.test.ts
++++ b/packages/coding-agent/test/tools.test.ts
+@@ -24,6 +24,7 @@ import { createFindToolDefinition, type FindOperations } from "../src/core/tools
+ import { createGrepToolDefinition } from "../src/core/tools/grep.ts";
+ import { createLsToolDefinition } from "../src/core/tools/ls.ts";
+ import { createReadToolDefinition } from "../src/core/tools/read.ts";
++import { withBuiltInRenderers } from "../src/core/tools/renderers/index.ts";
+ import { truncateHead } from "../src/core/tools/truncate.ts";
+ import { createWriteToolDefinition } from "../src/core/tools/write.ts";
+ import {
+@@ -264,7 +265,7 @@ describe("Coding Agent Tools", () => {
+ 				"test-call-img-text-model",
+ 				{ path: testFile },
+ 				{},
+-				createReadToolDefinition(testDir),
++				withBuiltInRenderers("read", createReadToolDefinition(testDir)),
+ 				// SAFETY: ToolExecutionComponent only calls ui.requestRender(), which this stub implements.
+ 				{ requestRender() {} } as TUI,
+ 				testDir,
+diff --git a/packages/tui/test/terminal-image.test.ts b/packages/tui/test/terminal-image.test.ts
+index 6b9ad6f9..949e1d2f 100644
+--- a/packages/tui/test/terminal-image.test.ts
++++ b/packages/tui/test/terminal-image.test.ts
+@@ -833,7 +833,7 @@ describe("imageFallback", () => {
+ 		try {
+ 			const abs = join(homedir(), ".lykos", "agent", "shot.png");
+ 			const result = imageFallback("image/png", { widthPx: 1280, heightPx: 720 }, abs);
+-			assert.strictEqual(result, "[Image: ~/.lykos/shot.png [image/png] 1280x720]");
++			assert.strictEqual(result, "[Image: ~/.lykos/agent/shot.png [image/png] 1280x720]");
+ 		} finally {
+ 			resetCapabilitiesCache();
+ 		}
+@@ -851,7 +851,7 @@ describe("imageFallback", () => {
+ 			);
+ 			// Visible text must use ~/... not the expanded home path.
+ 			const visible = result.replace(/\x1b\]8;;.*?\x1b\\/g, "");
+-			assert.strictEqual(visible, "[Image: ~/.lykos/shot.png [image/png] 10x10]");
++			assert.strictEqual(visible, "[Image: ~/.lykos/agent/shot.png [image/png] 10x10]");
+ 		} finally {
+ 			resetCapabilitiesCache();
+ 		}
