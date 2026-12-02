@@ -65,6 +65,7 @@ describe("P24 T310: Code Mode from config", () => {
     const first = tool(run.sent[0]!, "codemode");
     assert.ok(first, "codemode is declared");
     assert.equal(JSON.stringify(tool(run.sent[4]!, "codemode")), JSON.stringify(first), "turn 5 declares the same bytes as turn 1");
+    assert.match(String(first.description), /Mounted tools in the catalog are callable as `tools\.<name>\(args\)`/);
     assert.match(String(first.description), /use `eval` to compute with Node APIs/);
     assert.doesNotMatch(String(first.description), /\bmodels\b\./, "the model catalog is not offered to scripts");
     assert.equal(stdout.includes("cm-stdout-marker"), false, "a script's console never reaches stdout");
@@ -118,18 +119,24 @@ describe("P24 T310: Code Mode from config", () => {
     assert.deepEqual({ added, own, grew: grew.length }, { added: MODE_ON_ADDED_BYTES, own: CODEMODE_DECLARATION_BYTES, grew: MODE_ON_GREW });
   });
 
-  it("mode only: direct declarations are hidden, tool_call among them, and a script still reaches them", async () => {
+  it("mode only: direct declarations are hidden, tool_call among them, and a script still reaches them and mounted tools", async () => {
     const run = await runScriptedSession({
       config: ONLY,
-      files: { "a.txt": "one\ntwo\n" },
+      files: { "a.txt": "one\ntwo\n", "b.txt": "three\n" },
       script: [
         (ctx) => {
           const names = (ctx.tools ?? []).map((t) => t.name);
           assert.deepEqual(names, ["codemode"], "only codemode is declared");
-          return reply(call("codemode", { code: 'const r = await tools.read({ path: "a.txt" }); return JSON.stringify(r)' }));
+          return reply(
+            call("codemode", {
+              code: 'const r = await tools.read({ path: "a.txt" }); const l = await tools.ls({ path: "." }); return JSON.stringify({ r, l })',
+            }),
+          );
         },
         (ctx) => {
-          assert.match(lastToolResult(ctx).text, /two/);
+          const text = lastToolResult(ctx).text;
+          assert.match(text, /two/);
+          assert.match(text, /b\.txt/, "mounted tools are reachable in mode only too");
           return reply(say("done"));
         },
       ],
@@ -158,5 +165,5 @@ describe("P24 T310: Code Mode from config", () => {
 });
 
 const MODE_ON_ADDED_BYTES = 1124;
-const CODEMODE_DECLARATION_BYTES = 1802;
+const CODEMODE_DECLARATION_BYTES = 1869;
 const MODE_ON_GREW = 16;

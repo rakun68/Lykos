@@ -15,9 +15,9 @@ import type { CodemodeSettings } from "./settings.js";
 
 export const CODEMODE_EXTENSION_NAME = "lykos-codemode";
 
-/** D4: the codemode half of the pair; `EVAL_CODEMODE_NOTE` (`tools/eval.ts`) is the other. */
+/** D4 + T311: the codemode half of the pair; `EVAL_CODEMODE_NOTE` (`tools/eval.ts`) is the other. */
 export const CODEMODE_EVAL_NOTE =
-  "Use `codemode` to call tools from a script; use `eval` to compute with Node APIs in a runtime that keeps its state.";
+  "Mounted tools in the catalog are callable as `tools.<name>(args)`. Use `codemode` to call tools from a script; use `eval` to compute with Node APIs in a runtime that keeps its state.";
 
 type CodemodeDefinition = ToolDefinition<ReturnType<typeof createCodemodeToolDefinition>["parameters"], CodemodeToolDetails | undefined>;
 export type CodemodeExecute = CodemodeDefinition["execute"];

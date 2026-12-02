@@ -1232,7 +1232,8 @@ ${note}
     }
   }
   // P24 T311: with Code Mode on, a script reaches every mounted tool through the dispatcher `tool_call` uses.
-  if (codemodeExtension !== undefined) exposeMountedToolsToScripts(customTools, activeToolNames, { gate: sessionGate, denials });
+  const exposedMountedTools =
+    codemodeExtension !== undefined ? exposeMountedToolsToScripts(customTools, activeToolNames, { gate: sessionGate, denials }) : [];
   // T154: the session's FINAL tool list — exactly what reaches the wire — is
   // decided once, here, and both the head block and the head contract's drift
   // baseline are built from it. It is computed lazily because the head block
@@ -1348,17 +1349,22 @@ ${note}
   const skillHeadTokens = skillsHeadCost(skillRoster);
 
   const createSession = opts.createSession ?? createAgentSession;
+  const activeFinal = finalToolNames();
+  const allowedTools = exposedMountedTools.length > 0 ? [...new Set([...activeFinal, ...exposedMountedTools])] : activeFinal;
   const { session } = await createSession({
     cwd,
     model,
     modelRuntime,
     sessionManager: SessionManager.inMemory(cwd),
-    tools: finalToolNames(),
+    tools: allowedTools,
     customTools,
     resourceLoader,
     agentDir,
     settingsManager,
   });
+  if (exposedMountedTools.length > 0) {
+    session.setActiveToolsByName?.(activeFinal);
+  }
 
   // Specialists ticket 02: applied once, right after creation — the same "frozen
   // at boot" posture the head contract already holds everything else to.
