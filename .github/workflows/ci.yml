@@ -2,8 +2,8 @@
 # (AGENTS.md, rule 11). The engine tests run here rather than on Windows, where 46 of them fail on symlink
 # permissions, path separators and line endings.
 #
-# `sync.mjs` is not run here: it needs the `upstream` branch, which stays local. `verify-clean.mjs` checks
-# its result, the engine tree under `packages/`.
+# `sync` re-runs the import pipeline from the `upstream` branch and fails when `packages/` differs from what
+# is committed: the engine changes only through `scripts/upstream/` and its patch series (AGENTS.md, rule 7).
 name: ci
 
 on:
@@ -36,6 +36,21 @@ jobs:
       - run: node scripts/upstream/verify-clean.mjs
       - run: npm run build
       - run: npm run typecheck
+
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: git fetch --no-tags --depth=1 origin refs/heads/upstream:refs/heads/upstream
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/upstream/sync.mjs
+      - name: packages/ matches the committed tree
+        run: |
+          git add -A packages LICENSE-PI
+          git diff --cached --stat --exit-code
 
   test:
     runs-on: ubuntu-latest

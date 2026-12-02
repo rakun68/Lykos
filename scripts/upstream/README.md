@@ -42,7 +42,12 @@ node scripts/upstream/verify-import.mjs --pi-repo ../Lykos_Dev/references/pi --t
 npm install
 npm run build
 npm run test:engine
+
+# 5. Publish the new `upstream` so CI can re-run the sync
+git push origin refs/heads/upstream:refs/heads/upstream
 ```
+
+CI's `sync` job fetches `upstream` from origin, runs `sync.mjs`, and fails when `packages/` differs from the committed tree. A hand edit under `packages/`, or a patch whose result was not committed, fails it.
 
 ## Fixing a failing patch
 
