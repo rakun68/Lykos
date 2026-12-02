@@ -206,6 +206,8 @@ export interface HarnessExtensionOpts {
    * blocked on Engine's `tool_call` with the reason (`specCheckRefusal`). Absent: no gate.
    */
   specCheck?: { recorded(): boolean };
+  /** P24 T313: notified when a `tool_call` hook vetoes a nested call (seal, spec check, pre_tool hook, readOnly). */
+  onNestedRefusal?: (parentToolCallId: string, toolCallId: string, reason: string) => void;
   /** Test seam. Defaults to the real environment. */
   env?: NodeJS.ProcessEnv;
 }
@@ -305,10 +307,14 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
       // before a hook or the tool itself sees it.
       if (opts.readOnly === true) {
         engine.on("tool_call", (event) => {
-          const e = event as { toolName?: string; input?: unknown };
+          const e = event as { toolName?: string; toolCallId?: string; parentToolCallId?: string; input?: unknown };
           const name = e.toolName ?? "?";
           if (isFileChangingCall(e.toolName, e.input) || tierForToolCall(name, e.input) !== "read") {
-            return { block: true, reason: readOnlyRefusal(resolveActualToolName(e.toolName, e.input) ?? name) };
+            const reason = readOnlyRefusal(resolveActualToolName(e.toolName, e.input) ?? name);
+            if (e.parentToolCallId !== undefined && e.toolCallId !== undefined) {
+              opts.onNestedRefusal?.(e.parentToolCallId, e.toolCallId, reason);
+            }
+            return { block: true, reason };
           }
           return undefined;
         });
@@ -318,9 +324,13 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
       if (opts.specCheck !== undefined) {
         const gate = opts.specCheck;
         engine.on("tool_call", (event) => {
-          const e = event as { toolName?: string; input?: unknown };
+          const e = event as { toolName?: string; toolCallId?: string; parentToolCallId?: string; input?: unknown };
           const reason = specCheckRefusal(e.toolName, e.input);
-          return reason === undefined || gate.recorded() ? undefined : { block: true, reason };
+          if (reason === undefined || gate.recorded()) return undefined;
+          if (e.parentToolCallId !== undefined && e.toolCallId !== undefined) {
+            opts.onNestedRefusal?.(e.parentToolCallId, e.toolCallId, reason);
+          }
+          return { block: true, reason };
         });
       }
 
@@ -328,11 +338,14 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
       if (opts.extensionHost !== undefined) {
         const host = opts.extensionHost;
         engine.on("tool_call", async (event) => {
-          const e = event as { toolName?: string; input?: unknown };
+          const e = event as { toolName?: string; toolCallId?: string; parentToolCallId?: string; input?: unknown };
           const actualName = resolveActualToolName(e.toolName, e.input) ?? e.toolName ?? "";
           const actualArgs = resolveActualToolArgs(e.toolName, e.input) ?? (e.input as Record<string, unknown> | undefined) ?? {};
           const veto = await host.runToolCallVeto(actualName, actualArgs);
           if (veto?.block === true) {
+            if (e.parentToolCallId !== undefined && e.toolCallId !== undefined) {
+              opts.onNestedRefusal?.(e.parentToolCallId, e.toolCallId, veto.reason);
+            }
             return { block: true, reason: veto.reason };
           }
           if (veto?.warning) {

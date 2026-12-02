@@ -191,7 +191,9 @@ import { currentPriceTable } from "../ledger/prices.js";
 import { AUTO_SEARCH_PROVIDER, resolveAutoSearchKeys, resolveSearchApiKey, type SearchBackendKeys } from "../tools/web-search.js";
 import { assembleOutputStyleHead, resolveOutputStyle } from "../config/output-styles.js";
 import { LiveRewind } from "./rewind.js";
+import { CodemodeBreaker } from "../codemode/breaker.js";
 import { createLykosCodemodeExtension } from "../codemode/extension.js";
+import { NestedRefusalTracker } from "../codemode/refusals.js";
 import { resolveCodemode } from "../codemode/settings.js";
 import { exposeMountedToolsToScripts } from "../codemode/mounted.js";
 import { EVAL_CODEMODE_NOTE, EVAL_TOOL_NAME } from "../tools/eval.js";
@@ -553,6 +555,11 @@ export interface BootedStandaloneSession {
   specialistName?: string;
   /** T214 (ADR-0043): the read-only posture for live interactive switching. */
   readOnlyPosture?: ReadOnlyPosture;
+  /** P24 T313: per-session Code Mode breaker and `only`-mode trip message, when Code Mode is enabled. */
+  codemode?: {
+    breaker: CodemodeBreaker;
+    breakerTripMessage: () => string | undefined;
+  };
   /** T215: stream message to send with the first user turn when neutralHead is true. */
   specialistMessage?: string;
 }
@@ -1062,6 +1069,12 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
   const sessionHolder: { id?: () => string } = {};
   extensionHost.setSessionId(() => sessionHolder.id?.() ?? "");
   extensionHost.setSpecialist(() => opts.specialistName);
+  // P24 (T310, T313): Code Mode settings, breaker and nested refusal tracker, decided once at boot.
+  const codemodeSettings = resolveCodemode(opts.resolvedConfig ?? {});
+  const codemodeEnabled = codemodeSettings.enabled && opts.readOnly !== true;
+  const codemodeBreaker = codemodeEnabled ? new CodemodeBreaker(codemodeSettings.breakerFailures, codemodeSettings.mode) : undefined;
+  const codemodeRefusals = codemodeEnabled ? new NestedRefusalTracker() : undefined;
+  let codemodeBreakerTripMsg: string | undefined;
   // T263: the live session's rewind, told by the harness which checkpoint each turn started from.
   const rewind = new LiveRewind(checkpointEnabled ? cwd : undefined);
   const harnessExtension = createHarnessExtension({
@@ -1074,6 +1087,12 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
     extensionHost,
     ...(opts.readOnly === true && opts.readOnlyChildTest?.bypass !== "harness" ? { readOnly: true } : {}),
     ...(opts.coordinator?.specCheck !== undefined && opts.readOnly !== true ? { specCheck: opts.coordinator.specCheck } : {}),
+    ...(codemodeRefusals !== undefined
+      ? {
+          onNestedRefusal: (parentId: string, callId: string, reason: string) =>
+            codemodeRefusals.recordRefusal(parentId, callId, reason),
+        }
+      : {}),
     ...((neutralHead ? bootArtifacts.toolNames : app.requestToolNames).includes(TASK_LIST_TOOL_NAME) ? { taskList } : {}),
     ...(postEditPolicy.enabled && postEditPolicy.command !== undefined
       ? { postEdit: { policy: postEditPolicy, state: postEditState, events, run: createCommandRunner(executor) } }
@@ -1209,12 +1228,23 @@ ${note}
   // tools_mode: override, or read-only) is exact — a resident extension tool
   // joins activeToolNames only if that explicit list names it.
   customTools.push(...extensionHost.toolDefinitions());
-  // P24 (T310): Code Mode, decided once here from the resolved config (a specialist's `codemode:` is a layer of it).
+  // P24 (T310, T313): Code Mode, decided once here from the resolved config (a specialist's `codemode:` is a layer of it).
   // A read-only child has its four read tools and nothing else, so it never loads. Its tool joins the final list
   // the way every engine-extension tool does (`piExtensionToolNames`), fixed at boot.
-  const codemodeSettings = resolveCodemode(opts.resolvedConfig ?? {});
   const codemodeExtension =
-    codemodeSettings.enabled && opts.readOnly !== true ? createLykosCodemodeExtension({ settings: codemodeSettings }) : undefined;
+    codemodeEnabled && codemodeBreaker !== undefined && codemodeRefusals !== undefined
+      ? createLykosCodemodeExtension({
+          settings: codemodeSettings,
+          breaker: codemodeBreaker,
+          refusals: codemodeRefusals,
+          getSessionId: () => sessionHolder.id?.() ?? "",
+          onOnlyBreakerTrip: (message) => {
+            codemodeBreakerTripMsg = message;
+            stderrWrite(`\nlykos: ${message}\n`);
+            abortHolder.abort?.();
+          },
+        })
+      : undefined;
   if (codemodeExtension !== undefined) {
     const evalTool = customTools.find((t) => t.name === EVAL_TOOL_NAME);
     if (evalTool !== undefined) evalTool.description = `${evalTool.description} ${EVAL_CODEMODE_NOTE}`;
@@ -1484,6 +1514,9 @@ ${note}
     answerSink,
     hooks: hookRegistry,
     extensionHost,
+    ...(codemodeBreaker !== undefined
+      ? { codemode: { breaker: codemodeBreaker, breakerTripMessage: () => codemodeBreakerTripMsg } }
+      : {}),
     bootFingerprint,
     // The request's set, not the pre-specialist one: everything downstream that
     // reads this is asking what the session HAS, and the fingerprint above was

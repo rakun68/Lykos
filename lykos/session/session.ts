@@ -36,6 +36,7 @@
 // and the host's answer to a full context is the context strategy
 // (`loop/context-strategy.ts`).
 
+import { CODEMODE_BREAKER_REASON } from "../codemode/breaker.js";
 import { useConfiguredShellPath } from "../process/host-bash.js";
 import { sessionRoleModel } from "../config/roles.js";
 import { randomUUID } from "node:crypto";
@@ -329,6 +330,8 @@ export type RunStandaloneTaskResult =
   | {
       status: "error";
       message: string;
+      /** P24 T313: machine-readable reason when a guard (e.g. `codemode_breaker`) stopped the run. */
+      reason?: string;
       sessionId?: string;
       /** The model call failed (a provider error or refused credentials): the task did not finish, whatever was verified. */
       providerFailed?: true;
@@ -1032,6 +1035,14 @@ export function buildStandaloneSnapshot(opts: {
     // error rates T85's brake and T24's edit-retry metric both read.
     ...(state.humanInterventions + booted.denials.total > 0
       ? { humanInterventions: state.humanInterventions + booted.denials.total }
+      : {}),
+    ...(booted.codemode !== undefined
+      ? {
+          codemode: {
+            failures: booted.codemode.breaker.countedFailures,
+            breakerTripped: booted.codemode.breaker.isTripped,
+          },
+        }
       : {}),
   };
 }
@@ -1915,6 +1926,12 @@ ${decision.note}
   // than left to burn its timeout.
   booted.mailbox.leave();
 
+  const breakerTripMsg = booted.codemode?.breakerTripMessage();
+  if (breakerTripMsg !== undefined) {
+    runState = "error";
+    sawError = `${CODEMODE_BREAKER_REASON}: ${breakerTripMsg}`;
+  }
+
   const snapshot = buildStandaloneSnapshot({
     booted,
     state,
@@ -2088,6 +2105,7 @@ ${decision.note}
     return {
       status: "error",
       message: sawError ?? "standalone session ended in error",
+      ...(breakerTripMsg !== undefined ? { reason: CODEMODE_BREAKER_REASON } : {}),
       sessionId,
       ...(providerFailed ? { providerFailed: true as const } : {}),
       ...(containment !== undefined ? { containment: containment.record } : {}),

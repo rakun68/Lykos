@@ -36,6 +36,7 @@ import {
 	CODEMODE_STORE_ENTRY_TYPE,
 	type CodemodeModelRuntime,
 	type CodemodeNestedCall,
+	type CodemodeOutcome,
 	type CodemodeStoreEntryData,
 	type CodemodeToolDetails,
 	type CodemodeToolInput,
@@ -498,7 +499,18 @@ export async function executeCodemode(
 	options: CodemodeToolOptions = {},
 ): Promise<AgentToolResult<CodemodeToolDetails>> {
 	const startedAt = performance.now();
-	const { code, options: sourceOptions } = parseCodemodeSource(input.code);
+	let code: string;
+	let sourceOptions: ReturnType<typeof parseCodemodeSource>["options"];
+	try {
+		({ code, options: sourceOptions } = parseCodemodeSource(input.code));
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		return {
+			content: [{ type: "text", text: message }],
+			details: { calls: [], outcome: "syntax", errorText: message },
+			isError: true,
+		};
+	}
 	const calls: CodemodeNestedCall[] = [];
 	// Usage of the script's `models.*` calls. Nested tool calls report theirs through the session.
 	let modelUsage: Usage | undefined;
@@ -565,12 +577,14 @@ export async function executeCodemode(
 				: deadline <= CODEMODE_WORKER_WAIT_MS
 					? `Script timed out: Execution timed out after ${deadline} ms while waiting for a free codemode worker`
 					: `No codemode worker became free within ${CODEMODE_WORKER_WAIT_MS / 1000} seconds. All ${maxCodemodeWorkers()} workers, shared by every session in this process, are held by other scripts. Retry after they finish.`;
+		const outcome: CodemodeOutcome =
+			admission === "aborted" ? "aborted" : deadline <= CODEMODE_WORKER_WAIT_MS ? "timeout" : "sandbox";
 		return {
 			content: [
 				{ type: "text", text: `Script failed\nWall time ${waited} seconds\nOutput:\n` },
 				{ type: "text", text: `Script error:\n${error}\n\nThe script did not start.` },
 			],
-			details: snapshot(),
+			details: { ...snapshot(), outcome },
 			isError: true,
 		};
 	}
@@ -643,6 +657,18 @@ export async function executeCodemode(
 	const header = `${result.ok ? "Script completed" : "Script failed"}\nWall time ${wallTime} seconds\nOutput:\n`;
 	const details = snapshot();
 	if (truncated.fullOutputPath) details.fullOutputPath = truncated.fullOutputPath;
+	if (result.ok) {
+		details.outcome = "ok";
+	} else if (result.error.kind === "timeout") {
+		details.outcome = "timeout";
+	} else if (result.error.kind === "aborted") {
+		details.outcome = "aborted";
+	} else if (result.error.kind === "sandbox") {
+		details.outcome = "sandbox";
+	} else {
+		details.outcome = result.error.name === "SyntaxError" ? "syntax" : "script";
+		details.errorText = result.error.message;
+	}
 	return {
 		content: [{ type: "text", text: header }, ...output],
 		details,

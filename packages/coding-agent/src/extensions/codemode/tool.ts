@@ -103,10 +103,16 @@ export interface CodemodeNestedCall {
 	cost?: number;
 }
 
+export type CodemodeOutcome = "ok" | "script" | "syntax" | "timeout" | "aborted" | "sandbox";
+
 export interface CodemodeToolDetails {
 	calls: CodemodeNestedCall[];
 	/** Temp file with the full text output, when the output was truncated. */
 	fullOutputPath?: string;
+	/** Structured script outcome for callers (breaker, ledger). */
+	outcome?: CodemodeOutcome;
+	/** Raw error message for `"script"` and `"syntax"` outcomes (without stack trace). */
+	errorText?: string;
 }
 
 export const codemodeToolSystemPromptContribution = {
