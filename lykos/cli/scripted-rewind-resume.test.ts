@@ -163,7 +163,8 @@ describe("rewind past a resume (T264)", () => {
     const said = userTexts(rebuilt!);
     const sent = JSON.stringify(rebuilt!.messages);
     assert.ok(said.some((t) => t.includes("first: change a")), "the turns before the prompt are replayed");
-    assert.doesNotMatch(sent, /second: change b|third: change c|echo b2|c3/, "the undone turns are not");
+    // c.txt, not its content "c3": a random session id can hold "c3".
+    assert.doesNotMatch(sent, /second: change b|third: change c|echo b2|c\.txt/, "the undone turns are not");
     assert.ok(said.some((t) => t.includes("fourth: something else")));
 
     // The ordinary frozen head, with the replay after it, as a resume has it.
