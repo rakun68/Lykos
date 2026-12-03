@@ -21,7 +21,7 @@ diff --git a/packages/coding-agent/src/core/agent-session.ts b/packages/coding-a
 +		].filter(
 +			(tool) =>
 +				this._isAllowedTool(tool.definition.name) ||
-+				(!this._excludedTools?.(tool.definition.name) &&
++				(!this._excludedTools?.(tool.definition.name) && !isMcpToolName(tool.definition.name) &&
 +					(tool.definition.exposure === "deferred" || tool.definition.exposure === "codemode")),
 +		);
  		const definitionRegistry = new Map<string, ToolDefinitionEntry>(

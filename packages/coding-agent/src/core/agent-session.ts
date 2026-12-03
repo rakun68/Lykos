@@ -3682,7 +3682,7 @@ export class AgentSession {
 		].filter(
 			(tool) =>
 				this._isAllowedTool(tool.definition.name) ||
-				(!this._excludedTools?.(tool.definition.name) &&
+				(!this._excludedTools?.(tool.definition.name) && !isMcpToolName(tool.definition.name) &&
 					(tool.definition.exposure === "deferred" || tool.definition.exposure === "codemode")),
 		);
 		const definitionRegistry = new Map<string, ToolDefinitionEntry>(
