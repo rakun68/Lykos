@@ -1024,10 +1024,8 @@ async function buildSessionOutcomeResult(
           }
         }
 
-        const shaMatches = answer.match(/\b[0-9a-f]{7,40}\b/gi) ?? [];
         const ghostShas: string[] = [];
-        for (const token of shaMatches) {
-          if (!/\d/.test(token)) continue;
+        for (const token of shaLikeTokens(answer)) {
           const lowerToken = token.toLowerCase();
           const isCommitPrefix = commits.some((c) => c.sha && c.sha.toLowerCase().startsWith(lowerToken));
           if (isCommitPrefix) continue;
@@ -2010,6 +2008,14 @@ interface ScriptArgs {
   request_id?: string | undefined;
   sealed?: boolean | undefined;
   background?: boolean | undefined;
+}
+
+/**
+ * The tokens of an answer that may be commit shas: 7-40 hex characters with a digit, standing alone. Hex joined to a
+ * word by `-` or `_` is an id (`plan-e5be8d5aa03c`, a UUID's segments), never a sha the answer claims.
+ */
+export function shaLikeTokens(answer: string): string[] {
+  return (answer.match(/(?<![\w-])[0-9a-f]{7,40}(?![\w-])/gi) ?? []).filter((t) => /\d/.test(t));
 }
 
 /** P24 T325 (D11): run one Code Mode script through a real Lykos session backed by the engine's faux provider. */
