@@ -423,12 +423,25 @@ pub struct PaletteRow {
 /// The palette's one row for every skill: it opens their own list.
 pub const SKILLS_ROW: &str = "palette.skills";
 
+/// The top section of the command palette when no query is typed, as in OpenCode.
+pub const SUGGESTED_GROUP: &str = "Suggested";
+/// Actions pinned in the Suggested section, in display order: `(action_id, label)`.
+const SUGGESTED: [(&str, &str); 7] = [
+    ("session.list", "Switch session"),
+    ("session.new", "New session"),
+    ("model.list", "Switch model"),
+    ("variant.list", "Switch effort"),
+    ("agent.list", "Switch specialist"),
+    ("provider.connect", "Connect provider"),
+    ("theme.switch", "Switch theme"),
+];
+
 /// The slash commands' group in the palette, and the groups' order.
 pub const SLASH_GROUP: &str = "Commands";
 /// How long after a slash command its report still opens a popup.
 const REPORT_WINDOW: Duration = Duration::from_secs(60);
 
-pub const PALETTE_GROUPS: [&str; 7] = ["App", "Session", SLASH_GROUP, "Agent", "System", "Prompt", "Input"];
+pub const PALETTE_GROUPS: [&str; 8] = [SUGGESTED_GROUP, "App", "Session", SLASH_GROUP, "Agent", "System", "Prompt", "Input"];
 
 fn first_line(s: &str) -> &str {
     s.lines().next().unwrap_or("")
@@ -2760,8 +2773,18 @@ impl App {
         let rows = actions.into_iter().chain(std::iter::once(skills_row)).chain(commands);
         if query.is_empty() {
             let mut all: Vec<PaletteRow> = rows.collect();
+            let suggested: Vec<PaletteRow> = SUGGESTED
+                .iter()
+                .filter_map(|&(id, title)| {
+                    all.iter().find(|r| r.id == id).map(|r| PaletteRow {
+                        title: title.to_string(),
+                        group: SUGGESTED_GROUP,
+                        ..r.clone()
+                    })
+                })
+                .collect();
             all.sort_by_key(|r| PALETTE_GROUPS.iter().position(|g| *g == r.group));
-            return all;
+            return suggested.into_iter().chain(all).collect();
         }
         let mut scored: Vec<(u32, PaletteRow)> = rows
             .filter_map(|r| {
@@ -3662,7 +3685,9 @@ mod tests {
         press(&mut app, ctrl('p'));
         assert_eq!(app.dialog, Some(Dialog::Palette { query: String::new(), selected: 0 }));
         let all = app.palette("");
-        assert!(all.iter().any(|d| d.id == "input.select.all") && all.iter().all(|d| d.id != "command.palette.show" && (keymap::in_palette(d.group) || d.group == SLASH_GROUP)));
+        assert!(all.iter().any(|d| d.id == "input.select.all") && all.iter().all(|d| d.id != "command.palette.show" && (keymap::in_palette(d.group) || d.group == SLASH_GROUP || d.group == SUGGESTED_GROUP)));
+        let suggested: Vec<&str> = all.iter().take_while(|d| d.group == SUGGESTED_GROUP).map(|d| d.title.as_str()).collect();
+        assert_eq!(suggested[..4], ["Switch session", "New session", "Switch model", "Switch effort"], "suggested actions come first");
         assert!(all.iter().any(|d| d.slash.as_ref().is_some_and(|e| e.label == "/model")), "the slash commands are listed too");
         let groups: Vec<&str> = all.iter().map(|d| d.group).fold(Vec::new(), |mut g, x| {
             if g.last() != Some(&x) {
