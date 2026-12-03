@@ -116,11 +116,11 @@ pub struct Menu {
 
 impl Menu {
     /// The first entry shown: the selection stays in the middle of the window of `LIMIT`, except near either end,
-    /// or where the mouse left it while the selection is in it.
+    /// or smoothly scrolled from where the mouse left it.
     pub fn first(&self) -> usize {
         match self.pinned {
-            Some(p) if (p..p + LIMIT).contains(&self.selected) && p <= self.entries.len().saturating_sub(LIMIT) => p,
-            _ => centered(self.selected, 1, self.entries.len(), LIMIT),
+            Some(p) => keep_in_view(p, self.selected, 1, self.entries.len(), LIMIT),
+            None => centered(self.selected, 1, self.entries.len(), LIMIT),
         }
     }
 
@@ -134,6 +134,18 @@ impl Menu {
 /// near either end: what the completion and every dialog list scroll by.
 pub fn centered(at: usize, span: usize, len: usize, room: usize) -> usize {
     at.saturating_sub(room.saturating_sub(span) / 2).min(len.saturating_sub(room))
+}
+
+/// Adjusts `skip` by the smallest amount needed to keep `[at, at + span)` inside `[skip, skip + room)`.
+pub fn keep_in_view(skip: usize, at: usize, span: usize, len: usize, room: usize) -> usize {
+    let max = len.saturating_sub(room);
+    let mut p = skip.min(max);
+    if at < p {
+        p = at;
+    } else if at + span > p + room {
+        p = (at + span).saturating_sub(room);
+    }
+    p.min(max)
 }
 
 /// Which completion the cursor is in, if any: the trigger, its offset, and the query.

@@ -1040,10 +1040,17 @@ fn dialog(app: &App, buf: &mut Buffer) {
         || {
             selected.map_or(0, |s| {
                 let span = 1 + usize::from(lines.get(s + 1).is_some_and(|l| l.with_prev));
-                // Where the mouse left it, while the selection is in view: the rows stay put under the cursor.
+                // Where the mouse left it: adjust minimally to keep the selection in view, never jumping to center.
                 match app.mouse_skip {
-                    Some(p) if s >= p && s + span <= p + room && p <= lines.len().saturating_sub(room) => p,
-                    _ => crate::menu::centered(s, span, lines.len(), room),
+                    Some(p) => {
+                        let p = crate::menu::keep_in_view(p, s, span, lines.len(), room);
+                        if p > 0 && s == p && lines.get(p - 1).is_some_and(|l| l.heading) {
+                            p - 1
+                        } else {
+                            p
+                        }
+                    }
+                    None => crate::menu::centered(s, span, lines.len(), room),
                 }
             })
         },
@@ -1978,6 +1985,55 @@ mod tests {
         assert!(matches!(app.dialog, Some(Dialog::Aside { scroll, .. }) if scroll == dmax), "aside clamped at bottom");
         app.on_scroll(true, 3);
         assert!(matches!(app.dialog, Some(Dialog::Aside { scroll, .. }) if scroll == dmax - 3), "first scroll up moves immediately");
+    }
+
+    #[test]
+    fn popup_wheel_scrolls_smoothly_regardless_of_cursor_position() {
+        use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+        let mouse = |kind, column, row| MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE };
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.dialog = Some(Dialog::Palette { query: String::new(), selected: 0 });
+        let mut buf = Buffer::new(80, 24);
+        draw(&app, &mut buf);
+        let now = std::time::Instant::now();
+        let (col, bottom_y) = {
+            let h = app.hits.borrow();
+            let area = h.dialog.expect("dialog drawn");
+            let &(y, _) = h.dialog_rows.last().expect("rows drawn");
+            (area.0 + 4, y)
+        };
+        // Hover on the bottom visible row of the popup.
+        app.on_mouse(mouse(MouseEventKind::Moved, col, bottom_y), now);
+        draw(&app, &mut buf);
+        assert_eq!(app.hits.borrow().dialog_skip, 0, "hover keeps viewport still");
+        let hovered_sel = match app.dialog {
+            Some(Dialog::Palette { selected, .. }) => selected,
+            _ => panic!("palette open"),
+        };
+        assert!(hovered_sel > 5, "cursor is in the lower half");
+        // Scrolling UP while cursor is at the bottom must NOT jump the viewport down!
+        app.on_mouse(mouse(MouseEventKind::ScrollUp, col, bottom_y), now);
+        draw(&app, &mut buf);
+        assert_eq!(app.hits.borrow().dialog_skip, 0, "wheel up at bottom does not jump viewport down");
+        let after_up = match app.dialog {
+            Some(Dialog::Palette { selected, .. }) => selected,
+            _ => panic!("palette open"),
+        };
+        assert_eq!(after_up, hovered_sel - 1);
+        // A redundant Moved at the same coordinates must not hijack selection back.
+        app.on_mouse(mouse(MouseEventKind::Moved, col, bottom_y), now);
+        assert!(matches!(app.dialog, Some(Dialog::Palette { selected, .. }) if selected == after_up));
+        // Scrolling DOWN repeatedly must advance skip monotonically without jumping backward.
+        let mut prev_skip = app.hits.borrow().dialog_skip;
+        for _ in 0..10 {
+            app.on_mouse(mouse(MouseEventKind::ScrollDown, col, bottom_y), now);
+            draw(&app, &mut buf);
+            let next_skip = app.hits.borrow().dialog_skip;
+            assert!(next_skip >= prev_skip, "skip must not jump backwards ({prev_skip} -> {next_skip})");
+            prev_skip = next_skip;
+        }
+        assert!(prev_skip > 0, "viewport actually scrolled down");
     }
 }
 

@@ -401,6 +401,8 @@ pub struct App {
     pub hits: RefCell<crate::mouse::Hits>,
     /// The dialog's first line while the mouse selects in it, so the rows stay put under the cursor.
     pub mouse_skip: Option<usize>,
+    /// The last `(column, row)` seen by `popup_mouse`, so duplicate `Moved` events at the same cell do not hijack scroll.
+    pub last_mouse: Option<(u16, u16)>,
     /// What a starting session said before it closed: the toast its failed start shows.
     start_error: Option<String>,
 }
@@ -548,6 +550,7 @@ impl App {
             tab_hits: RefCell::new(Vec::new()),
             hits: RefCell::new(crate::mouse::Hits::default()),
             mouse_skip: None,
+            last_mouse: None,
             start_error: None,
         }
     }
@@ -2298,9 +2301,11 @@ impl App {
             return Vec::new();
         }
         self.settle();
-        self.mouse_skip = None;
-        if let Some(m) = self.menu.as_mut() {
-            m.pinned = None;
+        if !matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown) {
+            self.mouse_skip = None;
+            if let Some(m) = self.menu.as_mut() {
+                m.pinned = None;
+            }
         }
         if let Some(out) = self.selection_key(&key) {
             return out;

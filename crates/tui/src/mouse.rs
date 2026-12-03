@@ -49,6 +49,8 @@ impl App {
         };
         let click = matches!(m.kind, MouseEventKind::Down(MouseButton::Left));
         let hover = matches!(m.kind, MouseEventKind::Moved);
+        let moved = hover && self.last_mouse != Some((m.column, m.row));
+        self.last_mouse = Some((m.column, m.row));
         if self.dialog.is_some() {
             let Some(area) = hits.dialog else { return Some(Vec::new()) };
             if !inside(area, m) {
@@ -64,14 +66,15 @@ impl App {
             }
             let row = hits.dialog_rows.iter().find(|(y, _)| *y == m.row).map(|r| r.1);
             if let Some(up) = wheel {
-                if !self.step_selected(up) {
+                if self.step_selected(up) {
+                    self.mouse_skip = Some(if up { hits.dialog_skip.saturating_sub(1) } else { hits.dialog_skip.saturating_add(1) });
+                } else {
                     self.on_scroll(up, 3);
                 }
-                self.mouse_skip = None;
                 return Some(Vec::new());
             }
             let Some(item) = row else { return Some(Vec::new()) };
-            if hover || click {
+            if moved || click {
                 self.mouse_skip = Some(hits.dialog_skip);
                 self.set_selected(item);
             }
@@ -84,12 +87,13 @@ impl App {
             if inside(area, m) {
                 let n = menu.entries.len();
                 if let Some(up) = wheel {
-                    menu.pinned = None;
+                    let first = menu.first();
                     menu.selected = if up { menu.selected.saturating_sub(1) } else { (menu.selected + 1).min(n.saturating_sub(1)) };
+                    menu.pinned = Some(if up { first.saturating_sub(1) } else { first.saturating_add(1) });
                     return Some(Vec::new());
                 }
                 if let Some(&(_, i)) = hits.menu_rows.iter().find(|(y, _)| *y == m.row) {
-                    if hover || click {
+                    if moved || click {
                         menu.pinned = Some(menu.first());
                         menu.selected = i;
                     }
