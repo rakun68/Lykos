@@ -2464,6 +2464,7 @@ impl App {
             "lykos.mode" => return Some(self.command("/mode".into())),
             "lykos.permissions" => return Some(self.command("/permissions".into())),
             "lykos.output_style" => return Some(self.command("/output-style".into())),
+            "lykos.codemode" => return Some(self.command("/codemode".into())),
             "lykos.credential" => return Some(self.command("/credential".into())),
             "theme.switch" => return Some(self.open_list(List::Themes { initial: theme::c().name })),
             "theme.switch_mode" => self.switch_mode(),
@@ -4648,8 +4649,8 @@ mod tests {
     fn a_click_opens_a_group_and_a_drag_selects_and_copies() {
         let mut app = idle();
         event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into() });
-        event(&mut app, "s1", 3, EventData::ToolStart { tool_id: "t1".into(), name: "bash".into(), summary: "ls".into(), args: Value::Null });
-        event(&mut app, "s1", 4, EventData::ToolEnd { tool_id: "t1".into(), name: "bash".into(), ok: true, preview: None, diff: None });
+        event(&mut app, "s1", 3, EventData::ToolStart { tool_id: "t1".into(), name: "bash".into(), summary: "ls".into(), args: Value::Null, parent_id: None });
+        event(&mut app, "s1", 4, EventData::ToolEnd { tool_id: "t1".into(), name: "bash".into(), ok: true, preview: None, diff: None, parent_id: None, duration_ms: None });
         event(&mut app, "s1", 5, EventData::MessageDelta { text: "done here".into() });
         draw(&app);
         let f = app.frame.get().unwrap();
@@ -4720,7 +4721,7 @@ mod tests {
     fn jobs(app: &mut App, seq: u64, running: &[&str], foreground: &[&str]) {
         let jobs = running
             .iter()
-            .map(|id| lykos_client::JobInfo { id: id.to_string(), command: format!("run {id}"), status: "running".into(), started_at: "2026-11-24T00:00:00Z".into(), exit_code: None })
+            .map(|id| lykos_client::JobInfo { id: id.to_string(), command: format!("run {id}"), status: "running".into(), started_at: "2026-11-24T00:00:00Z".into(), exit_code: None, kind: None })
             .collect();
         let foreground = foreground.iter().map(|id| lykos_client::ForegroundInfo { id: id.to_string(), command: "sleep".into() }).collect();
         event(app, "s1", seq, EventData::Jobs { jobs, foreground });
@@ -4765,6 +4766,36 @@ two
         press(&mut app, key(KeyCode::Esc));
         assert!(app.composer.is_none());
         assert_eq!(app.editor.text(), "ab", "the prompt is untouched");
+    }
+
+    #[test]
+    fn composer_live_count_names_shells_and_scripts() {
+        let mut app = working();
+        let jobs = vec![
+            lykos_client::JobInfo { id: "job-sh".into(), command: "sleep 10".into(), status: "running".into(), started_at: "2026-12-03T00:00:00Z".into(), exit_code: None, kind: Some("shell".into()) },
+            lykos_client::JobInfo { id: "job-sc1".into(), command: "script 1".into(), status: "running".into(), started_at: "2026-12-03T00:00:00Z".into(), exit_code: None, kind: Some("script".into()) },
+            lykos_client::JobInfo { id: "job-sc2".into(), command: "script 2".into(), status: "running".into(), started_at: "2026-12-03T00:00:00Z".into(), exit_code: None, kind: Some("script".into()) },
+        ];
+        event(&mut app, "s1", 2, EventData::Jobs { jobs, foreground: Vec::new() });
+        assert_eq!(crate::composer::live(&app).as_deref(), Some("1 shell, 2 scripts"));
+        assert_eq!(crate::composer::entries(&app, crate::composer::Tab::Shell).len(), 1);
+        assert_eq!(crate::composer::entries(&app, crate::composer::Tab::Scripts).len(), 2);
+
+        // Breaker status text renders in the status line.
+        event(
+            &mut app,
+            "s1",
+            3,
+            EventData::Usage {
+                usage: lykos_client::UsageData {
+                    run_usd: Some(0.01),
+                    codemode_status: Some("code mode paused — breaker tripped".into()),
+                    ..Default::default()
+                },
+            },
+        );
+        let line = crate::view::usage_line(&app, 120).expect("usage line");
+        assert!(line.contains("code mode paused — breaker tripped"), "got: {line}");
     }
 
     #[test]

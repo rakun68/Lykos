@@ -40,6 +40,7 @@ const WRITES_BUT_NOT_THE_TREE: Readonly<Record<string, string>> = {
  */
 const GATED_WRITERS: Readonly<Record<string, readonly string[]>> = {
   "ast-edit.ts": ["ast_edit"],
+  "edit-plan.ts": ["apply_plan"],
   "edit.ts": ["edit"],
   "gated.ts": ["write", "edit"],
   "lsp.ts": ["lsp"],
@@ -49,7 +50,7 @@ const GATED_WRITERS: Readonly<Record<string, readonly string[]>> = {
 describe("T143: the file-changing tool set is declared once", () => {
   it("is exactly the declared rows plus the Engine-package edit tools", () => {
     const declared = TOOL_REGISTRY.filter((e) => e.changesFiles !== undefined).map((e) => e.name);
-    assert.deepEqual(declared.sort(), ["ast_edit", "edit", "lsp", "write"]);
+    assert.deepEqual(declared.sort(), ["apply_plan", "ast_edit", "edit", "lsp", "write"]);
     assert.deepEqual(fileChangingToolNames().sort(), [...declared, ...PACKAGE_FILE_CHANGING_TOOLS].sort());
   });
 

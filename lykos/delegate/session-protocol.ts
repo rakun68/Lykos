@@ -289,6 +289,8 @@ export type SessionOutcome =
   | {
       outcome: "error";
       message: string;
+      /** The model call failed: the task did not finish, so the result is an error even when the session's row ended. */
+      provider_error?: true;
       answer?: string;
       answer_is_self_report?: boolean;
       next?: NextToken;

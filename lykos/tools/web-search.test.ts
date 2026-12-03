@@ -242,7 +242,8 @@ describe("P10.7 D10: the catalog prices what web_search sends", () => {
     assert.equal(MOUNTED_TOOLS.includes(WEB_SEARCH_TOOL_NAME), false);
     // The mounted set did not move at all: nothing about this ticket touches
     // the twenty-five tools reached through `tool_call`.
-    assert.equal(measureToolset(MOUNTED_TOOLS).tokens, 9035);
+    // P24 T323 (edit_plan, apply_plan) + T324 (delegate) moved MOUNTED_TOOLS 9035 -> 9520 tokens.
+    assert.equal(measureToolset(MOUNTED_TOOLS).tokens, 9520);
   });
 
   it("is declared read-tier and open-world", () => {

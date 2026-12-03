@@ -54,6 +54,9 @@ pub struct UsageData {
     pub alerts: Vec<Alert>,
     #[serde(default)]
     pub outcome: Option<Outcome>,
+    /// P24 T317: Code Mode breaker status text for the status line.
+    #[serde(default)]
+    pub codemode_status: Option<String>,
 }
 
 /// What fills the context window. `measured` is Pi's total; every part is an estimate.
@@ -305,6 +308,9 @@ pub struct JobInfo {
     pub started_at: String,
     #[serde(default)]
     pub exit_code: Option<i64>,
+    /// P24 T317: "shell" or "script" (adopted background Code Mode scripts).
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
 /// A shell call holding the turn, which `session.background` would move.
@@ -345,7 +351,15 @@ pub enum EventData {
     #[serde(rename = "thinking.delta")]
     ThinkingDelta { text: String },
     #[serde(rename = "tool.start", rename_all = "camelCase")]
-    ToolStart { tool_id: String, name: String, summary: String, #[serde(default)] args: Value },
+    ToolStart {
+        tool_id: String,
+        name: String,
+        summary: String,
+        #[serde(default)]
+        args: Value,
+        #[serde(default)]
+        parent_id: Option<String>,
+    },
     #[serde(rename = "tool.end", rename_all = "camelCase")]
     ToolEnd {
         tool_id: String,
@@ -355,6 +369,10 @@ pub enum EventData {
         preview: Option<String>,
         #[serde(default)]
         diff: Option<DiffData>,
+        #[serde(default)]
+        parent_id: Option<String>,
+        #[serde(default)]
+        duration_ms: Option<u64>,
     },
     #[serde(rename = "turn.end")]
     TurnEnd,

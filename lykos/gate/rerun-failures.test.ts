@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
 import { describe, it } from "node:test";
 import {
   deriveRerunCommand,
@@ -73,6 +76,27 @@ describe("parseFailedTests — node:test's spec reporter", () => {
       ]);
     } else {
       assert.equal(parsed.length, 2);
+    }
+  });
+
+  it("a failure named by the workspace's resolved path is relative to it (macOS: /var is /private/var)", () => {
+    const top = mkdtempSync(join(tmpdir(), "lykos-rerun-real-"));
+    try {
+      const real = join(top, "real");
+      mkdirSync(join(real, "test"), { recursive: true });
+      const link = join(top, "link");
+      symlinkSync(real, link, "junction");
+      const out = `test at ${join(realpathSync.native(real), "test", "a.test.mjs")}:3:1
+✖ breaks (1ms)
+`;
+      assert.deepEqual(parseFailedTests(out, link), [{ file: "test/a.test.mjs", name: "breaks" }]);
+      // The spec reporter prints it relative to cwd, which climbs out of the link's spelling.
+      const climbing = `test at ${relative(link, join(realpathSync.native(real), "test", "a.test.mjs"))}:3:1
+✖ breaks (1ms)
+`;
+      assert.deepEqual(parseFailedTests(climbing, link), [{ file: "test/a.test.mjs", name: "breaks" }]);
+    } finally {
+      rmSync(top, { recursive: true, force: true });
     }
   });
 

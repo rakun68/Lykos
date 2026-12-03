@@ -109,6 +109,7 @@ export const S0_HELP = [
   "  /model [name]      switch model for this session (next call may pay a cold prefix)",
   "  /specialist [name]    list specialists, or switch to one (records a prefix break)",
   "  /output-style [name]  list output styles, or switch to one (in stream)",
+  "  /codemode [on|off|only] [--project|--global]   show Code Mode settings and sources, or set them for the next session (free)",
   "  /login <provider> [--api-key]   add a credential to the provider's pool (free)",
   "  /provider add   declare a custom provider, then add its key (free)",
   "  /credential [label|auto]   list the pool, pin one credential to this session, or unpin (free)",

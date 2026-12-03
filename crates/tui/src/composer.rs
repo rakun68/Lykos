@@ -60,7 +60,9 @@ const POLL_MS: u128 = 500;
 pub fn counts(app: &App) -> (usize, usize, usize) {
     let Some(s) = app.current() else { return (0, 0, 0) };
     let running = |name: &str| s.items.iter().filter(|it| matches!(it, Item::Tool { name: n, state: ToolState::Running, .. } if n == name)).count();
-    (running("eval"), running("agent"), s.jobs.iter().filter(|j| j.status == "running").count())
+    let bg_scripts = s.jobs.iter().filter(|j| j.status == "running" && j.kind.as_deref() == Some("script")).count();
+    let bg_shells = s.jobs.iter().filter(|j| j.status == "running" && j.kind.as_deref() != Some("script")).count();
+    (running("eval") + running("codemode") + bg_scripts, running("agent"), bg_shells)
 }
 
 /// `tabs.ts` `busyTab`: the first tab with something running, else Subagents.
@@ -73,12 +75,12 @@ pub fn busy_tab(app: &App) -> Tab {
     }
 }
 
-/// `footer.tsx` `live`: `1 script · 2 subagents · 1 shell`.
+/// `footer.tsx` `live`: `1 shell, 2 scripts` (P24 T317: adopted jobs of `kind: "script"` count as scripts).
 pub fn live(app: &App) -> Option<String> {
     let (s, a, j) = counts(app);
     let label = |n: usize, noun: &str| (n > 0).then(|| format!("{n} {noun}{}", if n == 1 { "" } else { "s" }));
-    let parts: Vec<String> = [label(s, "script"), label(a, "subagent"), label(j, "shell")].into_iter().flatten().collect();
-    (!parts.is_empty()).then(|| parts.join(" · "))
+    let parts: Vec<String> = [label(j, "shell"), label(s, "script"), label(a, "subagent")].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 /// The tabs in their fixed order; Scripts only while one runs.
@@ -104,15 +106,31 @@ pub fn entries(app: &App, tab: Tab) -> Vec<Entry> {
             .enumerate()
             .map(|(i, (summary, state))| Entry { label: format!("agent: {}", first_line(summary)), status: if *state == ToolState::Running { "Running" } else { "" }, key: i.to_string() })
             .collect(),
-        Tab::Shell => s.jobs.iter().filter(|j| j.status == "running").map(|j| Entry { label: first_line(&j.command).to_string(), status: "", key: j.id.clone() }).collect(),
-        Tab::Scripts => s
-            .items
+        Tab::Shell => s
+            .jobs
             .iter()
-            .filter_map(|it| match it {
-                Item::Tool { name, summary, state: ToolState::Running, .. } if name == "eval" => Some(Entry { label: first_line(summary).to_string(), status: "", key: String::new() }),
-                _ => None,
-            })
+            .filter(|j| j.status == "running" && j.kind.as_deref() != Some("script"))
+            .map(|j| Entry { label: first_line(&j.command).to_string(), status: "", key: j.id.clone() })
             .collect(),
+        Tab::Scripts => {
+            let mut out: Vec<Entry> = s
+                .items
+                .iter()
+                .filter_map(|it| match it {
+                    Item::Tool { name, summary, state: ToolState::Running, .. } if name == "eval" || name == "codemode" => {
+                        Some(Entry { label: first_line(summary).to_string(), status: "", key: String::new() })
+                    }
+                    _ => None,
+                })
+                .collect();
+            out.extend(
+                s.jobs
+                    .iter()
+                    .filter(|j| j.status == "running" && j.kind.as_deref() == Some("script"))
+                    .map(|j| Entry { label: first_line(&j.command).to_string(), status: "", key: j.id.clone() }),
+            );
+            out
+        }
         Tab::Terminals => {
             let mut out: Vec<Entry> = app.terms.iter().enumerate().map(|(i, t)| Entry { label: t.title(), status: "", key: i.to_string() }).collect();
             out.push(Entry { label: "+ New terminal".into(), status: "", key: "new".into() });

@@ -220,6 +220,10 @@ export interface JobRecord {
   reason?: string;
   /** Bytes written to the log so far. The cap is measured against this. */
   bytes: number;
+  /** P24 T318: distinguishes shell jobs from moved Code Mode scripts. Default `"shell"`. */
+  kind?: "shell" | "script";
+  /** P24 T318: for a moved script, its capped tool result text delivered on wake (T319). */
+  result?: string;
 }
 
 interface JobEntry extends JobRecord {
@@ -242,7 +246,7 @@ export interface ForegroundShell {
 export interface AdoptedJob {
   record: JobRecord;
   write: (chunk: Buffer) => void;
-  end: (exitCode: number | null) => void;
+  end: (exitCode: number | null, result?: string) => void;
 }
 
 export interface JobRegistryOpts {
@@ -295,6 +299,8 @@ function publicRecord(entry: JobEntry): JobRecord {
     ...(entry.endedAt !== undefined ? { endedAt: entry.endedAt } : {}),
     ...(entry.exitCode !== undefined ? { exitCode: entry.exitCode } : {}),
     ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
+    ...(entry.kind !== undefined ? { kind: entry.kind } : {}),
+    ...(entry.result !== undefined ? { result: entry.result } : {}),
   };
 }
 
@@ -382,7 +388,7 @@ export class JobRegistry {
    * through `write`, under the same byte cap; `kill` is how `stop` reaches its process tree (the shell call's own
    * abort, which kills the tree); `end` is called once when the process has exited.
    */
-  adopt(opts: { command: string; kill: () => void }): AdoptedJob {
+  adopt(opts: { command: string; kill: () => void; kind?: "shell" | "script" }): AdoptedJob {
     const id = this.mintId();
     const dir = jobsDirectory(this.opts.stateRoot ?? this.opts.cwd);
     mkdirSync(dir, { recursive: true });
@@ -402,6 +408,7 @@ export class JobRegistry {
       startedAt: new Date().toISOString(),
       status: "running",
       bytes: 0,
+      kind: opts.kind ?? "shell",
       child: undefined,
       stream,
       done,
@@ -421,11 +428,12 @@ export class JobRegistry {
         opts.kill();
       }
     };
-    const end = (exitCode: number | null): void => {
+    const end = (exitCode: number | null, result?: string): void => {
       if (ended) return;
       ended = true;
       if (entry.status === "running") entry.status = "exited";
       entry.exitCode = exitCode;
+      if (result !== undefined) entry.result = result;
       entry.endedAt = new Date().toISOString();
       const s = entry.stream;
       entry.stream = undefined;

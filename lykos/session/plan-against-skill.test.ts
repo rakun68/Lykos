@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   extractSteps,
@@ -10,10 +9,6 @@ import {
   PLAN_AGAINST_SKILL_HEADING,
 } from "./plan-against-skill.js";
 import type { SkillLike } from "./skills.js";
-
-function repoFile(...parts: string[]): string {
-  return join(dirname(fileURLToPath(import.meta.url)), "..", "..", ...parts);
-}
 
 const skill = (name: string, filePath = `/repo/.lykos/skills/${name}.md`): SkillLike => ({
   name,
@@ -88,17 +83,6 @@ describe("formatPlanAgainstSkillBlock", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
-
-  it("reads the shipped skill and extracts a non-empty step list from it", () => {
-    // T141 deleted the other two shipped skills (lsp-navigation,
-    // structural-search); the heading fallback they exercised is pinned below.
-    const skills: SkillLike[] = [
-      { name: "finishing-work", description: "finishing-work", filePath: repoFile(".lykos", "skills", "finishing-work.md") },
-    ];
-    const text = formatPlanAgainstSkillBlock(skills);
-    assert.ok(text.includes("finishing-work"), "the block must name finishing-work");
-    assert.match(text, /Run the project's own check\./, "finishing-work's numbered steps are extracted");
   });
 
   it("falls back to ## headings when a skill has no numbered or checkbox steps", () => {

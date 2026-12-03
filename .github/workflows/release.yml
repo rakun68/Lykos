@@ -1,0 +1,64 @@
+# Publishes `lykos` and the 8 `@lykos/*` engine packages to npm at one version, for a `v<version>` tag. The version is
+# the tag's; `scripts/release/prepare.mjs` writes it into the package.json files of this checkout only. The packed
+# tarballs are installed and run before anything is published. A version with a pre-release part (`v0.1.0-rc.1`)
+# goes to the `next` dist-tag, never `latest`.
+#
+# lykos-tui is not on npm: it is the GitHub release `tui-v<version>` of the Cargo workspace (`tui.yml`), which the
+# `lykos` postinstall fetches. Tag that first when the Rust crates changed.
+#
+# Needs the `NPM_TOKEN` secret: an npm automation token that can publish the `lykos` package and the `@lykos` scope.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  LYKOS_TUI_SKIP_DOWNLOAD: "1"
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - run: npm run build
+      - name: version
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          case "$version" in *-*) tag=next ;; *) tag=latest ;; esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - run: node scripts/release/prepare.mjs "${{ steps.version.outputs.version }}"
+      - name: the packed tarballs install and run
+        run: |
+          mkdir -p "$RUNNER_TEMP/tgz" "$RUNNER_TEMP/app"
+          npm pack --workspaces --ignore-scripts --pack-destination "$RUNNER_TEMP/tgz"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/tgz"
+          cd "$RUNNER_TEMP/app"
+          echo '{"name":"smoke","private":true}' > package.json
+          npm install --no-audit --no-fund "$RUNNER_TEMP"/tgz/*.tgz
+          out="$(npx --no-install lykos --version)"
+          echo "$out"
+          case "$out" in *"${{ steps.version.outputs.version }}"*) ;; *) echo "lykos --version does not say ${{ steps.version.outputs.version }}"; exit 1 ;; esac
+      - name: publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          npm publish --workspaces --access public --ignore-scripts --provenance --tag "${{ steps.version.outputs.tag }}"
+          npm publish --access public --ignore-scripts --provenance --tag "${{ steps.version.outputs.tag }}"

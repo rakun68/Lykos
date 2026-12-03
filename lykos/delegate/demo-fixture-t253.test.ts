@@ -16,9 +16,10 @@ function task(name: string): TaskFile {
 }
 
 function nodeTest(...files: string[]): { status: number | null; out: string } {
-  // Without NODE_TEST_CONTEXT: under a test runner, a child `node --test` reports to the parent and exits 0.
+  // Without NODE_TEST_CONTEXT: under a test runner, a child `node --test` reports to the parent and exits 0. The spec
+  // reporter always: the default is TAP when stdout is not a terminal, as in CI.
   const { NODE_TEST_CONTEXT: _parent, ...env } = process.env;
-  const run = spawnSync(process.execPath, ["--test", ...files], { cwd: FIXTURE, encoding: "utf8", env, windowsHide: true });
+  const run = spawnSync(process.execPath, ["--test", "--test-reporter=spec", ...files], { cwd: FIXTURE, encoding: "utf8", env, windowsHide: true });
   return { status: run.status, out: `${run.stdout}${run.stderr}` };
 }
 

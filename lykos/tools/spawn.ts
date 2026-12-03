@@ -16,6 +16,7 @@
 // child's tokens into `nested*` (T39.2). Budget: before each spawn, T7's
 // kill switch checks the *task* total, not the node (T39.4).
 
+import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import type { ResolvedConfig } from "../config/types.js";
@@ -24,6 +25,7 @@ import { applySpecialist, type SpecialistFields } from "../session/specialist-ap
 import type { BootDeps } from "../session/boot.js";
 import { openLedger, openLedgerSync, type Ledger } from "../ledger/use.js";
 import { resolveProject } from "../session/identity.js";
+import { admit, finish } from "../delegate/ownership.js";
 import {
   guardToolCall,
   taskExceedsRunCap,
@@ -42,6 +44,52 @@ import { resolveChildContainment, type ChildContainment } from "../containment/r
 import type { ContainerRuntimeDriver } from "../containment/runtime.js";
 import type { Provider } from "../session/model-runtime.js";
 import type { WorkTree } from "../session/session.js";
+
+/**
+ * P24 T324 (D10): per-project in-process FIFO semaphore bounding concurrent child sessions to
+ * `delegation.max_sessions`. Calls past the cap queue in arrival order; slots held by other processes
+ * are enforced separately by `delegate/ownership.ts` `admit`.
+ */
+class ProjectChildSemaphore {
+  private active = 0;
+  private readonly waiters: Array<{ cap: number; grant: () => void }> = [];
+
+  acquire(cap: number): Promise<void> {
+    const limit = Math.max(1, cap);
+    if (this.active < limit && this.waiters.length === 0) {
+      this.active += 1;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      this.waiters.push({ cap: limit, grant: resolve });
+      this.drain();
+    });
+  }
+
+  release(): void {
+    this.active = Math.max(0, this.active - 1);
+    this.drain();
+  }
+
+  private drain(): void {
+    while (this.waiters.length > 0 && this.active < this.waiters[0]!.cap) {
+      const next = this.waiters.shift()!;
+      this.active += 1;
+      next.grant();
+    }
+  }
+}
+
+const projectSemaphores = new Map<string, ProjectChildSemaphore>();
+
+function semaphoreForProject(key: string): ProjectChildSemaphore {
+  let sem = projectSemaphores.get(key);
+  if (!sem) {
+    sem = new ProjectChildSemaphore();
+    projectSemaphores.set(key, sem);
+  }
+  return sem;
+}
 
 /** Mutable handle shared by the parent session and every Agent call it makes. */
 export interface SpawnContext {
@@ -276,49 +324,81 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
     defaultToolNames: [],
   });
 
-  const ledger = await openLedger(ctx.ledgerPath);
-  let taskId: string;
-  let projectId: string;
-  try {
-    ({ taskId, projectId } = ensureParentSessionForSpawn(ledger, ctx));
+  const projectCap = Math.max(1, ctx.config.delegation.max_sessions ?? 4);
+  const semKey = ctx.ledgerPath === ":memory:" ? ctx.workspace : ctx.ledgerPath;
+  const sem = semaphoreForProject(semKey);
+  await sem.acquire(projectCap);
 
-    if (taskExceedsRunCap(ledger, ctx.parentSessionId, ctx.config.budget.per_run_usd)) {
-      return {
-        status: "blocked",
-        message:
-          `lykos: blocked — task tree already exceeds the ` +
-          `$${ctx.config.budget.per_run_usd.toFixed(4)} per-run cap (T39.4)`,
-        details: { blocked: true, capKind: "run" },
-      };
+  const childSessionId = randomUUID();
+  let admittedInLedger = false;
+  let finalOwnerState: "done" | "error" | "stopped" = "error";
+  let childMailbox: ReturnType<PeerBus["join"]> | undefined;
+
+  try {
+    const ledger = await openLedger(ctx.ledgerPath);
+    let taskId: string;
+    let projectId: string;
+    try {
+      ({ taskId, projectId } = ensureParentSessionForSpawn(ledger, ctx));
+
+      if (taskExceedsRunCap(ledger, ctx.parentSessionId, ctx.config.budget.per_run_usd)) {
+        return {
+          status: "blocked",
+          message:
+            `lykos: blocked — task tree already exceeds the ` +
+            `$${ctx.config.budget.per_run_usd.toFixed(4)} per-run cap (T39.4)`,
+          details: { blocked: true, capKind: "run" },
+        };
+      }
+
+      const preflight: BudgetVerdict = guardToolCall({
+        toolName: "spawn",
+        args: { prompt: req.prompt, model: app.model ?? ctx.modelSpec },
+        ledgerPath: ctx.ledgerPath,
+        budget: ctx.config.budget,
+        defaultModel: ctx.modelSpec,
+        trippedSessions: new Set(),
+        taskSpentUsd: ledger.taskCallTotals(ctx.parentSessionId).costUsd ?? 0,
+      });
+      if (preflight.tripped) {
+        return {
+          status: "blocked",
+          message: `lykos: blocked — ${preflight.reason}`,
+          details: { blocked: true, capKind: preflight.capKind },
+        };
+      }
+
+      // P24 T324 (D10): cross-process ledger admission against `delegation.max_sessions`.
+      if (ctx.ledgerPath !== ":memory:") {
+        const admission = admit(ledger, {
+          sessionId: childSessionId,
+          owner: "run",
+          specialist: role,
+          projectCap,
+        });
+        if (!admission.ok) {
+          const reason =
+            admission.kind === "duplicate"
+              ? `session ${admission.sessionId} already admitted`
+              : admission.reason;
+          return {
+            status: "refused",
+            message: `lykos: delegation refused — ${reason}`,
+            details: { error: reason },
+          };
+        }
+        admittedInLedger = true;
+      }
+    } finally {
+      ledger.close();
     }
 
-    const preflight: BudgetVerdict = guardToolCall({
-      toolName: "spawn",
-      args: { prompt: req.prompt, model: app.model ?? ctx.modelSpec },
-      ledgerPath: ctx.ledgerPath,
-      budget: ctx.config.budget,
-      defaultModel: ctx.modelSpec,
-      trippedSessions: new Set(),
-      taskSpentUsd: ledger.taskCallTotals(ctx.parentSessionId).costUsd ?? 0,
-    });
-    if (preflight.tripped) {
-      return {
-        status: "blocked",
-        message: `lykos: blocked — ${preflight.reason}`,
-        details: { blocked: true, capKind: preflight.capKind },
-      };
-    }
-  } finally {
-    ledger.close();
-  }
-
-  // P10.5 (ticket 17, D2): the child joins the family's bus under its
-  // specialist's name before it boots, so the parent can address it and it
-  // can address the parent, and leaves in the `finally` below — a child
-  // that stayed on the roster after it finished would be a name every
-  // later `send` failed against for a reason nothing explained.
-  const childMailbox = ctx.bus?.join(role);
-  try {
+    // P10.5 (ticket 17, D2): the child joins the family's bus under its
+    // specialist's name before it boots, so the parent can address it and it
+    // can address the parent, and leaves in the `finally` below — a child
+    // that stayed on the roster after it finished would be a name every
+    // later `send` failed against for a reason nothing explained.
+    childMailbox = ctx.bus?.join(role);
     // Dynamic import breaks the session.ts ↔ spawn.ts load cycle: spawn's
     // execute is the only place that needs runStandaloneTask, and session
     // statically imports loadTools at boot.
@@ -379,6 +459,7 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
     });
 
     const result = await runStandaloneTask({
+      sessionId: childSessionId,
       workspace: ctx.workspace,
       ...(ctx.workTree !== undefined ? { workTree: ctx.workTree } : {}),
       prompt: req.prompt,
@@ -418,9 +499,11 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
     });
 
     if (result.status === "blocked") {
+      finalOwnerState = "stopped";
       return { status: "blocked", message: `lykos: blocked — ${result.reason}`, details: { blocked: true } };
     }
     if (result.status === "error") {
+      finalOwnerState = "error";
       return {
         status: "error",
         message: `lykos: subagent error — ${result.message}`,
@@ -428,6 +511,7 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
       };
     }
 
+    finalOwnerState = "done";
     return {
       status: "finished",
       sessionId: result.sessionId,
@@ -440,6 +524,19 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
     // teardown: a child that threw on its way up must still come off the
     // roster, or every later `send` to that name fails against a ghost.
     childMailbox?.leave();
+    if (admittedInLedger && ctx.ledgerPath !== ":memory:") {
+      try {
+        const ledger = await openLedger(ctx.ledgerPath);
+        try {
+          finish(ledger, childSessionId, finalOwnerState, undefined);
+        } finally {
+          ledger.close();
+        }
+      } catch {
+        // Best-effort ledger release; semaphore still releases below.
+      }
+    }
+    sem.release();
   }
 }
 

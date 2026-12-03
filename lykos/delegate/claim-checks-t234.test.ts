@@ -574,7 +574,7 @@ test("hangs", () => { writeFileSync(${JSON.stringify(pidFile)}, String(process.p
     const p = project();
     const hang = `
 import { test } from "node:test";
-test("hangs", () => new Promise(() => {}));
+test("hangs", () => new Promise(() => { setInterval(() => {}, 1000); }));
 `;
     const [r] = await checkClaims(
       inputFor(p, [claim({ kind: "reproduction", file: REPRO_FILE, content: hang, fails: ["hangs"] })], {

@@ -24,6 +24,7 @@ import { createFindToolDefinition, type FindOperations } from "../src/core/tools
 import { createGrepToolDefinition } from "../src/core/tools/grep.ts";
 import { createLsToolDefinition } from "../src/core/tools/ls.ts";
 import { createReadToolDefinition } from "../src/core/tools/read.ts";
+import { withBuiltInRenderers } from "../src/core/tools/renderers/index.ts";
 import { truncateHead } from "../src/core/tools/truncate.ts";
 import { createWriteToolDefinition } from "../src/core/tools/write.ts";
 import {
@@ -264,7 +265,7 @@ describe("Coding Agent Tools", () => {
 				"test-call-img-text-model",
 				{ path: testFile },
 				{},
-				createReadToolDefinition(testDir),
+				withBuiltInRenderers("read", createReadToolDefinition(testDir)),
 				// SAFETY: ToolExecutionComponent only calls ui.requestRender(), which this stub implements.
 				{ requestRender() {} } as TUI,
 				testDir,

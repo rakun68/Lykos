@@ -127,9 +127,9 @@ function approvalOptions(req: { kind: string; detail: string; pathAsk?: { protec
  * P5 #46: what an approval shows besides its title (OpenCode `routes/session/permission.tsx` `EditBody`): a write or
  * an edit as a diff of the file on disk against what it would hold, anything else with its body.
  */
-function approvalBody(req: ApprovalRequest): Pick<RequestData, "body" | "patch"> {
+export function approvalBody(req: ApprovalRequest): Pick<RequestData, "body" | "patch"> {
   const rule = req.pathAsk !== undefined ? `rule: ${req.pathAsk.rule}` : undefined;
-  if ((req.kind === "write" || req.kind === "edit") && req.body !== undefined) {
+  if ((req.kind === "write" || req.kind === "edit") && req.body !== undefined && req.bodyKind !== "text") {
     let before = "";
     try {
       before = readFileSync(req.detail, "utf8");
@@ -168,7 +168,14 @@ export function watchJobs(jobs: JobRegistry, emit: (data: EventData) => void): v
       queued = false;
       emit({
         type: "jobs",
-        jobs: jobs.list().map((j) => ({ id: j.id, command: j.command, status: j.status, startedAt: j.startedAt, ...(j.exitCode !== undefined ? { exitCode: j.exitCode } : {}) })),
+        jobs: jobs.list().map((j) => ({
+          id: j.id,
+          command: j.command,
+          status: j.status,
+          startedAt: j.startedAt,
+          ...(j.exitCode !== undefined ? { exitCode: j.exitCode } : {}),
+          ...(j.kind !== undefined ? { kind: j.kind } : {}),
+        })),
         foreground: jobs.foregroundShells().map((f) => ({ id: f.id, command: f.command })),
       });
     });

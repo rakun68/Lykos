@@ -231,7 +231,7 @@ mod sys {
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command, Stdio};
-    use std::ptr::{null, null_mut};
+    use std::ptr::null_mut;
 
     pub struct Pty {
         master: OwnedFd,
@@ -252,9 +252,10 @@ mod sys {
 
     pub fn spawn(program: &str, cwd: &str, cols: u16, rows: u16) -> io::Result<(Pty, File, File, Waiter)> {
         let (mut master, mut slave) = (-1, -1);
-        let ws = size(cols, rows);
-        // SAFETY: valid out-pointers; the two descriptors are owned at once.
-        if unsafe { libc::openpty(&mut master, &mut slave, null_mut(), null(), &ws) } != 0 {
+        let mut ws = size(cols, rows);
+        // SAFETY: valid out-pointers; the two descriptors are owned at once. `&mut` and `null_mut` fit both
+        // signatures: glibc and musl take `*const` termios and winsize, macOS takes `*mut`.
+        if unsafe { libc::openpty(&mut master, &mut slave, null_mut(), null_mut(), &mut ws) } != 0 {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: openpty returned these two descriptors, owned by nothing else.

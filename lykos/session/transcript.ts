@@ -51,6 +51,10 @@ export interface ToolCallEvent {
    * same id. A start with no result is a call whose outcome is unknown.
    */
   tool_call_id?: string;
+  /** P24 T312: the enclosing `codemode` call's id, when this call ran inside a script. */
+  parent_tool_call_id?: string;
+  /** P24 T312/T318: the background job id, when a moved script made this call. */
+  job_id?: string;
 }
 
 export interface UsageEvent {
@@ -93,6 +97,8 @@ export interface UserMessageEvent {
   text: string;
   /** T264: as the person typed it, when a notice was put before it; what a rewind puts back in the input box. */
   typed?: string;
+  /** P24 T319 (D13): set when a background job completion started this turn automatically. */
+  automatic?: true;
 }
 
 /**
@@ -152,6 +158,10 @@ export interface ToolResultEvent {
   name: string;
   state: "ok" | "error";
   tool_call_id?: string;
+  /** P24 T312: the enclosing `codemode` call's id, when this result belongs to a nested call. */
+  parent_tool_call_id?: string;
+  /** P24 T312/T318: the background job id, when a moved script produced this result. */
+  job_id?: string;
   result?: unknown;
   /**
    * P4 T146: this call succeeded and is file-changing by the tool registry's
@@ -162,6 +172,8 @@ export interface ToolResultEvent {
   changes_files?: true;
   /** T146: the file it changed, when the call named one (`path`/`file_path`). */
   path?: string;
+  /** P24 T323: all files changed by a multi-file tool (`apply_plan`). */
+  paths?: string[];
 }
 
 /**

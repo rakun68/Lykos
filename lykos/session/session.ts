@@ -36,6 +36,7 @@
 // and the host's answer to a full context is the context strategy
 // (`loop/context-strategy.ts`).
 
+import { CODEMODE_BREAKER_REASON } from "../codemode/breaker.js";
 import { useConfiguredShellPath } from "../process/host-bash.js";
 import { sessionRoleModel } from "../config/roles.js";
 import { randomUUID } from "node:crypto";
@@ -306,6 +307,8 @@ export interface RunStandaloneTaskInput {
   containmentRecord?: ContainmentRecord;
   /** T182: who passed `containmentLevel` to a child, named when the floor refuses it. Default `--containment`. */
   containmentAskedFrom?: string;
+  /** P24 T325: override `engine.codemode` settings for this run (used by `lykos_script`). */
+  codemodeOverride?: NonNullable<NonNullable<ResolvedConfig["engine"]>["codemode"]>;
   /**
    * T173: the container runtimes to consider when `containment.level` asks for
    * one — tests only. Absent means Podman and Docker as installed on this
@@ -326,7 +329,18 @@ export type RunStandaloneTaskResult =
   | { status: "ok"; sessionId: string; text: string | undefined; snapshot: DelegateSnapshot; containment?: ContainmentRecord; skippedExtensions?: string[]; denied?: DeniedAction[] }
   | { status: "blocked"; reason: string; skippedExtensions?: string[] }
   /** `sessionId` is present when the session got far enough to have a ledger row and a transcript. */
-  | { status: "error"; message: string; sessionId?: string; containment?: ContainmentRecord; skippedExtensions?: string[]; denied?: DeniedAction[] };
+  | {
+      status: "error";
+      message: string;
+      /** P24 T313: machine-readable reason when a guard (e.g. `codemode_breaker`) stopped the run. */
+      reason?: string;
+      sessionId?: string;
+      /** The model call failed (a provider error or refused credentials): the task did not finish, whatever was verified. */
+      providerFailed?: true;
+      containment?: ContainmentRecord;
+      skippedExtensions?: string[];
+      denied?: DeniedAction[];
+    };
 
 /**
  * Waits until Engine is idle and no run's `agent_settled` handlers are still running. Engine's `waitForIdle` can
@@ -1024,6 +1038,14 @@ export function buildStandaloneSnapshot(opts: {
     ...(state.humanInterventions + booted.denials.total > 0
       ? { humanInterventions: state.humanInterventions + booted.denials.total }
       : {}),
+    ...(booted.codemode !== undefined
+      ? {
+          codemode: {
+            failures: booted.codemode.breaker.countedFailures,
+            breakerTripped: booted.codemode.breaker.isTripped,
+          },
+        }
+      : {}),
   };
 }
 
@@ -1299,6 +1321,14 @@ export function refuseImages(model: { provider: string; id: string; input: reado
   return `${model.provider}/${model.id} takes no image input, so ${images.map((i) => i.path).join(", ")} cannot be attached`;
 }
 
+// The engine does not throw from `prompt()` when the provider fails: the turn ends with an assistant message
+// whose `stopReason` is "error". Unread, a 402 or 404 finished as an "ok" run with an empty answer.
+class ProviderCallError extends Error {}
+function throwOnProviderError(session: AgentSession): void {
+  const last = [...session.messages].reverse().find((m) => m.role === "assistant");
+  if (last?.role === "assistant" && last.stopReason === "error") throw new ProviderCallError(last.errorMessage ?? "the model call failed");
+}
+
 export async function runStandaloneTask(input: RunStandaloneTaskInput): Promise<RunStandaloneTaskResult> {
   // T183: the caller is told what was skipped on every outcome, not only a finished session. A delegated session
   // always ends in a result (a throw becomes an `error`), so that does not depend on whether anything was skipped.
@@ -1342,6 +1372,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
                 },
               }
             : {}),
+          ...(input.codemodeOverride !== undefined ? { engine: { codemode: input.codemodeOverride } } : {}),
           ...(input.outputStyle !== undefined ? { output_style: input.outputStyle } : {}),
         };
         return Object.keys(flags).length > 0 ? { flags } : {};
@@ -1806,6 +1837,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
 
   let runState: "done" | "aborted" | "error" = "done";
   let sawError: string | undefined;
+  let providerFailed = false;
   // T89: off unless `models.fallback.chain` is configured. Empty chain means
   // `decideFallback` returns "none" for every input, so this costs one
   // function call on the happy path and changes nothing else.
@@ -1815,9 +1847,39 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
   try {
     await session.prompt(input.prompt, promptImages !== undefined ? { images: promptImages } : undefined);
     await settle.settled();
+    throwOnProviderError(session);
+
+    // P24 T319 (D15): a headless run waits for its background jobs, within its existing bounds.
+    while (
+      booted.codemode?.breakerTripMessage() === undefined &&
+      (booted.jobs.list().some((j) => j.status === "running") || booted.jobWake.pendingCount > 0)
+    ) {
+      const notices = await booted.jobWake.waitNext();
+      if (!notices || notices.length === 0) break;
+      const noticeText = notices.join("\n\n");
+      const wakeBudget = checkStandaloneBudget({
+        prompt: noticeText,
+        ledgerPath,
+        config,
+        modelSpec,
+        ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
+      });
+      if (wakeBudget.tripped) {
+        const running = booted.jobs.list().filter((j) => j.status === "running");
+        const stoppedIds = running.map((j) => j.id).join(", ");
+        sawError = `${wakeBudget.reason}${stoppedIds ? ` (stopped jobs: ${stoppedIds})` : ""}`;
+        runState = "error";
+        break;
+      }
+      recorder?.userMessage(noticeText, undefined, { automatic: true });
+      await session.prompt(noticeText);
+      await settle.settled();
+      throwOnProviderError(session);
+    }
   } catch (err) {
     runState = "error";
     sawError = err instanceof Error ? err.message : String(err);
+    providerFailed = err instanceof ProviderCallError || isAuthenticationError(err);
     if (isAuthenticationError(err)) {
       const envVar = resolveProviderEnvVar(model.provider, config.providers, modelRuntime);
       sawError = formatAuthenticationFailure(model.provider, envVar);
@@ -1852,8 +1914,10 @@ ${decision.note}
         // the note above already said so.
         await session.prompt(input.prompt, promptImages !== undefined ? { images: promptImages } : undefined);
         await settle.settled();
+        throwOnProviderError(session);
         runState = "done";
         sawError = undefined;
+        providerFailed = false;
       } catch (fallbackErr) {
         // A failed fallback is reported as the ORIGINAL failure plus this
         // one. Replacing the first error with the second would hide why the
@@ -1880,6 +1944,7 @@ ${decision.note}
   // P10.5 (ticket 16, D6): and so do its background jobs, in the same place
   // and for the same reason. A job that outlives its session is an orphan
   // nobody will ever stop.
+  booted.jobWake.close();
   const jobs = await booted.jobs.stopAll();
   // T256: a job that did not stop is said, never dropped.
   for (const job of jobs.notStopped) stderrWrite(`lykos: background job ${job.id} (pid ${String(job.pid)}) did not stop: ${job.command}\n`);
@@ -1892,6 +1957,12 @@ ${decision.note}
   // has stopped reading, and a peer parked in `wait` on it is released rather
   // than left to burn its timeout.
   booted.mailbox.leave();
+
+  const breakerTripMsg = booted.codemode?.breakerTripMessage();
+  if (breakerTripMsg !== undefined) {
+    runState = "error";
+    sawError = `${CODEMODE_BREAKER_REASON}: ${breakerTripMsg}`;
+  }
 
   const snapshot = buildStandaloneSnapshot({
     booted,
@@ -2066,7 +2137,9 @@ ${decision.note}
     return {
       status: "error",
       message: sawError ?? "standalone session ended in error",
+      ...(breakerTripMsg !== undefined ? { reason: CODEMODE_BREAKER_REASON } : {}),
       sessionId,
+      ...(providerFailed ? { providerFailed: true as const } : {}),
       ...(containment !== undefined ? { containment: containment.record } : {}),
       ...deniedOut,
     };

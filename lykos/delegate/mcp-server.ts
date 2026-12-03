@@ -43,6 +43,7 @@ import { createTemporaryWorktree, fallbackGitIdentity, getBranchOrNull, gitExec,
 import { addedLines, changeFlags, parseNameStatus, type ChangedPath } from "./result-flags.js";
 import { verifySeals } from "../seal/verify.js";
 import { ensureWorkspaceTrust, type TrustSource } from "../gate/trust.js";
+import type { Provider } from "../session/model-runtime.js";
 import type { InteractionMode } from "../gate/modes.js";
 import {
   admit,
@@ -930,6 +931,10 @@ async function buildSessionOutcomeResult(
       }
     }
 
+    // T236 (G3, G4): a model call that failed (a provider outage mid-run, a 402) on a session that already has an ended
+    // row is still an error, whatever the verification says: the task did not finish. A cycle reads it as an environment
+    // error and never as a finished run. Other errors keep the result the store gives (T220).
+    const runEndedInError = outcome?.outcome === "error" && outcome.provider_error === true && stoppedReason === undefined;
     let finalOutcome: "ok" | "unverified" | "disputed" | "error" | "needs_answer";
     if (sealError !== undefined) {
       finalOutcome = "error";
@@ -939,6 +944,8 @@ async function buildSessionOutcomeResult(
       finalOutcome = "needs_answer";
     } else if (outcome?.outcome === "disputed") {
       finalOutcome = "disputed";
+    } else if (runEndedInError) {
+      finalOutcome = "error";
     } else if (sealReport?.status === "created") {
       finalOutcome = "ok";
     } else if (verification?.outcome === "failed") {
@@ -1017,10 +1024,8 @@ async function buildSessionOutcomeResult(
           }
         }
 
-        const shaMatches = answer.match(/\b[0-9a-f]{7,40}\b/gi) ?? [];
         const ghostShas: string[] = [];
-        for (const token of shaMatches) {
-          if (!/\d/.test(token)) continue;
+        for (const token of shaLikeTokens(answer)) {
           const lowerToken = token.toLowerCase();
           const isCommitPrefix = commits.some((c) => c.sha && c.sha.toLowerCase().startsWith(lowerToken));
           if (isCommitPrefix) continue;
@@ -1056,7 +1061,7 @@ async function buildSessionOutcomeResult(
     let nextToken: NextToken;
     if (sealError !== undefined) {
       nextToken = "fix_environment";
-    } else if (finalOutcome === "error" && !hasEndedSession) {
+    } else if (finalOutcome === "error" && (!hasEndedSession || runEndedInError)) {
       nextToken = "fix_environment";
     } else if (sealReport?.status === "tampered" || sealReport?.status === "tamper_attempted") {
       nextToken = "inspect_seal";
@@ -1104,8 +1109,8 @@ async function buildSessionOutcomeResult(
       ...(outcome && "denied" in outcome && outcome.denied ? { denied: outcome.denied } : {}),
       ...(outcome && "refusals" in outcome && outcome.refusals ? { refusals: outcome.refusals } : {}),
       ...(unansweredQuestions && unansweredQuestions.length > 0 ? { unanswered_questions: unansweredQuestions } : {}),
-      // T236 (G3, G4): a run that ended in an error (a provider outage mid-run) on a session that already has an ended row
-      // is otherwise read from that row, as a run that finished. The error is said here, so a cycle never treats it as one.
+      // T236 (G3, G4): any other run that ended in an error on a session that already has an ended row is read from
+      // that row, as a run that finished. The error is said here, so a cycle never treats it as one.
       ...(outcome?.outcome === "error" && finalOutcome !== "error" && stoppedReason === undefined ? { runner_error: outcome.message } : {}),
     };
 
@@ -1994,6 +1999,249 @@ export interface CreateMcpServerOptions extends McpServerDeps {
   version: string;
 }
 
+interface ScriptArgs {
+  code: string;
+  specialist?: string | undefined;
+  budget?: number | undefined;
+  containment?: "off" | "auto" | "required" | undefined;
+  session_id?: string | undefined;
+  request_id?: string | undefined;
+  sealed?: boolean | undefined;
+  background?: boolean | undefined;
+}
+
+/**
+ * The tokens of an answer that may be commit shas: 7-40 hex characters with a digit, standing alone. Hex joined to a
+ * word by `-` or `_` is an id (`plan-e5be8d5aa03c`, a UUID's segments), never a sha the answer claims.
+ */
+export function shaLikeTokens(answer: string): string[] {
+  return (answer.match(/(?<![\w-])[0-9a-f]{7,40}(?![\w-])/gi) ?? []).filter((t) => /\d/.test(t));
+}
+
+/** P24 T325 (D11): run one Code Mode script through a real Lykos session backed by the engine's faux provider. */
+async function handleScript(
+  workspace: string,
+  args: ScriptArgs,
+  registry: Map<string, TrackedSession>,
+  deps: McpServerDeps,
+): Promise<ToolResult> {
+  let trust: { source: TrustSource };
+  try {
+    trust = await ensureWorkspaceTrust({
+      workspace,
+      interactive: false,
+      ...(deps.trustPath !== undefined ? { trustPath: deps.trustPath } : {}),
+    });
+  } catch (err) {
+    return toResult({ outcome: "blocked", reason: String(err), next: "fix_environment" });
+  }
+
+  const specialist = args.specialist?.trim() || "general";
+  let maxSessions = 4;
+  let projectCap = 4;
+  try {
+    const { resolved: config } = loadConfig({ cwd: workspace });
+    if (config.mcp?.max_sessions !== undefined) maxSessions = config.mcp.max_sessions;
+    projectCap = config.delegation.max_sessions;
+  } catch {}
+
+  const runningSessions = [...registry.values()].filter((s) => s.state === "running" || s.state === "waiting");
+  if (runningSessions.length >= maxSessions) {
+    const runningIds = runningSessions.map((s) => s.sessionId);
+    return toResult({
+      outcome: "blocked",
+      reason: `mcp.max_sessions (${maxSessions}) reached; running sessions: ${runningIds.join(", ")}`,
+      next: "fix_environment",
+      running: runningIds,
+    });
+  }
+
+  const targetSessionId = args.session_id ?? randomUUID();
+  const ledgerPath = defaultLedgerPath(workspace);
+  let admission: Admission;
+  try {
+    admission = withLedgerSync(ledgerPath, (ledger) =>
+      admit(ledger, {
+        sessionId: targetSessionId,
+        requestId: args.request_id,
+        owner: "mcp",
+        specialist,
+        projectCap,
+      }),
+    );
+  } catch (err) {
+    return toResult({
+      outcome: "blocked",
+      reason: `the ledger refused the session: ${err instanceof Error ? err.message : String(err)}`,
+      next: "fix_environment",
+    });
+  }
+  if (!admission.ok) {
+    if (admission.kind === "duplicate") return duplicateRequest(workspace, admission.sessionId, registry, args.background !== true);
+    if (admission.kind === "cap") {
+      return toResult({ outcome: "blocked", reason: admission.reason, next: "fix_environment", running: admission.holders });
+    }
+    return toResult({ outcome: "blocked", reason: admission.reason, next: "fix_environment" });
+  }
+
+  const abortController = new AbortController();
+  const tracked: TrackedSession = {
+    sessionId: targetSessionId,
+    workspace,
+    specialist,
+    request: {
+      version: 1,
+      tool: "lykos_script",
+      label: "lykos_script",
+      workspace,
+      prompt: "Execute the requested script.",
+      specialist,
+      sessionId: targetSessionId,
+      mode: "manual",
+      ...(args.budget !== undefined ? { budget: args.budget } : {}),
+      ...(args.containment !== undefined ? { containment: args.containment } : {}),
+    },
+    state: "running",
+    startTime: Date.now(),
+    abortController,
+    runnerPromise: Promise.resolve(),
+    queuedSteers: [],
+    listeners: [],
+    ownedId: targetSessionId,
+    ownerKind: "mcp",
+    isBlocking: args.background !== true,
+    decideAlone: true,
+    unansweredQuestions: [],
+  };
+  registry.set(targetSessionId, tracked);
+
+  const runScript = async (): Promise<void> => {
+    const providerId = `faux-script-${randomUUID().slice(0, 8)}`;
+    const modelId = "script-driver";
+    interface FauxMsg {
+      role?: string;
+      isError?: boolean;
+      content?: Array<{ type?: string; text?: string }>;
+    }
+    interface FauxMod {
+      fauxProvider(opts: {
+        provider: string;
+        api: string;
+        models: Array<{ id: string; name: string; contextWindow: number; maxTokens: number }>;
+      }): {
+        provider: Provider;
+        setResponses(steps: Array<(ctx: { messages: FauxMsg[] }) => unknown>): void;
+      };
+      fauxToolCall(name: string, args: Record<string, unknown>): unknown;
+      fauxText(text: string): unknown;
+      fauxAssistantMessage(content: unknown[], opts?: { stopReason?: string }): unknown;
+    }
+    const fauxMod = (await import("@lykos/ai/providers/faux" as string)) as FauxMod;
+    const faux = fauxMod.fauxProvider({
+      provider: providerId,
+      api: providerId,
+      models: [{ id: modelId, name: "Lykos Script Driver", contextWindow: 128_000, maxTokens: 16_384 }],
+    });
+    let scriptResultText = "";
+    let scriptIsError = false;
+    faux.setResponses([
+      () => fauxMod.fauxAssistantMessage([fauxMod.fauxToolCall("codemode", { code: args.code })], { stopReason: "toolUse" }),
+      (ctx) => {
+        const lastTool = [...ctx.messages].reverse().find((m) => m.role === "toolResult");
+        if (lastTool) {
+          scriptIsError = lastTool.isError === true;
+          scriptResultText = (lastTool.content ?? [])
+            .filter((b): b is { type: string; text: string } => b.type === "text" && typeof b.text === "string")
+            .map((b) => b.text)
+            .join("\n");
+        }
+        return fauxMod.fauxAssistantMessage([fauxMod.fauxText("done")], { stopReason: "stop" });
+      },
+    ]);
+
+    let finalOwnerState: "done" | "error" | "stopped" = "done";
+    try {
+      const { runStandaloneTask } = await import("../session/session.js");
+      const res = await runStandaloneTask({
+        workspace,
+        prompt: "Execute the requested script.",
+        model: `${providerId}/${modelId}`,
+        nativeProviders: [faux.provider],
+        specialist,
+        delegated: true,
+        trustSource: trust.source,
+        sessionId: targetSessionId,
+        autoApprove: false,
+        interactionMode: "manual",
+        ledgerPath,
+        codemodeOverride: {
+          enabled: true,
+          background_after_ms: 0,
+          breaker_failures: 1_000_000,
+        },
+        ...(args.budget !== undefined ? { budgetPerRunUsd: String(args.budget) } : {}),
+        ...(args.containment !== undefined ? { containmentLevel: args.containment } : {}),
+      });
+
+      if (res.status === "ok") {
+        finalOwnerState = "done";
+        tracked.state = "done";
+        tracked.builtResult = {
+          outcome: scriptIsError ? "error" : "ok",
+          session_id: res.sessionId,
+          result: scriptResultText,
+        };
+      } else if (res.status === "blocked") {
+        finalOwnerState = "stopped";
+        tracked.state = "stopped";
+        tracked.builtResult = {
+          outcome: "blocked",
+          session_id: targetSessionId,
+          reason: res.reason,
+          result: scriptResultText,
+        };
+      } else {
+        finalOwnerState = "error";
+        tracked.state = "error";
+        tracked.builtResult = {
+          outcome: "error",
+          session_id: res.sessionId ?? targetSessionId,
+          message: res.message,
+          result: scriptResultText,
+        };
+      }
+    } catch (err) {
+      finalOwnerState = "error";
+      tracked.state = "error";
+      tracked.builtResult = {
+        outcome: "error",
+        session_id: targetSessionId,
+        message: err instanceof Error ? err.message : String(err),
+        result: scriptResultText,
+      };
+    } finally {
+      tracked.endTime = Date.now();
+      try {
+        withLedgerSync(ledgerPath, (ledger) => finish(ledger, targetSessionId, finalOwnerState, tracked.builtResult));
+      } catch {}
+      const listeners = tracked.listeners.splice(0);
+      for (const fn of listeners) {
+        try {
+          fn();
+        } catch {}
+      }
+    }
+  };
+
+  tracked.runnerPromise = runScript();
+
+  if (args.background === true) {
+    return toResult({ session_id: targetSessionId, state: "running" });
+  }
+  await tracked.runnerPromise;
+  return toResult(tracked.builtResult ?? { outcome: "error", session_id: targetSessionId, message: "script produced no result" });
+}
+
 /** Builds the server without connecting a transport: testable on its own. */
 export function createMcpServer(opts: CreateMcpServerOptions): McpServer & { pool?: WarmPool | undefined } {
   let pool: WarmPool | undefined;
@@ -2087,6 +2335,26 @@ export function createMcpServer(opts: CreateMcpServerOptions): McpServer & { poo
       };
       return startTrackedSession(opts.workspace, def, args as TaskInput, extra as unknown as Extra, deps, registry, false);
     },
+  );
+
+  server.registerTool(
+    "lykos_script",
+    {
+      description:
+        "Run one Code Mode JavaScript script in a Lykos session of the named specialist (default 'general') with no LLM call. Every nested tool call takes the real path; asks are refused (no human channel). Set background: true to return { session_id } immediately and read the result with lykos_status.",
+      inputSchema: {
+        code: z.string().min(1).describe("JavaScript source to execute inside Code Mode."),
+        specialist: z.string().optional().describe("Specialist to run as (default 'general')."),
+        budget: z.number().positive().optional().describe("Optional per-run USD budget cap."),
+        containment: z.enum(["off", "auto", "required"]).optional().describe("Containment level."),
+        session_id: z.string().optional().describe("Optional explicit session id."),
+        request_id: z.string().optional().describe("Optional idempotency request id."),
+        sealed: z.boolean().optional().describe("Honor active test seals (default true)."),
+        background: z.boolean().optional().describe("Return { session_id } immediately; read result with lykos_status."),
+      },
+      annotations: WRITER_HINTS,
+    },
+    async (args) => handleScript(opts.workspace, args, registry, deps),
   );
 
   server.registerTool(

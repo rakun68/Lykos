@@ -17,6 +17,8 @@ import { FileReadRecord } from "./read-record.js";
 import { buildAstEditTool } from "./ast-edit.js";
 import { buildCommitTool, COMMIT_TOOL_NAME, CommitLog, type CommitRecord } from "./commit.js";
 import { buildAstGrepTool } from "./ast-grep.js";
+import { buildEditPlanTools, EditPlanStore } from "./edit-plan.js";
+import { buildDelegateCasesTool } from "./delegate-cases.js";
 import {
   buildCheckpointTools,
   newCheckpointProposalState,
@@ -275,6 +277,8 @@ export interface LoadToolsDeps {
    * downstream.
    */
   yieldSchema?: unknown;
+  /** P24 T323: returns the enclosing `codemode` script source for a nested tool call id, if any. */
+  getParentScriptCode?: (toolCallId: string) => string | undefined;
   /**
    * T179: the session can commit — the folder is a git repository and git runs.
    * Omitted or false, `commit` is not built, so the model is never offered a
@@ -471,6 +475,14 @@ export function loadTools(names: readonly string[], deps: LoadToolsDeps): Loaded
       ...(deps.denials !== undefined ? { denials: deps.denials } : {}),
     }),
   ];
+  // P24 T323: preview-then-apply edit plans, per-session store in memory.
+  const editPlans = buildEditPlanTools({
+    cwd: deps.cwd,
+    gate: deps.gate,
+    store: new EditPlanStore(),
+    ...(deps.denials !== undefined ? { denials: deps.denials } : {}),
+    ...(deps.getParentScriptCode !== undefined ? { getParentScriptCode: deps.getParentScriptCode } : {}),
+  });
 
   // P10.4 (ticket 15, D5/D9): the language-server client, mounted on the same
   // terms as `ast_edit` above. The POOL is created here and returned, because
@@ -590,13 +602,17 @@ export function loadTools(names: readonly string[], deps: LoadToolsDeps): Loaded
   const checkpointProposals = newCheckpointProposalState();
   const yielded = newYieldState();
   const context = buildContextTools({ scratch });
-  const checkpoints = buildCheckpointTools({ cwd: deps.cwd, state: checkpointProposals });
+  const checkpoints = buildCheckpointTools({ cwd: deps.cwd, state: checkpointProposals, jobs });
   const skills = buildSkillTools({
     cwd: deps.cwd,
     gate: deps.gate,
     ...(deps.denials !== undefined ? { denials: deps.denials } : {}),
   });
   const newContext = buildNewContextTool({
+    ...(deps.spawnContext !== undefined ? { spawn: deps.spawnContext } : {}),
+  });
+  // P24 T324: `delegate` mounted tool for structured case delegation from scripts and `tool_call`.
+  const delegateCases = buildDelegateCasesTool({
     ...(deps.spawnContext !== undefined ? { spawn: deps.spawnContext } : {}),
   });
   const yieldTool = buildYieldTool({
@@ -632,7 +648,7 @@ export function loadTools(names: readonly string[], deps: LoadToolsDeps): Loaded
   const confine = (t: ToolDefinition): ToolDefinition => (HOST_COMMAND_TOOLS.has(t.name) ? t : confineToWorkspace(t, deps.cwd, deps.gate));
 
   const customTools: ToolDefinition[] = [
-    ...[...editTools, ...search, ...ast, lsp].map(confine),
+    ...[...editTools, ...search, ...ast, ...editPlans, lsp].map(confine),
     ...commit,
     hub,
     ...memory,
@@ -644,6 +660,7 @@ export function loadTools(names: readonly string[], deps: LoadToolsDeps): Loaded
     ...checkpoints,
     ...context,
     newContext,
+    delegateCases,
     ...skills,
     yieldTool,
     ...(agentToolDef !== undefined ? [agentToolDef] : []),

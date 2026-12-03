@@ -55,6 +55,7 @@ import {
 import { registerEngineCommands } from "./engine-commands.js";
 import { setExtensionCommands, setOutputStyleNames, setSpecialistNames, setSkillCommands } from "./commands.js";
 import { createOutputStyleSwitcher, outputStyleNamesFor } from "../config/output-styles.js";
+import { resolveCodemode, runCodemodeCommand } from "../codemode/settings.js";
 import { createCredentialCommands, showRotationNotices } from "./credential-commands.js";
 import type { LykosEventSink } from "../extensions/api.js";
 import { loadPermissions, rememberAllow, rememberMode, startingMode } from "../gate/permissions.js";
@@ -387,6 +388,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     ledgerPath,
     config,
     startedUtc: booted.startedAt,
+    ...(booted.codemode !== undefined ? { codemodeStatus: () => booted.codemode?.breaker.statusLine() } : {}),
   };
   const options = (): SessionOptions =>
     sessionOptions({
@@ -436,6 +438,9 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       ledgerPath,
       config,
       modelSpec,
+      jobs: booted.jobs,
+      jobWake: booted.jobWake,
+      maxAutomaticTurns: config.jobs.max_automatic_turns,
       contained: shared.containment !== undefined && shared.containment.record.used !== "off",
       projectId,
       ...(permissionsOpts !== undefined ? { permissionsOpts } : {}),
@@ -494,6 +499,13 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
         ui.writeHud(state, session.sessionId);
         return outcome;
       },
+      codemode: (args) =>
+        runCodemodeCommand(args, {
+          cwd,
+          globalDir: defaultGlobalDir(),
+          session: resolveCodemode(config),
+          specialistName: specialistSwitcher.currentSpecialistName(),
+        }),
       listOutputStyles: outputStyleSwitcher.listOutputStyles,
       switchOutputStyle: outputStyleSwitcher.switchOutputStyle,
       takeOutputStyleNotice: outputStyleSwitcher.takeOutputStyleNotice,

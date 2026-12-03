@@ -351,16 +351,31 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "show",
     help: [
-      "  show      replay a captured transcript: `lykos show <session>` [--json]",
+      "  show      replay a captured transcript: `lykos show <session>` [--call <id>] [--json]",
     ],
     run: async (rest, { cwd }) => {
-      const sessionId = rest.find((a) => !a.startsWith("--"));
+      const [sessionId] = positionals(rest, ["call"]);
       if (!sessionId) {
         process.stderr.write("lykos show: expected a session id, e.g. `lykos show 1a2b3c4d`\n");
         return 1;
       }
+      const callId = flagValue(rest, "call");
       const { runShow } = await import("./show.js");
-      return runShow(await resolveLedgerPath(cwd), sessionId, { json: rest.includes("--json") });
+      return runShow(await resolveLedgerPath(cwd), sessionId, {
+        json: rest.includes("--json"),
+        ...(callId !== undefined ? { call: callId } : {}),
+      });
+    },
+  },
+  {
+    name: "stats",
+    help: [
+      "  stats     Code Mode script calls and failures per model: `lykos stats [--since 7d]`",
+    ],
+    run: async (rest, { cwd }) => {
+      const since = flagValue(rest, "since");
+      const { runStats } = await import("./cost.js");
+      return runStats(await resolveLedgerPath(cwd), since !== undefined ? { since } : {});
     },
   },
   {
@@ -588,12 +603,14 @@ export const COMMANDS: readonly Command[] = [
     name: "config",
     help: [
       "  config    show resolved settings: `lykos config roles [--json]` (each role, its model, and the layer that set it)",
+      "            `lykos config codemode` (each engine.codemode value and the layer that set it)",
     ],
     run: async (rest, { cwd }) => {
-      const { runConfigRoles } = await import("./config-show.js");
+      const { runConfigCodemode, runConfigRoles } = await import("./config-show.js");
       const [sub] = rest;
       if (sub === "roles") return runConfigRoles(cwd, rest.includes("--json"));
-      process.stderr.write(`lykos config: unknown subcommand "${sub ?? ""}". Use "roles [--json]".\n`);
+      if (sub === "codemode") return runConfigCodemode(cwd);
+      process.stderr.write(`lykos config: unknown subcommand "${sub ?? ""}". Use "roles [--json]" or "codemode".\n`);
       return 1;
     },
   },

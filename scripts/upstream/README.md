@@ -14,6 +14,7 @@ Lykos forks Pi (`earendil-works/pi`) and tracks upstream only on the maintainer'
   5. Applies every `*.patch` in `scripts/upstream/patches/` in sorted order. If a patch fails to apply, the run stops immediately and names the failing patch.
   6. Runs `verify-clean.mjs` to assert zero remaining matches for `\.pi\b`, `~/\.pi`, `\bPI_(?:[A-Z]|\*)`, `@earendil-works`, `@mariozechner`, `pi\.dev`, `\bpi\b`, or `π`. The rename and the verifier keep JavaScript `Math.PI` and the Unicode class `\p{Pi}`. The verifier also allows LaTeX Greek `\pi`/`π` and the Greek letter in JSON Schema conformance fixtures.
 - `verify-clean.mjs` — Standalone clean-tree verifier run automatically at the end of `sync.mjs`.
+- `pin-model-data.mjs` — Copies the model data of one upstream `ai` release from npm into `scripts/test-hermetic/model-data/`, the catalog the tests read.
 - `patches/` — Ordered unified diff patches (`0001-*.patch`, ...) applied after the mechanical drop and rename.
 
 ## How to run
@@ -41,7 +42,12 @@ node scripts/upstream/verify-import.mjs --pi-repo ../Lykos_Dev/references/pi --t
 npm install
 npm run build
 npm run test:engine
+
+# 5. Publish the new `upstream` so CI can re-run the sync
+git push origin refs/heads/upstream:refs/heads/upstream
 ```
+
+CI's `sync` job fetches `upstream` from origin, runs `sync.mjs`, and fails when `packages/` differs from the committed tree. A hand edit under `packages/`, or a patch whose result was not committed, fails it.
 
 ## Fixing a failing patch
 

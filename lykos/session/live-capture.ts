@@ -69,8 +69,8 @@ export interface EventSource {
  * to run.
  */
 export interface TranscriptRecorder {
-  /** T264: `typed`, the prompt as typed, when `text` (as sent) differs from it. */
-  userMessage(text: string, typed?: string): void;
+  /** T264: `typed`, the prompt as typed, when `text` (as sent) differs from it. T319: `automatic` for job-wake turns. */
+  userMessage(text: string, typed?: string, opts?: { automatic?: boolean }): void;
   steer(text: string, mode?: "steer" | "follow_up"): void;
   answer(question: string, answer: string): void;
   intervention(action: string, detail?: string): void;
@@ -83,6 +83,7 @@ export interface TranscriptRecorder {
 interface AgentEventish {
   type?: string;
   toolCallId?: string;
+  parentToolCallId?: string;
   toolName?: string;
   args?: unknown;
   result?: unknown;
@@ -124,6 +125,8 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
   private cutOffKey: object | undefined;
   /** T146: each running call's arguments, so its result can say whether it changed a file. */
   private toolCallArgs = new Map<string, unknown>();
+  /** P24 T312: each running nested call's parent id, carried onto its result. */
+  private toolCallParents = new Map<string, string>();
   /** T146: the next `turn_start`'s number — the same session-wide count the harness writes on checkpoints. T264: a resumed process continues it (`continues`). */
   private nextTurn = 0;
   /**
@@ -166,8 +169,13 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
     this.writer.append(event);
   }
 
-  userMessage(text: string, typed?: string): void {
-    this.append({ kind: "user_message", text, ...(typed !== undefined && typed !== text ? { typed } : {}) });
+  userMessage(text: string, typed?: string, opts?: { automatic?: boolean }): void {
+    this.append({
+      kind: "user_message",
+      text,
+      ...(typed !== undefined && typed !== text ? { typed } : {}),
+      ...(opts?.automatic === true ? { automatic: true as const } : {}),
+    });
   }
 
   steer(text: string, mode: "steer" | "follow_up" = "steer"): void {
@@ -266,11 +274,13 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
         case "tool_execution_start": {
           if (ev.toolCallId && ev.toolName) this.toolCallNames.set(ev.toolCallId, ev.toolName);
           if (ev.toolCallId && ev.args !== undefined) this.toolCallArgs.set(ev.toolCallId, ev.args);
+          if (ev.toolCallId && ev.parentToolCallId !== undefined) this.toolCallParents.set(ev.toolCallId, ev.parentToolCallId);
           this.append({
             kind: "tool_call",
             name: ev.toolName ?? "(unknown)",
             state: "running",
             ...(ev.toolCallId !== undefined ? { tool_call_id: ev.toolCallId } : {}),
+            ...(ev.parentToolCallId !== undefined ? { parent_tool_call_id: ev.parentToolCallId } : {}),
             ...(ev.args !== undefined ? { args: ev.args } : {}),
           });
           break;
@@ -279,9 +289,11 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
           const name =
             ev.toolName ?? (ev.toolCallId ? this.toolCallNames.get(ev.toolCallId) : undefined) ?? "(unknown)";
           const args = ev.toolCallId ? this.toolCallArgs.get(ev.toolCallId) : undefined;
+          const parentId = ev.parentToolCallId ?? (ev.toolCallId ? this.toolCallParents.get(ev.toolCallId) : undefined);
           if (ev.toolCallId) {
             this.toolCallNames.delete(ev.toolCallId);
             this.toolCallArgs.delete(ev.toolCallId);
+            this.toolCallParents.delete(ev.toolCallId);
           }
           if (this.cutOffKey !== undefined && cutOffSessions.has(this.cutOffKey)) break;
           // T146: marked here, from the registry's one declaration, so
@@ -293,14 +305,24 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
             target !== null && typeof target === "object"
               ? ((target as { path?: unknown }).path ?? (target as { file_path?: unknown }).file_path)
               : undefined;
+          const detailsPaths =
+            changed && ev.result !== null && typeof ev.result === "object"
+              ? (ev.result as { details?: { paths?: unknown } }).details?.paths
+              : undefined;
+          const paths =
+            Array.isArray(detailsPaths) && detailsPaths.every((p) => typeof p === "string")
+              ? (detailsPaths as string[])
+              : undefined;
           this.append({
             kind: "tool_result",
             name,
             state: ev.isError ? "error" : "ok",
             ...(ev.toolCallId !== undefined ? { tool_call_id: ev.toolCallId } : {}),
+            ...(parentId !== undefined ? { parent_tool_call_id: parentId } : {}),
             ...(ev.result !== undefined ? { result: ev.result } : {}),
             ...(changed ? { changes_files: true as const } : {}),
             ...(changed && typeof path === "string" ? { path } : {}),
+            ...(paths !== undefined && paths.length > 0 ? { paths } : {}),
           });
           break;
         }

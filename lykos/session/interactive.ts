@@ -46,7 +46,6 @@
 // session with exact, scripted timing, with no network call and no real
 // terminal.
 
-import type { JobRegistry } from "../tools/job-runner.js";
 import { sessionRoleModel } from "../config/roles.js";
 import { startContainment, type Containment } from "../containment/containment.js";
 import { collectPathRules } from "../gate/path-rules.js";
@@ -129,6 +128,8 @@ import { ApprovalMetrics } from "../gate/approval-metrics.js";
 import { setStderrSink, stdoutWrite, stderrWrite } from "../io-mode.js";
 import { extensionFailureNotice } from "../extensions/api.js";
 import { hookFailureNotice } from "../loop/hooks.js";
+import type { JobRegistry } from "../tools/job-runner.js";
+import type { JobWakeQueue } from "./job-wake.js";
 import type { LiveTranscriptRecorder, TranscriptRecorder } from "./live-capture.js";
 import { promptIndex, REWIND_RESTORES, rewindPointLabel, SUMMARIZE_NOTE_PROMPT, type EarlierPrompt, type LiveRewind, type PendingUndos, type RewindableSession, type RewindChoice, type RewindPoint } from "./rewind.js";
 import { EFFORT_LEVELS, parseInteractiveInput, S0_HELP, type AgentUi, type AgentUiOptions, type SystemPart } from "../surface/s0.js";
@@ -382,6 +383,8 @@ export interface RunInteractiveLoopOpts {
   listOutputStyles?: () => string;
   /** T217: `/output-style <name>`. Switches output style mid-session via stream notice. */
   switchOutputStyle?: (name: string) => Promise<{ ok: true; report: string } | { ok: false; message: string }> | { ok: true; report: string } | { ok: false; message: string };
+  /** P24 T310: `/codemode [args]`. Shows the settings with their sources, or writes them; never changes this session. */
+  codemode?: (args: string) => string;
   /** T217: Drains a pending output-style-switch notice and style text to prepend to next turn. */
   takeOutputStyleNotice?: () => string | undefined;
   /**
@@ -496,6 +499,12 @@ export interface RunInteractiveLoopOpts {
    * asks on its line source: a numbered prompt, then a numbered restore.
    */
   pickRewind?: (points: readonly RewindPoint[]) => Promise<RewindChoice | undefined>;
+  /** P24 T319 (D13): wakes the idle loop when a background job finishes. */
+  jobWake?: JobWakeQueue;
+  /** P24 T319 (D16): session job registry so `/rewind` can confirm and stop running jobs. */
+  jobs?: JobRegistry;
+  /** P24 T319 (D13): consecutive automatic turns before waiting for a user message. Defaults to `config.jobs.max_automatic_turns`. */
+  maxAutomaticTurns?: number;
 }
 
 /** What the loop gives `/login`: a prompt-and-read, and a line printer. */
@@ -959,6 +968,20 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           say("lykos: nothing to rewind yet — no prompt has been sent in this session");
           return "ok";
         }
+        // P24 T319 (D16): with running jobs, ask once, stop them (recorded cancelled), then restore.
+        if (opts.jobs !== undefined) {
+          const running = opts.jobs.list().filter((j) => j.status === "running");
+          if (running.length > 0) {
+            chrome(`Stop ${running.length} running job${running.length === 1 ? "" : "s"} and rewind? (y/N)`);
+            const answer = ((await nextLine()) ?? "").trim();
+            consumeLine();
+            if (!/^y(es)?$/i.test(answer)) {
+              say("rewind cancelled; nothing was changed");
+              return "ok";
+            }
+            await opts.jobs.stopAll();
+          }
+        }
         const choice = await (opts.pickRewind ?? pickOnLines)(points);
         if (choice === undefined) {
           say("rewind cancelled; nothing was changed");
@@ -1113,6 +1136,9 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         say(outcome.ok ? outcome.report : `lykos: specialist switch refused — ${outcome.message}`);
         return "ok";
       }
+      case "codemode":
+        say(opts.codemode ? opts.codemode(parsed.args) : "lykos: /codemode is not available on this session");
+        return "ok";
       case "output-style-list":
         if (!opts.listOutputStyles) {
           say("lykos: output style listing is not available on this session");
@@ -1288,7 +1314,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     }
   }
 
-  async function startTurn(rawText: string): Promise<boolean> {
+  async function startTurn(rawText: string, turnOpts?: { automatic?: boolean }): Promise<boolean> {
     if (originalPrompt === undefined) originalPrompt = rawText;
     // T131: a mode change since the last turn rides in on the front of this
     // one. It is an ordinary conversation message, so the frozen head (T17)
@@ -1307,9 +1333,9 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     // T53: recorded after the budget guard, because a blocked turn is not a
     // turn — nothing was sent, and a transcript that claimed otherwise would
     // replay a prompt the model never saw.
-    opts.recorder?.userMessage(text, rawText);
+    opts.recorder?.userMessage(text, rawText, turnOpts?.automatic === true ? { automatic: true } : undefined);
     // T263: the prompt as typed, so a rewind can put it back in the input box.
-    opts.rewind?.promptSent(session, rawText);
+    if (turnOpts?.automatic !== true) opts.rewind?.promptSent(session, rawText);
     turnRunning = true;
     try {
       await session.prompt(text);
@@ -1325,65 +1351,120 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
   // T264: a session rebuilt by a rewind past a resume starts with the prompt it went back to.
   if (opts.inputText !== undefined && opts.inputText !== "") putBack(opts.inputText);
 
+  const maxAutomaticTurns = opts.maxAutomaticTurns ?? config.jobs?.max_automatic_turns ?? 5;
+  let consecutiveAutomaticTurns = 0;
+  let reportedWaitingNotices = 0;
+
   while (true) {
-    const line = initialPrompt ?? (await nextLine());
-    initialPrompt = undefined;
-    if (line !== null) consumeLine();
-    if (line === null) {
-      runState = endRequested ? "aborted" : "done";
-      break;
-    }
-    const physical = pending + line;
-    if (line.endsWith("\\") && !line.trim().startsWith("!")) {
-      pending = physical.slice(0, -1);
-      continue;
-    }
-    pending = "";
-    const parsed = parseInteractiveInput(physical);
-    if (parsed.kind === "empty") continue;
-    if (parsed.kind === "continue") {
-      pending = parsed.prefix;
-      continue;
-    }
-    if (parsed.kind === "exit") {
-      runState = "done";
-      break;
-    }
-    if (parsed.kind !== "prompt" && parsed.kind !== "followup" && parsed.kind !== "bash" && parsed.kind !== "skill") {
-      const owned = await handleOwned(parsed);
-      if (owned === "exit") {
-        runState = "done";
-        break;
+    let line: string | null = null;
+    let automaticWakeText: string | undefined;
+
+    if (initialPrompt !== undefined) {
+      line = initialPrompt;
+      initialPrompt = undefined;
+      consecutiveAutomaticTurns = 0;
+    } else if (opts.jobWake !== undefined && consecutiveAutomaticTurns < maxAutomaticTurns) {
+      const raced = await Promise.race([
+        nextLine().then((l) => ({ kind: "line" as const, line: l })),
+        opts.jobWake.waitNext().then((notices) => ({ kind: "wake" as const, notices })),
+      ]);
+      if (raced.kind === "wake" && raced.notices !== null && raced.notices.length > 0) {
+        automaticWakeText = raced.notices.join("\n\n");
+        consecutiveAutomaticTurns += 1;
+        reportedWaitingNotices = 0;
+      } else if (raced.kind === "line") {
+        opts.jobWake.cancelWait();
+        line = raced.line;
+        if (line !== null) consumeLine();
+        consecutiveAutomaticTurns = 0;
+        reportedWaitingNotices = 0;
+      } else {
+        // Queue closed without notices — fall back to reading nextLine().
+        line = await nextLine();
+        if (line !== null) consumeLine();
+        consecutiveAutomaticTurns = 0;
       }
-      continue;
+    } else {
+      const reportWaiting = (count: number) => {
+        if (count > 0 && count !== reportedWaitingNotices) {
+          reportedWaitingNotices = count;
+          chrome(`${reportedWaitingNotices} job result${reportedWaitingNotices === 1 ? "" : "s"} waiting`);
+        }
+      };
+      if (opts.jobWake !== undefined) reportWaiting(opts.jobWake.pendingCount);
+      const stopListening = opts.jobWake?.onQueued((count) => reportWaiting(count));
+      try {
+        line = await nextLine();
+      } finally {
+        stopListening?.();
+      }
+      if (line !== null) consumeLine();
+      consecutiveAutomaticTurns = 0;
+      reportedWaitingNotices = 0;
     }
 
     let promptText: string | undefined;
-    if (parsed.kind === "bash") {
-      promptText = await runBash(parsed.command, parsed.sendToModel);
-      if (promptText === undefined) continue;
-    } else if (parsed.kind === "skill") {
-      // T131: `/handoff` becomes an instruction to read and follow the
-      // skill. Before this, the literal text `/skill:review` was posted to
-      // the model as prose and nothing loaded the skill at all.
-      promptText = skillPrompt(parsed.skill, parsed.args);
-      chrome(`skill: ${parsed.skill}`);
-    } else if (parsed.kind === "followup") {
-      promptText = parsed.text;
-      if (!promptText) {
-        chrome("lykos: /followup needs some text");
+    let isAutomaticTurn = false;
+
+    if (automaticWakeText !== undefined) {
+      promptText = automaticWakeText;
+      isAutomaticTurn = true;
+    } else {
+      if (line === null) {
+        runState = endRequested ? "aborted" : "done";
+        break;
+      }
+      const physical = pending + line;
+      if (line.endsWith("\\") && !line.trim().startsWith("!")) {
+        pending = physical.slice(0, -1);
         continue;
       }
-      ui?.writeFollowup?.(promptText);
-    } else {
-      promptText = parsed.text;
+      pending = "";
+      const parsed = parseInteractiveInput(physical);
+      if (parsed.kind === "empty") continue;
+      if (parsed.kind === "continue") {
+        pending = parsed.prefix;
+        continue;
+      }
+      if (parsed.kind === "exit") {
+        runState = "done";
+        break;
+      }
+      if (parsed.kind !== "prompt" && parsed.kind !== "followup" && parsed.kind !== "bash" && parsed.kind !== "skill") {
+        const owned = await handleOwned(parsed);
+        if (owned === "exit") {
+          runState = "done";
+          break;
+        }
+        continue;
+      }
+
+      if (parsed.kind === "bash") {
+        promptText = await runBash(parsed.command, parsed.sendToModel);
+        if (promptText === undefined) continue;
+      } else if (parsed.kind === "skill") {
+        // T131: `/handoff` becomes an instruction to read and follow the
+        // skill. Before this, the literal text `/skill:review` was posted to
+        // the model as prose and nothing loaded the skill at all.
+        promptText = skillPrompt(parsed.skill, parsed.args);
+        chrome(`skill: ${parsed.skill}`);
+      } else if (parsed.kind === "followup") {
+        promptText = parsed.text;
+        if (!promptText) {
+          chrome("lykos: /followup needs some text");
+          continue;
+        }
+        ui?.writeFollowup?.(promptText);
+      } else {
+        promptText = parsed.text;
+      }
+
+      if (derivedName === undefined && parsed.kind === "prompt" && promptText) {
+        derivedName = deriveSessionName(promptText) ?? undefined;
+      }
     }
 
-    if (derivedName === undefined && parsed.kind === "prompt" && promptText) {
-      derivedName = deriveSessionName(promptText) ?? undefined;
-    }
-
-    const started = await startTurn(promptText);
+    const started = await startTurn(promptText, isAutomaticTurn ? { automatic: true } : undefined);
     if (!started) {
       if (sawError !== undefined) break;
       continue;

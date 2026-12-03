@@ -351,6 +351,19 @@ CREATE TABLE IF NOT EXISTS sessions (
   -- columns describe one set of events and are never summed. NO DEFAULT.
   actual_tool_call_counts   TEXT,      -- JSON {tool: calls}
 
+  -- P24 T312: Code Mode script metrics, derived from the transcript at ingest.
+  -- Bytes are UTF-8 bytes of stored result text, never estimated tokens.
+  -- NO DEFAULT: NULL on rows before T312 (never backfilled).
+  script_calls                INTEGER,
+  script_failures             INTEGER,
+  script_nested_calls         INTEGER,
+  script_output_bytes         INTEGER,
+  script_nested_result_bytes  INTEGER,
+  script_breaker_tripped      INTEGER,
+  -- P24 T319 (D13): turns started automatically by background job completions.
+  -- NO DEFAULT: NULL on rows before T319 (never backfilled).
+  automatic_turns             INTEGER,
+
   -- T110 (docs/28-phase17-tasks.md): the reviewer that did not write the code.
   -- P4 T149: nothing writes these any more — the reviewer is the
   -- `lykos-reviewer` extension and records in `extension_counters`. Kept, not

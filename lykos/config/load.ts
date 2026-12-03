@@ -334,6 +334,10 @@ function applyLayer(current: ResolvedConfig, layer: ConfigFile): ResolvedConfig 
           engine: {
             ...(current.engine ?? {}),
             ...(layer.engine ?? {}),
+            // P24: merged key by key, so a specialist's `codemode: off` keeps the project's `inline_budget`.
+            ...(current.engine?.codemode !== undefined || layer.engine?.codemode !== undefined
+              ? { codemode: { ...(current.engine?.codemode ?? {}), ...(layer.engine?.codemode ?? {}) } }
+              : {}),
           },
         }
       : {}),
@@ -341,6 +345,7 @@ function applyLayer(current: ResolvedConfig, layer: ConfigFile): ResolvedConfig 
     mcp: mergeSection(current.mcp, layer.mcp as Required<McpConfig> | undefined),
     tui: mergeSection(current.tui, layer.tui as Required<TuiConfig> | undefined),
     delegation: mergeSection(current.delegation, layer.delegation as Required<DelegationConfig> | undefined),
+    jobs: { ...current.jobs, ...(layer.jobs ?? {}) },
     path_rules: current.path_rules,
     // T105: replace, never merge — same rule as `extensions:` above, because
     // the order is the authority.
@@ -579,6 +584,52 @@ function validateMcpConfig(layer: ConfigLayer): void {
   }
 }
 
+const VALID_CODEMODE_KEYS = new Set(["enabled", "mode", "inline_budget", "background_after_ms", "max_background", "breaker_failures", "ask"]);
+
+/** P24: `engine.codemode`, refused with the key's path when a value is wrong. */
+function validateCodemodeConfig(layer: ConfigLayer): void {
+  const engine = (layer.value as Record<string, unknown>).engine;
+  if (engine === undefined || engine === null || typeof engine !== "object") return;
+  const cm = (engine as Record<string, unknown>).codemode;
+  if (cm === undefined || cm === null) return;
+  const where = layer.path !== undefined ? ` in ${layer.path}` : ` in the ${layer.name} layer`;
+  if (typeof cm !== "object" || Array.isArray(cm)) throw new Error(`lykos config: engine.codemode must be an object${where}`);
+  const c = cm as Record<string, unknown>;
+  for (const k of Object.keys(c)) {
+    if (!VALID_CODEMODE_KEYS.has(k)) {
+      throw new Error(`lykos config: unknown key "${k}" in engine.codemode (allowed: ${[...VALID_CODEMODE_KEYS].join(", ")})${where}`);
+    }
+  }
+  for (const k of ["enabled", "ask"]) {
+    if (c[k] !== undefined && typeof c[k] !== "boolean") throw new Error(`lykos config: engine.codemode.${k} must be true or false${where}`);
+  }
+  if (c.mode !== undefined && c.mode !== "on" && c.mode !== "only") throw new Error(`lykos config: engine.codemode.mode must be on or only${where}`);
+  for (const [k, min] of [["inline_budget", 0], ["background_after_ms", 0], ["max_background", 0], ["breaker_failures", 1]] as const) {
+    const v = c[k];
+    if (v !== undefined && (typeof v !== "number" || !Number.isInteger(v) || v < min)) {
+      throw new Error(`lykos config: engine.codemode.${k} must be a whole number >= ${min}${where}`);
+    }
+  }
+}
+
+/** P24 T319: `jobs.max_automatic_turns` must be a whole number >= 0. */
+function validateJobsConfig(layer: ConfigLayer): void {
+  const jobs = (layer.value as Record<string, unknown>).jobs;
+  if (jobs === undefined || jobs === null) return;
+  const where = layer.path !== undefined ? ` in ${layer.path}` : ` in the ${layer.name} layer`;
+  if (typeof jobs !== "object" || Array.isArray(jobs)) throw new Error(`lykos config: jobs must be an object${where}`);
+  const j = jobs as Record<string, unknown>;
+  for (const k of Object.keys(j)) {
+    if (k !== "max_automatic_turns") {
+      throw new Error(`lykos config: unknown key "${k}" in jobs (allowed: max_automatic_turns)${where}`);
+    }
+  }
+  const v = j.max_automatic_turns;
+  if (v !== undefined && (typeof v !== "number" || !Number.isInteger(v) || v < 0)) {
+    throw new Error(`lykos config: jobs.max_automatic_turns must be a whole number >= 0${where}`);
+  }
+}
+
 const VALID_DELEGATION_KEYS = new Set(["test_command", "shell_path", "powershell", "max_sessions", "spec_check", "cycle_max_rounds", "cycle_max_fixes", "cycle_stall_after", "review_engine"]);
 
 function validateDelegationConfig(layer: ConfigLayer): void {
@@ -773,6 +824,8 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
     validateMcpConfig(layer);
     validateTuiConfig(layer);
     validateDelegationConfig(layer);
+    validateCodemodeConfig(layer);
+    validateJobsConfig(layer);
     resolved = applyLayer(resolved, layer.name === "global" ? globalImageApart(layer.value) : layer.value);
   }
   const globalLayer = layers.find((l) => l.name === "global");

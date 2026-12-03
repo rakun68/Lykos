@@ -663,9 +663,20 @@ export interface EngineSettingsConfig {
     compaction_costs?: boolean;
     reasoning_drops?: boolean;
   };
+  /** P24: Code Mode. `mode` and `inline_budget` also reach the engine; the rest are Lykos's own (`lykos/codemode/settings.ts`). */
   codemode?: {
+    /** Load the `codemode` tool, decided once at boot (D5). */
+    enabled?: boolean;
     mode?: "on" | "only";
     inline_budget?: number;
+    /** A script still running after this many milliseconds moves to the background (D7); 0 keeps it in the foreground. */
+    background_after_ms?: number;
+    /** At most this many background scripts at once; a new script is refused at start past it (D14). */
+    max_background?: number;
+    /** Consecutive counted script failures that turn Code Mode off for the session (D3). */
+    breaker_failures?: number;
+    /** Ask once before every script, showing the whole script (S8). */
+    ask?: boolean;
   };
 }
 
@@ -764,6 +775,11 @@ export interface ConfigFile {
    */
   /** T217 (issue #72, ADR-0045): output style name ("default", "minimal", etc.). */
   output_style?: string;
+  /** P24 T319 (D13): background job wake settings. */
+  jobs?: {
+    /** Consecutive automatic turns from background job completions before waiting for user input. Default 5. */
+    max_automatic_turns?: number;
+  };
   instructions?: string;
 
   // --- Specialists ticket 02 (ADR-0015): the remaining engine-compatible and
@@ -867,6 +883,10 @@ export interface ResolvedConfig {
   /** Specialists ticket 01. Empty string means no specialist instructions selected. */
   /** T217 (issue #72, ADR-0045): output style name ("default", "minimal", etc.). */
   output_style: string;
+  /** P24 T319 (D13): background job wake settings. */
+  jobs: {
+    max_automatic_turns: number;
+  };
   instructions: string;
 
   // --- Specialists ticket 02. Unlike every field above, these stay OPTIONAL on

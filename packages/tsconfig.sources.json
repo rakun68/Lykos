@@ -1,0 +1,80 @@
+{
+	"//": "Workspace source aliases for the engine source runtime (src/experimental/source-resolver.ts). Paths are relative to the repository root.",
+	"compilerOptions": {
+		"paths": {
+			"@lykos/telemetry": [
+				"./packages/telemetry/src/index.ts"
+			],
+			"@lykos/telemetry/testing": [
+				"./packages/telemetry/src/testing/index.ts"
+			],
+			"@lykos/telemetry/render": [
+				"./packages/telemetry/src/render.ts"
+			],
+			"@lykos/codemode": [
+				"./packages/codemode/src/index.ts"
+			],
+			"@lykos/codemode/cloudflare": [
+				"./packages/codemode/src/cloudflare.ts"
+			],
+			"@lykos/codemode/declarations": [
+				"./packages/codemode/src/declarations.ts"
+			],
+			"@lykos/codemode/portable": [
+				"./packages/codemode/src/portable.ts"
+			],
+			"@lykos/codemode/source": [
+				"./packages/codemode/src/source.ts"
+			],
+			"@lykos/codemode/worker": [
+				"./packages/codemode/src/runtime/worker.ts"
+			],
+			"@lykos/schema": [
+				"./packages/schema/src/index.ts"
+			],
+			"@lykos/schema/formats": [
+				"./packages/schema/src/formats/index.ts"
+			],
+			"@lykos/mcp": [
+				"./packages/mcp/src/index.ts"
+			],
+			"@lykos/mcp/oauth": [
+				"./packages/mcp/src/oauth/index.ts"
+			],
+			"@lykos/mcp/testing": [
+				"./packages/mcp/src/testing/index.ts"
+			],
+			"@lykos/ai": [
+				"./packages/ai/src/index.ts"
+			],
+			"@lykos/ai/oauth": [
+				"./packages/ai/src/oauth.ts"
+			],
+			"@lykos/ai/*": [
+				"./packages/ai/src/*.ts",
+				"./packages/ai/src/providers/*.ts"
+			],
+			"@lykos/ai/dist/*": [
+				"./packages/ai/src/*"
+			],
+			"@lykos/agent-core": [
+				"./packages/agent/src/index.ts"
+			],
+			"@lykos/coding-agent": [
+				"./packages/coding-agent/src/index.ts"
+			],
+			"@lykos/coding-agent/hooks": [
+				"./packages/coding-agent/src/core/hooks/index.ts"
+			],
+			"@lykos/coding-agent/*": [
+				"./packages/coding-agent/src/*"
+			],
+			"@lykos/tui": [
+				"./packages/tui/src/index.ts"
+			],
+			"@lykos/tui/*": [
+				"./packages/tui/src/*"
+			]
+		}
+	}
+}

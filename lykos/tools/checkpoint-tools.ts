@@ -52,6 +52,7 @@ import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 // `restoreCheckpoint` are exported from the same module and are deliberately
 // not named here. A test asserts this file's source mentions neither.
 import { listCheckpoints, shortHash, type CheckpointEntry } from "../loop/checkpoint.js";
+import type { JobRegistry } from "./job-runner.js";
 
 export const CHECKPOINT_TOOL_NAME = "checkpoint";
 export const REWIND_TOOL_NAME = "rewind";
@@ -120,6 +121,8 @@ export function newCheckpointProposalState(): CheckpointProposalState {
 export interface CheckpointToolsOpts {
   cwd: string;
   state: CheckpointProposalState;
+  /** P24 T319 (§9): the model's `rewind` tool refuses while background jobs are running and names them. */
+  jobs?: JobRegistry;
   /** Omitted, the real read-only view. Injected by every test. */
   view?: CheckpointView;
   /** Injectable clock, so a test can assert a timestamp. */
@@ -357,6 +360,21 @@ export function buildRewindTool(opts: CheckpointToolsOpts): ToolDefinition {
     parameters: REWIND_PARAMETERS,
     async execute(_id, params): Promise<CheckpointToolResult> {
       const state = opts.state;
+      // P24 T319 (§9): refuse while background jobs are running and name them.
+      if (opts.jobs !== undefined) {
+        const running = opts.jobs.list().filter((j) => j.status === "running");
+        if (running.length > 0) {
+          const list = running.map((j) => `${j.id} (${j.command})`).join(", ");
+          return {
+            content: text(
+              `lykos rewind: refused — ${running.length} background job${running.length === 1 ? "" : "s"} still running: ${list}. ` +
+                "Stop them with `hub stop <id>` first.",
+            ),
+            isError: true,
+            details: { refused: true, runningJobs: running.map((j) => j.id) },
+          };
+        }
+      }
       const report = (params.report ?? "").trim();
       if (report === "") {
         return {

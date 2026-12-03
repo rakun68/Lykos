@@ -181,7 +181,8 @@ describe("P10.4 D9: the catalog prices what lsp would send", () => {
     // P10.8's `security_scan` took it to 9027,
     // when the nine session and context tools shipped. `lsp`'s own 386 is
     // unchanged; this line is the shared total every mounted tool moves.
-    assert.equal(measureToolset(MOUNTED_TOOLS).tokens, 9035);
+    // P24 T323 (edit_plan, apply_plan) + T324 (delegate) moved MOUNTED_TOOLS 9035 -> 9520 tokens.
+    assert.equal(measureToolset(MOUNTED_TOOLS).tokens, 9520);
     assert.equal(MOUNTED_TOOLS.includes(LSP_TOOL_NAME), true);
   });
 });

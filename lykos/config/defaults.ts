@@ -414,6 +414,14 @@ export const SHIPPED_DEFAULTS: ResolvedConfig = {
   },
   // T217: output style. Default is "default".
   output_style: "default",
+  // P24 T319 (D13, §9): consecutive automatic turns from background job completions before waiting for a user message.
+  jobs: {
+    max_automatic_turns: 5,
+  },
+  // P24 (D5, ADR-0066): Code Mode is on by default from T326. `inline_budget` is left to the engine's own default.
+  engine: {
+    codemode: { enabled: true, mode: "on", background_after_ms: 600_000, max_background: 4, breaker_failures: 3, ask: false },
+  },
   // Specialists ticket 01. No specialist selected by default; a session boots with
   // no `## lykos-specialist` block at all rather than an empty one.
   instructions: "",

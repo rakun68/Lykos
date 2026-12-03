@@ -447,10 +447,10 @@ mod tests {
         let events = [
             EventData::SessionStatus { session: summary },
             EventData::MessageUser { text: "go".into() },
-            EventData::ToolStart { tool_id: "t1".into(), name: "todo".into(), summary: String::new(), args: serde_json::Value::Null },
-            EventData::ToolEnd { tool_id: "t1".into(), name: "todo".into(), ok: true, preview: Some(LIST.into()), diff: None },
-            EventData::ToolStart { tool_id: "t2".into(), name: "edit".into(), summary: String::new(), args: serde_json::Value::Null },
-            EventData::ToolEnd { tool_id: "t2".into(), name: "edit".into(), ok: true, preview: None, diff: Some(DiffData { path: r"C:\w\src\a.rs".into(), lines: vec![line("add"), line("add"), line("del"), line("ctx")] }) },
+            EventData::ToolStart { tool_id: "t1".into(), name: "todo".into(), summary: String::new(), args: serde_json::Value::Null, parent_id: None },
+            EventData::ToolEnd { tool_id: "t1".into(), name: "todo".into(), ok: true, preview: Some(LIST.into()), diff: None, parent_id: None, duration_ms: None },
+            EventData::ToolStart { tool_id: "t2".into(), name: "edit".into(), summary: String::new(), args: serde_json::Value::Null, parent_id: None },
+            EventData::ToolEnd { tool_id: "t2".into(), name: "edit".into(), ok: true, preview: None, diff: Some(DiffData { path: r"C:\w\src\a.rs".into(), lines: vec![line("add"), line("add"), line("del"), line("ctx")] }), parent_id: None, duration_ms: None },
             EventData::Usage { usage: UsageData { context_tokens: Some(12345.0), context_percent: Some(6.2), run_usd: Some(0.5), ..Default::default() } },
         ];
         for (i, data) in events.into_iter().enumerate() {

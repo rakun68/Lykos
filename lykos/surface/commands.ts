@@ -149,6 +149,7 @@ export const BUILTIN_COMMANDS: readonly CommandSpec[] = [
   // the surface allows it, the model, thinking level and interaction mode.
   { name: "/specialist", costClass: "local", description: "list or switch specialist — bare lists; a name switches (records a prefix break)", source: "builtin" },
   { name: "/output-style", costClass: "local", description: "list or switch output style — bare lists; a name switches", source: "builtin" },
+  { name: "/codemode", costClass: "local", description: "show Code Mode settings and their sources; on|off|only [--project|--global] applies from the next session", args: ["on", "off", "only"], source: "builtin" },
   { name: "/model", costClass: "local", description: "switch model for this session; next call may pay a cold prefix", source: "builtin" },
   // P14.6 ticket 06: the same login flow as `lykos login`, and the session's
   // credential pin. Both are free: neither sends anything to a model.

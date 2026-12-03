@@ -1,0 +1,89 @@
+# Lykos's checks on every pull request and every push to main, on Linux, and the Lykos suite on macOS too. Each job has its own time limit
+# (AGENTS.md, rule 11). The engine tests run here rather than on Windows, where 46 of them fail on symlink
+# permissions, path separators and line endings.
+#
+# `sync` re-runs the import pipeline from the `upstream` branch and fails when `packages/` differs from what
+# is committed: the engine changes only through `scripts/upstream/` and its patch series (AGENTS.md, rule 7).
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LYKOS_TUI_SKIP_DOWNLOAD: "1"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node scripts/upstream/verify-clean.mjs
+      - run: npm run build
+      - run: npm run typecheck
+
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: git fetch --no-tags --depth=1 origin refs/heads/upstream:refs/heads/upstream
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/upstream/sync.mjs
+      - name: packages/ matches the committed tree
+        run: |
+          git add -A packages LICENSE-PI
+          git diff --cached --stat --exit-code
+
+  # macOS runs the Lykos suite here and nowhere else: no maintainer has a Mac.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run setup:test-tools
+      - run: npm run test:full
+        env:
+          LYKOS_TEST_CAP_MIN: "100"
+
+  test-engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # npm ci's postinstall runs before the engine is built, so its fd/rg download skips; fetch them now.
+      - run: npm run setup:test-tools
+      - run: npm run test:engine

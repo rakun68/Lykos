@@ -381,7 +381,7 @@ export function applyEngineSettingsToConfigYaml(
   return out;
 }
 
-interface YamlPatchOp {
+export interface YamlPatchOp {
   path: readonly string[];
   value: unknown;
 }
@@ -555,7 +555,14 @@ function collectYamlDiffOps(prev: Settings, next: Settings): YamlPatchOp[] {
  * block and flow mappings. Collection changes and deletions use the YAML AST.
  */
 export function applyEngineSettingsToConfigYamlText(rawText: string, prev: Settings, next: Settings): string {
-  const ops = collectYamlDiffOps(prev, next);
+  return applyConfigYamlOps(rawText, collectYamlDiffOps(prev, next));
+}
+
+/**
+ * Set or delete (`value: undefined`) each path in raw `config.yaml` text, keeping comments and untouched lines.
+ * The one YAML writer for a nested key (P24's `/codemode` writes `engine.codemode.*` through it).
+ */
+export function applyConfigYamlOps(rawText: string, ops: readonly YamlPatchOp[]): string {
   if (ops.length === 0) return rawText;
   let text = rawText;
   const lineEnding = rawText.includes("\r\n") ? "\r\n" : "\n";

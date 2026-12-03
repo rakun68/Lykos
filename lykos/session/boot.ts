@@ -184,6 +184,7 @@ import {
   type RepoMapPolicy,
 } from "../context/repo-map.js";
 import { stderrWrite } from "../io-mode.js";
+import { JobWakeQueue } from "./job-wake.js";
 import { LiveTranscriptRecorder } from "./live-capture.js";
 import { readSessionMeta, transcriptDir, type SessionResumeContract } from "./transcript.js";
 import { currentGitCommit, gitStatus, isGitDirty } from "./identity.js";
@@ -191,6 +192,13 @@ import { currentPriceTable } from "../ledger/prices.js";
 import { AUTO_SEARCH_PROVIDER, resolveAutoSearchKeys, resolveSearchApiKey, type SearchBackendKeys } from "../tools/web-search.js";
 import { assembleOutputStyleHead, resolveOutputStyle } from "../config/output-styles.js";
 import { LiveRewind } from "./rewind.js";
+import type { BackgroundScriptCompletionRecord } from "../codemode/background.js";
+import { CodemodeBreaker } from "../codemode/breaker.js";
+import { createLykosCodemodeExtension } from "../codemode/extension.js";
+import { NestedRefusalTracker } from "../codemode/refusals.js";
+import { resolveCodemode } from "../codemode/settings.js";
+import { exposeMountedToolsToScripts } from "../codemode/mounted.js";
+import { EVAL_CODEMODE_NOTE, EVAL_TOOL_NAME } from "../tools/eval.js";
 
 /**
  * T86: the model's context window, if the registry knows it. Never guesses:
@@ -549,6 +557,14 @@ export interface BootedStandaloneSession {
   specialistName?: string;
   /** T214 (ADR-0043): the read-only posture for live interactive switching. */
   readOnlyPosture?: ReadOnlyPosture;
+  /** P24 T319 (D13, D15): per-session background job wake queue. */
+  jobWake: JobWakeQueue;
+  /** P24 T313/T318: per-session Code Mode breaker, `only`-mode trip message, and background completion sink. */
+  codemode?: {
+    breaker: CodemodeBreaker;
+    breakerTripMessage: () => string | undefined;
+    backgroundCompleteSink: { record?: (rec: BackgroundScriptCompletionRecord) => void };
+  };
   /** T215: stream message to send with the first user turn when neutralHead is true. */
   specialistMessage?: string;
 }
@@ -1058,6 +1074,14 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
   const sessionHolder: { id?: () => string } = {};
   extensionHost.setSessionId(() => sessionHolder.id?.() ?? "");
   extensionHost.setSpecialist(() => opts.specialistName);
+  // P24 (T310, T313): Code Mode settings, breaker and nested refusal tracker, decided once at boot.
+  const codemodeSettings = resolveCodemode(opts.resolvedConfig ?? {});
+  const codemodeEnabled = codemodeSettings.enabled && opts.readOnly !== true;
+  const codemodeBreaker = codemodeEnabled ? new CodemodeBreaker(codemodeSettings.breakerFailures, codemodeSettings.mode) : undefined;
+  const codemodeRefusals = codemodeEnabled ? new NestedRefusalTracker() : undefined;
+  let codemodeBreakerTripMsg: string | undefined;
+  // P24 (T319): one wake queue per session, fed by `JobRegistry.onEnd` for both scripts and shell jobs.
+  const jobWake = new JobWakeQueue();
   // T263: the live session's rewind, told by the harness which checkpoint each turn started from.
   const rewind = new LiveRewind(checkpointEnabled ? cwd : undefined);
   const harnessExtension = createHarnessExtension({
@@ -1070,6 +1094,13 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
     extensionHost,
     ...(opts.readOnly === true && opts.readOnlyChildTest?.bypass !== "harness" ? { readOnly: true } : {}),
     ...(opts.coordinator?.specCheck !== undefined && opts.readOnly !== true ? { specCheck: opts.coordinator.specCheck } : {}),
+    ...(codemodeRefusals !== undefined
+      ? {
+          onNestedRefusal: (parentId: string, callId: string, reason: string) =>
+            codemodeRefusals.recordRefusal(parentId, callId, reason),
+        }
+      : {}),
+    drainJobNotices: () => jobWake.drain(),
     ...((neutralHead ? bootArtifacts.toolNames : app.requestToolNames).includes(TASK_LIST_TOOL_NAME) ? { taskList } : {}),
     ...(postEditPolicy.enabled && postEditPolicy.command !== undefined
       ? { postEdit: { policy: postEditPolicy, state: postEditState, events, run: createCommandRunner(executor) } }
@@ -1120,8 +1151,15 @@ ${note}
     {
     cwd,
     ...(opts.stateRoot !== undefined ? { stateRoot: opts.stateRoot } : {}),
-    // T232: a job's end is an extension event; the seal guard restores what the job changed.
-    onJobEnd: (job) => extensionHost.emitJobEnd(job),
+    // T232 + T319: a job's end is an extension event (seal guard) and feeds the wake queue (D13).
+    onJobEnd: (job) => {
+      jobWake.onJobEnd(job);
+      return extensionHost.emitJobEnd(job);
+    },
+    // P24 T323: `apply_plan` shows the enclosing `codemode` script's code in its approval body.
+    ...(codemodeRefusals !== undefined
+      ? { getParentScriptCode: (nestedCallId: string) => codemodeRefusals.parentCodeForNested(nestedCallId) }
+      : {}),
     // T179: `commit` needs a repository and a git binary, which the one probe above already settled.
     commitEnabled: gitState === "repo",
     // T179: a commit is written to the ledger the moment it is made. A session that is killed has no
@@ -1209,6 +1247,33 @@ ${note}
     opts.explicitToolNames !== undefined
       ? new Set(opts.explicitToolNames.map(canonicalToolName))
       : (opts.readOnly === true ? new Set(readOnlyTools(activeToolNames).map(canonicalToolName)) : undefined);
+  // P24 (T310, T313, T326): Code Mode, decided once here from the resolved config (a specialist's `codemode:` is a layer of it).
+  // A read-only child has its four read tools and nothing else, so it never loads. An explicit tool list (`--tools` or
+  // `tools_mode: override` with `tools: [...]`) is exact (T213), so Code Mode only loads there if explicitly named or in `only` mode.
+  const codemodeAllowedByExplicit =
+    explicitToolSet === undefined || explicitToolSet.has("codemode") || codemodeSettings.mode === "only";
+  const codemodeBackgroundSink: { record?: (rec: BackgroundScriptCompletionRecord) => void } = {};
+  const codemodeExtension =
+    codemodeEnabled && codemodeAllowedByExplicit && codemodeBreaker !== undefined && codemodeRefusals !== undefined
+      ? createLykosCodemodeExtension({
+          settings: codemodeSettings,
+          breaker: codemodeBreaker,
+          refusals: codemodeRefusals,
+          jobs,
+          gate,
+          getSessionId: () => sessionHolder.id?.() ?? "",
+          onOnlyBreakerTrip: (message) => {
+            codemodeBreakerTripMsg = message;
+            stderrWrite(`\nlykos: ${message}\n`);
+            abortHolder.abort?.();
+          },
+          onBackgroundComplete: (rec) => codemodeBackgroundSink.record?.(rec),
+        })
+      : undefined;
+  if (codemodeExtension !== undefined) {
+    const evalTool = customTools.find((t) => t.name === EVAL_TOOL_NAME);
+    if (evalTool !== undefined) evalTool.description = `${evalTool.description} ${EVAL_CODEMODE_NOTE}`;
+  }
   for (const row of extensionHost.toolRegistryRows()) {
     if (row.residency === "resident") {
       const allowed = explicitToolSet === undefined || explicitToolSet.has(canonicalToolName(row.name));
@@ -1216,6 +1281,10 @@ ${note}
         activeToolNames.push(row.name);
       }
     }
+  }
+  // P24 T311: with Code Mode on, a script reaches every mounted tool through the dispatcher `tool_call` uses.
+  if (codemodeExtension !== undefined) {
+    exposeMountedToolsToScripts(customTools, activeToolNames, { gate: sessionGate, denials });
   }
   // T154: the session's FINAL tool list — exactly what reaches the wire — is
   // decided once, here, and both the head block and the head contract's drift
@@ -1277,7 +1346,7 @@ ${note}
     cwd,
     agentDir,
     settingsManager,
-    extensionFactories: [harnessExtension],
+    extensionFactories: codemodeExtension !== undefined ? [harnessExtension, codemodeExtension] : [harnessExtension],
     noExtensions: true,
     noThemes: true,
     additionalExtensionPaths: [...hostExtensions.paths, specialistGuardExtensionPath()],
@@ -1332,12 +1401,13 @@ ${note}
   const skillHeadTokens = skillsHeadCost(skillRoster);
 
   const createSession = opts.createSession ?? createAgentSession;
+  const activeFinal = finalToolNames();
   const { session } = await createSession({
     cwd,
     model,
     modelRuntime,
     sessionManager: SessionManager.inMemory(cwd),
-    tools: finalToolNames(),
+    tools: activeFinal,
     customTools,
     resourceLoader,
     agentDir,
@@ -1434,6 +1504,7 @@ ${note}
     denials,
     lsp,
     jobs,
+    jobWake,
     executor,
     ...(opts.containment !== undefined ? { containment: opts.containment } : {}),
     ...(opts.withheld && opts.withheld.length > 0 ? { withheld: [...opts.withheld] } : {}),
@@ -1462,6 +1533,15 @@ ${note}
     answerSink,
     hooks: hookRegistry,
     extensionHost,
+    ...(codemodeBreaker !== undefined
+      ? {
+          codemode: {
+            breaker: codemodeBreaker,
+            breakerTripMessage: () => codemodeBreakerTripMsg,
+            backgroundCompleteSink: codemodeBackgroundSink,
+          },
+        }
+      : {}),
     bootFingerprint,
     // The request's set, not the pre-specialist one: everything downstream that
     // reads this is asking what the session HAS, and the fingerprint above was
@@ -1915,6 +1995,22 @@ export function startLiveCapture(opts: {
   // T264: each turn_start carries its checkpoint, so a later process can rewind the code to it. A stub has no rewind.
   const rewind: LiveRewind | undefined = opts.booted.rewind;
   if (rewind !== undefined) recorder.checkpointOf = (turn) => rewind.checkpointOf(turn);
+  // P24 T318: record moved background script completions/cancellations in the transcript with `job_id`.
+  if (opts.booted.codemode !== undefined) {
+    opts.booted.codemode.backgroundCompleteSink.record = (rec) => {
+      recorder.append({
+        kind: "tool_result",
+        name: "codemode",
+        state: rec.state,
+        tool_call_id: rec.toolCallId,
+        job_id: rec.jobId,
+        result: {
+          content: [{ type: "text", text: rec.resultText }],
+          ...(rec.details !== undefined ? { details: rec.details } : {}),
+        },
+      });
+    };
+  }
   const priorMeta = readSessionMeta(opts.ledgerPath, opts.session.sessionId);
   recorder.writeMeta({
     taskId: opts.taskId ?? null,

@@ -472,6 +472,15 @@ export interface EndSessionInput {
   toolErrorCounts?: string;
   toolAdjacentPairs?: number;
   toolSwitchSameTarget?: number;
+  /** P24 T312: Code Mode script metrics, filled from the transcript at ingest. */
+  scriptCalls?: number;
+  scriptFailures?: number;
+  scriptNestedCalls?: number;
+  scriptOutputBytes?: number;
+  scriptNestedResultBytes?: number;
+  scriptBreakerTripped?: number;
+  /** P24 T319: turns started automatically by background job completions. */
+  automaticTurns?: number;
   /**
    * T132: the loader surface. NULL when the session had no loader at all;
    * `toolLoaderEnabled: 1` with `toolLoaderActivations: 0` is the answer
@@ -1514,6 +1523,15 @@ function migrateSessionsTable(db: Database.Database): void {
     ["unpriced_calls", "INTEGER"],
     // T238: 1 while the row is the one its session wrote at boot; ingest clears it.
     ["boot_row", "INTEGER"],
+    // P24 T312: Code Mode script metrics. No backfill: NULL on pre-T312 rows.
+    ["script_calls", "INTEGER"],
+    ["script_failures", "INTEGER"],
+    ["script_nested_calls", "INTEGER"],
+    ["script_output_bytes", "INTEGER"],
+    ["script_nested_result_bytes", "INTEGER"],
+    ["script_breaker_tripped", "INTEGER"],
+    // P24 T319: turns started automatically by background job completions. No backfill.
+    ["automatic_turns", "INTEGER"],
   ];
   // T31.1: unlike T25's auth_mode/price_basis (which recordCall() ALWAYS
   // supplies going forward, so an unconditional backfill can never touch a
@@ -2262,7 +2280,14 @@ export class Ledger {
            closed_utc = COALESCE(@closed_utc, closed_utc),
            transcript_path = COALESCE(@transcript_path, transcript_path),
            transcript_sha256 = COALESCE(@transcript_sha256, transcript_sha256),
-           transcript_bytes = COALESCE(@transcript_bytes, transcript_bytes)
+           transcript_bytes = COALESCE(@transcript_bytes, transcript_bytes),
+           script_calls = COALESCE(@script_calls, script_calls),
+           script_failures = COALESCE(@script_failures, script_failures),
+           script_nested_calls = COALESCE(@script_nested_calls, script_nested_calls),
+           script_output_bytes = COALESCE(@script_output_bytes, script_output_bytes),
+           script_nested_result_bytes = COALESCE(@script_nested_result_bytes, script_nested_result_bytes),
+           script_breaker_tripped = COALESCE(@script_breaker_tripped, script_breaker_tripped),
+           automatic_turns = COALESCE(@automatic_turns, automatic_turns)
          WHERE id = @id`,
       )
       .run({
@@ -2314,6 +2339,13 @@ export class Ledger {
         tool_error_counts: input.toolErrorCounts ?? null,
         tool_adjacent_pairs: input.toolAdjacentPairs ?? null,
         tool_switch_same_target: input.toolSwitchSameTarget ?? null,
+        script_calls: input.scriptCalls ?? null,
+        script_failures: input.scriptFailures ?? null,
+        script_nested_calls: input.scriptNestedCalls ?? null,
+        script_output_bytes: input.scriptOutputBytes ?? null,
+        script_nested_result_bytes: input.scriptNestedResultBytes ?? null,
+        script_breaker_tripped: input.scriptBreakerTripped ?? null,
+        automatic_turns: input.automaticTurns ?? null,
         reviewer_invocations: input.reviewerInvocations ?? null,
         reviewer_findings_count: input.reviewerFindingsCount ?? null,
         reviewer_model: input.reviewerModel ?? null,

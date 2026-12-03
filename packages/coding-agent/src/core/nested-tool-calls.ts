@@ -162,6 +162,8 @@ export class NestedToolCallRunner {
 	private readonly host: NestedToolCallHost;
 	/** Scopes by the id of the calling tool call. */
 	private readonly scopes = new Map<string, CallScope>();
+	/** Monotonic per-caller nested id counter; survives takeRecord() and clear() so ids never repeat. */
+	private readonly nextIds = new Map<string, number>();
 	/** Serializes nested calls that must not run concurrently. */
 	private queueTail: Promise<void> = Promise.resolve();
 
@@ -181,12 +183,15 @@ export class NestedToolCallRunner {
 	): Promise<AgentToolCallOutcome> {
 		let scope = this.scopes.get(callerId);
 		if (!scope) {
-			scope = { recorder: new NestedCallRecorder(), nextId: 1, holdsQueue: false };
+			scope = { recorder: new NestedCallRecorder(), nextId: this.nextIds.get(callerId) ?? 1, holdsQueue: false };
 			this.scopes.set(callerId, scope);
 		}
+		const seq = this.nextIds.get(callerId) ?? scope.nextId;
+		this.nextIds.set(callerId, seq + 1);
+		scope.nextId = seq + 1;
 		const toolCall: AgentToolCall = {
 			type: "toolCall",
-			id: `${callerId}/${scope.nextId++}`,
+			id: `${callerId}/${seq}`,
 			name,
 			arguments: (args ?? {}) as AgentToolCall["arguments"],
 		};

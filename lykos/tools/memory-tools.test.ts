@@ -788,8 +788,9 @@ describe("P10.6 D8: the registry, the catalog and the measured tax", () => {
     // and context tools, 8605 / 34500 after them. The five figures this test
     // OWNS are unchanged.
     const mounted = measureToolset(MOUNTED_TOOLS);
-    assert.equal(mounted.tokens, 9035);
-    assert.equal(mounted.bytes, 36226);
+    // P24 T323 (edit_plan, apply_plan) + T324 (delegate) moved MOUNTED_TOOLS 9035 -> 9520 tokens, 36226 -> 38166 bytes.
+    assert.equal(mounted.tokens, 9520);
+    assert.equal(mounted.bytes, 38166);
   });
 
   it("registers all five through loadTools, so tool_call can reach them", async () => {

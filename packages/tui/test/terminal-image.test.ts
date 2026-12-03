@@ -833,7 +833,7 @@ describe("imageFallback", () => {
 		try {
 			const abs = join(homedir(), ".lykos", "agent", "shot.png");
 			const result = imageFallback("image/png", { widthPx: 1280, heightPx: 720 }, abs);
-			assert.strictEqual(result, "[Image: ~/.lykos/shot.png [image/png] 1280x720]");
+			assert.strictEqual(result, "[Image: ~/.lykos/agent/shot.png [image/png] 1280x720]");
 		} finally {
 			resetCapabilitiesCache();
 		}
@@ -851,7 +851,7 @@ describe("imageFallback", () => {
 			);
 			// Visible text must use ~/... not the expanded home path.
 			const visible = result.replace(/\x1b\]8;;.*?\x1b\\/g, "");
-			assert.strictEqual(visible, "[Image: ~/.lykos/shot.png [image/png] 10x10]");
+			assert.strictEqual(visible, "[Image: ~/.lykos/agent/shot.png [image/png] 10x10]");
 		} finally {
 			resetCapabilitiesCache();
 		}

@@ -195,4 +195,14 @@ describe("append-only approval prompt (T212 review)", () => {
     const out = approvalText({ kind: "bash", summary: "run command", detail: "npm test" });
     assert.match(out, /\[a\] always this tool/);
   });
+
+  it("an apply_plan approval prints its diffs and script, not just the first file's path", () => {
+    const body = "=== Group: core (src/a.ts) ===\n-oldApi(x)\n+newApi(x, {})\n\n=== Script ===\nawait tools.edit_plan({ edits })";
+    const out = approvalText({ kind: "edit", summary: "apply_plan plan-1 (1 file, 1 group)", detail: "/work/proj/src/a.ts", body, bodyKind: "text" });
+    assert.match(out, /=== Group: core/);
+    assert.match(out, /=== Script ===/);
+    // A write's body is the whole new file: the line prompt keeps showing its path.
+    const write = approvalText({ kind: "write", summary: "write 3 bytes", detail: "/work/proj/a.txt", body: "hi\n" });
+    assert.match(write, /a\.txt/);
+  });
 });

@@ -280,7 +280,8 @@ describe("T249: a new session is given its baseline before the model runs, and s
     await runSessionChild({
       input,
       write: () => undefined,
-      env: { LYKOS_TRUST_SOURCE: "flag", LYKOS_TRUST_WORKSPACE: "1", T249_RUNS: counter },
+      // The child is spawned with the host's environment: without PATH, macOS's bash finds no `node` (exit 127).
+      env: { ...process.env, LYKOS_TRUST_SOURCE: "flag", LYKOS_TRUST_WORKSPACE: "1", T249_RUNS: counter },
       trustPath: join(home, "trust.json"),
       worktreesRoot: mkdtempSync(join(tmpdir(), "lykos t249 child ")),
       runTask: async (task) => {

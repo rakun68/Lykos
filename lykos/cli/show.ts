@@ -54,10 +54,13 @@ import { checkpointsForSession, isGitRepo, shortHash, type CheckpointEntry } fro
 import { PRUNE_NOTICES } from "../loop/tool-result-prune.js";
 import { SHAKE_NOTICE } from "../loop/shake.js";
 import { stdoutWrite } from "../io-mode.js";
+import { extractToolResultText } from "../codemode/metrics.js";
 import { readStrength, writeStrength } from "./show-strength.js";
 
 export interface ShowOptions {
   json?: boolean;
+  /** P24 T312: print one tool call (and any nested calls under it) with full results. */
+  call?: string;
 }
 
 interface SessionRow {
@@ -572,21 +575,44 @@ function isSpillStub(result: unknown): result is { truncated: true; bytes: numbe
   return r.truncated === true && typeof r.bytes === "number" && typeof r.artifact === "string";
 }
 
-function formatEventBlock(record: TranscriptEventRecord & TranscriptEventInput): string {
+function formatFullResult(result: unknown): string[] {
+  if (isSpillStub(result)) {
+    return [`    result: (spilled ${result.bytes} bytes) -> ${result.artifact}`];
+  }
+  const text = extractToolResultText(result);
+  if (text !== undefined) {
+    return ["    result:", ...text.split("\n").map((line) => `      ${line}`)];
+  }
+  return ["    result:", ...JSON.stringify(result, null, 2).split("\n").map((line) => `      ${line}`)];
+}
+
+function formatEventBlock(
+  record: TranscriptEventRecord & TranscriptEventInput,
+  opts?: { full?: boolean; interrupted?: boolean },
+): string {
   const head = `[${record.turn_index}] ${record.ts_utc}  ${record.kind}`;
+  const indent =
+    (record.kind === "tool_call" || record.kind === "tool_result") && record.parent_tool_call_id !== undefined
+      ? "  "
+      : "";
   const lines: string[] = [];
   switch (record.kind) {
     case "tool_call": {
       const repeat = record.repeat_count && record.repeat_count > 1 ? `  x${record.repeat_count}, collapsed` : "";
       const ms = record.ms !== undefined ? `  ms=${record.ms}` : "";
-      lines.push(`${head}  ${record.name}  state=${record.state}${ms}${repeat}`);
-      if (record.args !== undefined) lines.push(`    args:   ${oneLine(record.args)}`);
+      const state = opts?.interrupted === true ? "unknown" : record.state;
+      lines.push(`${head}  ${record.name}  state=${state}${ms}${repeat}`);
+      if (record.args !== undefined) lines.push(`    args:   ${opts?.full ? JSON.stringify(record.args) : oneLine(record.args)}`);
       if (record.result !== undefined) {
-        lines.push(
-          isSpillStub(record.result)
-            ? `    result: (spilled ${record.result.bytes} bytes) -> ${record.result.artifact}`
-            : `    result: ${oneLine(record.result)}`,
-        );
+        if (opts?.full) {
+          lines.push(...formatFullResult(record.result));
+        } else {
+          lines.push(
+            isSpillStub(record.result)
+              ? `    result: (spilled ${record.result.bytes} bytes) -> ${record.result.artifact}`
+              : `    result: ${oneLine(record.result)}`,
+          );
+        }
       }
       break;
     }
@@ -622,11 +648,15 @@ function formatEventBlock(record: TranscriptEventRecord & TranscriptEventInput):
     case "tool_result": {
       lines.push(`${head}  ${record.name}  state=${record.state}${record.changes_files ? `  changed ${record.path ?? "a file"}` : ""}`);
       if (record.result !== undefined) {
-        lines.push(
-          isSpillStub(record.result)
-            ? `    result: (spilled ${record.result.bytes} bytes) -> ${record.result.artifact}`
-            : `    result: ${oneLine(record.result)}`,
-        );
+        if (opts?.full) {
+          lines.push(...formatFullResult(record.result));
+        } else {
+          lines.push(
+            isSpillStub(record.result)
+              ? `    result: (spilled ${record.result.bytes} bytes) -> ${record.result.artifact}`
+              : `    result: ${oneLine(record.result)}`,
+          );
+        }
       }
       break;
     }
@@ -717,7 +747,7 @@ function formatEventBlock(record: TranscriptEventRecord & TranscriptEventInput):
       break;
     }
   }
-  return `${lines.join("\n")}\n\n`;
+  return `${lines.map((l) => `${indent}${l}`).join("\n")}\n\n`;
 }
 
 export function runShow(ledgerPath: string, sessionId: string, opts?: ShowOptions): number {
@@ -770,6 +800,36 @@ export function runShow(ledgerPath: string, sessionId: string, opts?: ShowOption
       return 1;
     }
     const { events, truncated } = read;
+    const completedCallIds = new Set<string>();
+    for (const ev of events) {
+      if (ev.kind === "tool_result" && ev.tool_call_id !== undefined) completedCallIds.add(ev.tool_call_id);
+    }
+
+    if (opts?.call !== undefined) {
+      const targetId = opts.call;
+      const matched = events.filter(
+        (ev) =>
+          (ev.kind === "tool_call" || ev.kind === "tool_result") &&
+          (ev.tool_call_id === targetId || ev.parent_tool_call_id === targetId),
+      );
+      if (matched.length === 0) {
+        process.stderr.write(`lykos show: no tool call "${targetId}" in session ${row.id}\n`);
+        return 1;
+      }
+      if (json) {
+        stdoutWrite(`${JSON.stringify({ session_id: row.id, call_id: targetId, events: matched })}\n`);
+        return 0;
+      }
+      const rule = "─".repeat(63);
+      stdoutWrite(`${rule}\n`);
+      stdoutWrite(` lykos show  session ${row.id}  call ${targetId}\n`);
+      stdoutWrite(`${rule}\n`);
+      for (const ev of matched) {
+        const interrupted = ev.kind === "tool_call" && ev.tool_call_id !== undefined && !completedCallIds.has(ev.tool_call_id);
+        stdoutWrite(formatEventBlock(ev, { full: true, interrupted }));
+      }
+      return 0;
+    }
     const flakyTests = ledger.flakyTests(row.id);
     const commits = ledger.commits(row.id);
     const compactions = ledger.compactions(row.id);
@@ -839,8 +899,12 @@ export function runShow(ledgerPath: string, sessionId: string, opts?: ShowOption
     writeStrength(strength);
     writeResumeContract(meta);
     writeSealEvents(sealEvents, meta);
-  stdoutWrite(`${"\u2500".repeat(63)}\n`);
-    for (const event of events) stdoutWrite(formatEventBlock(event));
+    stdoutWrite(`${"\u2500".repeat(63)}\n`);
+    for (const event of events) {
+      const interrupted =
+        event.kind === "tool_call" && event.tool_call_id !== undefined && !completedCallIds.has(event.tool_call_id);
+      stdoutWrite(formatEventBlock(event, { interrupted }));
+    }
     if (truncated) {
       stdoutWrite("⚠ transcript truncated — the last line was partial (process likely killed mid-write).\n");
     }

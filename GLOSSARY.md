@@ -676,3 +676,17 @@ _Avoid_: sync, rebase, update from Engine
 The ordered Lykos changes to engine code that the upstream import applies after the rename, kept in
 `scripts/upstream/patches/`. A patch that no longer applies stops the import.
 _Avoid_: fork changes, overrides
+
+### Code Mode
+
+**Script**:
+One JavaScript program the model runs through the `codemode` tool in QuickJS WASM. Only what the
+script returns reaches the model's context; every tool call it makes goes through Lykos's guards and
+is archived in the transcript.
+_Avoid_: snippet, macro, code block
+
+**Nested call**:
+A tool call a `codemode` script makes through `tools.<name>(args)`. It carries `parent_tool_call_id`
+in the transcript, appears indented under its parent in `lykos show`, and is counted under its own
+name in `tool_call_counts`.
+_Avoid_: sub-call, inner call, child call

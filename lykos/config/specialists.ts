@@ -29,7 +29,7 @@
 // `description`, `prompt_mode` and `tools_mode` (band 2 tickets 01 and 02),
 // `delegate`, which band 2 ticket 04 made mean something — a specialist
 // declaring `delegate: false` is refused as a subagent, and `containment`
-// (T177, ADR-0037). **Two are accepted, validated and inert**: `rules` (P11) and
+// (T177, ADR-0037), and `codemode` (P24). **Two are accepted, validated and inert**: `rules` (P11) and
 // `memory` (P10) — accepting them now means the file format does not change when
 // each phase lands.
 //
@@ -88,7 +88,7 @@ export const SPECIALISTS_DIRNAME = "specialists";
 
 /**
  * The closed vocabulary (spec, "The shape of a specialist" table; ADR-0015, ADR-0023, ADR-0043).
- * Exactly nineteen (T214 replaced `mode` with `read_only` and `role`) — `specialists.test.ts`
+ * Exactly twenty (T214 replaced `mode` with `read_only` and `role`; P24 added `codemode`) — `specialists.test.ts`
  * pins the count against the spec's own table rather than against this constant, so the two cannot
  * silently agree with each other while both being wrong.
  */
@@ -112,6 +112,7 @@ export const SPECIALIST_FIELD_NAMES = [
   "delegate",
   "memory",
   "containment",
+  "codemode",
 ] as const;
 
 /** The two fields accepted, validated and inert until their owning phase lands. */
@@ -220,6 +221,8 @@ export interface SpecialistFile {
   memory?: string;
   /** ADR-0037: where this specialist's commands run. Every sub-key is optional; unset means no opinion. */
   containment?: { level?: "off" | "auto" | "required"; network?: "open" | "none"; image?: string };
+  /** P24 (D9): Code Mode for this specialist's sessions; overrides `engine.codemode.enabled` and `mode`. */
+  codemode?: "on" | "only" | "off";
 }
 
 export function specialistRole(file: SpecialistFile): SpecialistRole {
@@ -250,8 +253,8 @@ export function specialistToolName(name: string): string {
   return "lykos_" + name.replace(/[^A-Za-z0-9_.-]/g, "_");
 }
 
-/** T223: the four asynchronous orchestration MCP tool names. */
-export const ASYNC_TOOL_NAMES: ReadonlySet<string> = new Set(["lykos_start", "lykos_status", "lykos_steer", "lykos_stop", "lykos_decide", "lykos_review_session", "lykos_cycle"]);
+/** T223/T325: the reserved asynchronous & script orchestration MCP tool names. */
+export const ASYNC_TOOL_NAMES: ReadonlySet<string> = new Set(["lykos_start", "lykos_status", "lykos_steer", "lykos_stop", "lykos_decide", "lykos_review_session", "lykos_cycle", "lykos_script"]);
 
 /** Whether a tool name matches one of the reserved asynchronous orchestration tools. */
 export function isReservedAsyncTool(toolName: string): boolean {
@@ -677,6 +680,13 @@ export function resolveSpecialist(
       ...(network !== undefined ? { network } : {}),
       ...(image !== undefined ? { image: image as string } : {}),
     };
+  }
+
+  // --- codemode (P24, D9): `off` turns Code Mode off, `on` and `only` turn it on in that mode ---
+  if (file.codemode !== undefined) {
+    const cm: unknown = file.codemode;
+    if (cm !== "on" && cm !== "only" && cm !== "off") fail(name, path, `codemode "${String(cm)}" is not one of: on, only, off`);
+    value.engine = { codemode: cm === "off" ? { enabled: false } : { enabled: true, mode: cm } };
   }
 
   // --- inert: rules / memory (accepted, validated, never merged into ResolvedConfig) ---

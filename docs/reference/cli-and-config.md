@@ -78,6 +78,7 @@ The `lykos` executable provides the following commands:
 | `agents` | List or inspect specialist agent markdown definitions |
 | `export <session> [file]` | The session's conversation as Markdown (sessions-and-archive §2.4), to `file` (relative to the working directory) or, with no file, to stdout. Takes an id or unique id prefix; works on ended and archived sessions |
 | `export claude [--global]` | Export exposed specialists as Claude Code agents: writes a marked Haiku shim per specialist whose effective role is subagent or all (an absent role means all; project beating user beating shipped; only primary is hidden) to `<agents>/lykos-<name>.md`, delegating to MCP tool `mcp__lykos__lykos_<name>` and returning the tool's result unchanged. Specialist names are sanitized to MCP tool names (`specialistToolName`); when multiple specialists sanitize to the same tool name, exact raw name matching the sanitized suffix wins first, otherwise alphabetical precedence (`localeCompare`), keeping collision losers silent. Specialists colliding with reserved async tools (`lykos_start`, `lykos_status`, `lykos_steer`, `lykos_stop`) are omitted with a warning to stderr matching `lykos mcp`. Project scope writes to `<cwd>/.claude/agents/` and adds `mcpServers.lykos` to `<cwd>/.mcp.json` (preserving other entries, creating if missing, refusing unparseable JSON without overwriting). `--global` writes to `~/.claude/agents/`, never touches `~/.claude.json` or project files, and prints the user-scope `claude mcp add` command. An unmarked `lykos-*.md` file is never overwritten (refused, named on stderr, exit 1 while writing remaining files) and never deleted. Re-running regenerates marked files from current specialists and prunes stale marked shims whose specialist is no longer exposed (including now-ineligible reserved tools) |
+| `config codemode` | Each `engine.codemode` value and the layer that set it (P24 T310) |
 | `config roles [--json]` | Each role in `models.roles`, the model it runs on, and the layer that set it (`defaults`, `global (<path>)`, `project (<path>)`, `env`, `flags`) (T239) |
 | `budget [show\|set]` | Show current caps or set cap values in `.lykos/config.yaml` |
 | `memory [list\|add\|forget]` | Manage project mistake memory entries |
@@ -94,7 +95,8 @@ The `lykos` executable provides the following commands:
 first, and passes `--trust-workspace` when the trust was not read from the store. The
 binary is `LYKOS_TUI_BIN`, else a source build at `target/release/`, else the prebuilt one `npm install`
 fetched into `vendor/tui/<platform>-<arch>/`. Its server command is this Node and this `lykos`, so it needs
-no `lykos` on `PATH`. Prebuilt binaries exist for `win32-x64` and `linux-x64` (static, musl): the `tui`
+no `lykos` on `PATH`. Prebuilt binaries exist for `win32-x64`, `linux-x64` (static, musl), `darwin-arm64` and
+`darwin-x64` (macOS is tested in CI only, never run by a maintainer): the `tui`
 workflow builds them and publishes them as the GitHub release `tui-v<version>` of the Cargo workspace's
 version, with `SHA256SUMS`; `scripts/tui/install.mjs` (the postinstall) checks the checksum and fetches
 once per version. A failed fetch leaves `npm install` passing and says how to get one.
@@ -632,6 +634,13 @@ delegation:
                               # dependency), run on base..head with the reviewer role's model and key, resolved by
                               # Lykos and handed in by environment. Its comments are findings without a check.
 
+# Background jobs and automatic wake turns (P24 T319, D13)
+jobs:
+  max_automatic_turns: 5      # int >= 0 (default: 5). Maximum consecutive automatic turns started when
+                              # background jobs (`bash` or `script`) finish while an interactive session is
+                              # idle. Once reached, completed job notices wait for the next human prompt.
+                              # Headless runs (`lykos run`) are not capped by this key (D15).
+
 # Terminal user interface
 ui:
   theme: "sky"                # "sky" | "mono" | "rose-pine" | "nord" | ...
@@ -899,7 +908,9 @@ These environment variables participate in the standard config precedence hierar
 | `engine.terminal.{show_images, image_width_cells, clear_on_shrink, show_terminal_progress, hyperlinks, images, true_color}` | `terminal.*` | Terminal rendering capabilities |
 | `engine.markdown.{code_block_indent, mermaid}` | `markdown.*` | Markdown rendering settings |
 | `engine.notices.{cache_misses, cache_warming, compaction_costs, reasoning_drops}` | `notices.*` | Runtime notice toggles |
-| `engine.codemode.{mode, inline_budget}` | `codemode.*` | Codemode settings |
+| `engine.codemode.{mode, inline_budget}` | `codemode.*` | Code Mode (P24, ADR-0066): `mode` (default `"on"`) is `"on"` (direct tools stay declared, each with a `tools.x(args)` line) or `"only"` (only `codemode` is declared); `inline_budget` (int >= 0, default engine's `3000`) is the engine's inline output budget. Read once at boot |
+| `engine.codemode.{enabled, background_after_ms, max_background, breaker_failures, ask}` | Lykos only | `enabled` (bool, default `true`, D5) loads the `codemode` tool at boot; a specialist's `codemode: on\|only\|off` overrides it. `background_after_ms` (int >= 0, default `600000`, D7; `0` keeps scripts in the foreground) moves long scripts to `JobRegistry`; `max_background` (int >= 0, default `4`, D14) caps concurrent background scripts; `breaker_failures` (int >= 1, default `3`, D3/D9) trips the per-session breaker after consecutive script failures; `ask` (bool, default `false`, S8) requires one approval of the whole script before running. Unknown keys, a mode other than `on`/`only`, and numbers below their minimum are refused with the key's path and file. `/codemode` and `lykos config codemode` show each value and the layer that set it; `/codemode on\|off\|only [--project\|--global]` writes the project config (else the global one) and takes effect from the next session |
+| `jobs.max_automatic_turns` | Lykos only | int >= 0, default `5` (P24 T319, D13). Maximum consecutive automatic turns started in an interactive session when background jobs (`bash` or `script`) finish while idle; headless runs are not capped by this setting (D15) |
 
 ### Upgrading an existing Lykos home (#69)
 

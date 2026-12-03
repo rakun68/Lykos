@@ -871,6 +871,7 @@ async function outcomeOf(
     return {
       outcome: "error",
       message: result.message,
+      ...(result.providerFailed ? { provider_error: true as const } : {}),
       ...(id !== undefined ? { sessionId: id } : {}),
       ...(record !== undefined ? { containment: record.used } : {}),
       ...(record?.runtime !== undefined ? { runtime: record.runtime } : {}),

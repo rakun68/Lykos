@@ -64,6 +64,9 @@ export const EVAL_PYTHON_UNCONFIGURED_NOTICE =
   `\`${EVAL_PYTHON_CONFIG_KEY}: python3\`) — a human has to do that, this tool cannot. Until then use ` +
   `\`language: "js"\`, which is the runtime Lykos ships, or run a script through bash.`;
 
+/** P24 (D4): appended to the description when Code Mode is loaded; `CODEMODE_EVAL_NOTE` is the other half. */
+export const EVAL_CODEMODE_NOTE = "Use `codemode` instead to call tools from a script.";
+
 export const EVAL_DESCRIPTION =
   "Run one cell of code in a runtime that keeps its variables between calls. One call is one cell: declare " +
   "something in this call and the next call can still see it, which is what makes this different from a `bash` " +

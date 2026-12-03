@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Pins the model data from one @earendil-works/pi-ai release into scripts/test-hermetic/model-data/.
-// Usage: node scripts/test-hermetic/pin-model-data.mjs <version>
+// Pins the model data from one upstream Pi `@earendil-works/pi-ai` release into scripts/test-hermetic/model-data/.
+// Usage: node scripts/upstream/pin-model-data.mjs <version>
 
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -10,12 +10,12 @@ import { fileURLToPath } from "node:url";
 
 const version = process.argv[2];
 if (!version) {
-	console.error("usage: node scripts/test-hermetic/pin-model-data.mjs <version>");
+	console.error("usage: node scripts/upstream/pin-model-data.mjs <version>");
 	process.exit(1);
 }
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
-const targetDir = join(scriptDir, "model-data");
+const targetDir = join(scriptDir, "..", "test-hermetic", "model-data");
 const tempDir = mkdtempSync(join(tmpdir(), "lykos-pin-model-data-"));
 const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
 

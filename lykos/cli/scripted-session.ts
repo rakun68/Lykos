@@ -331,7 +331,7 @@ export interface ScriptedSession {
   /** Every context the model was sent, in order — "what the model was sent". */
   sent: ModelContext[];
   /** `lykos show <session>` text output, exactly as a person would read it. */
-  show(opts?: { json?: boolean }): string;
+  show(opts?: { json?: boolean; call?: string }): string;
   /** T146: `lykos rewind` in the workspace — lists with no options, restores with `{ index }`, takes one with `{ now: true }`. */
   rewind(opts?: RewindOptions): string;
   /** The session's row in the ledger's `sessions` table. */

@@ -302,6 +302,60 @@ export interface ToolCallToolOpts {
   allowedTools?: readonly string[];
 }
 
+type MountedExecute = ToolDefinition["execute"];
+type MountedResult = Awaited<ReturnType<MountedExecute>>;
+
+/**
+ * Run a mounted tool by name: the specialist's off-limits and the registry-off list refused (recorded once as
+ * `specialist_restricted`), an unknown name answered with what exists, the arguments validated as the engine
+ * validates them, then the tool's own `execute`. `tool_call` runs every call through here, and so does a
+ * Code Mode script's call to a mounted tool (P24 T311).
+ */
+export async function dispatchMountedTool(
+  opts: ToolCallToolOpts,
+  toolCallId: string,
+  targetName: string,
+  targetArgs: unknown,
+  signal: Parameters<MountedExecute>[2],
+  onUpdate: Parameters<MountedExecute>[3],
+  ctx: Parameters<MountedExecute>[4],
+): Promise<MountedResult> {
+  const text = (s: string) => [{ type: "text" as const, text: s }];
+  const specialistOffLimits = opts.offLimitTools ?? decodeSpecialistOffLimitsEnv(process.env[SPECIALIST_OFF_LIMITS_ENV]) ?? [];
+  const registryOff = opts.registryOffTools ?? decodeRegistryOffToolsEnv(process.env[REGISTRY_OFF_TOOLS_ENV]) ?? DEFAULT_REGISTRY_OFF_TOOLS;
+
+  const allOff = new Set([...specialistOffLimits, ...registryOff]);
+  if (allOff.has(targetName)) {
+    const specialist = opts.specialistName ?? process.env[SPECIALIST_NAME_ENV] ?? "unnamed";
+    const denials = opts.denials ?? getGuardDenialLog();
+    denials?.record("specialist_restricted", targetName, specialist);
+    const allowed = opts.allowedTools ?? decodeSpecialistOffLimitsEnv(process.env[SPECIALIST_ALLOWED_ENV]) ?? [];
+    const reason = buildSpecialistRefusal(specialist, targetName, allowed);
+    return { content: text(reason), isError: true, details: { refused: true, reason } };
+  }
+
+  const toolList = typeof opts.tools === "function" ? opts.tools() : (opts.tools ?? []);
+  const mountedTool = toolList.find((t) => t.name === targetName);
+
+  if (!mountedTool) {
+    const knownRegistryNames = TOOL_REGISTRY.map((e) => e.name);
+    const mountedNames = toolList.map((t) => t.name);
+    const existingNames = mountedNames.length > 0 ? mountedNames : knownRegistryNames;
+    const reason = `lykos: unknown tool "${targetName}". What exists: ${existingNames.join(", ")}`;
+    return { content: text(reason), isError: true, details: { unknownTool: targetName, exists: existingNames } };
+  }
+
+  let validatedArgs: unknown;
+  try {
+    validatedArgs = validateMountedToolArguments(mountedTool.parameters, targetName, targetArgs);
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    return { content: text(errMsg), isError: true, details: { error: errMsg, schema: mountedTool.parameters } };
+  }
+
+  return await mountedTool.execute(toolCallId, validatedArgs as never, signal, onUpdate, ctx);
+}
+
 export function buildToolCallTool(opts: ToolCallToolOpts = {}): ToolDefinition {
   return defineTool({
     name: TOOL_CALL_TOOL_NAME,
@@ -310,62 +364,7 @@ export function buildToolCallTool(opts: ToolCallToolOpts = {}): ToolDefinition {
     promptSnippet: "Execute a mounted tool through the transport wire",
     parameters: TOOL_CALL_PARAMETERS,
     async execute(toolCallId, params, signal, onUpdate, ctx) {
-      const text = (s: string) => [{ type: "text" as const, text: s }];
-      const targetName = params.name;
-      const targetArgs = params.arguments;
-
-      const specialistOffLimits =
-        opts.offLimitTools ?? decodeSpecialistOffLimitsEnv(process.env[SPECIALIST_OFF_LIMITS_ENV]) ?? [];
-      const registryOff =
-        opts.registryOffTools ??
-        decodeRegistryOffToolsEnv(process.env[REGISTRY_OFF_TOOLS_ENV]) ??
-        DEFAULT_REGISTRY_OFF_TOOLS;
-
-      const allOff = new Set([...specialistOffLimits, ...registryOff]);
-      if (allOff.has(targetName)) {
-        const specialist = opts.specialistName ?? process.env[SPECIALIST_NAME_ENV] ?? "unnamed";
-        const denials = opts.denials ?? getGuardDenialLog();
-        denials?.record("specialist_restricted", targetName, specialist);
-        const allowed =
-          opts.allowedTools ??
-          decodeSpecialistOffLimitsEnv(process.env[SPECIALIST_ALLOWED_ENV]) ??
-          [];
-        const reason = buildSpecialistRefusal(specialist, targetName, allowed);
-        return {
-          content: text(reason),
-          isError: true,
-          details: { refused: true, reason },
-        };
-      }
-
-      const toolList = typeof opts.tools === "function" ? opts.tools() : (opts.tools ?? []);
-      const mountedTool = toolList.find((t) => t.name === targetName);
-
-      if (!mountedTool) {
-        const knownRegistryNames = TOOL_REGISTRY.map((e) => e.name);
-        const mountedNames = toolList.map((t) => t.name);
-        const existingNames = mountedNames.length > 0 ? mountedNames : knownRegistryNames;
-        const reason = `lykos: unknown tool "${targetName}". What exists: ${existingNames.join(", ")}`;
-        return {
-          content: text(reason),
-          isError: true,
-          details: { unknownTool: targetName, exists: existingNames },
-        };
-      }
-
-      let validatedArgs: unknown;
-      try {
-        validatedArgs = validateMountedToolArguments(mountedTool.parameters, targetName, targetArgs);
-      } catch (err: unknown) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        return {
-          content: text(errMsg),
-          isError: true,
-          details: { error: errMsg, schema: mountedTool.parameters },
-        };
-      }
-
-      return await mountedTool.execute(toolCallId, validatedArgs as never, signal, onUpdate, ctx);
+      return dispatchMountedTool(opts, toolCallId, params.name, params.arguments, signal, onUpdate, ctx);
     },
   });
 }

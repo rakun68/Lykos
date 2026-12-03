@@ -1,6 +1,7 @@
-# lykos-tui's prebuilt binaries (P5 #52): built for Windows and Linux x64 on every change to the Rust crates, and
-# published as a GitHub release for a `tui-v<version>` tag, where `scripts/tui/install.mjs` fetches them.
-# Linux is built for musl, a static binary that runs on any distribution.
+# lykos-tui's prebuilt binaries (P5 #52): built for Windows x64, Linux x64 and macOS arm64 and x64 on every change to
+# the Rust crates, and published as a GitHub release for a `tui-v<version>` tag, where `scripts/tui/install.mjs`
+# fetches them. Linux is built for musl, a static binary that runs on any distribution. macOS is tested in CI only:
+# no maintainer runs it. The x64 build is cross-compiled on the arm64 runner, so its tests are not run.
 name: tui
 
 on:
@@ -26,6 +27,15 @@ jobs:
             target: x86_64-unknown-linux-musl
             built: lykos-tui
             asset: lykos-tui-linux-x64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            built: lykos-tui
+            asset: lykos-tui-darwin-arm64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            built: lykos-tui
+            asset: lykos-tui-darwin-x64
+            cross: true
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -33,7 +43,8 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: rustup target add ${{ matrix.target }}
-      - run: cargo test -p lykos-tui --target ${{ matrix.target }}
+      - if: ${{ !matrix.cross }}
+        run: cargo test -p lykos-tui --target ${{ matrix.target }}
       - run: cargo build --release --locked -p lykos-tui --target ${{ matrix.target }}
       - name: asset
         shell: bash
@@ -66,4 +77,4 @@ jobs:
       - name: release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" assets/* --title "lykos-tui ${GITHUB_REF_NAME#tui-v}" --notes "Prebuilt lykos-tui for Windows and Linux x64. npm install fetches the one for this platform."
+        run: gh release create "$GITHUB_REF_NAME" assets/* --title "lykos-tui ${GITHUB_REF_NAME#tui-v}" --notes "Prebuilt lykos-tui for Windows x64, Linux x64 and macOS arm64 and x64 (macOS tested in CI only). npm install fetches the one for this platform."

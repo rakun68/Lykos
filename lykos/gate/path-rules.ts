@@ -331,7 +331,11 @@ export function matchesRule(rawPattern: string, absPath: string, ctx: PathContex
 
   const isAbsolute = pat.startsWith("/") || /^[A-Za-z]:\//.test(pat);
   if (isAbsolute) {
-    return patternToRegex(pat, isWindows).test(absPath);
+    if (patternToRegex(pat, isWindows).test(absPath)) return true;
+    // A folder the pattern names may itself be a link (macOS's /etc is /private/etc, /var is /private/var), and
+    // decidePath also judges the resolved path: the pattern is matched in its resolved spelling too.
+    const real = resolvedPattern(pat);
+    return real !== undefined && patternToRegex(real, isWindows).test(absPath);
   }
 
   const rel = getRelativePath(absPath, ctx.cwd, isWindows);
@@ -355,6 +359,17 @@ function getRealpath(p: string): string | undefined {
     }
     return undefined;
   }
+}
+
+/** `pat` with the folder before its first wildcard resolved, or undefined when resolving changes nothing. */
+function resolvedPattern(pat: string): string | undefined {
+  const wild = pat.search(/[*?]/);
+  const cut = pat.lastIndexOf("/", wild === -1 ? pat.length : wild);
+  if (cut <= 0 || /^[A-Za-z]:$/.test(pat.slice(0, cut))) return undefined;
+  const real = getRealpath(pat.slice(0, cut));
+  if (real === undefined) return undefined;
+  const realNorm = normalizeSlash(real).replace(/\/+$/, "");
+  return realNorm === pat.slice(0, cut) ? undefined : realNorm + pat.slice(cut);
 }
 
 function negationAppliesToRule(neg: PathRule, posRule: PathRule): boolean {
@@ -442,7 +457,12 @@ function decideSinglePath(
     };
   }
 
-  if (isInside(absPath, ctx.cwd, isWindows) || ctx.extraDirs.some((d) => isInside(absPath, d, isWindows))) {
+  const roots = [ctx.cwd, ...ctx.extraDirs];
+  if (roots.some((d) => isInside(absPath, d, isWindows))) return { decision: "allow" };
+  // A root and a path may be spelled on two sides of a link (an extra directory is remembered resolved, macOS's
+  // /var is /private/var): a path whose resolved spelling lies under a root's resolved spelling is inside it.
+  const real = getRealpath(absPath);
+  if (real !== undefined && roots.some((d) => isInside(real, getRealpath(d) ?? d, isWindows))) {
     return { decision: "allow" };
   }
 
@@ -479,13 +499,24 @@ export function decidePath(
   // "<cwd>/../../etc/x" is judged where it points rather than by its prefix.
   p = posix.normalize(p);
 
-  const result1 = decideSinglePath(p, access, rules, ctx, isWindows);
+  // The workspace has two spellings when a folder above it is a link (macOS's /var is /private/var): a path is
+  // judged against the spelling of the root it lies under, so a resolved path is not "outside" its own workspace.
+  // Relative rules are matched in that same spelling, so a deny is never lost to the other one.
+  const realCwd = getRealpath(ctx.cwd);
+  const realCtx: PathContext | undefined =
+    realCwd !== undefined && normalizeSlash(realCwd) !== normalizeSlash(ctx.cwd)
+      ? { ...ctx, cwd: realCwd, extraDirs: ctx.extraDirs.map((d) => getRealpath(d) ?? d) }
+      : undefined;
+  const viewOf = (q: string): PathContext =>
+    realCtx !== undefined && !isInside(q, ctx.cwd, isWindows) && isInside(q, realCtx.cwd, isWindows) ? realCtx : ctx;
+
+  const result1 = decideSinglePath(p, access, rules, viewOf(p), isWindows);
 
   const real = getRealpath(p);
   if (real !== undefined) {
     const realNorm = normalizeSlash(real);
     if (realNorm !== p) {
-      const result2 = decideSinglePath(realNorm, access, rules, ctx, isWindows);
+      const result2 = decideSinglePath(realNorm, access, rules, viewOf(realNorm), isWindows);
       return stricterDecision(result1, result2);
     }
   }

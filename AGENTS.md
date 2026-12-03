@@ -15,7 +15,8 @@ through a desktop application. The interface today is the terminal: `lykos-tui`,
 
 **A fork of Pi, said once.** Its engine is Pi `v1.6.1`, renamed to Lykos's own and tracked upstream
 only on the maintainer's word ([ADR-0065](docs/adr/0065-lykos-is-a-fork-of-pi.md)). `LICENSE-PI` and one
-line of `README.md` name Pi; nothing else does. Until P23 lands, the engine is still the npm package.
+line of `README.md` name Pi; nothing else does. The engine lives under `packages/`, built from the
+`upstream` branch by `scripts/upstream/`.
 
 **Nothing it runs is ever deleted.** Every task is archived and every conversation is resumable.
 

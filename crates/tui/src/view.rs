@@ -1434,14 +1434,15 @@ pub(crate) fn usage_line(app: &App, room: usize) -> Option<String> {
     let cache = u.cache.as_ref().map(|c| format!("cache {} {}", percent(c.pct), c.status));
     let cost = Some(usd(u.run_usd));
     let badge = alert_badge(&u.alerts);
+    let cm = u.codemode_status.clone().filter(|s| !s.is_empty());
     let join = |parts: &[&Option<String>]| parts.iter().filter_map(|p| p.as_deref()).collect::<Vec<_>>().join(" · ");
     let (triad, hit) = (Some(triad), Some(hit));
     [
-        join(&[&triad, &ctx, &cache, &cost, &badge]),
-        join(&[&triad, &ctx, &cost, &badge]),
-        join(&[&triad, &ctx_short, &cost, &badge]),
-        join(&[&hit, &ctx_short, &cost, &badge]),
-        join(&[&cost, &badge]),
+        join(&[&triad, &ctx, &cache, &cost, &badge, &cm]),
+        join(&[&triad, &ctx, &cost, &badge, &cm]),
+        join(&[&triad, &ctx_short, &cost, &badge, &cm]),
+        join(&[&hit, &ctx_short, &cost, &badge, &cm]),
+        join(&[&cost, &badge, &cm]),
     ]
     .into_iter()
     .find(|l| l.width() <= room)
@@ -1534,7 +1535,7 @@ mod tests {
             EventData::SessionStatus { session: summary },
             EventData::MessageUser { text: "Fix it".into() },
             EventData::MessageDelta { text: "On it.".into() },
-            EventData::ToolStart { tool_id: "t1".into(), name: "read".into(), summary: "src/main.rs".into(), args: serde_json::Value::Null },
+            EventData::ToolStart { tool_id: "t1".into(), name: "read".into(), summary: "src/main.rs".into(), args: serde_json::Value::Null, parent_id: None },
             EventData::Usage {
                 usage: UsageData { model: Some("claude-opus".into()), effort: Some("high".into()), context_tokens: Some(12345.0), context_window: Some(200000.0), context_percent: Some(6.2), ..Default::default() },
             },
@@ -1588,7 +1589,7 @@ mod tests {
     #[test]
     fn the_old_slash_commands_are_palette_actions_that_send_them() {
         let mut app = app_with_session();
-        for (id, text) in [("lykos.mode", "/mode"), ("lykos.permissions", "/permissions"), ("lykos.output_style", "/output-style"), ("lykos.credential", "/credential")] {
+        for (id, text) in [("lykos.mode", "/mode"), ("lykos.permissions", "/permissions"), ("lykos.output_style", "/output-style"), ("lykos.codemode", "/codemode"), ("lykos.credential", "/credential")] {
             assert!(app.palette("").iter().any(|d| d.id == id), "{id} is in the palette");
             let actions = app.run(id, std::time::Instant::now(), 10);
             assert!(matches!(actions.as_deref(), Some([crate::app::Action::Prompt { text: t, .. }]) if t == text), "{id}: {actions:?}");
@@ -1733,7 +1734,7 @@ mod tests {
         let s = screen(&buf);
         assert!(s.contains("Press ctrl+p to see all available actions"), "{s}");
         assert!(s.contains("Leader") && s.contains("ctrl+x · default"), "{s}");
-        app.dialog = Some(Dialog::Help { scroll: 120 });
+        app.dialog = Some(Dialog::Help { scroll: 121 });
         draw(&app, &mut buf);
         assert!(screen(&buf).contains("Undo in input"), "scrolled to the input actions");
     }

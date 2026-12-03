@@ -22,7 +22,7 @@
  */
 
 import { join } from "node:path";
-import type { AgentTool } from "@lykos/agent-core";
+import type { AgentTool, AgentToolCallOutcome, AgentToolResult } from "@lykos/agent-core";
 import type { CodemodeJsonSchema, CodemodeTool } from "@lykos/codemode";
 import {
 	renderToolOutputType,
@@ -56,6 +56,23 @@ export type CodemodeModelRuntime = Pick<
 	"getModelsOfType" | "getAvailableOfType" | "getModelOfType" | "classify" | "generateImages"
 >;
 
+export interface CodemodeBackgroundJob {
+	toolCallId: string;
+	code: string;
+	completion: Promise<AgentToolResult<CodemodeToolDetails>>;
+	cancel(reason: string): void;
+	onUpdate(listener: (details: CodemodeToolDetails) => void): () => void;
+}
+
+export interface CodemodeExtraGlobalsContext {
+	toolCallId: string;
+	executeTool: (
+		name: string,
+		args: unknown,
+		options?: { signal?: AbortSignal },
+	) => Promise<AgentToolCallOutcome>;
+}
+
 export interface CodemodeToolOptions {
 	/** Namespace of a tool, for `searchTools()` ranking and its `namespace` filter. */
 	getToolNamespace?: (toolName: string) => ToolNamespace | undefined;
@@ -75,6 +92,14 @@ export interface CodemodeToolOptions {
 	getMode?: () => CodemodeMode;
 	/** Token budget for tool declarations in the description. Default: {@link DEFAULT_CODEMODE_INLINE_BUDGET}. */
 	getInlineBudget?: () => number | undefined;
+	/** Milliseconds before a foreground script moves to the background; 0 or undefined keeps it in the foreground. */
+	getBackgroundAfterMs?: () => number | undefined;
+	/** Called when a script moves to the background; returns the adopted job id. */
+	onBackground?: (job: CodemodeBackgroundJob) => { jobId: string };
+	/** Additional host globals exposed to scripts alongside the built-in discovery/model globals. */
+	extraGlobals?: (ctx: CodemodeExtraGlobalsContext) => CodemodeTool[];
+	/** Sandbox JavaScript source run before the script body. */
+	prelude?: string;
 }
 
 const TEXT_OUTPUT_SCHEMA: CodemodeJsonSchema = { type: "string" };
@@ -103,10 +128,18 @@ export interface CodemodeNestedCall {
 	cost?: number;
 }
 
+export type CodemodeOutcome = "ok" | "script" | "syntax" | "timeout" | "aborted" | "sandbox";
+
 export interface CodemodeToolDetails {
 	calls: CodemodeNestedCall[];
 	/** Temp file with the full text output, when the output was truncated. */
 	fullOutputPath?: string;
+	/** Structured script outcome for callers (breaker, ledger). */
+	outcome?: CodemodeOutcome;
+	/** Raw error message for `"script"` and `"syntax"` outcomes (without stack trace). */
+	errorText?: string;
+	/** Set when the script moved to the background and returned early with a job id. */
+	backgroundJobId?: string;
 }
 
 export const codemodeToolSystemPromptContribution = {

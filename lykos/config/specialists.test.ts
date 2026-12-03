@@ -179,11 +179,12 @@ describe("resolveSpecialistLayer (ticket 02: the remaining fourteen fields)", ()
     "delegate",
     "memory",
     "containment",
+    "codemode",
   ];
 
-  it("the implemented field count equals the spec table's count (nineteen)", () => {
-    assert.equal(SPEC_TABLE_FIELDS.length, 19);
-    assert.equal(SPECIALIST_FIELD_NAMES.length, 19);
+  it("the implemented field count equals the spec table's count (twenty)", () => {
+    assert.equal(SPEC_TABLE_FIELDS.length, 20);
+    assert.equal(SPECIALIST_FIELD_NAMES.length, 20);
     assert.deepEqual([...SPECIALIST_FIELD_NAMES].sort(), [...SPEC_TABLE_FIELDS].sort());
   });
 

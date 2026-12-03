@@ -147,7 +147,8 @@ describe("P10.6 D10: the catalog prices what eval would send", () => {
     // tool makes the whole toolset NULL rather than a silent undercount, so it
     // is measured either way. `github.test.ts` records the same step from its
     // own side.
-    assert.equal(measureToolset(MOUNTED_TOOLS).tokens, 9035);
+    // P24 T323 (edit_plan, apply_plan) + T324 (delegate) moved MOUNTED_TOOLS 9035 -> 9520 tokens.
+    assert.equal(measureToolset(MOUNTED_TOOLS).tokens, 9520);
     assert.equal(MOUNTED_TOOLS.includes(EVAL_TOOL_NAME), true);
   });
 

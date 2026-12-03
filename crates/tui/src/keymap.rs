@@ -166,6 +166,7 @@ pub const DEFS: &[Def] = &[
     def("lykos.mode", "none", "Show interaction mode", "Agent"),
     def("lykos.permissions", "none", "Show permissions", "Agent"),
     def("lykos.output_style", "none", "List output styles", "Agent"),
+    def("lykos.codemode", "none", "Show Code Mode", "Agent"),
     def("lykos.credential", "none", "List credentials", "Agent"),
     def("theme.switch", "none", "List available themes", "System"),
     def("theme.switch_mode", "none", "Switch between light and dark theme mode", "System"),
