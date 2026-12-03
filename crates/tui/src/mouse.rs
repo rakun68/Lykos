@@ -19,6 +19,8 @@ pub struct Hits {
     pub dialog_rows: Vec<(u16, usize)>,
     /// The first body line drawn.
     pub dialog_skip: usize,
+    /// The furthest a scrollable dialog (`Aside`, `Context`, `Help`, `Output`) can scroll.
+    pub dialog_max_scroll: Option<usize>,
     pub menu: Option<Area>,
     /// Each completion row: its screen row and the entry.
     pub menu_rows: Vec<(u16, usize)>,

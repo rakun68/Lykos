@@ -225,6 +225,7 @@ fn session_screen(app: &App, session: &Session, buf: &mut Buffer, pad: u16) -> O
         let total = lay.total;
         let view_h = box_h.saturating_sub(2) as usize;
         let max_scroll = total.saturating_sub(view_h);
+        app.max_scroll.set(Some(max_scroll));
         // A jump (the timeline, the message keys): the message's first row at the top, an answer's with the row
         // above it (`message-navigation.ts`).
         if let Some(i) = app.jump.take() {
@@ -612,6 +613,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
     let close = format!("{} close", k("dialog.close"));
     let keyed = Style::fg(c().keybind);
     let mut scrolled = None;
+    let mut dialog_max_scroll = None;
     let mut search: Option<(&str, String)> = None;
     let (title, lines, selected, keys): (String, Vec<Line>, Option<usize>, String) = match d {
         Dialog::Queue { selected } => (
@@ -990,7 +992,9 @@ fn dialog(app: &App, buf: &mut Buffer) {
                 Err(e) => (e.as_str(), Style::fg(c().love)),
             };
             let all = wrap(text, inner.max(1));
-            let start = (*scroll).min(all.len().saturating_sub(room));
+            let end = all.len().saturating_sub(room);
+            dialog_max_scroll = Some(end);
+            let start = (*scroll).min(end);
             let shown = all.into_iter().skip(start).take(room).map(|l| line(l, style)).collect();
             (title.clone(), shown, None, format!("{} copy · ↑↓ scroll · {close}", k("aside.copy")))
         }
@@ -1022,6 +1026,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
                 (None, Some(_)) => text.trim_end_matches('\n').split('\n').flat_map(|l| wrap(l, inner.max(1))).map(|l| line(l, theme::text())).collect(),
             };
             let end = all.len().saturating_sub(room);
+            dialog_max_scroll = Some(end);
             let start = end.saturating_sub(*scroll);
             all.truncate(start + room);
             let shown = all.split_off(start);
@@ -1075,6 +1080,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
         let mut hits = app.hits.borrow_mut();
         hits.dialog = Some((x, y, dw, dh));
         hits.dialog_skip = skip;
+        hits.dialog_max_scroll = dialog_max_scroll.or_else(|| scrolled.map(|_| lines.len().saturating_sub(room)));
         if selected.is_some() {
             let mut item = None;
             let mut next = 0;
@@ -1927,6 +1933,51 @@ mod tests {
     fn groups_thousands() {
         assert_eq!(group(0), "0");
         assert_eq!(group(1234567), "1,234,567");
+    }
+
+    #[test]
+    fn chat_and_dialog_scroll_never_overshoot_past_either_end() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        let summary = lykos_client::SessionSummary { id: "s1".into(), cwd: "/w".into(), status: lykos_client::SessionStatus::Idle, model: "m".into(), title: None, started_at: String::new(), origin: "tui".into(), ledger_session_id: None };
+        let mut s = lykos_client::Session::new(summary);
+        for i in 0..40 {
+            s.items.push(Item::User(format!("prompt {i}")));
+            s.items.push(Item::Assistant(format!("answer {i}")));
+        }
+        app.store.sessions.insert("s1".into(), s);
+        app.session = Some("s1".into());
+        let mut buf = Buffer::new(80, 20);
+        draw(&app, &mut buf);
+        let max = app.max_scroll.get().expect("max_scroll recorded after draw");
+        assert!(max > 10, "long transcript scrolls");
+        // Scrolling up 100 times past the top must stay clamped at max.
+        for _ in 0..100 {
+            app.scroll_chat(true, 3);
+        }
+        assert_eq!(app.scroll, max, "clamped at top");
+        // One scroll down immediately moves off the top.
+        app.scroll_chat(false, 3);
+        assert_eq!(app.scroll, max - 3, "first scroll down moves immediately");
+        // Scrolling down 100 times past the bottom stays at 0.
+        for _ in 0..100 {
+            app.scroll_chat(false, 3);
+        }
+        assert_eq!(app.scroll, 0, "clamped at bottom");
+        app.scroll_chat(true, 3);
+        assert_eq!(app.scroll, 3, "first scroll up moves immediately");
+        // Aside dialog clamps down-scroll too.
+        let long_text = (0..60).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        app.dialog = Some(Dialog::Aside { title: "Aside".into(), answer: Ok(long_text), scroll: 0 });
+        draw(&app, &mut buf);
+        let dmax = app.hits.borrow().dialog_max_scroll.expect("dialog_max_scroll recorded");
+        assert!(dmax > 0);
+        for _ in 0..100 {
+            app.on_scroll(false, 3);
+        }
+        assert!(matches!(app.dialog, Some(Dialog::Aside { scroll, .. }) if scroll == dmax), "aside clamped at bottom");
+        app.on_scroll(true, 3);
+        assert!(matches!(app.dialog, Some(Dialog::Aside { scroll, .. }) if scroll == dmax - 3), "first scroll up moves immediately");
     }
 }
 

@@ -310,6 +310,8 @@ pub struct App {
     pub notice: Option<String>,
     /// Rows scrolled up from the bottom of the transcript; 0 follows the newest.
     pub scroll: usize,
+    /// The furthest the transcript can scroll on the last drawn frame (`total - view_h`).
+    pub max_scroll: Cell<Option<usize>>,
     pub armed: Option<Instant>,
     pub leader: Option<Instant>,
     /// Side questions waiting on an answer.
@@ -495,6 +497,7 @@ impl App {
             link: Link::Connecting,
             notice: None,
             scroll: 0,
+            max_scroll: Cell::new(None),
             armed: None,
             leader: None,
             asides: 0,
@@ -2165,28 +2168,46 @@ impl App {
 
     pub fn on_scroll(&mut self, up: bool, rows: usize) {
         self.settle();
+        let dialog_max = self.hits.borrow().dialog_max_scroll;
         if let Some(Dialog::Aside { scroll, .. } | Dialog::Context { scroll, .. }) = &mut self.dialog {
-            *scroll = if up { scroll.saturating_sub(rows) } else { scroll.saturating_add(rows).min(200) };
+            let max = dialog_max.unwrap_or(200);
+            let cur = (*scroll).min(max);
+            *scroll = if up { cur.saturating_sub(rows) } else { cur.saturating_add(rows).min(max) };
             return;
         }
         if matches!(self.dialog, Some(Dialog::Help { .. })) {
-            let last = self.help_rows().saturating_sub(1);
+            let max = dialog_max.unwrap_or_else(|| self.help_rows().saturating_sub(1));
             if let Some(Dialog::Help { scroll }) = &mut self.dialog {
-                *scroll = if up { scroll.saturating_sub(rows) } else { scroll.saturating_add(rows).min(last) };
+                let cur = (*scroll).min(max);
+                *scroll = if up { cur.saturating_sub(rows) } else { cur.saturating_add(rows).min(max) };
             }
             return;
         }
         // The output view counts from its end.
         if let Some(Dialog::Output { scroll, .. }) = &mut self.dialog {
-            *scroll = if up { scroll.saturating_add(rows) } else { scroll.saturating_sub(rows) };
+            let cur = dialog_max.map_or(*scroll, |m| (*scroll).min(m));
+            *scroll = if up {
+                let next = cur.saturating_add(rows);
+                dialog_max.map_or(next, |m| next.min(m))
+            } else {
+                cur.saturating_sub(rows)
+            };
             return;
         }
         self.scroll_chat(up, rows);
     }
 
-    /// Scrolls the transcript, whatever is open over it.
+    /// Scrolls the transcript, whatever is open over it, clamped to the last drawn scroll range.
     pub fn scroll_chat(&mut self, up: bool, rows: usize) {
-        self.scroll = if up { self.scroll.saturating_add(rows) } else { self.scroll.saturating_sub(rows) };
+        self.settle();
+        let max = self.max_scroll.get();
+        let cur = max.map_or(self.scroll, |m| self.scroll.min(m));
+        self.scroll = if up {
+            let next = cur.saturating_add(rows);
+            max.map_or(next, |m| next.min(m))
+        } else {
+            cur.saturating_sub(rows)
+        };
         self.nav = None;
     }
 
@@ -2448,7 +2469,7 @@ impl App {
             "session.half.page.up" => self.on_scroll(true, (page / 2).max(1)),
             "session.half.page.down" => self.on_scroll(false, (page / 2).max(1)),
             "session.first" => {
-                self.scroll = usize::MAX / 2;
+                self.scroll = self.max_scroll.get().unwrap_or(usize::MAX / 2);
                 self.nav = None;
             }
             "session.last" => {
