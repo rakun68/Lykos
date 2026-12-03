@@ -8,6 +8,7 @@ import { describe, it } from "node:test";
 import { resetIoMode, setIoMode } from "../io-mode.js";
 import { call, lastToolResult, reply, runScriptedSession, say, type ModelContext } from "./scripted-session.js";
 
+const DISABLED = "engine:\n  codemode:\n    enabled: false\n";
 const ENABLED = "engine:\n  codemode:\n    enabled: true\n";
 const ONLY = "engine:\n  codemode:\n    enabled: true\n    mode: only\n";
 
@@ -31,10 +32,14 @@ async function stdoutOf<T>(fn: () => Promise<T>): Promise<{ value: T; stdout: st
 }
 
 describe("P24 T310: Code Mode from config", () => {
-  it("is off by default: no codemode declared", async () => {
-    const run = await runScriptedSession({ files: { "a.txt": "one\n" }, script: [reply(say("done"))] });
-    assert.equal(run.unusedSteps, 0);
-    assert.equal(tool(run.sent[0]!, "codemode"), undefined);
+  it("is on by default (D5, T326) and off when engine.codemode.enabled is false", async () => {
+    const onDefault = await runScriptedSession({ files: { "a.txt": "one\n" }, script: [reply(say("done"))] });
+    assert.equal(onDefault.unusedSteps, 0);
+    assert.ok(tool(onDefault.sent[0]!, "codemode"), "codemode is declared by default");
+
+    const off = await runScriptedSession({ config: DISABLED, files: { "a.txt": "one\n" }, script: [reply(say("done"))] });
+    assert.equal(off.unusedSteps, 0);
+    assert.equal(tool(off.sent[0]!, "codemode"), undefined);
   });
 
   it("on: scripts run, `models` is absent, console output stays in the result, and the declaration never changes", async () => {
@@ -95,14 +100,14 @@ describe("P24 T310: Code Mode from config", () => {
   });
 
   it("on: the tool list is the default one plus `codemode`, no other engine built-in", async () => {
-    const off = await runScriptedSession({ files: { "a.txt": "x\n" }, script: [reply(say("done"))] });
+    const off = await runScriptedSession({ config: DISABLED, files: { "a.txt": "x\n" }, script: [reply(say("done"))] });
     const on = await runScriptedSession({ config: ENABLED, files: { "a.txt": "x\n" }, script: [reply(say("done"))] });
     const names = (ctx: ModelContext): string[] => (ctx.tools ?? []).map((t) => t.name).sort();
     assert.deepEqual(names(on.sent[0]!), [...names(off.sent[0]!), "codemode"].sort());
   });
 
   it("mode on: the bytes it adds to the direct tools' descriptions, measured", async () => {
-    const off = await runScriptedSession({ files: { "a.txt": "x\n" }, script: [reply(say("done"))] });
+    const off = await runScriptedSession({ config: DISABLED, files: { "a.txt": "x\n" }, script: [reply(say("done"))] });
     const on = await runScriptedSession({ config: ENABLED, files: { "a.txt": "x\n" }, script: [reply(say("done"))] });
     let added = 0;
     const grew: string[] = [];

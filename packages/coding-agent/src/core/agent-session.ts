@@ -1580,9 +1580,10 @@ export class AgentSession {
 	 * Get all configured tools with name, description, parameter schema, prompt guidelines, and source metadata.
 	 */
 	getAllTools(): ToolInfo[] {
+		const declaredDescriptions = new Map(this.agent.state.tools.map((t) => [t.name, t.description]));
 		return Array.from(this._toolDefinitions.values()).map(({ definition, sourceInfo }) => ({
 			name: definition.name,
-			description: definition.description,
+			description: declaredDescriptions.get(definition.name) ?? definition.description,
 			parameters: definition.parameters,
 			promptGuidelines: definition.promptGuidelines,
 			exposure: this._getToolExposure(definition.name),
@@ -3678,7 +3679,12 @@ export class AgentSession {
 				definition,
 				sourceInfo: createSyntheticSourceInfo(`<sdk:${definition.name}>`, { source: "sdk" }),
 			})),
-		].filter((tool) => this._isAllowedTool(tool.definition.name));
+		].filter(
+			(tool) =>
+				this._isAllowedTool(tool.definition.name) ||
+				(!this._excludedTools?.(tool.definition.name) &&
+					(tool.definition.exposure === "deferred" || tool.definition.exposure === "codemode")),
+		);
 		const definitionRegistry = new Map<string, ToolDefinitionEntry>(
 			Array.from(this._baseToolDefinitions.entries())
 				.filter(([name]) => this._isAllowedTool(name))

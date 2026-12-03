@@ -38,7 +38,7 @@ describe("P24 T318: background scripts", () => {
             `const s = await tools.bash({ command: ${JSON.stringify(sleepCmd(900))} });`,
             // 3rd nested call runs in the background (<parent>/3 — must never reuse /1)
             'const b = await tools.read({ path: "b.txt" });',
-            'return "BG_DONE:" + a.trim() + ":" + s.trim() + ":" + b.trim();',
+            'return "BG_DONE:" + a.trim() + ":" + (typeof s === "string" ? s : s.output).trim() + ":" + b.trim();',
           ].join("\n"),
         ),
         (ctx) => {

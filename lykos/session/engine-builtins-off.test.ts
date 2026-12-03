@@ -89,12 +89,24 @@ describe("Engine 1.6.1 built-ins stay off in a Lykos session (#62)", () => {
     }
   });
 
-  it("gives the model exactly the tools Lykos names, every one Lykos's own", async () => {
+  it("gives the model exactly the tools Lykos names (including Lykos-wrapped codemode by default), every one Lykos's own", async () => {
     const { session, options, cleanup } = await bootReal();
     try {
+      // P24 T326 (D5, ADR-0066): `engine.codemode.enabled` defaults to `true`, so Lykos's inline extension
+      // adds `codemode` to the active tools (`options.tools`) and exposes mounted tools with `exposure: "deferred"`.
       assert.deepEqual(session.getActiveToolNames(), options.tools);
-      // Lykos registers its tools through the SDK; a tool from anywhere else is Engine adding one.
-      const notLykos = session.getAllTools().filter((t) => !t.sourceInfo.path.startsWith("<sdk:"));
+      assert.ok(session.getActiveToolNames().includes("codemode"), "codemode is active by default");
+      const codemode = session.getAllTools().find((t) => t.name === "codemode");
+      assert.ok(codemode, "codemode is registered by default");
+      assert.equal(
+        codemode.sourceInfo.path,
+        "<inline:lykos-codemode>",
+        `codemode must come from Lykos's inline extension wrapper, got ${codemode.sourceInfo.path}`,
+      );
+      // Lykos registers its tools through the SDK or its own inline extension; anything else is Engine adding one.
+      const notLykos = session
+        .getAllTools()
+        .filter((t) => !t.sourceInfo.path.startsWith("<sdk:") && t.sourceInfo.path !== "<inline:lykos-codemode>");
       assert.deepEqual(notLykos.map((t) => `${t.name} (${t.sourceInfo.path})`), []);
     } finally {
       cleanup();

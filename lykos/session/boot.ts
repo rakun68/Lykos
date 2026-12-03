@@ -1243,12 +1243,18 @@ ${note}
   // tools_mode: override, or read-only) is exact — a resident extension tool
   // joins activeToolNames only if that explicit list names it.
   customTools.push(...extensionHost.toolDefinitions());
-  // P24 (T310, T313): Code Mode, decided once here from the resolved config (a specialist's `codemode:` is a layer of it).
-  // A read-only child has its four read tools and nothing else, so it never loads. Its tool joins the final list
-  // the way every engine-extension tool does (`piExtensionToolNames`), fixed at boot.
+  const explicitToolSet =
+    opts.explicitToolNames !== undefined
+      ? new Set(opts.explicitToolNames.map(canonicalToolName))
+      : (opts.readOnly === true ? new Set(readOnlyTools(activeToolNames).map(canonicalToolName)) : undefined);
+  // P24 (T310, T313, T326): Code Mode, decided once here from the resolved config (a specialist's `codemode:` is a layer of it).
+  // A read-only child has its four read tools and nothing else, so it never loads. An explicit tool list (`--tools` or
+  // `tools_mode: override` with `tools: [...]`) is exact (T213), so Code Mode only loads there if explicitly named or in `only` mode.
+  const codemodeAllowedByExplicit =
+    explicitToolSet === undefined || explicitToolSet.has("codemode") || codemodeSettings.mode === "only";
   const codemodeBackgroundSink: { record?: (rec: BackgroundScriptCompletionRecord) => void } = {};
   const codemodeExtension =
-    codemodeEnabled && codemodeBreaker !== undefined && codemodeRefusals !== undefined
+    codemodeEnabled && codemodeAllowedByExplicit && codemodeBreaker !== undefined && codemodeRefusals !== undefined
       ? createLykosCodemodeExtension({
           settings: codemodeSettings,
           breaker: codemodeBreaker,
@@ -1268,10 +1274,6 @@ ${note}
     const evalTool = customTools.find((t) => t.name === EVAL_TOOL_NAME);
     if (evalTool !== undefined) evalTool.description = `${evalTool.description} ${EVAL_CODEMODE_NOTE}`;
   }
-  const explicitToolSet =
-    opts.explicitToolNames !== undefined
-      ? new Set(opts.explicitToolNames.map(canonicalToolName))
-      : (opts.readOnly === true ? new Set(readOnlyTools(activeToolNames).map(canonicalToolName)) : undefined);
   for (const row of extensionHost.toolRegistryRows()) {
     if (row.residency === "resident") {
       const allowed = explicitToolSet === undefined || explicitToolSet.has(canonicalToolName(row.name));
@@ -1281,8 +1283,9 @@ ${note}
     }
   }
   // P24 T311: with Code Mode on, a script reaches every mounted tool through the dispatcher `tool_call` uses.
-  const exposedMountedTools =
-    codemodeExtension !== undefined ? exposeMountedToolsToScripts(customTools, activeToolNames, { gate: sessionGate, denials }) : [];
+  if (codemodeExtension !== undefined) {
+    exposeMountedToolsToScripts(customTools, activeToolNames, { gate: sessionGate, denials });
+  }
   // T154: the session's FINAL tool list — exactly what reaches the wire — is
   // decided once, here, and both the head block and the head contract's drift
   // baseline are built from it. It is computed lazily because the head block
@@ -1399,21 +1402,17 @@ ${note}
 
   const createSession = opts.createSession ?? createAgentSession;
   const activeFinal = finalToolNames();
-  const allowedTools = exposedMountedTools.length > 0 ? [...new Set([...activeFinal, ...exposedMountedTools])] : activeFinal;
   const { session } = await createSession({
     cwd,
     model,
     modelRuntime,
     sessionManager: SessionManager.inMemory(cwd),
-    tools: allowedTools,
+    tools: activeFinal,
     customTools,
     resourceLoader,
     agentDir,
     settingsManager,
   });
-  if (exposedMountedTools.length > 0) {
-    session.setActiveToolsByName?.(activeFinal);
-  }
 
   // Specialists ticket 02: applied once, right after creation — the same "frozen
   // at boot" posture the head contract already holds everything else to.

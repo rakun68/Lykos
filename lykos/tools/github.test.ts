@@ -168,7 +168,8 @@ describe("P10.6 D10: the catalog prices what github would send", () => {
     // once P10.8 mounted `security_scan`. None of it rides a
     // request — `tool_call` fetches one schema at a time — but an unpriced
     // tool makes the whole toolset NULL rather than a silent undercount.
-    assert.equal(measureToolset(MOUNTED_TOOLS).tokens, 9035);
+    // P24 T323 (edit_plan, apply_plan) + T324 (delegate) moved MOUNTED_TOOLS 9035 -> 9520 tokens.
+    assert.equal(measureToolset(MOUNTED_TOOLS).tokens, 9520);
     assert.equal(MOUNTED_TOOLS.includes(GITHUB_TOOL_NAME), true);
   });
 

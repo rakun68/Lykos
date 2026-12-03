@@ -418,10 +418,9 @@ export const SHIPPED_DEFAULTS: ResolvedConfig = {
   jobs: {
     max_automatic_turns: 5,
   },
-  // P24: Code Mode. Off while P24 is built; the commit that closes P24 turns it on (D5). `inline_budget` is left
-  // to the engine's own default.
+  // P24 (D5, ADR-0066): Code Mode is on by default from T326. `inline_budget` is left to the engine's own default.
   engine: {
-    codemode: { enabled: false, mode: "on", background_after_ms: 600_000, max_background: 4, breaker_failures: 3, ask: false },
+    codemode: { enabled: true, mode: "on", background_after_ms: 600_000, max_background: 4, breaker_failures: 3, ask: false },
   },
   // Specialists ticket 01. No specialist selected by default; a session boots with
   // no `## lykos-specialist` block at all rather than an empty one.

@@ -87,6 +87,6 @@ When any background job (`bash` or `script`) finishes on its own:
   that closes P24 (D5, T326).
 - `engine-builtins-off.test.ts` continues to verify that `builtin:codemode` (and `builtin:tool-search`,
   `builtin:mcp`, `builtin:llama.cpp`) never load through engine discovery; when `engine.codemode.enabled`
-  is `true`, `codemode` loads as a Lykos SDK extension (`<sdk:...>`).
+  is `true`, `codemode` loads from Lykos's own inline extension (`<inline:lykos-codemode>`).
 - Engine changes remain isolated in `scripts/upstream/patches/` (`0034`–`0036`), keeping upstream
   imports idempotent.
