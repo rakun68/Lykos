@@ -36,6 +36,8 @@ import { defaultChildCommand, type ChildCommand } from "../delegate/session-proc
 import { isWithinRoot } from "../gate/within-root.js";
 import { ensureWorkspaceTrust, WorkspaceTrustError } from "../gate/trust.js";
 import type { InteractionMode } from "../gate/modes.js";
+import { defaultPermissionsPath, loadPermissions } from "../gate/permissions.js";
+import { runPermissionsCommand } from "../gate/permissions-command.js";
 import { workspaceDiff, type DiffMode } from "../git/diff.js";
 import { createNamedWorktree, listNamedWorktrees, removeNamedWorktree } from "../git/worktree.js";
 import { resolveProject } from "../session/identity.js";
@@ -43,7 +45,7 @@ import { type HistoryRow, archiveHistorySession, exportHistorySession, historyRo
 import { engineAddress, ensureEngineDir, readOrCreateKey, type EngineAddress } from "./address.js";
 import type { ChildStartParams, FromChild, ToChild } from "./session-child.js";
 import type { DelegatedWatch } from "./watch.js";
-import { PROTOCOL_VERSION, type AsideResult, type Event, type KeybindsResult, type ProvidersResult, type ProviderModelsResult, type EventData, type SessionOptions, type Method, type Request, type Response, type SessionStatus, type SessionSummary } from "./protocol.js";
+import { PROTOCOL_VERSION, type AsideResult, type Event, type KeybindsResult, type PermissionsResult, type ProvidersResult, type ProviderModelsResult, type EventData, type SessionOptions, type Method, type Request, type Response, type SessionStatus, type SessionSummary } from "./protocol.js";
 import { LineReader, send, serverHandshake } from "./wire.js";
 
 export interface EngineServerOptions {
@@ -554,6 +556,34 @@ export class EngineServer {
       }
       case "session.watch":
         return this.watch(params);
+      case "permissions.get": {
+        const root = resolvePath(needCwd(params, method));
+        const projectId = resolveProject(root).id;
+        const permOpts = { permissionsPath: defaultPermissionsPath(this.opts.globalDir ?? lykosHomeDir()) };
+        const perms = loadPermissions(projectId, permOpts);
+        return {
+          mode: perms.mode ?? "manual",
+          outside: { read: perms.outside.read, write: perms.outside.write },
+          extraDirs: perms.extraDirs,
+          allow: [...perms.allow],
+        } satisfies PermissionsResult;
+      }
+      case "permissions.set": {
+        const root = resolvePath(needCwd(params, method));
+        if (typeof params.args !== "string" || params.args.trim() === "") throw new Error("permissions.set needs args");
+        const projectId = resolveProject(root).id;
+        const permOpts = { permissionsPath: defaultPermissionsPath(this.opts.globalDir ?? lykosHomeDir()) };
+        const res = runPermissionsCommand(params.args, { projectId, opts: permOpts, cwd: root });
+        if (!res.ok) throw new Error(res.report);
+        const perms = loadPermissions(projectId, permOpts);
+        return {
+          mode: perms.mode ?? "manual",
+          outside: { read: perms.outside.read, write: perms.outside.write },
+          extraDirs: perms.extraDirs,
+          allow: [...perms.allow],
+          report: res.report,
+        } satisfies PermissionsResult;
+      }
       case "subscribe":
         return this.subscribe(client, params);
       default:

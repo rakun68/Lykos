@@ -981,6 +981,53 @@ fn dialog(app: &App, buf: &mut Buffer) {
             );
             ("Worktrees".into(), lines, at, keys)
         }
+        Dialog::Permissions { selected, confirm } => {
+            let mut lines = Vec::new();
+            let mut at = None;
+            let mut idx = 0usize;
+            let mut push_item = |lines: &mut Vec<Line>, l: Line| {
+                if idx == *selected {
+                    at = Some(lines.len());
+                }
+                idx += 1;
+                lines.push(l);
+            };
+            match &app.permissions {
+                None => lines.push(line("Loading permissions…", theme::muted())),
+                Some(p) => {
+                    lines.push(heading("Settings"));
+                    let setting = |name: &str, val: &str, hint: &str| Line {
+                        left: format!("{name}: "),
+                        right: hint.to_string(),
+                        style: theme::text(),
+                        right_style: theme::muted(),
+                        value: Some((val.to_string(), Style::fg(c().accent))),
+                        heading: false,
+                        with_prev: false,
+                        runs: Vec::new(),
+                    };
+                    push_item(&mut lines, setting("Mode", &p.mode, "manual · accept-edits · auto"));
+                    push_item(&mut lines, setting("Outside read", &p.outside_read, "allow · ask · deny"));
+                    push_item(&mut lines, setting("Outside write", &p.outside_write, "allow · ask · deny"));
+                    lines.push(heading("Extra directories"));
+                    for dir in &p.extra_dirs {
+                        push_item(&mut lines, pair(dir.clone(), "d remove", theme::text(), theme::muted()));
+                    }
+                    push_item(&mut lines, pair("Add extra directory…", "path", Style::fg(c().accent), theme::muted()));
+                    if !p.allow.is_empty() {
+                        lines.push(heading("Remembered approvals"));
+                        for pat in &p.allow {
+                            push_item(&mut lines, pair(pat.clone(), "d revoke", theme::text(), theme::muted()));
+                        }
+                        let right = if confirm.as_deref() == Some("all") { "Enter again to confirm" } else { "clear all" };
+                        let rs = if confirm.as_deref() == Some("all") { Style::fg(c().love) } else { theme::muted() };
+                        push_item(&mut lines, pair("Revoke all approvals", right, Style::fg(c().love), rs));
+                    }
+                }
+            }
+            let keys = format!("{} / ←→ switch · d remove · {close}", k("dialog.select.submit"));
+            ("Permissions".into(), lines, at, keys)
+        }
         Dialog::Context { data, scroll } => {
             scrolled = Some(*scroll);
             ("Context Usage".into(), context_lines(app, data.as_ref()), None, format!("↑↓ scroll · {close}"))
@@ -1602,11 +1649,16 @@ mod tests {
     #[test]
     fn the_old_slash_commands_are_palette_actions_that_send_them() {
         let mut app = app_with_session();
-        for (id, text) in [("lykos.mode", "/mode"), ("lykos.permissions", "/permissions"), ("lykos.output_style", "/output-style"), ("lykos.codemode", "/codemode"), ("lykos.credential", "/credential")] {
+        for (id, text) in [("lykos.mode", "/mode"), ("lykos.output_style", "/output-style"), ("lykos.codemode", "/codemode"), ("lykos.credential", "/credential")] {
             assert!(app.palette("").iter().any(|d| d.id == id), "{id} is in the palette");
             let actions = app.run(id, std::time::Instant::now(), 10);
             assert!(matches!(actions.as_deref(), Some([crate::app::Action::Prompt { text: t, .. }]) if t == text), "{id}: {actions:?}");
         }
+        // `/permissions` opens an interactive settings popup rather than printing a report.
+        assert!(app.palette("").iter().any(|d| d.id == "lykos.permissions"));
+        let actions = app.run("lykos.permissions", std::time::Instant::now(), 10);
+        assert!(matches!(app.dialog, Some(Dialog::Permissions { selected: 0, .. })));
+        assert!(matches!(actions.as_deref(), Some([crate::app::Action::Call { method: "permissions.get", .. }])));
     }
 
     #[test]
@@ -2034,6 +2086,50 @@ mod tests {
             prev_skip = next_skip;
         }
         assert!(prev_skip > 0, "viewport actually scrolled down");
+    }
+
+    #[test]
+    fn permissions_popup_switches_mode_outside_rules_dirs_and_approvals() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let now = std::time::Instant::now();
+        let mut app = App::new("/w".into());
+        app.connected();
+        let out = app.open_permissions();
+        assert!(matches!(&out[..], [crate::app::Action::Call { method: "permissions.get", .. }]));
+        assert!(matches!(app.dialog, Some(Dialog::Permissions { selected: 0, .. })));
+        app.on_reply(
+            crate::app::Then::Permissions,
+            Ok(serde_json::json!({
+                "mode": "manual",
+                "outside": { "read": "ask", "write": "deny" },
+                "extraDirs": ["/data/shared"],
+                "allow": ["git status"]
+            })),
+        );
+        let mut buf = Buffer::new(80, 24);
+        draw(&app, &mut buf);
+        let s = screen(&buf);
+        assert!(s.contains("Permissions") && s.contains("Mode: manual") && s.contains("Outside read: ask") && s.contains("/data/shared") && s.contains("git status"), "{s}");
+        // Enter on Mode cycles manual -> accept-edits.
+        let out = app.on_key(key(KeyCode::Enter), now, 10);
+        assert!(matches!(&out[..], [crate::app::Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode accept-edits"));
+        // Down to Outside read, Right cycles ask -> deny.
+        app.on_key(key(KeyCode::Down), now, 10);
+        let out = app.on_key(key(KeyCode::Right), now, 10);
+        assert!(matches!(&out[..], [crate::app::Action::Call { method: "permissions.set", params, .. }] if params["args"] == "outside read deny"));
+        // Down to Outside write, Left cycles deny -> ask.
+        app.on_key(key(KeyCode::Down), now, 10);
+        let out = app.on_key(key(KeyCode::Left), now, 10);
+        assert!(matches!(&out[..], [crate::app::Action::Call { method: "permissions.set", params, .. }] if params["args"] == "outside write ask"));
+        // Down to extra dir, `d` removes it.
+        app.on_key(key(KeyCode::Down), now, 10);
+        let out = app.on_key(key(KeyCode::Char('d')), now, 10);
+        assert!(matches!(&out[..], [crate::app::Action::Call { method: "permissions.set", params, .. }] if params["args"] == "dir remove /data/shared"));
+        // Down to Add extra directory..., Enter opens input dialog.
+        app.on_key(key(KeyCode::Down), now, 10);
+        app.on_key(key(KeyCode::Enter), now, 10);
+        assert!(matches!(app.dialog, Some(Dialog::Input { purpose: crate::app::Purpose::PermissionDir, .. })));
     }
 }
 

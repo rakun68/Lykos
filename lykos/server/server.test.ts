@@ -650,4 +650,31 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       rmSync(cwd, { recursive: true, force: true });
     }
   });
+
+  it("reads and updates project permissions via permissions.get and permissions.set", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-engine-perm-"));
+    const address = engineAddress(dir);
+    const server = new EngineServer({ address, idleSeconds: 60, child, globalDir: dir, log: () => {}, trust: async () => "stored" });
+    await server.listen();
+    const cwd = project();
+    try {
+      const c = await connectEngine(server.address, readOrCreateKey(address));
+      const initial = await c.request<{ mode: string; outside: { read: string; write: string }; extraDirs: string[]; allow: string[] }>("permissions.get", { cwd });
+      assert.equal(initial.mode, "manual");
+      const updated = await c.request<{ mode: string; outside: { read: string; write: string }; report?: string }>("permissions.set", { cwd, args: "mode accept-edits" });
+      assert.equal(updated.mode, "accept-edits");
+      assert.match(updated.report ?? "", /Accept edits/i);
+      const afterOutside = await c.request<{ outside: { read: string; write: string } }>("permissions.set", { cwd, args: "outside read allow" });
+      assert.equal(afterOutside.outside.read, "allow");
+      const reloaded = await c.request<{ mode: string; outside: { read: string; write: string } }>("permissions.get", { cwd });
+      assert.equal(reloaded.mode, "accept-edits");
+      assert.equal(reloaded.outside.read, "allow");
+      await assert.rejects(c.request("permissions.set", { cwd, args: "mode bogus" }), /unknown|invalid|usage/i);
+      c.close();
+    } finally {
+      await server.stop("test");
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

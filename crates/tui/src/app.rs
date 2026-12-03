@@ -98,6 +98,8 @@ pub enum Then {
     LoginStatus(String),
     /// `session.preview`: what a new session would offer, for the lists before one runs.
     Preview,
+    /// `permissions.get` / `permissions.set`: persisted project permissions.
+    Permissions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,6 +117,7 @@ pub enum Purpose {
     Rename { id: String, cwd: String, all: Option<bool> },
     Worktree,
     Cd,
+    PermissionDir,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -183,6 +186,30 @@ pub enum Dialog {
     Login(crate::login::Login),
     /// OpenCode `dialog-message.tsx`: what to do with prompt `item` of the session (`MESSAGE_ACTIONS`).
     Message { item: usize, selected: usize },
+    /// `/permissions`: interactive permission settings for this project.
+    Permissions { selected: usize, confirm: Option<String> },
+}
+
+/// Persisted permission settings for the current project (`permissions.get` / `permissions.set`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PermissionsState {
+    pub mode: String,
+    pub outside_read: String,
+    pub outside_write: String,
+    pub extra_dirs: Vec<String>,
+    pub allow: Vec<String>,
+}
+
+/// One interactive row in `Dialog::Permissions`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PermRow {
+    Mode,
+    OutsideRead,
+    OutsideWrite,
+    ExtraDir(String),
+    AddDir,
+    Allow(String),
+    RevokeAll,
 }
 
 /// The message actions, in the order the dialog lists them: a title and what it does.
@@ -395,6 +422,8 @@ pub struct App {
     pub preview: Option<SessionOptions>,
     /// The model picker's models; `None` until the server answers.
     pub picker: Option<Result<Vec<lykos_client::ProviderModel>, String>>,
+    /// The project's persisted permissions; `None` until `permissions.get` answers.
+    pub permissions: Option<PermissionsState>,
     /// The session tabs as last drawn: each one's columns on the top row, and its session.
     pub tab_hits: RefCell<Vec<(u16, u16, String)>>,
     /// Where the last frame drew the popups, the completion and a request, for the mouse (`mouse.rs`).
@@ -547,6 +576,7 @@ impl App {
             next_specialist: None,
             preview: None,
             picker: None,
+            permissions: None,
             tab_hits: RefCell::new(Vec::new()),
             hits: RefCell::new(crate::mouse::Hits::default()),
             mouse_skip: None,
@@ -1554,6 +1584,21 @@ impl App {
             Then::Diff => self.on_diff(Ok(v)),
             Then::Quiet => {}
             Then::JobLog(id) => self.on_job_log(&id, Ok(v)),
+            Then::Permissions => {
+                let state = PermissionsState {
+                    mode: v["mode"].as_str().unwrap_or("manual").to_string(),
+                    outside_read: v["outside"]["read"].as_str().unwrap_or("ask").to_string(),
+                    outside_write: v["outside"]["write"].as_str().unwrap_or("ask").to_string(),
+                    extra_dirs: serde_json::from_value(v["extraDirs"].clone()).unwrap_or_default(),
+                    allow: serde_json::from_value(v["allow"].clone()).unwrap_or_default(),
+                };
+                self.permissions = Some(state);
+                let n = self.permission_rows().len();
+                if let Some(Dialog::Permissions { selected, confirm }) = &mut self.dialog {
+                    *selected = (*selected).min(n.saturating_sub(1));
+                    *confirm = None;
+                }
+            }
         }
         Vec::new()
     }
@@ -1570,6 +1615,15 @@ impl App {
             }
             Then::Skills => {
                 self.skill_list.get_or_insert_with(Vec::new);
+            }
+            Then::Permissions => {
+                self.permissions.get_or_insert_with(|| PermissionsState {
+                    mode: "manual".into(),
+                    outside_read: "ask".into(),
+                    outside_write: "ask".into(),
+                    extra_dirs: Vec::new(),
+                    allow: Vec::new(),
+                });
             }
             Then::History | Then::Navigate(_) => {
                 self.past.get_or_insert_with(Past::default);
@@ -1892,6 +1946,7 @@ impl App {
         if ids.contains(&"dialog.close") {
             self.dialog = match purpose {
                 Purpose::Worktree => Some(Dialog::Worktrees { selected: 0, confirm: None }),
+                Purpose::PermissionDir => Some(Dialog::Permissions { selected: 0, confirm: None }),
                 _ => None,
             };
             return Vec::new();
@@ -1921,6 +1976,10 @@ impl App {
                     Some(session) => vec![Action::Call { method: "session.move", params: json!({ "session": session, "cwd": value }), then: Then::Started { replaces: Some(session) } }],
                     None => self.need_session(),
                 },
+                Purpose::PermissionDir => {
+                    self.dialog = Some(Dialog::Permissions { selected: 0, confirm: None });
+                    self.set_permission(format!("dir add {value}"))
+                }
             };
         }
         if key.code == KeyCode::Backspace {
@@ -2501,7 +2560,7 @@ impl App {
             "provider.connect" => return Some(self.open_list(List::Providers)),
             "app.server.restart" => return Some(self.restart_server()),
             "lykos.mode" => return Some(self.command("/mode".into())),
-            "lykos.permissions" => return Some(self.command("/permissions".into())),
+            "lykos.permissions" => return Some(self.open_permissions()),
             "lykos.output_style" => return Some(self.command("/output-style".into())),
             "lykos.codemode" => return Some(self.command("/codemode".into())),
             "lykos.credential" => return Some(self.command("/credential".into())),
@@ -2604,6 +2663,7 @@ impl App {
             Dialog::Sessions { query, selected, all, confirm } => return self.sessions_key(key, &ids, query, selected, all, confirm, page),
             Dialog::Timeline { query, selected } => return self.timeline_key(key, &ids, query, selected, page),
             Dialog::Worktrees { selected, confirm } => return self.worktrees_key(key, &ids, selected, confirm, page),
+            Dialog::Permissions { selected, confirm } => return self.permissions_key(key, &ids, selected, confirm),
             Dialog::Input { title, text, purpose } => return self.input_key(key, &ids, title, text, purpose),
             _ => {}
         }
@@ -2622,7 +2682,7 @@ impl App {
                     return self.message_action(item, selected);
                 }
             }
-            Dialog::Palette { .. } | Dialog::Skills { .. } | Dialog::Provider(_) | Dialog::Login(_) | Dialog::Accounts { .. } | Dialog::ModelPicker { .. } | Dialog::List { .. } | Dialog::Sessions { .. } | Dialog::Timeline { .. } | Dialog::Worktrees { .. } | Dialog::Input { .. } => {}
+            Dialog::Palette { .. } | Dialog::Skills { .. } | Dialog::Provider(_) | Dialog::Login(_) | Dialog::Accounts { .. } | Dialog::ModelPicker { .. } | Dialog::List { .. } | Dialog::Sessions { .. } | Dialog::Timeline { .. } | Dialog::Worktrees { .. } | Dialog::Permissions { .. } | Dialog::Input { .. } => {}
             Dialog::Output { .. } => {
                 if has("dialog.select.submit") {
                     self.dialog = None;
@@ -3213,6 +3273,7 @@ impl App {
             Local::Context => return self.open_context(),
             Local::Usage => self.dialog = Some(Dialog::Info { info: Info::Usage }),
             Local::Mcps => self.dialog = Some(Dialog::Info { info: Info::Mcp }),
+            Local::Permissions => return self.open_permissions(),
             Local::Debug => self.dialog = Some(Dialog::Info { info: Info::Debug }),
             Local::Run(id) => return self.run_session(id).unwrap_or_default(),
         }
@@ -3226,6 +3287,128 @@ impl App {
             (Some(session), Some(SessionStatus::Idle)) if self.link == Link::Ready => vec![Action::Prompt { session, text: "/context".into() }],
             _ => Vec::new(),
         }
+    }
+
+    /// `/permissions`: opens the interactive permissions popup and fetches the project's persisted settings.
+    pub fn open_permissions(&mut self) -> Vec<Action> {
+        self.dialog = Some(Dialog::Permissions { selected: 0, confirm: None });
+        vec![Action::Call { method: "permissions.get", params: json!({ "cwd": self.cwd }), then: Then::Permissions }]
+    }
+
+    /// The interactive rows of `Dialog::Permissions`, in display order.
+    pub fn permission_rows(&self) -> Vec<PermRow> {
+        let Some(p) = &self.permissions else { return Vec::new() };
+        let mut rows = vec![PermRow::Mode, PermRow::OutsideRead, PermRow::OutsideWrite];
+        for dir in &p.extra_dirs {
+            rows.push(PermRow::ExtraDir(dir.clone()));
+        }
+        rows.push(PermRow::AddDir);
+        for pat in &p.allow {
+            rows.push(PermRow::Allow(pat.clone()));
+        }
+        if !p.allow.is_empty() {
+            rows.push(PermRow::RevokeAll);
+        }
+        rows
+    }
+
+    /// Persists a `/permissions <args>` change through the server and syncs the live session when one runs.
+    fn set_permission(&mut self, args: String) -> Vec<Action> {
+        let mut out = vec![Action::Call { method: "permissions.set", params: json!({ "cwd": self.cwd, "args": args }), then: Then::Permissions }];
+        if let Some(session) = self.live() {
+            out.push(Action::Prompt { session, text: format!("/permissions {args}") });
+        }
+        out
+    }
+
+    fn permissions_key(&mut self, key: &KeyEvent, ids: &[&str], mut selected: usize, mut confirm: Option<String>) -> Vec<Action> {
+        let has = |id: &str| ids.contains(&id);
+        let rows = self.permission_rows();
+        let n = rows.len();
+        if has("dialog.close") {
+            self.dialog = None;
+            return Vec::new();
+        }
+        let cycle = |cur: &str, vals: &[&str], back: bool| -> String {
+            let i = vals.iter().position(|v| *v == cur).unwrap_or(0);
+            let next = if back { (i + vals.len() - 1) % vals.len() } else { (i + 1) % vals.len() };
+            vals[next].to_string()
+        };
+        if has("dialog.select.submit") || matches!(key.code, KeyCode::Left | KeyCode::Right) {
+            let back = key.code == KeyCode::Left;
+            if let (Some(row), Some(p)) = (rows.get(selected), self.permissions.clone()) {
+                match row {
+                    PermRow::Mode => {
+                        let next = cycle(&p.mode, &["manual", "accept-edits", "auto"], back);
+                        self.dialog = Some(Dialog::Permissions { selected, confirm: None });
+                        return self.set_permission(format!("mode {next}"));
+                    }
+                    PermRow::OutsideRead => {
+                        let next = cycle(&p.outside_read, &["allow", "ask", "deny"], back);
+                        self.dialog = Some(Dialog::Permissions { selected, confirm: None });
+                        return self.set_permission(format!("outside read {next}"));
+                    }
+                    PermRow::OutsideWrite => {
+                        let next = cycle(&p.outside_write, &["allow", "ask", "deny"], back);
+                        self.dialog = Some(Dialog::Permissions { selected, confirm: None });
+                        return self.set_permission(format!("outside write {next}"));
+                    }
+                    PermRow::AddDir if has("dialog.select.submit") => {
+                        self.dialog = Some(Dialog::Input { title: "Add extra directory".into(), text: String::new(), purpose: Purpose::PermissionDir });
+                        return Vec::new();
+                    }
+                    PermRow::RevokeAll if has("dialog.select.submit") => {
+                        if confirm.as_deref() == Some("all") {
+                            self.dialog = Some(Dialog::Permissions { selected: 0, confirm: None });
+                            return self.set_permission("revoke all".into());
+                        }
+                        self.dialog = Some(Dialog::Permissions { selected, confirm: Some("all".into()) });
+                        return Vec::new();
+                    }
+                    _ => {}
+                }
+            }
+            self.dialog = Some(Dialog::Permissions { selected, confirm });
+            return Vec::new();
+        }
+        if matches!(key.code, KeyCode::Char('d') | KeyCode::Delete) {
+            if let Some(row) = rows.get(selected) {
+                match row {
+                    PermRow::ExtraDir(path) => {
+                        let path = path.clone();
+                        self.dialog = Some(Dialog::Permissions { selected, confirm: None });
+                        return self.set_permission(format!("dir remove {path}"));
+                    }
+                    PermRow::Allow(pat) => {
+                        let pat = pat.clone();
+                        self.dialog = Some(Dialog::Permissions { selected, confirm: None });
+                        return self.set_permission(format!("revoke {pat}"));
+                    }
+                    PermRow::RevokeAll => {
+                        if confirm.as_deref() == Some("all") {
+                            self.dialog = Some(Dialog::Permissions { selected: 0, confirm: None });
+                            return self.set_permission("revoke all".into());
+                        }
+                        confirm = Some("all".into());
+                    }
+                    _ => {}
+                }
+            }
+        } else if has("dialog.select.prev") && n > 0 {
+            selected = (selected + n - 1) % n;
+            confirm = None;
+        } else if has("dialog.select.next") && n > 0 {
+            selected = (selected + 1) % n;
+            confirm = None;
+        } else if has("dialog.select.home") {
+            selected = 0;
+            confirm = None;
+        } else if has("dialog.select.end") {
+            selected = n.saturating_sub(1);
+            confirm = None;
+        }
+        self.dialog = Some(Dialog::Permissions { selected, confirm });
+        Vec::new()
     }
 
     /// OpenCode `component/prompt/index.tsx`: up first moves through the input's rows; on the top row it goes to

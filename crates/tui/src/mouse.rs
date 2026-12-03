@@ -146,6 +146,7 @@ impl App {
             Some(Dialog::Sessions { query, confirm, .. }) => self.session_rows(query, confirm.as_deref()).len(),
             Some(Dialog::Timeline { query, .. }) => self.timeline_rows(query).len(),
             Some(Dialog::Worktrees { .. }) => self.worktree_rows().len(),
+            Some(Dialog::Permissions { .. }) => self.permission_rows().len(),
             Some(Dialog::ModelPicker { provider, query, .. }) => self.picker_rows(provider, query).len(),
             Some(Dialog::Accounts { provider, .. }) => self.accounts.as_ref().map_or(0, Vec::len) + self.account_adds(provider).len(),
             Some(Dialog::Queue { .. }) => self.queue.len(),
@@ -168,6 +169,7 @@ impl App {
                 | Dialog::Sessions { selected, .. }
                 | Dialog::Timeline { selected, .. }
                 | Dialog::Worktrees { selected, .. }
+                | Dialog::Permissions { selected, .. }
                 | Dialog::Accounts { selected, .. }
                 | Dialog::ModelPicker { selected, .. },
             ) => Some(*selected),
@@ -193,6 +195,7 @@ impl App {
                 | Dialog::Sessions { selected, .. }
                 | Dialog::Timeline { selected, .. }
                 | Dialog::Worktrees { selected, .. }
+                | Dialog::Permissions { selected, .. }
                 | Dialog::Accounts { selected, .. }
                 | Dialog::ModelPicker { selected, .. },
             ) => *selected = item,

@@ -29,12 +29,13 @@ pub enum Local {
     Context,
     Usage,
     Mcps,
+    Permissions,
     Debug,
     /// A session action (`keymap::DEFS`), P5 #42.
     Run(&'static str),
 }
 
-pub const LOCAL: [(Local, &str, &str); 24] = [
+pub const LOCAL: [(Local, &str, &str); 25] = [
     (Local::Btw, "/btw", "Ask a side question; the answer stays out of the conversation"),
     (Local::Editor, "/editor", "Open the prompt in your editor"),
     (Local::Images, "/images", "View the images attached to the prompt"),
@@ -53,6 +54,7 @@ pub const LOCAL: [(Local, &str, &str); 24] = [
     (Local::Context, "/context", "What fills the context window"),
     (Local::Usage, "/usage", "Tokens, cache and spend"),
     (Local::Mcps, "/mcps", "MCP servers"),
+    (Local::Permissions, "/permissions", "Manage permissions"),
     (Local::Debug, "/debug", "View debug info"),
     (Local::Run("session.list"), "/sessions", "Switch session"),
     (Local::Run("open.menu"), "/open", "Open session or project"),
@@ -68,6 +70,7 @@ pub fn bare(name: &str) -> Option<Local> {
         "/model" => Some(Local::Models),
         "/effort" => Some(Local::Effort),
         "/specialist" => Some(Local::Agents),
+        "/permissions" => Some(Local::Permissions),
         "/login" => Some(Local::Connect),
         "/resume" => Some(Local::Run("session.list")),
         "/new" => Some(Local::Run("session.new")),
