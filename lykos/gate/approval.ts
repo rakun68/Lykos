@@ -124,6 +124,12 @@ export interface ApprovalRequest {
   /** T49.1: the full body to show in the approval modal — the new file's full content for write/edit (there is no old-file diff available at this layer; see approval-modal.ts's module doc), or unset for bash, where `detail` already is the full command. Never truncated by the caller — the modal itself scrolls. */
   body?: string;
   /**
+   * What `body` holds for a write/edit. Absent means the file's new content, which a client diffs against the file on
+   * disk. "text" means it is already what to show (a diff of several files, a plan with its script): diffing it
+   * against `detail` would show the approver a change nobody proposed.
+   */
+  bodyKind?: "text";
+  /**
    * T210/T211: this request is a path-rule ASK (outside the directory, or an `ask` rule), not a
    * mode question. A mode never answers it: Auto and a remembered command approval do not
    * count, only a person at the prompt does. A gate with no person to ask denies it.
@@ -720,7 +726,7 @@ export async function authorizeEditBody(
   await authorize(
     cwd,
     gate,
-    { kind: "edit", summary, detail: absolutePath, body },
+    { kind: "edit", summary, detail: absolutePath, body, bodyKind: "text" },
     { isPath: true },
     denials,
   );

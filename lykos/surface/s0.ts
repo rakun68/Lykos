@@ -459,6 +459,8 @@ export function createAgentUi(opts: AgentUiOptions): AgentUi {
         kind: req.kind,
         summary: req.summary,
         detail: req.detail,
+        // A body that is already what to show (an `apply_plan`'s diffs and script) is the thing being approved.
+        ...(req.bodyKind === "text" && req.body !== undefined ? { body: req.body } : {}),
         ...(req.pathAsk?.protected ? { protected: true } : {}),
         ...(req.kind === "bash" && req.pathAsk !== undefined ? { bashPathAsk: true } : {}),
       };
