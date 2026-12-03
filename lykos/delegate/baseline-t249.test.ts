@@ -280,7 +280,8 @@ describe("T249: a new session is given its baseline before the model runs, and s
     await runSessionChild({
       input,
       write: () => undefined,
-      env: { LYKOS_TRUST_SOURCE: "flag", LYKOS_TRUST_WORKSPACE: "1", T249_RUNS: counter },
+      // The child is spawned with the host's environment: without PATH, macOS's bash finds no `node` (exit 127).
+      env: { ...process.env, LYKOS_TRUST_SOURCE: "flag", LYKOS_TRUST_WORKSPACE: "1", T249_RUNS: counter },
       trustPath: join(home, "trust.json"),
       worktreesRoot: mkdtempSync(join(tmpdir(), "lykos t249 child ")),
       runTask: async (task) => {
@@ -306,7 +307,7 @@ describe("T249: a new session is given its baseline before the model runs, and s
     rmSync(counter, { force: true });
     const one = await drive(repo, { base, context: { files: [], test: COMMAND } });
     const two = await drive(repo, { base, context: { files: [], test: COMMAND } });
-    assert.equal(runs(), 1, `the command ran ${runs()} times; recorded: ${JSON.stringify(ledgerViews(repo).map((v) => v.baseline))}`);
+    assert.equal(runs(), 1, "the second session did not run the command");
     assert.deepEqual(linkedAtRun.slice(-2), [true, true], "each session's baseline was recorded before its model ran");
     const views = ledgerViews(repo);
     const first = views.find((v) => v.session_id === one.sessionId)?.baseline;
