@@ -64,7 +64,7 @@ Commands are dispatched locally without incurring LLM turns:
 - `/model <provider/model>`: Switch active model for the remainder of the session (advisory: next turn may pay for cold prefix).
 - `/effort <off|low|mid|max>`: Adjust reasoning effort level and composer border hue.
 - `/session`: Display current session ID, token totals, and running cost.
-- `/rewind`: Pick an earlier prompt, then restore code and conversation, conversation only, or code only, or summarize from here (or cancel). Summarize asks for an optional note ("add context for the summary (optional)"; Enter with none, Esc back) and makes one model call; the prompt and the turns after it become one summary in context, the files untouched (T265). A conversation rewind or a summarize puts the prompt back in the input box; nothing is deleted and `/rewind` has no redo (`sessions-and-archive.md` §2.2.1). A resumed session lists its prompts from before the resume too; rewinding the conversation to one ends the session and resumes it from its transcript there, same id, the prompt in the input box; summarize is refused for those (T264). Refused while a turn runs.
+- `/rewind`: Pick an earlier prompt, then restore code and conversation, conversation only, or code only, or summarize from here (or cancel). Summarize asks for an optional note ("add context for the summary (optional)"; Enter with none, Esc back) and makes one model call; the prompt and the turns after it become one summary in context, the files untouched (T265). A conversation rewind or a summarize puts the prompt back in the input box; nothing is deleted and `/rewind` has no redo (`sessions-and-archive.md` §2.2.1). A resumed session lists its prompts from before the resume too; rewinding the conversation to one ends the session and resumes it from its transcript there, same id, the prompt in the input box; summarize is refused for those (T264). When background jobs (`bash` or `script`) are running, `/rewind` asks once to stop them before restoring (D16); the model's `rewind` tool refuses while jobs run. Refused while a turn runs.
 - `/undo`, `/redo`: Undo the last prompt, code and conversation, the prompt back in the input box; each `/undo` goes one further. `/redo` takes back every undo since the last prompt at once and is refused once a prompt has been sent (OpenCode `session.undo`, `session.redo`; P5 #42, `sessions-and-archive.md` §2.2.1). Refused while a turn runs.
 - `/export [file]`: Write this session's conversation as Markdown to `file` (relative to the working directory), or with no file put it on the clipboard through OSC 52. Read from the transcript (sessions-and-archive §2.4). A session too large for the terminal's clipboard is refused with a message, never claimed as copied; the file form still works.
 - `/codemode [on|off|only] [--project|--global]`: Show Code Mode's settings, each with the layer that set it, and whether this session runs it (bare); or write `engine.codemode` for the next session. The session's tool list never changes (P24 T310).
@@ -615,8 +615,18 @@ and the `terminal.*` actions of `app.tsx` at `4332e24`.
 - **Background:** a shell call that holds the turn for 3 s adds `Press ctrl+b to move running work to
   the background` under the transcript. `Ctrl+B` (`session.background`) calls the engine server's
   `session.background`: the call becomes a job, its output goes to the job's log, and the turn goes
-  on. `Ctrl+B` does nothing while no shell call holds the turn.
-- **Composer:** the footer shows what runs, `down 1 script · 2 subagents · 1 shell`. `Down` at the
+  on. `Ctrl+B` does nothing while no shell call holds the turn. A Code Mode script that runs past
+  `engine.codemode.background_after_ms` (default `600000` ms; `0` stays in foreground) moves to the
+  background automatically as a `script` job (capped by `engine.codemode.max_background`, default `4`).
+  When any background job ends while the session is idle, an automatic wake turn starts up to
+  `jobs.max_automatic_turns` (default `5`, D13); past that cap, the UI displays `"N job result(s) waiting"`
+  until the next human prompt.
+- **Code Mode rows and breaker (P24 T317):** each `codemode` call renders as one collapsible row
+  showing its summary (nested call count and duration); expanding it reveals its nested calls indented
+  underneath, keeping the script body collapsed by default. When the per-session breaker trips
+  (`engine.codemode.breaker_failures`, default `3`), the status line shows the breaker state via
+  `UsageData.codemodeStatus`.
+- **Composer:** the footer shows what runs, e.g. `1 shell, 2 scripts` (`down 1 script · 2 subagents · 1 shell`). `Down` at the
   end of the prompt (`session.child.first`) opens the composer in the prompt box's place, on the
   first busy tab. `←` `→` change tab, `↑` `↓` move (`↑` on the first row closes it), `Esc` closes.
 

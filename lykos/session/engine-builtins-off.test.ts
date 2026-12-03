@@ -1,6 +1,8 @@
-// P23 (#62): Engine 1.6.1 ships built-in extensions (codemode, tool-search, mcp, llama.cpp) and idle
-// cache warming. Lykos keeps its own versions until a measurement decides the overlap (ADR-0065,
-// decision 9), so a booted session must load none of them and must veto every warm request.
+// P23 (#62), updated P24 (ADR-0066): Engine 1.6.1 ships built-in extensions (codemode, tool-search,
+// mcp, llama.cpp) and idle cache warming. Lykos never loads Engine's `builtin:*` extensions through
+// discovery and vetoes every warm request (ADR-0065, decision 9). Code Mode is loaded from config
+// (`engine.codemode.enabled`, ADR-0066) through Lykos's own SDK extension wrapper rather than
+// `builtin:codemode`.
 //
 // The session here is Engine's real `createAgentSession`, given the resource loader and settings
 // manager `boot` built: the guard is tested against what boot actually hands Engine.

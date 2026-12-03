@@ -634,6 +634,13 @@ delegation:
                               # dependency), run on base..head with the reviewer role's model and key, resolved by
                               # Lykos and handed in by environment. Its comments are findings without a check.
 
+# Background jobs and automatic wake turns (P24 T319, D13)
+jobs:
+  max_automatic_turns: 5      # int >= 0 (default: 5). Maximum consecutive automatic turns started when
+                              # background jobs (`bash` or `script`) finish while an interactive session is
+                              # idle. Once reached, completed job notices wait for the next human prompt.
+                              # Headless runs (`lykos run`) are not capped by this key (D15).
+
 # Terminal user interface
 ui:
   theme: "sky"                # "sky" | "mono" | "rose-pine" | "nord" | ...
@@ -901,8 +908,9 @@ These environment variables participate in the standard config precedence hierar
 | `engine.terminal.{show_images, image_width_cells, clear_on_shrink, show_terminal_progress, hyperlinks, images, true_color}` | `terminal.*` | Terminal rendering capabilities |
 | `engine.markdown.{code_block_indent, mermaid}` | `markdown.*` | Markdown rendering settings |
 | `engine.notices.{cache_misses, cache_warming, compaction_costs, reasoning_drops}` | `notices.*` | Runtime notice toggles |
-| `engine.codemode.{mode, inline_budget}` | `codemode.*` | Code Mode: `mode` is `on` (direct tools stay declared, each with a `tools.x(args)` line) or `only` (only `codemode` is declared); `inline_budget` is the engine's inline output budget. Read once at boot (P24) |
-| `engine.codemode.{enabled, background_after_ms, max_background, breaker_failures, ask}` | Lykos only | `enabled` (default `false`) loads the `codemode` tool at boot; a specialist's `codemode: on\|only\|off` overrides it. `background_after_ms` (600000), `max_background` (4), `breaker_failures` (3), `ask` (`false`) are read by later P24 tickets. Unknown keys, a mode other than `on`/`only`, and numbers below their minimum are refused with the key's path and file. `/codemode` and `lykos config codemode` show each value and the layer that set it; `/codemode on\|off\|only [--project\|--global]` writes the project config (else the global one) and takes effect from the next session |
+| `engine.codemode.{mode, inline_budget}` | `codemode.*` | Code Mode (P24, ADR-0066): `mode` (default `"on"`) is `"on"` (direct tools stay declared, each with a `tools.x(args)` line) or `"only"` (only `codemode` is declared); `inline_budget` (int >= 0, default engine's `3000`) is the engine's inline output budget. Read once at boot |
+| `engine.codemode.{enabled, background_after_ms, max_background, breaker_failures, ask}` | Lykos only | `enabled` (bool, default `false` during P24, `true` from P24 close, D5) loads the `codemode` tool at boot; a specialist's `codemode: on\|only\|off` overrides it. `background_after_ms` (int >= 0, default `600000`, D7; `0` keeps scripts in the foreground) moves long scripts to `JobRegistry`; `max_background` (int >= 0, default `4`, D14) caps concurrent background scripts; `breaker_failures` (int >= 1, default `3`, D3/D9) trips the per-session breaker after consecutive script failures; `ask` (bool, default `false`, S8) requires one approval of the whole script before running. Unknown keys, a mode other than `on`/`only`, and numbers below their minimum are refused with the key's path and file. `/codemode` and `lykos config codemode` show each value and the layer that set it; `/codemode on\|off\|only [--project\|--global]` writes the project config (else the global one) and takes effect from the next session |
+| `jobs.max_automatic_turns` | Lykos only | int >= 0, default `5` (P24 T319, D13). Maximum consecutive automatic turns started in an interactive session when background jobs (`bash` or `script`) finish while idle; headless runs are not capped by this setting (D15) |
 
 ### Upgrading an existing Lykos home (#69)
 
