@@ -211,11 +211,15 @@ describe("P24 T319: job wake, headless waits, rewind stops jobs", () => {
       config: bgConfig(0),
       files: { "a.txt": "hello\n" },
       script: [
-        // Start a fast shell job via hub start; it leaves a marker when it is done.
-        reply(call("tool_call", { name: "hub", arguments: { op: "start", command: `node -e "setTimeout(() => { require('fs').writeFileSync('midturn.done', ''); console.log('midturn') }, 150)"` } })),
-        // Bash waits for the marker, then a little longer for the job's exit to be seen, so the job ends inside this
-        // turn however slow the machine (a fixed sleep lost the race on macOS CI).
-        reply(call("bash", { command: `node -e "const t = setInterval(() => { if (require('fs').existsSync('midturn.done')) { clearInterval(t); setTimeout(() => console.log('wait'), 500) } }, 20)"` })),
+        // Start a fast shell job via hub start.
+        reply(call("tool_call", { name: "hub", arguments: { op: "start", command: `node -e "setTimeout(() => console.log('midturn'), 150)"` } })),
+        // Bash polls until the job's process is gone (reaped by the session), then waits a little for its close to
+        // land, so the job ends inside this turn however slow the machine (fixed sleeps lost the race on CI).
+        (ctx) => {
+          const pid = /pid (\d+)/.exec(lastToolResult(ctx).text)?.[1];
+          assert.ok(pid !== undefined, "hub start reports the job's pid");
+          return reply(call("bash", { command: `node -e "const t = setInterval(() => { try { process.kill(${pid}, 0) } catch { clearInterval(t); setTimeout(() => console.log('wait'), 500) } }, 20)"` }));
+        },
         // The next tool result carries the job completion notice
         (ctx) => {
           sawNoticeOnToolResult = lastToolResult(ctx).text;
