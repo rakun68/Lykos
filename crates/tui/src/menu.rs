@@ -34,7 +34,7 @@ pub enum Local {
     Run(&'static str),
 }
 
-pub const LOCAL: [(Local, &str, &str); 23] = [
+pub const LOCAL: [(Local, &str, &str); 24] = [
     (Local::Btw, "/btw", "Ask a side question; the answer stays out of the conversation"),
     (Local::Editor, "/editor", "Open the prompt in your editor"),
     (Local::Images, "/images", "View the images attached to the prompt"),
@@ -45,6 +45,7 @@ pub const LOCAL: [(Local, &str, &str); 23] = [
     (Local::Help, "/help", "Every key, and the config layer that set it"),
     // OpenCode's slash names for its lists (`app.tsx`).
     (Local::Models, "/model", "Switch model"),
+    (Local::Effort, "/effort", "Switch effort"),
     (Local::Agents, "/agents", "Switch specialist"),
     (Local::Themes, "/themes", "Switch theme"),
     (Local::Connect, "/connect", "Connect a provider"),
@@ -267,6 +268,8 @@ mod tests {
         assert_eq!(bare_of("/login"), Some(true), "bare, it opens its list");
         assert_eq!(bare_of("/followup"), Some(false));
         assert_eq!(bare_of("/model"), Some(true));
+        assert_eq!(bare_of("/effort"), Some(true));
+        assert_eq!(commands("eff", &[])[0].pick, Pick::Local(Local::Effort));
         assert_eq!(all_commands(&theirs).iter().filter(|e| e.label.starts_with("/model")).count(), 1, "one /model, no /models");
         assert_eq!(bare_of("/btw"), Some(false));
         assert!(is_image("a/B.PNG") && !is_image("a.rs"));
