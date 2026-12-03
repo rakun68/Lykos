@@ -27,7 +27,7 @@
 // pointed at: `grep` and `find` use ripgrep and fd, which do not follow symlinks
 // unless asked, so naming a directory is the point at which a link is crossed.
 
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import type { ToolDefinition } from "@lykos/coding-agent";
 import {
@@ -41,27 +41,7 @@ import {
 import { decidePath, type PathAccess, type PathContext, type PathDecisionResult, type PathRule } from "../gate/path-rules.js";
 import { rememberExtraDir } from "../gate/permissions.js";
 import { resolveEditPath } from "./edit.js";
-
-/** The deepest existing ancestor of `absolute`, resolved, with the missing tail put back. */
-function realpathOfNearest(absolute: string): string {
-  let existing = absolute;
-  const tail: string[] = [];
-  while (!existsSync(existing)) {
-    const parent = dirname(existing);
-    if (parent === existing) break;
-    tail.unshift(parse(existing).base);
-    existing = parent;
-  }
-  let real: string;
-  try {
-    real = realpathSync.native(existing);
-  } catch {
-    // A component that cannot be read: use what the path says, so the
-    // comparison still happens and is not skipped.
-    real = existing;
-  }
-  return tail.length === 0 ? real : join(real, ...tail);
-}
+import { realpathOfNearest } from "../real-path.js";
 
 function insideRoot(root: string, target: string): boolean {
   const rel = relative(root, target);

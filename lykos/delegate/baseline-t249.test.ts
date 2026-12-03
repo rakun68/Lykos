@@ -306,7 +306,7 @@ describe("T249: a new session is given its baseline before the model runs, and s
     rmSync(counter, { force: true });
     const one = await drive(repo, { base, context: { files: [], test: COMMAND } });
     const two = await drive(repo, { base, context: { files: [], test: COMMAND } });
-    assert.equal(runs(), 1, "the second session did not run the command");
+    assert.equal(runs(), 1, `the command ran ${runs()} times; recorded: ${JSON.stringify(ledgerViews(repo).map((v) => v.baseline))}`);
     assert.deepEqual(linkedAtRun.slice(-2), [true, true], "each session's baseline was recorded before its model ran");
     const views = ledgerViews(repo);
     const first = views.find((v) => v.session_id === one.sessionId)?.baseline;

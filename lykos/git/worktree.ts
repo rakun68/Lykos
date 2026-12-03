@@ -23,6 +23,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { hostGit, probeGit, type GitRun } from "./host-git.js";
 import { unlinkLinksUnder } from "./links.js";
+import { realpathOfNearest } from "../real-path.js";
 
 export const BRANCH_PREFIX = "lykos/";
 
@@ -319,8 +320,10 @@ export function removeNamedWorktree(input: { workspace: string; projectId: strin
 }
 
 /** Windows paths compare without case; git prints them with forward slashes. */
+/** One place under two spellings is one place: git lists a worktree resolved (macOS's /var is /private/var). */
 function samePath(a: string, b: string): boolean {
-  return process.platform === "win32" ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b);
+  const [x, y] = [realpathOfNearest(resolve(a)), realpathOfNearest(resolve(b))];
+  return process.platform === "win32" ? x.toLowerCase() === y.toLowerCase() : x === y;
 }
 
 /**

@@ -331,7 +331,11 @@ export function matchesRule(rawPattern: string, absPath: string, ctx: PathContex
 
   const isAbsolute = pat.startsWith("/") || /^[A-Za-z]:\//.test(pat);
   if (isAbsolute) {
-    return patternToRegex(pat, isWindows).test(absPath);
+    if (patternToRegex(pat, isWindows).test(absPath)) return true;
+    // A folder the pattern names may itself be a link (macOS's /etc is /private/etc, /var is /private/var), and
+    // decidePath also judges the resolved path: the pattern is matched in its resolved spelling too.
+    const real = resolvedPattern(pat);
+    return real !== undefined && patternToRegex(real, isWindows).test(absPath);
   }
 
   const rel = getRelativePath(absPath, ctx.cwd, isWindows);
@@ -355,6 +359,17 @@ function getRealpath(p: string): string | undefined {
     }
     return undefined;
   }
+}
+
+/** `pat` with the folder before its first wildcard resolved, or undefined when resolving changes nothing. */
+function resolvedPattern(pat: string): string | undefined {
+  const wild = pat.search(/[*?]/);
+  const cut = pat.lastIndexOf("/", wild === -1 ? pat.length : wild);
+  if (cut <= 0 || /^[A-Za-z]:$/.test(pat.slice(0, cut))) return undefined;
+  const real = getRealpath(pat.slice(0, cut));
+  if (real === undefined) return undefined;
+  const realNorm = normalizeSlash(real).replace(/\/+$/, "");
+  return realNorm === pat.slice(0, cut) ? undefined : realNorm + pat.slice(cut);
 }
 
 function negationAppliesToRule(neg: PathRule, posRule: PathRule): boolean {
@@ -442,7 +457,12 @@ function decideSinglePath(
     };
   }
 
-  if (isInside(absPath, ctx.cwd, isWindows) || ctx.extraDirs.some((d) => isInside(absPath, d, isWindows))) {
+  const roots = [ctx.cwd, ...ctx.extraDirs];
+  if (roots.some((d) => isInside(absPath, d, isWindows))) return { decision: "allow" };
+  // A root and a path may be spelled on two sides of a link (an extra directory is remembered resolved, macOS's
+  // /var is /private/var): a path whose resolved spelling lies under a root's resolved spelling is inside it.
+  const real = getRealpath(absPath);
+  if (real !== undefined && roots.some((d) => isInside(real, getRealpath(d) ?? d, isWindows))) {
     return { decision: "allow" };
   }
 

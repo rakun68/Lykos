@@ -17,6 +17,7 @@ import { call, reply, runScriptedSession, say } from "../cli/scripted-session.js
 import { runSessionChild } from "../cli/session-child.js";
 import { encodeFrame, parseFrame, PROTOCOL_VERSION, type Frame, type SessionRequest } from "../delegate/session-protocol.js";
 import { PassThrough } from "node:stream";
+import { realpathOfNearest } from "../real-path.js";
 
 describe("T213 integration: delegated sessions and subagent inheritance", () => {
   it("a delegated write outside the directory is denied and appears in the MCP result's `denied`", async () => {
@@ -258,8 +259,8 @@ describe("T213 integration: delegated sessions and subagent inheritance", () => 
       );
 
       assert.equal(parentRequests.length, 1);
-      // The gate sees the absolute path; on Windows "/tmp/x" resolves to "C:\tmp\x".
-      const probe = resolve("/tmp/outside-probe.txt");
+      // The gate shows where the path really points: on Windows "/tmp/x" is "C:\tmp\x", on macOS /tmp is /private/tmp.
+      const probe = realpathOfNearest(resolve("/tmp/outside-probe.txt"));
       assert.equal(parentRequests[0]!.summary, "[explore] read /tmp/outside-probe.txt");
       assert.equal(parentRequests[0]!.detail, probe);
     } finally {
