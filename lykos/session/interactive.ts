@@ -79,7 +79,7 @@ export const PLAN_CONTINUE_AUTO = "yes — continue in Auto";
 export const PLAN_CONTINUE_MANUAL = "yes — continue in Manual, approving each step";
 export const PLAN_STAY = "no — keep planning";
 import { transcriptDir, type RecoveryEvent } from "./transcript.js";
-import type { TranscriptRecord } from "./replay.js";
+import { injectReplayIntoSession, type TranscriptRecord } from "./replay.js";
 import { sessionMarkdown } from "./export-markdown.js";
 import { builtinProviderDecls, cacheModelsPath, generateProviderConfig, specialistModelSpec, resolveBootModel } from "../config/providers.js";
 import { assertHostProviderUsable, assertSpecialistProviderUsable } from "../config/specialist-credentials.js";
@@ -1323,7 +1323,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     const modeNotice = opts.takeModeNotice?.();
     const outputStyleNotice = opts.takeOutputStyleNotice?.();
     const notices = [specialistNotice, modeNotice, outputStyleNotice].filter(Boolean).join("\n\n");
-    const text = notices ? `${notices}\n\n${rawText}` : rawText;
+    const text = notices ? `<system-reminder>\n${notices}\n</system-reminder>\n\n${rawText}` : rawText;
     const verdict = checkStandaloneBudget({ prompt: text, ledgerPath, config, modelSpec });
     if (verdict.tripped) {
       chrome(`lykos: blocked — ${verdict.reason}`);
@@ -2060,10 +2060,7 @@ export async function injectReplay(
   recorder?.continues(plan);
   // T264: the prompts before this process, so the rewind picker reaches them too.
   rewind?.continues(plan);
-  await session.sendCustomMessage?.(
-    { customType: "lykos_resume", content: plan.replayText, display: false },
-    { triggerTurn: false },
-  );
+  await injectReplayIntoSession(session, plan.replayText);
 }
 
 /**

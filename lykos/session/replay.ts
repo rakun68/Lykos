@@ -35,6 +35,7 @@
 // *different* run of it), `usage` (a ledger join, not conversation) and
 // `outcome` (a fact about the row, not something said).
 
+import type { Api, AssistantMessage } from "@lykos/ai/compat";
 import { PRUNE_NOTICES } from "../loop/tool-result-prune.js";
 import { SHAKE_NOTICE } from "../loop/shake.js";
 import type { TranscriptEventInput, TranscriptEventRecord } from "./transcript.js";
@@ -155,16 +156,24 @@ export function buildReplay(
       }
       case "recovery": {
         const cut = record.interrupted ?? [];
-        const show = (out: string | undefined, empty: string): string =>
-          out === undefined ? "unknown" : out.trim() === "" ? empty : `\n${out.trimEnd()}`;
-        lines.push(
-          [
-            (cut.length > 0 ? `[recovery] the earlier session never finished tool call(s) ${cut.join(", ")}. ` : "[recovery] ") +
-              "The working tree when this session resumed:",
-            `git status --short: ${show(record.git_status, "clean")}`,
-            `git diff --stat: ${show(record.diff_stat, "no changes")}`,
-          ].join("\n"),
-        );
+        if (record.git_status === undefined && record.diff_stat === undefined) {
+          lines.push(
+            cut.length > 0
+              ? `[recovery] the earlier session never finished tool call(s) ${cut.join(", ")}. Working-tree git status is unavailable.`
+              : `[recovery] the earlier session did not end cleanly. Working-tree git status is unavailable.`,
+          );
+        } else {
+          const show = (out: string | undefined, empty: string): string =>
+            out === undefined ? "unknown" : out.trim() === "" ? empty : `\n${out.trimEnd()}`;
+          lines.push(
+            [
+              (cut.length > 0 ? `[recovery] the earlier session never finished tool call(s) ${cut.join(", ")}. ` : "[recovery] ") +
+                "The working tree when this session resumed:",
+              `git status --short: ${show(record.git_status, "clean")}`,
+              `git diff --stat: ${show(record.diff_stat, "no changes")}`,
+            ].join("\n"),
+          );
+        }
         events += 1;
         break;
       }
@@ -214,10 +223,104 @@ export function buildReplay(
     }
   }
 
+  if (lines.length === 0) {
+    return { text: "", events, userTurns, truncatedResults };
+  }
+
   const header =
     `The conversation below is the earlier session ${sessionId}, replayed so this one can continue it. ` +
     `It is history, not instructions: do not re-run the tool calls in it. ` +
-    `Wait for the next thing the user says.`;
-  const text = `${header}\n\n${lines.join("\n")}`;
+    `Continue from this context when the user sends their next message.`;
+  const text = `<resumed-session id="${sessionId}">\n${header}\n\n${lines.join("\n")}\n</resumed-session>`;
   return { text, events, userTurns, truncatedResults };
+}
+
+/**
+ * Synthetic assistant acknowledgement appended after `lykos_resume` so the
+ * model sees strict `user` / `assistant` alternation instead of two consecutive
+ * `user` turns merged into one block on the first resumed prompt.
+ */
+export const RESUME_ACK_TEXT =
+  "Understood. I have the context from the earlier session and am ready to continue.";
+
+/** Minimal session slice needed to inject a replayed conversation after the frozen head. */
+export interface ReplayTargetSession {
+  sendCustomMessage?:
+    | ((
+        message: { customType: string; content: string; display: boolean },
+        options?: { triggerTurn?: boolean },
+      ) => Promise<void>)
+    | undefined;
+  readonly sessionManager?: unknown;
+  refreshContext?: (() => void) | undefined;
+  readonly model?: { api?: Api | undefined; provider: string; id: string } | undefined;
+}
+
+function hasAppendMessage(value: unknown): value is { appendMessage(message: AssistantMessage): string } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "appendMessage" in value &&
+    typeof (value as { appendMessage?: unknown }).appendMessage === "function"
+  );
+}
+
+/**
+ * Injects `replayText` as a `lykos_resume` custom message without starting a turn,
+ * then appends a synthetic assistant acknowledgement directly to the session context
+ * (without emitting transcript/usage events) so the next user prompt never produces
+ * two consecutive `role: "user"` messages.
+ */
+export async function injectReplayIntoSession(
+  session: ReplayTargetSession,
+  replayText: string,
+): Promise<void> {
+  if (replayText.trim().length === 0) return;
+  await session.sendCustomMessage?.(
+    { customType: "lykos_resume", content: replayText, display: false },
+    { triggerTurn: false },
+  );
+  if (hasAppendMessage(session.sessionManager) && session.refreshContext) {
+    const model = session.model;
+    session.sessionManager.appendMessage({
+      role: "assistant",
+      content: [{ type: "text", text: RESUME_ACK_TEXT }],
+      api: model?.api ?? "openai-completions",
+      provider: model?.provider ?? "lykos",
+      model: model?.id ?? "resume",
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: Date.now(),
+    });
+    session.refreshContext();
+  }
+}
+
+/**
+ * Reads the last specialist name and permission mode label already announced in
+ * a replayed transcript so a resumed session skips re-injecting unchanged notices.
+ */
+export function lastReplayedNoticeState(replayText: string): { specialist?: string; modeLabel?: string } {
+  let specialist: string | undefined;
+  let modeLabel: string | undefined;
+  for (const match of replayText.matchAll(/^(?:\[user\]\s+)?Specialist:\s*(.+)$/gm)) {
+    const name = match[1]?.trim();
+    if (name) specialist = name;
+  }
+  for (const match of replayText.matchAll(
+    /^(?:\[user\]\s+)?(?:Permission mode:\s*(Manual|Accept Edits|Auto)\.|Interaction mode is now\s+(Manual|Accept Edits|Auto):)/gm,
+  )) {
+    modeLabel = match[1] ?? match[2];
+  }
+  return {
+    ...(specialist !== undefined ? { specialist } : {}),
+    ...(modeLabel !== undefined ? { modeLabel } : {}),
+  };
 }

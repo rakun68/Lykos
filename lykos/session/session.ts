@@ -42,6 +42,7 @@ import { sessionRoleModel } from "../config/roles.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { computeHitQuality, type HitQualityToolCall } from "./hit-quality.js";
+import { injectReplayIntoSession } from "./replay.js";
 import { type AgentSession, type ModelRuntime, type AgentSessionEvent } from "@lykos/coding-agent";
 import { createLykosModelRuntime, forwardRotationsToSink, RotationRelay, type Provider } from "./model-runtime.js";
 import { formatAuthenticationFailure } from "../credentials/auth-failure.js";
@@ -1828,10 +1829,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
     // T57's `injectReplay`, for this shape: the marker first, then the
     // conversation appended after the frozen head without starting a turn.
     recorder?.continues(input.resume);
-    await session.sendCustomMessage(
-      { customType: "lykos_resume", content: input.resume.replayText, display: false },
-      { triggerTurn: false },
-    );
+    await injectReplayIntoSession(session, input.resume.replayText);
   }
   recorder?.userMessage(input.prompt);
 

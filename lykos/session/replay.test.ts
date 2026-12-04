@@ -1,0 +1,272 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { AssistantMessage } from "@lykos/ai/compat";
+import {
+  buildReplay,
+  injectReplayIntoSession,
+  lastReplayedNoticeState,
+  RESUME_ACK_TEXT,
+  type ReplayTargetSession,
+  type TranscriptRecord,
+} from "./replay.js";
+import { runInteractiveStandaloneSession, type LineSource } from "./interactive.js";
+import { runResume } from "../cli/resume.js";
+import { reply, say, SCRIPTED_MODEL, scriptedWorld, type ModelContext } from "../cli/scripted-session.js";
+import type { ApprovalGate } from "../gate/approval.js";
+
+const allowAllGate: ApprovalGate = {
+  async request() {
+    return "allow";
+  },
+};
+
+class Lines implements LineSource {
+  constructor(private readonly lines: string[]) {}
+  async next(): Promise<string | null> {
+    return this.lines.shift() ?? null;
+  }
+  close(): void {
+    this.lines.length = 0;
+  }
+}
+
+describe("buildReplay", () => {
+  it("wraps replayed turns in explicit <resumed-session> tags without the Wait instruction", () => {
+    const records: TranscriptRecord[] = [
+      { ts_utc: "2026-12-04T00:00:00Z", turn_index: 0, kind: "user_message", text: "hi bro" },
+      { ts_utc: "2026-12-04T00:00:01Z", turn_index: 1, kind: "assistant_message", text: "hey", final: false },
+    ];
+    const bundle = buildReplay("sess-1", records);
+    assert.ok(bundle.text.startsWith('<resumed-session id="sess-1">\n'));
+    assert.ok(bundle.text.endsWith("\n</resumed-session>"));
+    assert.match(bundle.text, /replayed so this one can continue it/);
+    assert.doesNotMatch(bundle.text, /Wait for the next thing the user says/);
+    assert.match(bundle.text, /\[user\] hi bro/);
+    assert.match(bundle.text, /\[assistant\] hey/);
+  });
+
+  it("returns empty text when there are no replayable events", () => {
+    const bundle = buildReplay("sess-empty", []);
+    assert.equal(bundle.text, "");
+    assert.equal(bundle.events, 0);
+    assert.equal(bundle.userTurns, 0);
+  });
+
+  it("omits unknown git status/diff noise for non-git recovery events", () => {
+    const records: TranscriptRecord[] = [
+      { ts_utc: "2026-12-04T00:00:00Z", turn_index: 0, kind: "user_message", text: "hi" },
+      { ts_utc: "2026-12-04T00:00:01Z", turn_index: 1, kind: "recovery" },
+    ];
+    const bundle = buildReplay("sess-nogit", records);
+    assert.match(bundle.text, /Working-tree git status is unavailable/);
+    assert.doesNotMatch(bundle.text, /git status --short: unknown/);
+    assert.doesNotMatch(bundle.text, /git diff --stat: unknown/);
+  });
+
+  it("preserves git status and diff output when recovery has git data", () => {
+    const records: TranscriptRecord[] = [
+      { ts_utc: "2026-12-04T00:00:00Z", turn_index: 0, kind: "recovery", git_status: " M a.ts", diff_stat: "a.ts | 1 +" },
+    ];
+    const bundle = buildReplay("sess-git", records);
+    assert.match(bundle.text, /git status --short: \n M a\.ts/);
+    assert.match(bundle.text, /git diff --stat: \na\.ts \| 1 \+/);
+  });
+});
+
+describe("injectReplayIntoSession", () => {
+  it("appends a synthetic assistant acknowledgement after lykos_resume and refreshes context", async () => {
+    const custom: Array<{ customType: string; content: string; display: boolean }> = [];
+    const appended: AssistantMessage[] = [];
+    let refreshed = 0;
+    const session: ReplayTargetSession = {
+      model: { api: "openai-responses", provider: "omniroute", id: "bpm/deepseek" },
+      async sendCustomMessage(msg) {
+        custom.push(msg);
+      },
+      sessionManager: {
+        appendMessage(msg: AssistantMessage) {
+          appended.push(msg);
+          return "ack-1";
+        },
+      },
+      refreshContext() {
+        refreshed += 1;
+      },
+    };
+
+    await injectReplayIntoSession(session, "<resumed-session id=\"s1\">history</resumed-session>");
+
+    assert.equal(custom.length, 1);
+    assert.equal(custom[0]!.customType, "lykos_resume");
+    assert.equal(appended.length, 1);
+    assert.equal(appended[0]!.role, "assistant");
+    assert.deepEqual(appended[0]!.content, [{ type: "text", text: RESUME_ACK_TEXT }]);
+    assert.equal(appended[0]!.provider, "omniroute");
+    assert.equal(appended[0]!.model, "bpm/deepseek");
+    assert.equal(refreshed, 1);
+  });
+
+  it("skips injection when replayText is empty", async () => {
+    let called = false;
+    const session: ReplayTargetSession = {
+      async sendCustomMessage() {
+        called = true;
+      },
+    };
+    await injectReplayIntoSession(session, "   ");
+    assert.equal(called, false);
+  });
+});
+
+describe("lastReplayedNoticeState", () => {
+  it("reads legacy [user]-prefixed and <system-reminder>-wrapped notices and tracks mode switches", () => {
+    const legacy = [
+      "[user] Specialist: build",
+      "",
+      "Permission mode: Manual.",
+      "",
+      "hi bro",
+    ].join("\n");
+    assert.deepEqual(lastReplayedNoticeState(legacy), { specialist: "build", modeLabel: "Manual" });
+
+    const switched = [
+      "[user] <system-reminder>",
+      "Specialist: plan",
+      "",
+      "Permission mode: Manual.",
+      "</system-reminder>",
+      "",
+      "[user] <system-reminder>",
+      "Interaction mode is now Auto: approves safe work on its own.",
+      "</system-reminder>",
+    ].join("\n");
+    assert.deepEqual(lastReplayedNoticeState(switched), { specialist: "plan", modeLabel: "Auto" });
+  });
+});
+
+describe("resumed session message alternation and notices", () => {
+  it("keeps strict user/assistant alternation on resume and omits duplicate specialist/mode boilerplate", async () => {
+    let turn1Ctx: ModelContext | undefined;
+    let resumedCtx: ModelContext | undefined;
+    const world = await scriptedWorld({
+      script: [
+        (ctx) => {
+          turn1Ctx = ctx;
+          return reply(say("hey there"));
+        },
+        (ctx) => {
+          resumedCtx = ctx;
+          return reply(say("hello again"));
+        },
+      ],
+    });
+
+    const first = await runInteractiveStandaloneSession({
+      workspace: world.workspace,
+      ledgerPath: world.ledgerPath,
+      model: SCRIPTED_MODEL,
+      nativeProviders: [world.provider],
+      lineSource: new Lines(["hi bro", "/exit"]),
+      interactionModes: true,
+      approvalGate: allowAllGate,
+      askOutcome: false,
+    });
+    assert.equal(first.status, "ok");
+    const sessionId = first.sessionId;
+
+    const turn1User = turn1Ctx!.messages.filter((m) => m.role === "user");
+    assert.equal(turn1User.length, 1);
+    const turn1Text = JSON.stringify(turn1User[0]!.content);
+    assert.match(turn1Text, /<system-reminder>/);
+    assert.match(turn1Text, /Specialist: build/);
+    assert.match(turn1Text, /Permission mode: Manual\./);
+    assert.doesNotMatch(turn1Text, /Interaction mode is now/, "no redundant mode-switch sentence on turn 1");
+
+    const exitCode = await runResume(world.workspace, world.ledgerPath, sessionId, {
+      yes: true,
+      launch: async (input) => {
+        const res = await runInteractiveStandaloneSession({
+          workspace: world.workspace,
+          ledgerPath: world.ledgerPath,
+          model: SCRIPTED_MODEL,
+          nativeProviders: [world.provider],
+          lineSource: new Lines(["alo", "/exit"]),
+          interactionModes: true,
+          approvalGate: allowAllGate,
+          askOutcome: false,
+          resume: input.resume,
+        });
+        return res.status === "ok" ? { status: "ok", sessionId: res.sessionId } : { status: "error", message: res.message };
+      },
+    });
+    assert.equal(exitCode, 0);
+    world.check();
+    assert.equal(world.unusedSteps(), 0);
+
+    const roles = resumedCtx!.messages.map((m) => m.role);
+    assert.deepEqual(roles, ["user", "assistant", "user"], `expected strict alternation, got ${JSON.stringify(roles)}`);
+    const replayMsg = JSON.stringify(resumedCtx!.messages[0]!.content);
+    const ackMsg = JSON.stringify(resumedCtx!.messages[1]!.content);
+    const aloMsg = JSON.stringify(resumedCtx!.messages[2]!.content);
+    assert.match(replayMsg, /<resumed-session id=/);
+    assert.match(replayMsg, /<\/resumed-session>/);
+    assert.match(ackMsg, new RegExp(RESUME_ACK_TEXT.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.match(aloMsg, /alo/);
+    assert.doesNotMatch(aloMsg, /Specialist: build/, "resumed prompt should not repeat unchanged specialist boilerplate");
+    assert.doesNotMatch(aloMsg, /Permission mode:/, "resumed prompt should not repeat unchanged permission mode");
+    assert.doesNotMatch(aloMsg, /Interaction mode is now/, "resumed prompt should not repeat unchanged interaction mode");
+  });
+
+  it("still announces an explicit mode override on resume inside <system-reminder>", async () => {
+    let resumedCtx: ModelContext | undefined;
+    const world = await scriptedWorld({
+      script: [
+        reply(say("hey there")),
+        (ctx) => {
+          resumedCtx = ctx;
+          return reply(say("auto mode noted"));
+        },
+      ],
+    });
+
+    const first = await runInteractiveStandaloneSession({
+      workspace: world.workspace,
+      ledgerPath: world.ledgerPath,
+      model: SCRIPTED_MODEL,
+      nativeProviders: [world.provider],
+      lineSource: new Lines(["hi", "/exit"]),
+      interactionModes: true,
+      approvalGate: allowAllGate,
+      askOutcome: false,
+    });
+    assert.equal(first.status, "ok");
+
+    const exitCode = await runResume(world.workspace, world.ledgerPath, first.sessionId, {
+      yes: true,
+      launch: async (input) => {
+        const res = await runInteractiveStandaloneSession({
+          workspace: world.workspace,
+          ledgerPath: world.ledgerPath,
+          model: SCRIPTED_MODEL,
+          nativeProviders: [world.provider],
+          lineSource: new Lines(["go ahead", "/exit"]),
+          interactionModes: true,
+          mode: "auto",
+          approvalGate: allowAllGate,
+          askOutcome: false,
+          resume: input.resume,
+        });
+        return res.status === "ok" ? { status: "ok", sessionId: res.sessionId } : { status: "error", message: res.message };
+      },
+    });
+    assert.equal(exitCode, 0);
+    world.check();
+
+    const roles = resumedCtx!.messages.map((m) => m.role);
+    assert.deepEqual(roles, ["user", "assistant", "user"]);
+    const promptMsg = JSON.stringify(resumedCtx!.messages[2]!.content);
+    assert.match(promptMsg, /<system-reminder>/);
+    assert.match(promptMsg, /Interaction mode is now Auto/);
+    assert.match(promptMsg, /go ahead/);
+  });
+});

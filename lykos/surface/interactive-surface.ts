@@ -12,6 +12,7 @@ import {
   specialistNamesFor,
   resolveSpecialistSwitch,
 } from "../session/specialist-switch.js";
+import { lastReplayedNoticeState } from "../session/replay.js";
 import { specialistStreamMessage } from "../session/specialist-stream.js";
 import { sessionOptions, type SessionOptions } from "../session/session-options.js";
 import { compactionRecordsOf } from "../loop/self-compact.js";
@@ -265,7 +266,6 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     if (input.mode !== undefined) rememberMode(projectId, input.mode, permissionsOpts);
     const initial = input.mode ?? startingMode(projectId, permissionsOpts);
     modeGate.setMode(initial);
-    pendingModeNotice = modeSwitchNotice(initial);
     modes = modeGate;
     gate = modeGate;
   }
@@ -405,6 +405,28 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     ? ui.attach({ subscribe: (fn) => session.subscribe!((ev) => fn(ev as import("./s0.js").StreamEvent)) }, () => state)
     : undefined;
 
+  // Avoid re-injecting duplicate specialist/mode boilerplate when already stated in
+  // the replayed transcript or already included inside `booted.specialistMessage`.
+  const replayedNotices =
+    input.resume !== undefined && input.resume.replayUserTurns > 0
+      ? lastReplayedNoticeState(input.resume.replayText)
+      : undefined;
+  const activeSpecialist = booted.specialistName ?? DEFAULT_SPECIALIST;
+  const initialSpecialistMessage =
+    replayedNotices !== undefined && replayedNotices.specialist === activeSpecialist
+      ? undefined
+      : booted.specialistMessage;
+  if (modes !== undefined) {
+    const activeModeLabel = MODE_INFO[modes.mode]?.label;
+    if (replayedNotices !== undefined) {
+      if (input.mode !== undefined || (replayedNotices.modeLabel !== undefined && replayedNotices.modeLabel !== activeModeLabel)) {
+        pendingModeNotice = modeSwitchNotice(modes.mode);
+      }
+    } else if (initialSpecialistMessage === undefined) {
+      pendingModeNotice = modeSwitchNotice(modes.mode);
+    }
+  }
+
   // Ticket 04: `/specialist`'s live half. The append-only header is painted
   // once, so a switch here changes what `/specialist` itself reports and
   // what the NEXT `/session` shows — not the header line already printed.
@@ -418,7 +440,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     state,
     events: booted.extensionHost.sink,
     readOnlyPosture: booted.readOnlyPosture,
-    initialSpecialistMessage: booted.specialistMessage,
+    initialSpecialistMessage,
   });
   // P14.6 ticket 06: `/login`, `/credential`, and the one-line rotation notice.
   const credentialCommands = createCredentialCommands({ session, config });
