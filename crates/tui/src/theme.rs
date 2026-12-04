@@ -14,6 +14,10 @@ const fn hex(v: u32) -> Color {
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub name: &'static str,
+    /// Theme family shown as one row in `/themes` (e.g. `catppuccin`, `gruvbox`, `rose-pine`, `sky`).
+    pub family: &'static str,
+    /// Variant label cycled with `←`/`→` in `/themes` (e.g. `mocha`, `dark-hard`, `medium contrast`).
+    pub variant: &'static str,
     /// A light palette paints the terminal's own background too, so its dark text stays readable.
     pub base: Option<Color>,
     /// The palette `theme.switch_mode` moves to.
@@ -31,10 +35,12 @@ pub struct Palette {
     pub selection: Color,
     /// A key binding beside its action's name (#58 item 12).
     pub keybind: Color,
+    /// Expanded thought box background: darker than `surface` on dark themes, closer to `base` on light themes.
+    pub thought: Color,
 }
 
 /// The roles `tui.colors` sets, by the name it uses.
-pub const ROLES: [&str; 12] = ["background", "surface", "overlay", "muted", "subtle", "text", "error", "warning", "success", "accent", "selection", "keybind"];
+pub const ROLES: [&str; 13] = ["background", "surface", "overlay", "muted", "subtle", "text", "error", "warning", "success", "accent", "selection", "keybind", "thought"];
 
 impl Palette {
     pub fn light(&self) -> bool {
@@ -43,9 +49,11 @@ impl Palette {
 }
 
 /// Rose pine's roles: surface, overlay, muted, subtle, text, love, gold, pine; the accent is iris, or foam for sky.
-const fn rose(name: &'static str, pair: &'static str, base: Option<Color>, r: [u32; 9]) -> Palette {
+const fn rose(name: &'static str, family: &'static str, variant: &'static str, pair: &'static str, base: Option<Color>, r: [u32; 9]) -> Palette {
     Palette {
         name,
+        family,
+        variant,
         base,
         pair,
         surface: hex(r[0]),
@@ -57,29 +65,61 @@ const fn rose(name: &'static str, pair: &'static str, base: Option<Color>, r: [u
         gold: hex(r[6]),
         pine: hex(r[7]),
         accent: hex(r[8]),
-        // Filled in by `resolve`: they follow the accent.
+        // Filled in by `resolve`: they follow the palette.
         selection: Color::Reset,
         keybind: Color::Reset,
+        thought: Color::Reset,
     }
 }
 
-/// Sorted by name, as OpenCode's `dialog-theme-list.tsx` lists them.
-pub const PALETTES: [Palette; 8] = [
-    // Catppuccin: mantle, surface0, overlay0, subtext0, text, red, yellow, blue, mauve.
-    rose("catppuccin-latte", "catppuccin-mocha", Some(hex(0xeff1f5)), [0xe6e9ef, 0xccd0da, 0x9ca0b0, 0x6c6f85, 0x4c4f69, 0xd20f39, 0xdf8e1d, 0x1e66f5, 0x8839ef]),
-    rose("catppuccin-mocha", "catppuccin-latte", None, [0x181825, 0x313244, 0x6c7086, 0xa6adc8, 0xcdd6f4, 0xf38ba8, 0xf9e2af, 0x89b4fa, 0xcba6f7]),
-    // Gruvbox: bg0_h, bg1, gray, fg4, fg1, red, yellow, blue, orange; light: bg0_s, bg2 and the faded colours.
-    rose("gruvbox-dark", "gruvbox-light", None, [0x1d2021, 0x3c3836, 0x928374, 0xa89984, 0xebdbb2, 0xfb4934, 0xfabd2f, 0x83a598, 0xfe8019]),
-    rose("gruvbox-light", "gruvbox-dark", Some(hex(0xfbf1c7)), [0xf2e5bc, 0xd5c4a1, 0x928374, 0x7c6f64, 0x3c3836, 0x9d0006, 0xb57614, 0x076678, 0xaf3a03]),
-    rose("rose-pine", "rose-pine-dawn", None, [0x1f1d2e, 0x26233a, 0x6e6a86, 0x908caa, 0xe0def4, 0xeb6f92, 0xf6c177, 0x31748f, 0xc4a7e7]),
-    rose("rose-pine-dawn", "rose-pine-moon", Some(hex(0xfaf4ed)), [0xfffaf3, 0xf2e9e1, 0x9893a5, 0x797593, 0x464261, 0xb4637a, 0xea9d34, 0x286983, 0x907aa9]),
-    rose("rose-pine-moon", "rose-pine-dawn", None, [0x2a273f, 0x393552, 0x6e6a86, 0x908caa, 0xe0def4, 0xeb6f92, 0xf6c177, 0x3e8fb0, 0xc4a7e7]),
-    rose("sky", "rose-pine-dawn", None, [0x2a273f, 0x393552, 0x6e6a86, 0x908caa, 0xe0def4, 0xeb6f92, 0xf6c177, 0x3e8fb0, 0x9ccfd8]),
+/// Theme families in `/themes` order; each row cycles its variants with `←`/`→`.
+pub const FAMILIES: [&str; 4] = ["catppuccin", "gruvbox", "rose-pine", "sky"];
+
+/// Every palette variant, grouped by family.
+pub const PALETTES: [Palette; 16] = [
+    // Catppuccin: latte, frappe, macchiato, mocha (mantle, surface0, overlay0, subtext0, text, red, yellow, blue, mauve).
+    rose("catppuccin-latte", "catppuccin", "latte", "catppuccin-mocha", Some(hex(0xeff1f5)), [0xe6e9ef, 0xccd0da, 0x9ca0b0, 0x6c6f85, 0x4c4f69, 0xd20f39, 0xdf8e1d, 0x1e66f5, 0x8839ef]),
+    rose("catppuccin-frappe", "catppuccin", "frappe", "catppuccin-latte", None, [0x292c3c, 0x414559, 0x737994, 0xa5adce, 0xc6d0f5, 0xe78284, 0xe5c890, 0x8caaee, 0xca9ee6]),
+    rose("catppuccin-macchiato", "catppuccin", "macchiato", "catppuccin-latte", None, [0x1e2030, 0x363a4f, 0x6e738d, 0xa5adcb, 0xcad3f5, 0xed8796, 0xeed49f, 0x8aadf4, 0xc6a0f6]),
+    rose("catppuccin-mocha", "catppuccin", "mocha", "catppuccin-latte", None, [0x181825, 0x313244, 0x6c7086, 0xa6adc8, 0xcdd6f4, 0xf38ba8, 0xf9e2af, 0x89b4fa, 0xcba6f7]),
+    // Gruvbox: dark-soft, dark-medium, dark-hard, light-soft, light-medium, light-hard.
+    rose("gruvbox-dark-soft", "gruvbox", "dark-soft", "gruvbox-light-soft", None, [0x32302f, 0x504945, 0x928374, 0xa89984, 0xebdbb2, 0xfb4934, 0xfabd2f, 0x83a598, 0xfe8019]),
+    rose("gruvbox-dark", "gruvbox", "dark-medium", "gruvbox-light", None, [0x282828, 0x3c3836, 0x928374, 0xa89984, 0xebdbb2, 0xfb4934, 0xfabd2f, 0x83a598, 0xfe8019]),
+    rose("gruvbox-dark-hard", "gruvbox", "dark-hard", "gruvbox-light-hard", None, [0x1d2021, 0x3c3836, 0x928374, 0xbdae93, 0xfbf1c7, 0xfb4934, 0xfabd2f, 0x83a598, 0xfe8019]),
+    rose("gruvbox-light-soft", "gruvbox", "light-soft", "gruvbox-dark-soft", Some(hex(0xf2e5bc)), [0xebdbb2, 0xd5c4a1, 0x928374, 0x7c6f64, 0x3c3836, 0x9d0006, 0xb57614, 0x076678, 0xaf3a03]),
+    rose("gruvbox-light", "gruvbox", "light-medium", "gruvbox-dark", Some(hex(0xfbf1c7)), [0xf2e5bc, 0xd5c4a1, 0x928374, 0x7c6f64, 0x3c3836, 0x9d0006, 0xb57614, 0x076678, 0xaf3a03]),
+    rose("gruvbox-light-hard", "gruvbox", "light-hard", "gruvbox-dark-hard", Some(hex(0xf9f5d7)), [0xf2e5bc, 0xd5c4a1, 0x7c6f64, 0x504945, 0x282828, 0x9d0006, 0xb57614, 0x076678, 0xaf3a03]),
+    // Rosé Pine: main, moon, dawn.
+    rose("rose-pine", "rose-pine", "main", "rose-pine-dawn", None, [0x1f1d2e, 0x26233a, 0x6e6a86, 0x908caa, 0xe0def4, 0xeb6f92, 0xf6c177, 0x31748f, 0xc4a7e7]),
+    rose("rose-pine-moon", "rose-pine", "moon", "rose-pine-dawn", None, [0x2a273f, 0x393552, 0x6e6a86, 0x908caa, 0xe0def4, 0xeb6f92, 0xf6c177, 0x3e8fb0, 0xc4a7e7]),
+    rose("rose-pine-dawn", "rose-pine", "dawn", "rose-pine-moon", Some(hex(0xfaf4ed)), [0xfffaf3, 0xf2e9e1, 0x9893a5, 0x797593, 0x464261, 0xb4637a, 0xea9d34, 0x286983, 0x907aa9]),
+    // Sky (no upstream variants): low, medium (default), high contrast.
+    rose("sky-low", "sky", "low contrast", "rose-pine-dawn", None, [0x272538, 0x333049, 0x65627b, 0x827f9b, 0xc9c7de, 0xd67492, 0xdfb479, 0x4688a4, 0x8db9c2]),
+    rose("sky", "sky", "medium contrast", "rose-pine-dawn", None, [0x2a273f, 0x393552, 0x6e6a86, 0x908caa, 0xe0def4, 0xeb6f92, 0xf6c177, 0x3e8fb0, 0x9ccfd8]),
+    rose("sky-high", "sky", "high contrast", "rose-pine-dawn", None, [0x1c1a2e, 0x2e2a47, 0x8884a6, 0xb5b1cf, 0xf6f5ff, 0xff7aa2, 0xffd28a, 0x52b2d6, 0xb4eaf3]),
 ];
+
+/// Every variant belonging to `family`, in display order.
+pub fn family_variants(family: &str) -> Vec<&'static Palette> {
+    PALETTES.iter().filter(|p| p.family == family).collect()
+}
+
+/// Default variant index within `family` when opening `/themes` on another family.
+pub fn default_variant(family: &str) -> usize {
+    let vs = family_variants(family);
+    let preferred = match family {
+        "catppuccin" => "catppuccin-mocha",
+        "gruvbox" => "gruvbox-dark",
+        "rose-pine" => "rose-pine",
+        "sky" => "sky",
+        _ => "",
+    };
+    vs.iter().position(|p| p.name == preferred).unwrap_or(0)
+}
 
 thread_local! {
     /// Per thread, so tests that switch it run side by side; the TUI draws on one thread.
-    static CURRENT: Cell<usize> = const { Cell::new(7) };
+    static CURRENT: Cell<usize> = const { Cell::new(14) };
     static OVERRIDES: RefCell<Vec<(usize, Color)>> = const { RefCell::new(Vec::new()) };
     /// Leaked once per theme or colour change (a few a session), so `c()` hands out a reference and copies nothing.
     static RESOLVED: Cell<Option<&'static Palette>> = const { Cell::new(None) };
@@ -104,6 +144,10 @@ fn resolve() -> Palette {
     let mut p = PALETTES[CURRENT.with(Cell::get).min(PALETTES.len() - 1)];
     p.selection = mix(p.surface, p.accent, 0.45);
     p.keybind = p.gold;
+    p.thought = match p.base {
+        Some(base) => mix(p.surface, base, 0.45),
+        None => mix(p.surface, Color::Rgb(0, 0, 0), 0.35),
+    };
     OVERRIDES.with(|o| {
         for (role, color) in o.borrow().iter() {
             let c = *color;
@@ -119,7 +163,8 @@ fn resolve() -> Palette {
                 8 => p.pine = c,
                 9 => p.accent = c,
                 10 => p.selection = c,
-                _ => p.keybind = c,
+                11 => p.keybind = c,
+                _ => p.thought = c,
             }
         }
     });

@@ -228,8 +228,9 @@ pub enum List {
     Efforts,
     /// `dialog-agent.tsx`: Lykos's primary specialists.
     Agents,
-    /// `dialog-theme-list.tsx`: the theme open when the list opened comes back on Esc.
-    Themes { initial: &'static str },
+    /// `dialog-theme-list.tsx`: one row per theme family, `←`/`→` cycles variants; the theme open when the list
+    /// opened comes back on Esc.
+    Themes { initial: &'static str, variants: Vec<usize> },
     /// `dialog-integration.tsx`: each provider and whether Lykos can reach it.
     Providers,
 }
@@ -1156,6 +1157,22 @@ impl App {
         self.session.clone().filter(|_| self.link == Link::Ready && matches!(self.status(), Some(s) if s != SessionStatus::Starting && s != SessionStatus::Closed))
     }
 
+    /// Opens `/themes` with one row per theme family, preserving the active palette's variant for its family.
+    fn open_themes(&mut self) -> Vec<Action> {
+        let cur = theme::c();
+        let variants: Vec<usize> = theme::FAMILIES
+            .iter()
+            .map(|&f| {
+                if f == cur.family {
+                    theme::family_variants(f).iter().position(|p| p.name == cur.name).unwrap_or(0)
+                } else {
+                    theme::default_variant(f)
+                }
+            })
+            .collect();
+        self.open_list(List::Themes { initial: cur.name, variants })
+    }
+
     /// Opens a list on the row in use, and asks the session for fresh lists.
     fn open_list(&mut self, list: List) -> Vec<Action> {
         // The provider list opens on its first row, "Add a custom provider…"; its marks are the configured ones.
@@ -1249,7 +1266,34 @@ impl App {
                 o.map(|o| o.specialists.iter().map(|s| row(s.name.clone(), s.name.clone(), s.description.clone(), "", now.as_deref() == Some(s.name.as_str()), false)).collect())
                     .unwrap_or_default()
             }
-            List::Themes { initial } => theme::PALETTES.iter().map(|p| row(p.name.into(), p.name.into(), if p.light() { "light".into() } else { "dark".into() }, "", p.name == *initial, false)).collect(),
+            List::Themes { initial, variants } => {
+                let init_family = theme::index(initial).map(|i| theme::PALETTES[i].family);
+                if query.is_empty() {
+                    return theme::FAMILIES
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, &family)| {
+                            let vs = theme::family_variants(family);
+                            let v = variants.get(i).copied().unwrap_or(0).min(vs.len().saturating_sub(1));
+                            let p = vs.get(v)?;
+                            let detail = if vs.len() > 1 { format!("← {} →", p.variant) } else { p.variant.to_string() };
+                            Some(row(p.name.into(), family.into(), detail, "", init_family == Some(family), false))
+                        })
+                        .collect();
+                }
+                let mut scored: Vec<(u32, Row)> = theme::PALETTES
+                    .iter()
+                    .filter_map(|p| {
+                        let s = menu::score(query, p.name)
+                            .or_else(|| menu::score(query, p.family))
+                            .or_else(|| menu::score(query, p.variant))?;
+                        let r = row(p.name.into(), p.family.into(), p.variant.into(), "", p.name == *initial, false);
+                        Some((s, r))
+                    })
+                    .collect();
+                scored.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+                return scored.into_iter().map(|(_, r)| r).collect();
+            }
             List::Providers => {
                 // "Add a custom provider…" asks for an endpoint of one's own, then its key. The rest come from the
                 // server, so the list is whole before any session opens; a configured provider is marked.
@@ -1279,7 +1323,7 @@ impl App {
         let n = rows.len();
         let chosen = rows.get(selected).cloned();
         if has("dialog.close") {
-            if let List::Themes { initial } = list {
+            if let List::Themes { initial, .. } = list {
                 theme::set(initial);
             }
             self.dialog = None;
@@ -1318,15 +1362,35 @@ impl App {
                 return Vec::new();
             }
         }
-        let before = (query.clone(), selected);
-        select(key, ids, Some(&mut query), &mut selected, n, page);
-        // `dialog-theme-list.tsx`: the theme under the cursor shows at once; with an empty query, the first again.
-        if let List::Themes { initial } = list {
+        if let List::Themes { initial, mut variants } = list {
+            if query.is_empty() && matches!(key.code, KeyCode::Left | KeyCode::Right) {
+                if let Some(&family) = theme::FAMILIES.get(selected) {
+                    let vs = theme::family_variants(family);
+                    if !vs.is_empty() {
+                        if variants.len() <= selected {
+                            variants.resize(theme::FAMILIES.len(), 0);
+                        }
+                        let cur = variants[selected].min(vs.len() - 1);
+                        let next = if key.code == KeyCode::Left { (cur + vs.len() - 1) % vs.len() } else { (cur + 1) % vs.len() };
+                        variants[selected] = next;
+                        theme::set(vs[next].name);
+                    }
+                }
+                self.dialog = Some(Dialog::List { list: List::Themes { initial, variants }, query, selected });
+                return Vec::new();
+            }
+            let list = List::Themes { initial, variants };
+            let before = (query.clone(), selected);
+            select(key, ids, Some(&mut query), &mut selected, n, page);
+            // `dialog-theme-list.tsx`: the theme under the cursor shows at once; with an empty query, the first again.
             if (query.clone(), selected) != before {
                 let rows = self.list_rows(&list, &query);
                 theme::set(rows.get(selected).map_or(initial, |r| r.value.as_str()));
             }
+            self.dialog = Some(Dialog::List { list, query, selected });
+            return Vec::new();
         }
+        select(key, ids, Some(&mut query), &mut selected, n, page);
         self.dialog = Some(Dialog::List { list, query, selected });
         Vec::new()
     }
@@ -2578,7 +2642,7 @@ impl App {
             "lykos.output_style" => return Some(self.command("/output-style".into())),
             "lykos.codemode" => return Some(self.command("/codemode".into())),
             "lykos.credential" => return Some(self.command("/credential".into())),
-            "theme.switch" => return Some(self.open_list(List::Themes { initial: theme::c().name })),
+            "theme.switch" => return Some(self.open_themes()),
             "theme.switch_mode" => self.switch_mode(),
             "usage.show" => self.dialog = Some(Dialog::Info { info: Info::Usage }),
             "mcp.list" => self.dialog = Some(Dialog::Info { info: Info::Mcp }),
@@ -3293,7 +3357,7 @@ impl App {
             Local::Models => return self.open_list(List::Models),
             Local::Effort => return self.open_list(List::Efforts),
             Local::Agents => return self.open_list(List::Agents),
-            Local::Themes => return self.open_list(List::Themes { initial: theme::c().name }),
+            Local::Themes => return self.open_themes(),
             Local::Connect => return self.open_list(List::Providers),
             Local::Status => self.dialog = Some(Dialog::Info { info: Info::Status }),
             Local::Context => return self.open_context(),
@@ -4550,6 +4614,11 @@ mod tests {
         let mut app = idle();
         theme::set("sky");
         app.run("theme.switch", Instant::now(), 10);
+        // Right/Left cycle variants of the highlighted family with live preview.
+        press(&mut app, key(KeyCode::Right));
+        assert_eq!(theme::c().name, "sky-high", "right cycles sky to high contrast");
+        press(&mut app, key(KeyCode::Left));
+        assert_eq!(theme::c().name, "sky", "left cycles back to medium contrast");
         press(&mut app, key(KeyCode::Up));
         assert_ne!(theme::c().name, "sky", "the theme under the cursor shows");
         press(&mut app, key(KeyCode::Esc));

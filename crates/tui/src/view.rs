@@ -851,7 +851,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
                 ),
                 List::Efforts => ("Select thinking effort", if app.offered().is_some() { "This model has no effort levels" } else { "Loading…" }, String::new()),
                 List::Agents => ("Select specialist", if app.offered().is_some() { "No specialists" } else { "Loading…" }, String::new()),
-                List::Themes { .. } => ("Themes", "No themes", String::new()),
+                List::Themes { .. } => ("Themes", "No themes", "←→ variant".into()),
                 List::Providers => ("Connect a provider", if app.providers.is_none() { "Loading providers…" } else { "No providers" }, String::new()),
             };
             // A search that matches nothing says so, whatever the list.
