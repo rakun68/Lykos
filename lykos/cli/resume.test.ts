@@ -144,6 +144,62 @@ describe("T57 lykos resume", () => {
     assert.equal(seen?.model, "omniroute/deepseek/deepseek-v4-flash");
   });
 
+  it("qualifies a gateway model id containing a slash (e.g. omniroute/bpm/deepseek-r1) from calls or meta", async () => {
+    // Case 1: provider recorded in `calls` (even when sessions.model has a slash and model_path is null).
+    const { ledger, ledgerPath, dir } = realLedger();
+    seedOriginal(ledger, ledgerPath, "gw-calls");
+    ledger.db.prepare("UPDATE sessions SET model = ?, model_path = NULL WHERE id = ?").run("bpm/deepseek-r1", "gw-calls");
+    ledger.recordCall({
+      sessionId: "gw-calls",
+      agent: "worker",
+      provider: "omniroute",
+      model: "bpm/deepseek-r1",
+      priceBasis: "unpriced",
+      tokens: { input: 10, output: 5 },
+    });
+    ledger.close();
+    let seen: LaunchInput | undefined;
+    await runResume(dir, ledgerPath, "gw-calls", {
+      yes: true,
+      now: OFF_PEAK,
+      launch: async (input) => {
+        seen = input;
+        return { status: "ok" as const };
+      },
+    });
+    assert.equal(seen?.model, "omniroute/bpm/deepseek-r1", "must prefix omniroute even when model id contains a slash");
+
+    // Case 2: 0 calls recorded, qualified via meta.json (`omniroute/bpm/deepseek-r1`).
+    const { ledger: l2, ledgerPath: lp2, dir: d2 } = realLedger();
+    seedOriginal(l2, lp2, "gw-meta");
+    l2.db.prepare("UPDATE sessions SET model = ?, model_path = NULL WHERE id = ?").run("bpm/deepseek-r1", "gw-meta");
+    writeSessionMeta(lp2, {
+      schemaVersion: 2,
+      sessionId: "gw-meta",
+      taskId: null,
+      projectId: null,
+      parentSessionId: null,
+      resumedFrom: null,
+      agentRole: "worker",
+      model: "omniroute/bpm/deepseek-r1",
+      cwd: "/work",
+      startedUtc: "2026-09-01T00:00:00.000Z",
+      captureMode: "stream",
+      flags: { headContract: true, promptDiet: false, outputDiet: true },
+    });
+    l2.close();
+    let seen2: LaunchInput | undefined;
+    await runResume(d2, lp2, "gw-meta", {
+      yes: true,
+      now: OFF_PEAK,
+      launch: async (input) => {
+        seen2 = input;
+        return { status: "ok" as const };
+      },
+    });
+    assert.equal(seen2?.model, "omniroute/bpm/deepseek-r1", "must qualify from meta.json when no calls exist");
+  });
+
   it("hands the launcher the exact bytes the preflight priced, and a non-zero estimate", async () => {
     const { ledger, ledgerPath, dir } = realLedger();
     seedOriginal(ledger, ledgerPath, "bytes");

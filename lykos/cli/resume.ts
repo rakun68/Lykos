@@ -202,12 +202,27 @@ export function planFromPreflight(
  * other than the default resolved against the default and the resume failed to boot. The session's own calls name the
  * provider that served it.
  */
-function qualifiedModel(ledger: Ledger, sessionId: string, model: string | null): string | null {
-  if (model === null || model.includes("/")) return model;
+function qualifiedModel(
+  ledger: Ledger,
+  sessionId: string,
+  model: string | null,
+  metaModel?: string | null,
+): string | null {
+  if (model === null) return metaModel ?? null;
+  // A gateway model id can itself contain `/` (e.g. `bpm/deepseek-r1` on `omniroute`),
+  // so never assume `model.includes("/")` means it already carries its provider prefix.
   const row = ledger.db
-    .prepare(`SELECT provider FROM calls WHERE session_id = ? AND model = ? AND provider IS NOT NULL AND provider != '' ORDER BY ts_utc LIMIT 1`)
+    .prepare(
+      `SELECT provider FROM calls WHERE session_id = ? AND model = ? AND provider IS NOT NULL AND provider != '' ORDER BY ts_utc DESC LIMIT 1`,
+    )
     .get(sessionId, model) as { provider: string } | undefined;
-  return row !== undefined ? `${row.provider}/${model}` : model;
+  if (row !== undefined) {
+    return model.startsWith(`${row.provider}/`) ? model : `${row.provider}/${model}`;
+  }
+  if (metaModel != null && metaModel !== "" && (metaModel === model || metaModel.endsWith(`/${model}`))) {
+    return metaModel;
+  }
+  return model;
 }
 
 async function confirm(lineSource: LineSource | undefined, question: string): Promise<boolean> {
@@ -324,7 +339,7 @@ export async function runResume(
     // A substitute model is always the caller's explicit choice — the
     // preflight refuses rather than picking one.
     // The full path (`provider/model`) when one was recorded: the row's bare id can resolve to another provider.
-    model = opts?.model ?? sessionModelPath(ledger, sessionId) ?? qualifiedModel(ledger, sessionId, identity.model) ?? undefined;
+    model = opts?.model ?? sessionModelPath(ledger, sessionId) ?? qualifiedModel(ledger, sessionId, identity.model, pre.meta?.model) ?? undefined;
 
     // 2026-09-07 (UI feedback item 1): reopen the row this resume is about
     // to continue. `endSession()` refuses to end a session that has already
