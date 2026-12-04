@@ -62,15 +62,49 @@ describe("P5 #52: lykos opens lykos-tui", () => {
     assert.equal(findTui({ LYKOS_TUI_BIN: "/x/tui" }, root, "linux"), "/x/tui");
   });
 
-  it("knows a trusted project by its registered path without git, and nothing else", () => {
+  it("knows a trusted git project by its registered path without spawning git, and refuses stale or git-less rows", () => {
     const dir = mkdtempSync(join(tmpdir(), "lykos-tui-trust-"));
     const registryPath = join(dir, "projects.json");
     const trustPath = join(dir, "trust.json");
-    const row = (id: string, root_path: string) => ({ id, root_path, git_remote: null, first_commit: null, name: "p", created_utc: "2026-01-01T00:00:00Z", last_seen_utc: "2026-01-01T00:00:00Z" });
-    writeFileSync(registryPath, JSON.stringify({ version: 1, projects: [row("a", join(dir, "trusted")), row("b", join(dir, "other"))] }));
-    writeFileSync(trustPath, JSON.stringify({ version: 1, projects: { a: { trustedUtc: "2026-01-01T00:00:00Z" } } }));
-    assert.equal(trustedAtPath(join(dir, "trusted"), { registryPath, trustPath }), true);
-    assert.equal(trustedAtPath(join(dir, "other"), { registryPath, trustPath }), false, "registered, not trusted");
+    const trustedDir = join(dir, "trusted");
+    const noGitDir = join(dir, "no-git");
+    const deletedGitDir = join(dir, "deleted-git");
+    const otherDir = join(dir, "other");
+    mkdirSync(join(trustedDir, ".git"), { recursive: true });
+    mkdirSync(join(noGitDir, ".git"), { recursive: true });
+    mkdirSync(deletedGitDir, { recursive: true });
+    mkdirSync(join(otherDir, ".git"), { recursive: true });
+    const row = (id: string, root_path: string, first_commit: string | null = "abc123") => ({
+      id,
+      root_path,
+      git_remote: null,
+      first_commit,
+      name: "p",
+      created_utc: "2026-01-01T00:00:00Z",
+      last_seen_utc: "2026-01-01T00:00:00Z",
+    });
+    writeFileSync(
+      registryPath,
+      JSON.stringify({
+        version: 1,
+        projects: [row("a", trustedDir, "abc123"), row("b", otherDir, "def456"), row("c", noGitDir, null), row("d", deletedGitDir, "ghi789")],
+      }),
+    );
+    writeFileSync(
+      trustPath,
+      JSON.stringify({
+        version: 1,
+        projects: {
+          a: { trustedUtc: "2026-01-01T00:00:00Z" },
+          c: { trustedUtc: "2026-01-01T00:00:00Z" },
+          d: { trustedUtc: "2026-01-01T00:00:00Z" },
+        },
+      }),
+    );
+    assert.equal(trustedAtPath(trustedDir, { registryPath, trustPath }), true);
+    assert.equal(trustedAtPath(otherDir, { registryPath, trustPath }), false, "registered, not trusted");
+    assert.equal(trustedAtPath(noGitDir, { registryPath, trustPath }), false, "trusted row without git identity cannot match resolveProject");
+    assert.equal(trustedAtPath(deletedGitDir, { registryPath, trustPath }), false, "trusted row whose .git was removed must re-prompt");
     assert.equal(trustedAtPath(join(dir, "elsewhere"), { registryPath, trustPath }), false, "not registered");
   });
 

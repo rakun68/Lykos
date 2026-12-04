@@ -34,7 +34,7 @@ import { LoginJobs, type LoginJobsOptions } from "./login-jobs.js";
 import { poolSummary, summaryPoolSizes } from "../credentials/presence.js";
 import { defaultChildCommand, type ChildCommand } from "../delegate/session-process.js";
 import { isWithinRoot } from "../gate/within-root.js";
-import { ensureWorkspaceTrust, WorkspaceTrustError } from "../gate/trust.js";
+import { defaultTrustPath, ensureWorkspaceTrust, recordWorkspaceTrust, WorkspaceTrustError } from "../gate/trust.js";
 import type { InteractionMode } from "../gate/modes.js";
 import { defaultPermissionsPath, loadPermissions } from "../gate/permissions.js";
 import { runPermissionsCommand } from "../gate/permissions-command.js";
@@ -583,6 +583,15 @@ export class EngineServer {
           allow: [...perms.allow],
           report: res.report,
         } satisfies PermissionsResult;
+      }
+      case "workspace.trust": {
+        const root = resolvePath(needCwd(params, method));
+        const trustPath = defaultTrustPath(this.opts.globalDir ?? lykosHomeDir());
+        const decision = recordWorkspaceTrust(root, {
+          trustPath,
+          ...(this.opts.registryPath !== undefined ? { registryPath: this.opts.registryPath } : {}),
+        });
+        return { projectId: decision.projectId, source: decision.source };
       }
       case "subscribe":
         return this.subscribe(client, params);

@@ -1028,6 +1028,16 @@ fn dialog(app: &App, buf: &mut Buffer) {
             let keys = format!("{} / ←→ switch · d remove · {close}", k("dialog.select.submit"));
             ("Permissions".into(), lines, at, keys)
         }
+        Dialog::Trust { cwd } => {
+            let lines = vec![
+                line("This workspace is not trusted yet.", theme::text()),
+                line(cwd.clone(), Style::fg(c().accent)),
+                line("", theme::text()),
+                line("Trusting allows Lykos to load project config, skills, and tools here.", theme::muted()),
+            ];
+            let keys = format!("{} / y trust · n / {close}", k("dialog.select.submit"));
+            ("Trust workspace?".into(), lines, None, keys)
+        }
         Dialog::Context { data, scroll } => {
             scrolled = Some(*scroll);
             ("Context Usage".into(), context_lines(app, data.as_ref()), None, format!("↑↓ scroll · {close}"))
@@ -2130,6 +2140,31 @@ mod tests {
         app.on_key(key(KeyCode::Down), now, 10);
         app.on_key(key(KeyCode::Enter), now, 10);
         assert!(matches!(app.dialog, Some(Dialog::Input { purpose: crate::app::Purpose::PermissionDir, .. })));
+    }
+
+    #[test]
+    fn untrusted_workspace_opens_trust_dialog_and_confirming_trusts_and_retries() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let now = std::time::Instant::now();
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.editor.set("hello");
+        app.on_key(key(KeyCode::Enter), now, 10);
+        app.failed("untrusted workspace: workspace is not trusted: /w".into(), None);
+        assert!(matches!(&app.dialog, Some(Dialog::Trust { cwd }) if cwd == "/w"));
+        assert_eq!(app.editor.text(), "hello", "prompt restored");
+        let mut buf = Buffer::new(80, 20);
+        draw(&app, &mut buf);
+        let s = screen(&buf);
+        assert!(s.contains("Trust workspace?") && s.contains("/w"), "{s}");
+        // Pressing Enter sends workspace.trust; its reply retries the prompt.
+        let out = app.on_key(key(KeyCode::Enter), now, 10);
+        assert!(matches!(&out[..], [crate::app::Action::Call { method: "workspace.trust", .. }]));
+        assert!(app.dialog.is_none());
+        let retry = app.on_reply(crate::app::Then::Trusted, Ok(serde_json::json!({ "projectId": "p1", "source": "prompt" })));
+        assert_eq!(retry, vec![crate::app::Action::Start { model: None }]);
+        assert!(app.notice.is_none());
     }
 }
 

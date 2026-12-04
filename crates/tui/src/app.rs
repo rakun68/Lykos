@@ -100,6 +100,8 @@ pub enum Then {
     Preview,
     /// `permissions.get` / `permissions.set`: persisted project permissions.
     Permissions,
+    /// `workspace.trust`: the user confirmed trusting the workspace from the TUI.
+    Trusted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -188,6 +190,8 @@ pub enum Dialog {
     Message { item: usize, selected: usize },
     /// `/permissions`: interactive permission settings for this project.
     Permissions { selected: usize, confirm: Option<String> },
+    /// Prompted when `session.start` is refused for an untrusted workspace.
+    Trust { cwd: String },
 }
 
 /// Persisted permission settings for the current project (`permissions.get` / `permissions.set`).
@@ -965,6 +969,9 @@ impl App {
             let now = self.editor.text().to_string();
             self.editor.set(&if now.is_empty() { text } else { format!("{text}\n{now}") });
         }
+        if message.contains("untrusted workspace") {
+            self.dialog = Some(Dialog::Trust { cwd: self.cwd.clone() });
+        }
         self.notice = Some(message);
     }
 
@@ -1597,6 +1604,13 @@ impl App {
                 if let Some(Dialog::Permissions { selected, confirm }) = &mut self.dialog {
                     *selected = (*selected).min(n.saturating_sub(1));
                     *confirm = None;
+                }
+            }
+            Then::Trusted => {
+                self.notice = None;
+                self.toast(ToastKind::Success, "Workspace trusted".into());
+                if self.session.is_none() && !self.editor.is_empty() {
+                    return self.submit();
                 }
             }
         }
@@ -2664,6 +2678,18 @@ impl App {
             Dialog::Timeline { query, selected } => return self.timeline_key(key, &ids, query, selected, page),
             Dialog::Worktrees { selected, confirm } => return self.worktrees_key(key, &ids, selected, confirm, page),
             Dialog::Permissions { selected, confirm } => return self.permissions_key(key, &ids, selected, confirm),
+            Dialog::Trust { cwd } => {
+                if has("dialog.close") || matches!(key.code, KeyCode::Char('n' | 'N')) {
+                    self.dialog = None;
+                    return Vec::new();
+                }
+                if has("dialog.select.submit") || matches!(key.code, KeyCode::Char('y' | 'Y')) {
+                    self.dialog = None;
+                    return vec![Action::Call { method: "workspace.trust", params: json!({ "cwd": cwd }), then: Then::Trusted }];
+                }
+                self.dialog = Some(Dialog::Trust { cwd });
+                return Vec::new();
+            }
             Dialog::Input { title, text, purpose } => return self.input_key(key, &ids, title, text, purpose),
             _ => {}
         }
@@ -2682,7 +2708,7 @@ impl App {
                     return self.message_action(item, selected);
                 }
             }
-            Dialog::Palette { .. } | Dialog::Skills { .. } | Dialog::Provider(_) | Dialog::Login(_) | Dialog::Accounts { .. } | Dialog::ModelPicker { .. } | Dialog::List { .. } | Dialog::Sessions { .. } | Dialog::Timeline { .. } | Dialog::Worktrees { .. } | Dialog::Permissions { .. } | Dialog::Input { .. } => {}
+            Dialog::Palette { .. } | Dialog::Skills { .. } | Dialog::Provider(_) | Dialog::Login(_) | Dialog::Accounts { .. } | Dialog::ModelPicker { .. } | Dialog::List { .. } | Dialog::Sessions { .. } | Dialog::Timeline { .. } | Dialog::Worktrees { .. } | Dialog::Permissions { .. } | Dialog::Trust { .. } | Dialog::Input { .. } => {}
             Dialog::Output { .. } => {
                 if has("dialog.select.submit") {
                     self.dialog = None;

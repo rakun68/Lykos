@@ -134,6 +134,8 @@ export type Method =
   | "permissions.get"
   /** Updates persisted project permissions via `/permissions <args>`, `{ cwd, args }`. */
   | "permissions.set"
+  /** Persists workspace trust after an explicit interactive confirmation in the TUI, `{ cwd }`. */
+  | "workspace.trust"
   | "subscribe";
 
 export interface PermissionsResult {

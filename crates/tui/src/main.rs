@@ -607,6 +607,7 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
     }
     let keybinds = client.request("config.keybinds", json!({ "cwd": args.cwd })).map_err(|e| e.to_string());
     let _ = tx.send(Msg::Keybinds(keybinds));
+    let mut trust = args.trust;
     for action in actions {
         let reply = match &action {
             Action::Start { model } => {
@@ -614,7 +615,7 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
                 if let Some(m) = model.as_ref().or(args.model.as_ref()) {
                     p["model"] = Value::String(m.clone());
                 }
-                if args.trust {
+                if trust {
                     p["trust"] = Value::Bool(true);
                 }
                 client.request("session.start", p).map(|v| Msg::Started(v["id"].as_str().unwrap_or_default().to_string()))
@@ -627,10 +628,14 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
             )),
             Action::Call { method, params, then } => {
                 let mut params = params.clone();
-                if *method == "session.start" && args.trust {
+                if *method == "session.start" && trust {
                     params["trust"] = Value::Bool(true);
                 }
-                Ok(Msg::Reply(then.clone(), client.request(method, params).map_err(|e| e.to_string())))
+                let res = client.request(method, params).map_err(|e| e.to_string());
+                if *method == "workspace.trust" && res.is_ok() {
+                    trust = true;
+                }
+                Ok(Msg::Reply(then.clone(), res))
             }
             Action::Quit => return,
             // The main loop does these itself.
