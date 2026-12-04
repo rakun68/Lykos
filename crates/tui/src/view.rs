@@ -290,7 +290,8 @@ pub fn paint_row(buf: &mut Buffer, x: u16, y: u16, width: u16, row: &Row) {
 /// `paint_row`, with the link under the mouse shown reversed, every row of it.
 fn paint_link_row(buf: &mut Buffer, x: u16, y: u16, width: u16, row: &Row, hover: Option<&str>) {
     if let Some(bg) = row.bg {
-        buf.fill(x, y, width, 1, bg);
+        let inset = row.bg_inset.min(width);
+        buf.fill(x + inset, y, width - inset, 1, bg);
     }
     if let Some(bar) = row.bar {
         buf.set(x, y, Cell { ch: '┃', style: bar });
