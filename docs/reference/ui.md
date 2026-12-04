@@ -266,7 +266,7 @@ tui:
 ```
 
 The roles: `background` (painted under every cell, as a light theme does), `surface`, `overlay`, `muted`, `subtle`,
-`text`, `error`, `warning`, `success`, `accent`, `selection`, `keybind`. The palette in effect is resolved once per
+`text`, `error`, `warning`, `success`, `accent`, `selection`, `keybind`, `thought`. The palette in effect is resolved once per
 theme or colour change; a frame reads it through a reference.
 
 **No hardcoded colours.** Every colour drawn in the TUI must come from a semantic role on the active theme palette
