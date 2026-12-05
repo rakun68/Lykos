@@ -2,7 +2,7 @@
 //! event goes in, and out come the requests to make (`Action`), which `main` sends. Behaviour follows OpenCode's
 //! TUI at `4332e24` (`packages/tui/src`), read from source; each place says which file.
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -343,6 +343,8 @@ pub struct App {
     pub queue_owner: Option<String>,
     /// Undone prompts a background tab sent back (P5 #42): they reach the box when that tab is shown.
     drafts: BTreeMap<String, String>,
+    /// Tabs opened on an existing session (reopened, watched, moved): the next session's picks are not theirs.
+    existing: BTreeSet<String>,
     pub link: Link,
     /// The last thing that went wrong, shown until the next prompt.
     pub notice: Option<String>,
@@ -543,6 +545,7 @@ impl App {
             queue: Vec::new(),
             queue_owner: None,
             drafts: BTreeMap::new(),
+            existing: BTreeSet::new(),
             link: Link::Connecting,
             notice: None,
             scroll: 0,
@@ -883,6 +886,17 @@ impl App {
 
     /// `session.start` answered: this is the session the prompt goes to once it is idle.
     pub fn started(&mut self, id: String) -> Vec<Action> {
+        self.show_started(id, true)
+    }
+
+    /// A tab on a session that already exists (reopened from history, watched, moved): it keeps its own effort and
+    /// specialist, and the ones picked for the next new session wait for that one (PR 88 finding 58).
+    fn opened_existing(&mut self, id: String) -> Vec<Action> {
+        self.existing.insert(id.clone());
+        self.show_started(id, false)
+    }
+
+    fn show_started(&mut self, id: String, fresh: bool) -> Vec<Action> {
         self.starting = false;
         self.tabs.open(&id);
         if self.queue_owner.is_none() {
@@ -891,11 +905,13 @@ impl App {
         self.session = Some(id);
         self.scroll = 0;
         // The effort the model list set for the model this session started on goes first.
-        if let Some(e) = self.next_effort.take() {
-            self.queue.insert(0, format!("/effort {e}"));
-        }
-        if let Some(name) = self.next_specialist.take() {
-            self.queue.insert(0, format!("/specialist {name}"));
+        if fresh {
+            if let Some(e) = self.next_effort.take() {
+                self.queue.insert(0, format!("/effort {e}"));
+            }
+            if let Some(name) = self.next_specialist.take() {
+                self.queue.insert(0, format!("/specialist {name}"));
+            }
         }
         self.flush()
     }
@@ -1175,20 +1191,26 @@ impl App {
     pub fn effort_now(&self) -> Option<String> {
         let usage = self.current().and_then(|s| s.usage.as_ref()).and_then(|u| u.effort.clone());
         let live = usage.or_else(|| self.options.as_ref().and_then(|o| o.effort.clone())).filter(|e| !e.is_empty());
-        // #58 item 10: before a session answers, the effort a new one would start with.
-        if live.is_some() || self.options.is_some() {
+        // #58 item 10: before a session answers, the effort a new one would start with. A tab on an existing session
+        // is not a new one: until it says, its effort is unknown (PR 88 finding 59).
+        if live.is_some() || self.options.is_some() || self.on_existing() {
             return live;
         }
         self.next_effort.clone().or_else(|| self.defaults.as_ref().map(|d| d.effort.clone()).filter(|e| !e.is_empty()))
     }
 
+    /// Whether the tab shown is on a session that existed before this TUI opened it.
+    fn on_existing(&self) -> bool {
+        self.session.as_ref().is_some_and(|id| self.existing.contains(id))
+    }
+
     /// The specialist in use, else the one a new session starts as.
     pub fn specialist_now(&self) -> Option<String> {
-        self.options
-            .as_ref()
-            .map(|o| o.specialist.clone())
-            .filter(|s| !s.is_empty())
-            .or_else(|| self.next_specialist.clone())
+        let live = self.options.as_ref().map(|o| o.specialist.clone()).filter(|s| !s.is_empty());
+        if live.is_some() || self.on_existing() {
+            return live;
+        }
+        live.or_else(|| self.next_specialist.clone())
             .or_else(|| self.defaults.as_ref().map(|d| d.specialist.clone()).filter(|s| !s.is_empty()))
     }
 
@@ -1638,7 +1660,7 @@ impl App {
                 if let Some(old) = replaces {
                     self.tabs.close(&old);
                 }
-                return self.started(v["id"].as_str().unwrap_or_default().to_string());
+                return self.opened_existing(v["id"].as_str().unwrap_or_default().to_string());
             }
             Then::Notice(text) => self.toast(ToastKind::Info, text.into()),
             Then::Providers => match serde_json::from_value::<lykos_client::ProvidersResult>(v) {
@@ -4844,6 +4866,20 @@ mod tests {
         app.started("s2".into());
         session_event(&mut app, "s2", 1, SessionStatus::Idle, "L2", "second");
         app
+    }
+
+    #[test]
+    fn a_reopened_session_is_not_sent_the_next_sessions_picks() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.next_effort = Some("high".into());
+        app.next_specialist = Some("debug".into());
+        let out = app.on_reply(Then::Started { replaces: None }, Ok(json!({ "id": "old" })));
+        assert!(!out.iter().any(|a| matches!(a, Action::Prompt { .. })), "nothing is sent to it: {out:?}");
+        assert!(app.queue.is_empty(), "PR 88 finding 58: {:?}", app.queue);
+        assert_eq!(app.next_effort.as_deref(), Some("high"), "the picks wait for the next new session");
+        assert_eq!(app.effort_now(), None, "finding 59: its effort is unknown until it says");
+        assert_eq!(app.specialist_now(), None);
     }
 
     #[test]
