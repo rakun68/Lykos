@@ -431,3 +431,26 @@ describe("PR 88 audit: a resume keeps the specialist and effort (finding 12)", (
     assert.equal(plan.specialist, "review");
   });
 });
+
+describe("PR 88 audit: one process continues a session at a time (finding 9)", () => {
+  it("refuses a second resume while the first runs, and allows one after it ends", async () => {
+    const { ledger, ledgerPath, dir } = realLedger();
+    seedOriginal(ledger, ledgerPath, "busy");
+    ledger.close();
+    let second: number | undefined;
+    const refusals: string[] = [];
+    const first = await runResume(dir, ledgerPath, "busy", {
+      yes: true,
+      now: OFF_PEAK,
+      launch: async () => {
+        second = await runResume(dir, ledgerPath, "busy", { yes: true, now: OFF_PEAK, onRefusal: (r) => refusals.push(r), launch: async () => ({ status: "ok" as const }) });
+        return { status: "ok" as const };
+      },
+    });
+    assert.equal(first, 0);
+    assert.equal(second, 1);
+    assert.match(refusals.join("\n"), /already running in another process/);
+    const third = await runResume(dir, ledgerPath, "busy", { yes: true, now: OFF_PEAK, launch: async () => ({ status: "ok" as const }) });
+    assert.equal(third, 0, "the claim is released when the run ends");
+  });
+});

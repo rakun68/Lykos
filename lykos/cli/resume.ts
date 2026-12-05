@@ -53,7 +53,9 @@
 // written to.
 
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { lockSync } from "proper-lockfile";
 import { AGENT_TOOL_NAME, canonicalToolName } from "../tools/tool-surface.js";
 
 import { openLedgerSync, type Ledger } from "../ledger/use.js";
@@ -63,7 +65,7 @@ import { preflightResume, formatPreflight, type ResumePreflight } from "../sessi
 import type { LaunchInput, LaunchResult, ResumePlan } from "../session/interactive.js";
 import { earlierPrompts } from "../session/rewind.js";
 import { lastInterventionDetail, lastNoticeStateFromRecords } from "../session/replay.js";
-import { readSessionMeta } from "../session/transcript.js";
+import { readSessionMeta, transcriptDir } from "../session/transcript.js";
 import type { LineSource } from "../session/interactive.js";
 import { stdoutWrite } from "../io-mode.js";
 
@@ -268,11 +270,46 @@ export function actualReplayCost(
   };
 }
 
+/** A claim a process that died holds no longer than this; the holder refreshes it at half. */
+const CLAIM_STALE_MS = 30_000;
+
+/**
+ * PR 88 finding 9: one process continues a session at a time, whichever started it (the CLI, a TUI tab through the
+ * server). The claim is a lock in the session's own directory, so it holds across processes; a holder that dies
+ * leaves it to go stale. Returns its release, or null when another process holds it.
+ */
+export function claimSession(ledgerPath: string, sessionId: string): (() => void) | null {
+  const dir = transcriptDir(ledgerPath, sessionId);
+  mkdirSync(dir, { recursive: true });
+  try {
+    // A refresh that fails (the event loop blocked past the stale time) must not throw from a timer and kill the run.
+    return lockSync(join(dir, "resume"), { realpath: false, stale: CLAIM_STALE_MS, onCompromised: () => {} });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ELOCKED") return null;
+    throw err;
+  }
+}
+
 export async function runResume(
   cwd: string,
   ledgerPath: string,
   idOrPrefix: string,
   opts?: ResumeOptions,
+): Promise<number> {
+  const held: { release?: () => void } = {};
+  try {
+    return await resumeOnce(cwd, ledgerPath, idOrPrefix, opts, held);
+  } finally {
+    held.release?.();
+  }
+}
+
+async function resumeOnce(
+  cwd: string,
+  ledgerPath: string,
+  idOrPrefix: string,
+  opts: ResumeOptions | undefined,
+  held: { release?: () => void },
 ): Promise<number> {
   const refuse = (message: string, reason: string = message): void => {
     process.stderr.write(message);
@@ -288,6 +325,15 @@ export async function runResume(
   try {
     const sessionId = resolveSessionId(ledger, idOrPrefix, refuse);
     if (!sessionId) return 1;
+    // A fork leaves the session as it is and writes its own; only a continuation claims it.
+    if (opts?.fork !== true) {
+      const release = claimSession(ledgerPath, sessionId);
+      if (release === null) {
+        refuse(`lykos resume: session ${sessionId} is already running in another process.\n`, `session ${sessionId} is already running in another process`);
+        return 1;
+      }
+      held.release = release;
+    }
 
     const identity = ledger.db
       .prepare(`SELECT task_id, project_id, model, execution_shape, parent_session_id FROM sessions WHERE id = ?`)
@@ -427,6 +473,8 @@ export async function runResume(
     }
   }
   // T266: `/fork` typed in the session this started: fork it, as `lykos run` does.
+  held.release?.();
+  delete held.release;
   if (result.forkRequested === true && result.sessionId !== undefined) {
     const { forkAt: _cut, inputText: _text, ...rest } = opts ?? {};
     const at = result.forkAt !== undefined ? { forkAt: result.forkAt.turn, inputText: result.forkAt.inputText } : {};
