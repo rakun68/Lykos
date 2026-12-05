@@ -341,6 +341,8 @@ pub struct App {
     /// The session the queue was typed for; None while it waits for a session to start. Switching tabs never moves a
     /// queued prompt to another conversation: it goes to this one when it is idle.
     pub queue_owner: Option<String>,
+    /// Undone prompts a background tab sent back (P5 #42): they reach the box when that tab is shown.
+    drafts: BTreeMap<String, String>,
     pub link: Link,
     /// The last thing that went wrong, shown until the next prompt.
     pub notice: Option<String>,
@@ -540,6 +542,7 @@ impl App {
             search: None,
             queue: Vec::new(),
             queue_owner: None,
+            drafts: BTreeMap::new(),
             link: Link::Connecting,
             notice: None,
             scroll: 0,
@@ -903,11 +906,21 @@ impl App {
             return Vec::new();
         }
         self.tabs.open(&id);
+        let held = self.drafts.remove(&id);
         self.session = Some(id);
         self.scroll = 0;
         self.options = None;
         self.armed = None;
+        if let Some(text) = held {
+            self.put_back(&text);
+        }
         self.live().map(|session| vec![Action::Options { session, wake: false }]).unwrap_or_default()
+    }
+
+    /// An undone prompt comes back ahead of anything typed since.
+    fn put_back(&mut self, text: &str) {
+        let now = self.editor.text().to_string();
+        self.editor.set(&if now.is_empty() { text.to_string() } else { format!("{text}\n{now}") });
     }
 
     fn show(&mut self, id: Option<String>) -> Vec<Action> {
@@ -1018,6 +1031,13 @@ impl App {
             // A turn's tools may have added, moved or removed files: the next `@` lists them again.
             self.files = None;
         }
+        if let EventData::PromptSet { text } = &event.data {
+            if Some(&event.session) != self.session.as_ref() && !text.is_empty() {
+                let held = self.drafts.entry(event.session.clone()).or_default();
+                *held = if held.is_empty() { text.clone() } else { format!("{text}\n{held}") };
+                return Vec::new();
+            }
+        }
         if Some(&event.session) != self.session.as_ref() && self.queue_owner.as_ref() == Some(&event.session) && matches!(event.data, EventData::SessionStatus { .. }) {
             return self.flush();
         }
@@ -1037,8 +1057,7 @@ impl App {
                 if text.is_empty() {
                     return Vec::new();
                 }
-                let now = self.editor.text().to_string();
-                self.editor.set(&if now.is_empty() { text.clone() } else { format!("{text}\n{now}") });
+                self.put_back(text);
                 return self.refresh_menu();
             }
             if let EventData::SessionStatus { session } = &event.data {
@@ -4878,6 +4897,16 @@ mod tests {
         assert_eq!(app.editor.text(), "do it again\ndraft", "the undone prompt goes ahead of the draft");
         event(&mut app, "s1", 3, EventData::PromptSet { text: String::new() });
         assert_eq!(app.editor.text(), "do it again\ndraft", "a redo's empty text leaves the box alone");
+    }
+
+    #[test]
+    fn an_undone_prompt_from_a_background_tab_waits_for_that_tab() {
+        let mut app = two_tabs();
+        assert_eq!(app.session.as_deref(), Some("s2"));
+        event(&mut app, "s1", 2, EventData::PromptSet { text: "do it again".into() });
+        assert_eq!(app.editor.text(), "", "s2's box is not s1's draft");
+        app.activate("s1".into());
+        assert_eq!(app.editor.text(), "do it again", "the draft arrives with its tab");
     }
 
     #[test]
