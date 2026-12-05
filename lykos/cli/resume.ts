@@ -242,13 +242,15 @@ async function confirm(lineSource: LineSource | undefined, question: string): Pr
 export function actualReplayCost(
   ledger: Ledger,
   sessionId: string,
+  /** When this resume launched: a resume keeps its session's id, so the calls before it are the original run's. */
+  sinceUtc: string,
 ): { tokens: number; usd: number | null } | null {
   const row = ledger.db
     .prepare(
       `SELECT input_tokens, cache_write_tokens, cost_usd
-         FROM calls WHERE session_id = ? ORDER BY ts_utc ASC, rowid ASC LIMIT 1`,
+         FROM calls WHERE session_id = ? AND ts_utc >= ? ORDER BY ts_utc ASC, rowid ASC LIMIT 1`,
     )
-    .get(sessionId) as
+    .get(sessionId, sinceUtc) as
     | { input_tokens: number | null; cache_write_tokens: number | null; cost_usd: number | null }
     | undefined;
   if (!row) return null;
@@ -386,6 +388,7 @@ export async function runResume(
         : { status: "error", message: result.message };
     });
 
+  const launchedUtc = new Date().toISOString();
   const result = await launch({ workspace: cwd, ledgerPath, model, resume: plan });
   if (result.status === "error") {
     process.stderr.write(`lykos resume: ${result.message ?? "the resumed session ended in error"}\n`);
@@ -397,7 +400,7 @@ export async function runResume(
   if (result.sessionId) {
     const after = openLedgerSync(ledgerPath);
     try {
-      const actual = actualReplayCost(after, result.sessionId);
+      const actual = actualReplayCost(after, result.sessionId, launchedUtc);
       if (actual) {
         stdoutWrite(
           `lykos resume: replay estimated ${plan.estimateTokens} tokens` +

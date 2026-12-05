@@ -349,6 +349,10 @@ export type RunStandaloneTaskResult =
  * starts is not awaited by `prompt`; disposing the session then leaves the handler a stale ctx. Subscribe
  * before the prompt, so the run's `agent_start` is seen.
  */
+/** What a fallback model is sent once tools have run: the task is already in the conversation. */
+export const FALLBACK_CONTINUE =
+  "The previous model's provider failed partway through this task. Continue the task from where the conversation stands. Do not repeat work that is already done.";
+
 export function watchSettled(session: Pick<AgentSession, "subscribe" | "waitForIdle" | "isIdle">): { settled(): Promise<void>; stop(): void } {
   let running = false;
   let wake: (() => void) | undefined;
@@ -1847,6 +1851,8 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
   const fallbackPolicy = resolveFallbackPolicy(config.models.fallback);
   const fallbackState = newFallbackState(modelSpec);
   const settle = watchSettled(session);
+  /** Where this run's messages start: a fallback must know whether tools already ran. */
+  const runStart = session.messages.length;
   try {
     await session.prompt(input.prompt, promptImages !== undefined ? { images: promptImages } : undefined);
     await settle.settled();
@@ -1914,8 +1920,15 @@ ${decision.note}
         recordSwitch(fallbackState, modelSpec, decision.to, state.retry.lastError ?? sawError ?? "provider unreachable");
         // The conversation survives the switch, so this continues the task
         // rather than restarting it. The warm prefix does not survive, and
-        // the note above already said so.
-        await session.prompt(input.prompt, promptImages !== undefined ? { images: promptImages } : undefined);
+        // the note above already said so. Once a tool has run, sending the
+        // task again would ask for its work twice: the new model is told to
+        // go on from where the conversation stands instead.
+        const toolsRan = session.messages.slice(runStart).some((m) => m.role === "toolResult");
+        if (toolsRan) {
+          await session.prompt(FALLBACK_CONTINUE);
+        } else {
+          await session.prompt(input.prompt, promptImages !== undefined ? { images: promptImages } : undefined);
+        }
         await settle.settled();
         throwOnProviderError(session);
         runState = "done";

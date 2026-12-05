@@ -364,3 +364,42 @@ describe("T57 the resume marker", () => {
     ledger.close();
   });
 });
+
+describe("PR 88 audit: the replay's actual cost (finding 24)", () => {
+  it("reports the first call this resume sent, not the original run's first call", async () => {
+    const { ledger, ledgerPath, dir } = realLedger();
+    seedOriginal(ledger, ledgerPath, "cost-1");
+    ledger.recordCall({
+      sessionId: "cost-1",
+      agent: "worker",
+      provider: "omniroute",
+      model: "m",
+      priceBasis: "unpriced",
+      tokens: { input: 111, output: 5 },
+      ts: new Date(Date.now() - 60_000),
+    });
+    ledger.close();
+    const out: string[] = [];
+    const write = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      out.push(String(chunk));
+      return true;
+    }) as typeof process.stdout.write;
+    try {
+      await runResume(dir, ledgerPath, "cost-1", {
+        yes: true,
+        now: OFF_PEAK,
+        launch: async () => {
+          const l = Ledger.open(ledgerPath);
+          l.recordCall({ sessionId: "cost-1", agent: "worker", provider: "omniroute", model: "m", priceBasis: "unpriced", tokens: { input: 777, output: 5 } });
+          l.close();
+          return { status: "ok" as const, sessionId: "cost-1" };
+        },
+      });
+    } finally {
+      process.stdout.write = write;
+    }
+    const report = out.join("");
+    assert.match(report, /first call actually sent 777 tokens/);
+  });
+});

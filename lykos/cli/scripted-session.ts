@@ -421,7 +421,8 @@ async function scriptedModel(script: ScriptStep[], contextWindow: number | undef
   const handle = faux.fauxProvider({
     provider: "faux",
     api: "faux",
-    models: [{ id: "scripted-1", contextWindow: contextWindow ?? 128_000, maxTokens: 16_384, ...(input !== undefined ? { input } : {}) }],
+    // scripted-2 is a second model on the same script, for a fallback to switch to.
+    models: ["scripted-1", "scripted-2"].map((id) => ({ id, contextWindow: contextWindow ?? 128_000, maxTokens: 16_384, ...(input !== undefined ? { input } : {}) })),
   });
   const sent: ModelContext[] = [];
   // A step that throws (a failed assertion on what the model was sent) would
