@@ -7,7 +7,7 @@
  * point, so it needs no `lykos` on `PATH`.
  */
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureWorkspaceTrust, trustedAtPath, WorkspaceTrustError } from "../gate/trust.js";
@@ -28,6 +28,33 @@ export function findTui(env: NodeJS.ProcessEnv = process.env, root: string = ROO
   const named = env.LYKOS_TUI_BIN;
   if (named !== undefined && named !== "") return named;
   return [join(root, "target", "release", exe(platform)), vendoredTui(root, platform)].find((p) => existsSync(p));
+}
+
+/**
+ * The newest Rust source in `crates/` when it is newer than `binary`, else undefined. A source build left from
+ * another branch would show the old TUI over this checkout's engine, and its protocol version can match.
+ */
+export function staleSource(binary: string, root: string = ROOT): string | undefined {
+  const crates = join(root, "crates");
+  if (!existsSync(crates)) return undefined;
+  const built = statSync(binary, { throwIfNoEntry: false })?.mtimeMs;
+  if (built === undefined) return undefined;
+  const newer = (dir: string): string | undefined => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === "target") continue;
+        const found = newer(path);
+        if (found !== undefined) return found;
+      } else if ((entry.name.endsWith(".rs") || entry.name === "Cargo.toml") && statSync(path).mtimeMs > built) {
+        return path;
+      }
+    }
+    return undefined;
+  };
+  const lock = join(root, "Cargo.lock");
+  if (existsSync(lock) && statSync(lock).mtimeMs > built) return lock;
+  return newer(crates);
 }
 
 export interface TuiLaunch {
@@ -57,6 +84,13 @@ export async function runTui(cwd: string, opts: RunTuiOptions = {}): Promise<num
         `  npm install fetches it; cargo build --release -p lykos-tui builds it; LYKOS_TUI_BIN names one.\n`,
     );
     return 1;
+  }
+  if (binary === join(ROOT, "target", "release", exe(process.platform))) {
+    const changed = staleSource(binary);
+    if (changed !== undefined) {
+      stderrWrite(`lykos: ${binary} is older than ${changed}: cargo build --release -p lykos-tui rebuilds it.
+`);
+    }
   }
   // The trust question is asked here, on the terminal, as the old TUI asks it: the TUI has no trust dialog.
   let trustOnce = opts.trust !== undefined && opts.trust !== "stored";

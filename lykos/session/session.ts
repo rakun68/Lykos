@@ -713,10 +713,10 @@ export function subscribeStandaloneUsage(
             state.modelSwitchedPending = true;
           }
           // T86: the context size the model just paid for — this call's
-          // uncached input plus what came from cache. Assigned, not summed:
+          // uncached input plus what came from and went into cache. Assigned, not summed:
           // it is a level, not a total, and summing it across turns would
           // report a number many times the window.
-          booted.harnessObservation.contextTokens = (u.input ?? 0) + (u.cacheRead ?? 0);
+          booted.harnessObservation.contextTokens = (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
           state.usage.input += u.input ?? 0;
           state.usage.output += u.output ?? 0;
           state.usage.cacheRead += u.cacheRead ?? 0;

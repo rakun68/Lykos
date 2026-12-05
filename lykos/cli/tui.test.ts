@@ -2,14 +2,14 @@
 // fetches one: from a release's assets, checked against its SHA256SUMS.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { trustedAtPath } from "../gate/trust.js";
-import { findTui, tuiLaunch, vendoredTui } from "./tui.js";
+import { findTui, staleSource, tuiLaunch, vendoredTui } from "./tui.js";
 
 interface InstallResult {
   path?: string;
@@ -152,5 +152,22 @@ describe("P5 #52: lykos opens lykos-tui", () => {
     } finally {
       server.close();
     }
+  });
+});
+
+describe("PR 88 audit: a source build older than its source (finding 57)", () => {
+  it("names the first Rust source newer than the binary, and nothing when the binary is newer", () => {
+    const root = mkdtempSync(join(tmpdir(), "lykos-tui-stale-"));
+    const bin = join(root, "target", "release", "lykos-tui");
+    mkdirSync(join(root, "target", "release"), { recursive: true });
+    mkdirSync(join(root, "crates", "tui", "src"), { recursive: true });
+    const src = join(root, "crates", "tui", "src", "app.rs");
+    writeFileSync(src, "");
+    writeFileSync(bin, "");
+    utimesSync(src, new Date(1_000_000), new Date(1_000_000));
+    utimesSync(bin, new Date(2_000_000), new Date(2_000_000));
+    assert.equal(staleSource(bin, root), undefined);
+    utimesSync(src, new Date(3_000_000), new Date(3_000_000));
+    assert.equal(staleSource(bin, root), src);
   });
 });
