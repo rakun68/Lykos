@@ -148,3 +148,22 @@ describe("the file on disk", () => {
     assert.deepEqual(parsed.projects["proj-a"]?.allow, ["npm test", "tsc"], "sorted, so diffs stay small");
   });
 });
+
+describe("PR 88 audit: the store across processes (finding 53)", () => {
+  it("two processes remembering at once both keep their approvals", async () => {
+    const { spawn } = await import("node:child_process");
+    const { fileURLToPath, pathToFileURL } = await import("node:url");
+    const path = tempStore();
+    const module = pathToFileURL(fileURLToPath(new URL("./permissions.ts", import.meta.url))).href;
+    const run = (tag: string): Promise<number | null> =>
+      new Promise((done) => {
+        const script = `const m = await import(${JSON.stringify(module)}); for (let i = 0; i < 40; i++) m.rememberAllow("p", ["${tag} " + i], { permissionsPath: ${JSON.stringify(path)} });`;
+        const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { stdio: "inherit" });
+        child.on("exit", done);
+      });
+    const codes = await Promise.all([run("a"), run("b")]);
+    assert.deepEqual(codes, [0, 0]);
+    const allow = loadPermissions("p", { permissionsPath: path }).allow;
+    assert.equal(allow.size, 80);
+  });
+});

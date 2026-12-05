@@ -39,7 +39,10 @@ export function activeBranch(records: readonly TranscriptRecord[]): TranscriptRe
     if (record.kind === "redo") {
       const back = beforeUndo.length - record.undos;
       if (record.undos > 0 && back >= 0) {
-        branch.splice(0, branch.length, ...beforeUndo[back]!);
+        // Copied one by one: a spread into one call has an argument limit a long branch reaches.
+        const restored = beforeUndo[back]!;
+        branch.length = 0;
+        for (const r of restored) branch.push(r);
         beforeUndo.length = back;
       }
       continue;
