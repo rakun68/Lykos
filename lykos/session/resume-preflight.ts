@@ -302,16 +302,18 @@ export function preflightResume(input: PreflightInput): ResumePreflight {
   const rawPath = row.transcript_path ?? transcriptFilePath(ledger.path, row.id);
   const resolved = resolveTranscriptFile(rawPath);
   let records: TranscriptRecord[] = [];
+  // Hashed once: a clean transcript was hashed twice here before (PR 88 finding 49).
+  const whole = resolved !== null && row.transcript_sha256 ? verifyTranscriptHash(resolved.path, row.transcript_sha256) : true;
   // T238: a resumed run killed before its ingest appended to a hashed transcript. The hashed part must still match.
   const continued =
     resolved !== null &&
     row.transcript_sha256 !== null &&
     row.transcript_bytes !== null &&
-    !verifyTranscriptHash(resolved.path, row.transcript_sha256) &&
+    !whole &&
     verifyTranscriptPrefix(resolved.path, row.transcript_sha256, row.transcript_bytes);
   if (!resolved) {
     checks.push({ id: "transcript_integrity", verdict: "refuse", message: `transcript file missing: ${rawPath}` });
-  } else if (row.transcript_sha256 && !continued && !verifyTranscriptHash(resolved.path, row.transcript_sha256)) {
+  } else if (row.transcript_sha256 && !continued && !whole) {
     checks.push({
       id: "transcript_integrity",
       verdict: "refuse",
