@@ -783,6 +783,8 @@ function applySchemaOnce(db: Database.Database): void {
   // because CREATE VIEW IF NOT EXISTS leaves its definition untouched.
   db.exec(`DROP VIEW IF EXISTS v_exploration`);
   db.exec(`DROP VIEW IF EXISTS v_exploration_summary`);
+  // PR 88 finding 62: the schema share's prompt now counts cache writes.
+  db.exec(`DROP VIEW IF EXISTS v_schema_tax`);
   db.exec(sql.slice(idx));
 }
 

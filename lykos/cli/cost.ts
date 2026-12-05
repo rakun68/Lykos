@@ -114,7 +114,7 @@ function writeLedgerSchemaTax(ledger: Ledger): void {
          AVG(tool_schema_tokens)                           AS avg_tokens,
          SUM(tool_schema_tokens)                           AS sum_schema,
          SUM(CASE WHEN tool_schema_tokens IS NOT NULL
-                  THEN input_tokens + cache_read_tokens END) AS sum_prompt
+                  THEN input_tokens + cache_read_tokens + cache_write_tokens END) AS sum_prompt
        FROM calls`,
     )
     .get() as SchemaLedgerRow;
@@ -136,9 +136,10 @@ function writeLedgerSchemaTax(ledger: Ledger): void {
     const avg = row.avg_tokens;
     const share = schemaShareOfPrompt(
       row.sum_schema ?? null,
-      // schemaShareOfPrompt takes (schema, input, cacheRead) and sums input+cacheRead.
+      // schemaShareOfPrompt sums input, cache read and cache write.
       // We already have the prompt denominator in sum_prompt; pass it as input and 0 cache.
       row.sum_prompt ?? 0,
+      0,
       0,
     );
     const avgText = avg === null ? "?" : String(Math.round(avg));

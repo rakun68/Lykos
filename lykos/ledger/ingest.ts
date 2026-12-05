@@ -497,7 +497,7 @@ function extensionSchemaTax(
   // Share of the BILLED input side, the same denominator v_schema_tax uses and
   // the one problems/14 states its thresholds in. A session with no input
   // tokens recorded has no denominator, so the share is NULL rather than 0.
-  const share = schemaShareOfPrompt(tokens, snap.usage?.input ?? 0, snap.usage?.cacheRead ?? 0)?.share ?? null;
+  const share = schemaShareOfPrompt(tokens, snap.usage?.input ?? 0, snap.usage?.cacheRead ?? 0, snap.usage?.cacheWrite ?? 0)?.share ?? null;
   if (share !== null && share > EXTENSION_SCHEMA_SHARE_KILL_LINE) {
     notes.push(
       `extension schema tax ${(share * 100).toFixed(1)}% of billed input ` +
