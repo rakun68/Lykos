@@ -64,6 +64,8 @@ export interface ChildStartParams {
 
 /** A line source the server feeds. */
 class QueuedLines implements LineSource {
+  /** The client sends what a person typed, when they typed it: a prompt during a run steers it. */
+  readonly live = true;
   private readonly lines: string[] = [];
   private readonly waiting: Array<(line: string | null) => void> = [];
   private closed = false;
@@ -377,12 +379,27 @@ export async function runSessionChild(
               const events = new TranscriptEvents(emit);
               for (const r of pre.branch?.records ?? []) events.record(r);
               events.endTurn();
+              events.endInterrupted(pre.branch?.records ?? []);
             },
           }
         : {}),
       ...(opts.inputText !== undefined ? { inputText: opts.inputText } : {}),
-      // Opening a session from the list is the agreement: the client asks nothing more. A refusal still stops it.
-      confirm: async () => true,
+      // A hazard the preflight wants agreed (a moved tree, a costly rebuild) is asked of the client with the report;
+      // opening the session from the list agreed only to see it. A refusal still stops it.
+      confirm: async (report: string) => {
+        open({
+          kind: "question",
+          title: "Resume this session?",
+          detail: report,
+          options: [
+            { value: "1", label: "Resume" },
+            { value: "2", label: "Cancel" },
+          ],
+        });
+        const reply = await answer();
+        if (reply !== "1") refusal = "resume cancelled";
+        return reply === "1";
+      },
       onRefusal: (reason) => {
         refusal = reason;
       },

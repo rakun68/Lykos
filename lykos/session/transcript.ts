@@ -204,6 +204,8 @@ export interface CompactionEvent {
   aborted?: boolean;
   tokens_before?: number;
   tokens_after?: number;
+  /** The summary the model was sent in place of what the compaction cut. Absent before it was recorded. */
+  summary?: string;
 }
 
 /** T53: an answer the human gave to a question Lykos asked (an approval prompt, the T52.1 outcome question). */

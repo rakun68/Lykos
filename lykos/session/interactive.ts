@@ -154,7 +154,11 @@ export interface InteractiveSession extends RewindableSession {
   readonly systemPrompt: string;
   /** Synchronous truth, not a promise chain's accumulated flag — the loop's inner steering race checks this directly so a coincidental tie (idle and a new line arriving on the same microtask) can never leave a completed turn misread as still running. */
   readonly isIdle: boolean;
-  prompt(text: string): Promise<void>;
+  /**
+   * Engine resolves `prompt()` only when the run settles; `preflightResult("started")` fires once the run exists, which
+   * is when the loop starts listening for steers. A session without it (a test's) is treated as started on return.
+   */
+  prompt(text: string, options?: { preflightResult?: (disposition: string) => void }): Promise<void>;
   /** Engine resolves whether the line was handled or queued; this loop does not read it. */
   steer(text: string): Promise<unknown>;
   abort(): Promise<void>;
@@ -203,6 +207,12 @@ export interface LineSource {
    * (readline), where the loop prints the question and reads the next line.
    */
   ask?(q: ProviderAddQuestion): Promise<string | null>;
+  /**
+   * Lines arrive as a person types them (a terminal, the engine server's client): a line typed while a turn runs
+   * steers that turn. Absent on a source whose lines may already be waiting (piped stdin, a script), where each line
+   * waits for the turn before it to finish.
+   */
+  readonly live?: boolean;
   /** Wakes any pending `next()` with null — used by the idle-Ctrl-C handler. */
   close(): void;
   /**
@@ -233,6 +243,8 @@ export function createReadlineLineSource(input: NodeJS.ReadableStream = process.
     while (pending.length > 0) pending.shift()!(null);
   });
   return {
+    // A terminal is typed into as the turn runs; piped input is read ahead and runs a turn per line.
+    live: (input as { isTTY?: boolean }).isTTY === true,
     next: () =>
       new Promise((resolve) => {
         if (buffered.length > 0) {
@@ -1314,21 +1326,41 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     }
   }
 
+  /** Notices a blocked prompt took: they ride on the next prompt that is sent, unless a newer one replaced them. */
+  const heldNotices: { specialist?: string; mode?: string; outputStyle?: string } = {};
+  /** The running turn's `prompt()`, settled to its error (or undefined): read when the turn goes idle. */
+  let runSettled: Promise<unknown> | undefined;
+
   async function startTurn(rawText: string, turnOpts?: { automatic?: boolean }): Promise<boolean> {
     if (originalPrompt === undefined) originalPrompt = rawText;
     // T131: a mode change since the last turn rides in on the front of this
     // one. It is an ordinary conversation message, so the frozen head (T17)
     // and the cache prefix are both untouched.
-    const specialistNotice = opts.takeSpecialistNotice?.();
-    const modeNotice = opts.takeModeNotice?.();
-    const outputStyleNotice = opts.takeOutputStyleNotice?.();
+    const specialistNotice = opts.takeSpecialistNotice?.() ?? heldNotices.specialist;
+    const modeNotice = opts.takeModeNotice?.() ?? heldNotices.mode;
+    const outputStyleNotice = opts.takeOutputStyleNotice?.() ?? heldNotices.outputStyle;
     const notices = [specialistNotice, modeNotice, outputStyleNotice].filter(Boolean).join("\n\n");
     const text = notices ? `<system-reminder>\n${notices}\n</system-reminder>\n\n${rawText}` : rawText;
-    const verdict = checkStandaloneBudget({ prompt: text, ledgerPath, config, modelSpec });
+    // The live session's calls are ingested at close, so the ledger's day total does not hold them yet: they are
+    // added here, and the estimate prices the model in use now, not the one the session booted with.
+    const sessionSpentUsd = state.usage.calls.reduce((sum, c) => sum + (c.costUsd ?? 0), 0);
+    const verdict = checkStandaloneBudget({
+      prompt: text,
+      ledgerPath,
+      config,
+      modelSpec: opts.currentModel?.() ?? modelSpec,
+      sessionSpentUsd,
+    });
     if (verdict.tripped) {
       chrome(`lykos: blocked — ${verdict.reason}`);
+      if (specialistNotice !== undefined) heldNotices.specialist = specialistNotice;
+      if (modeNotice !== undefined) heldNotices.mode = modeNotice;
+      if (outputStyleNotice !== undefined) heldNotices.outputStyle = outputStyleNotice;
       return false;
     }
+    delete heldNotices.specialist;
+    delete heldNotices.mode;
+    delete heldNotices.outputStyle;
     ui?.writeUser(text, rawText);
     // T53: recorded after the budget guard, because a blocked turn is not a
     // turn — nothing was sent, and a transcript that claimed otherwise would
@@ -1337,14 +1369,48 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     // T263: the prompt as typed, so a rewind can put it back in the input box.
     if (turnOpts?.automatic !== true) opts.rewind?.promptSent(session, rawText);
     turnRunning = true;
+    // Engine's `prompt()` resolves when the run settles, tools and retries included. Awaiting it here would hold
+    // every line typed meanwhile until the turn ended, so a steer would run as a turn of its own: the loop waits
+    // only for the run to start, and the steering race below runs while it works.
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => (markStarted = resolve));
+    const run = session.prompt(text, {
+      preflightResult: (disposition) => {
+        if (disposition === "started") markStarted();
+      },
+    });
+    runSettled = run.then(
+      () => undefined,
+      (err: unknown) => err,
+    );
     try {
-      await session.prompt(text);
+      if (lineSource.live === true) await Promise.race([started, run]);
+      else await run;
       return true;
     } catch (err) {
+      runSettled = undefined;
       turnRunning = false;
       runState = "error";
       sawError = err instanceof Error ? err.message : String(err);
       return false;
+    }
+  }
+
+  /** The last assistant message's provider failure, said once: Engine ends a failed call in `stopReason`, never a throw. */
+  let reportedFailure: unknown;
+  function reportProviderFailure(): void {
+    const messages = session.messages;
+    if (messages === undefined) return;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i] as { role?: string; stopReason?: string; errorMessage?: string } | undefined;
+      if (m?.role === "user") return;
+      if (m?.role !== "assistant") continue;
+      if (m.stopReason !== "error" || m === reportedFailure) return;
+      reportedFailure = m;
+      const message = m.errorMessage ?? "the model call failed";
+      chrome(`error: ${message}`);
+      opts.recorder?.error?.(message);
+      return;
     }
   }
 
@@ -1523,11 +1589,16 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         opts.recorder?.steer(steerText, "steer");
         state.humanInterventions += 1;
       }
+      // The run went idle: its `prompt()` has settled or is about to.
+      const thrown = endRequested ? undefined : await runSettled;
+      if (thrown !== undefined) throw thrown;
     } catch (err) {
       runState = "error";
       sawError = err instanceof Error ? err.message : String(err);
     }
+    runSettled = undefined;
     turnRunning = false;
+    reportProviderFailure();
     ui?.endTurn?.();
 
     if (opts.continuationRequested?.()) {
@@ -1629,6 +1700,8 @@ export interface ResumePlan {
   replayText: string;
   replayEvents: number;
   replayUserTurns: number;
+  /** The specialist and mode the earlier prompts' notices last announced, read from its records (`lastNoticeStateFromRecords`). */
+  noticeState?: { specialist?: string; modeLabel?: string };
   estimateTokens: number;
   estimateUsd: number | null;
   priceVersion: string | null;

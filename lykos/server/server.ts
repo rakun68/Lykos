@@ -697,8 +697,16 @@ export class EngineServer {
       this.resuming.delete(resume);
       this.emit(live, { type: "session.status", session: { ...summary } });
       const { emitHistory } = await import("./transcript-events.js");
-      emitHistory(ledgerPath, resume, (data) => this.emit(live, data));
-      this.log(`[${tag}] opened ${resume} in ${cwd} from its transcript`);
+      if (emitHistory(ledgerPath, resume, (data) => this.emit(live, data))) {
+        this.log(`[${tag}] opened ${resume} in ${cwd} from its transcript`);
+      } else {
+        // Nothing to show is not an empty conversation: say so, and start the process now, so its preflight's
+        // refusal (or its own reading of the archive) reaches the client before anything is typed.
+        this.emit(live, { type: "system", text: `error: the transcript of ${resume} could not be read` });
+        this.log(`[${tag}] could not read the transcript of ${resume}; starting it`);
+        this.setStatus(live, "starting");
+        this.spawnChild(live, start, tag, ended);
+      }
       this.checkIdle();
       return summary;
     }
@@ -724,13 +732,33 @@ export class EngineServer {
     child.stderr?.on("data", logLines);
     live.child = child;
     child.on("message", (msg: FromChild) => this.fromChild(live, msg));
+    let over = false;
+    const end = (): void => {
+      if (over) return;
+      over = true;
+      ended();
+    };
     child.once("exit", (code) => {
       this.log(`[${tag}] exited ${String(code)}`);
-      ended();
+      end();
     });
+    // A child that could not start (no executable, no such directory) emits `error` and may never emit `exit`: with
+    // no listener the error would end the whole server. It ends this session alone, saying why.
+    child.on("error", (err) => {
+      this.log(`[${tag}] ${err.message}`);
+      if (child.pid === undefined || child.exitCode !== null) {
+        this.emit(live, { type: "system", text: `error: the session could not start: ${err.message}` });
+        end();
+      }
+    });
+    if (child.pid === undefined) return;
     this.log(`[${tag}] started in ${start.cwd}, pid ${String(child.pid)}`);
     const first: ToChild = { kind: "start", params: start };
-    child.send(first);
+    try {
+      child.send(first);
+    } catch (err) {
+      this.log(`[${tag}] ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   /**

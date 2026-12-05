@@ -125,7 +125,7 @@ export function buildReplay(
 
   const interrupted = new Set(interruptedToolCalls(records).map((c) => c.id));
 
-  for (const record of records) {
+  for (const record of afterLastCompaction(records)) {
     switch (record.kind) {
       case "user_message":
         lines.push(`[user] ${record.text}`);
@@ -133,7 +133,12 @@ export function buildReplay(
         userTurns += 1;
         break;
       case "steer":
-        lines.push(`[user, steering a running turn] ${record.text}`);
+        // A follow-up waited for the running turn to finish; only a steer interrupted it.
+        lines.push(
+          record.mode === "follow_up"
+            ? `[user, queued while a turn was running] ${record.text}`
+            : `[user, steering a running turn] ${record.text}`,
+        );
         events += 1;
         userTurns += 1;
         break;
@@ -193,7 +198,11 @@ export function buildReplay(
       }
       case "compaction":
         if (record.phase === "end" && record.aborted !== true) {
-          lines.push("[note] the context was compacted here — everything above was already summarised once");
+          if (record.summary !== undefined) {
+            lines.push(`[summary of the conversation before this point, from compaction] ${record.summary}`);
+          } else {
+            lines.push("[note] the context was compacted here — everything above was already summarised once");
+          }
           events += 1;
         }
         break;
@@ -233,6 +242,36 @@ export function buildReplay(
     `Continue from this context when the user sends their next message.`;
   const text = `<resumed-session id="${sessionId}">\n${header}\n\n${lines.join("\n")}\n</resumed-session>`;
   return { text, events, userTurns, truncatedResults };
+}
+
+/**
+ * The records a replay reads after compaction: the model's context after a compaction is its summary plus the turns
+ * it kept, so a replay that carried everything above would send text the live session no longer had. The last
+ * compaction that recorded its summary stands in for the records before it; the turn it ran in (from its last
+ * prompt) is kept, which is the engine's own cut point for the common case. A transcript whose compactions predate
+ * the recorded summary is replayed whole, as before, with the marker.
+ */
+function afterLastCompaction(records: readonly TranscriptRecord[]): readonly TranscriptRecord[] {
+  let end = -1;
+  for (let i = records.length - 1; i >= 0; i--) {
+    const r = records[i]!;
+    if (r.kind === "compaction" && r.phase === "end" && r.aborted !== true && r.summary !== undefined) {
+      end = i;
+      break;
+    }
+  }
+  if (end < 0) return records;
+  let keepFrom = end;
+  for (let i = end - 1; i >= 0; i--) {
+    const k = records[i]!.kind;
+    if (k === "user_message") {
+      keepFrom = i;
+      break;
+    }
+  }
+  // The summary goes first, then the turn the compaction ran in, then what came after it.
+  const kept = records.slice(keepFrom, end).filter((r) => !(r.kind === "compaction"));
+  return [records[end]!, ...kept, ...records.slice(end + 1)];
 }
 
 /**
@@ -301,6 +340,27 @@ export async function injectReplayIntoSession(
     });
     session.refreshContext();
   }
+}
+
+/**
+ * The last specialist and permission mode the earlier session's prompts announced, read from the notices Lykos put
+ * before a prompt: a user message whose `typed` differs from its `text`, and only the part before what was typed.
+ * Tool output, assistant text and what the person typed are never read, so quoted text cannot pass for a notice.
+ */
+export function lastNoticeStateFromRecords(records: readonly TranscriptRecord[]): { specialist?: string; modeLabel?: string } {
+  let specialist: string | undefined;
+  let modeLabel: string | undefined;
+  for (const r of records) {
+    if (r.kind !== "user_message" || r.typed === undefined || !r.text.endsWith(r.typed)) continue;
+    const notice = r.text.slice(0, r.text.length - r.typed.length);
+    const found = lastReplayedNoticeState(notice);
+    if (found.specialist !== undefined) specialist = found.specialist;
+    if (found.modeLabel !== undefined) modeLabel = found.modeLabel;
+  }
+  return {
+    ...(specialist !== undefined ? { specialist } : {}),
+    ...(modeLabel !== undefined ? { modeLabel } : {}),
+  };
 }
 
 /**

@@ -12,7 +12,6 @@ import {
   specialistNamesFor,
   resolveSpecialistSwitch,
 } from "../session/specialist-switch.js";
-import { lastReplayedNoticeState } from "../session/replay.js";
 import { specialistStreamMessage } from "../session/specialist-stream.js";
 import { sessionOptions, type SessionOptions } from "../session/session-options.js";
 import { compactionRecordsOf } from "../loop/self-compact.js";
@@ -409,7 +408,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
   // the replayed transcript or already included inside `booted.specialistMessage`.
   const replayedNotices =
     input.resume !== undefined && input.resume.replayUserTurns > 0
-      ? lastReplayedNoticeState(input.resume.replayText)
+      ? (input.resume.noticeState ?? {})
       : undefined;
   const activeSpecialist = booted.specialistName ?? DEFAULT_SPECIALIST;
   const initialSpecialistMessage =

@@ -78,6 +78,8 @@ export interface TranscriptRecorder {
   rewind?(event: Omit<RewindEvent, "kind">): void;
   /** P5 #42: optional for the same reason. */
   redo?(event: Omit<RedoEvent, "kind">): void;
+  /** A provider failure the run ended in; optional for the same reason. */
+  error?(message: string): void;
 }
 
 interface AgentEventish {
@@ -381,6 +383,7 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
             phase: "end",
             ...(ev.reason ? { reason: ev.reason } : {}),
             ...(ev.aborted !== undefined ? { aborted: ev.aborted } : {}),
+            ...(ev.aborted !== true && typeof compactionSummary(ev.result) === "string" ? { summary: compactionSummary(ev.result)! } : {}),
           });
           break;
         default:
@@ -388,4 +391,11 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
       }
     });
   }
+}
+
+/** The summary a successful compaction's result carries, when it carries one. */
+function compactionSummary(result: unknown): string | undefined {
+  if (result === null || typeof result !== "object") return undefined;
+  const summary = (result as { summary?: unknown }).summary;
+  return typeof summary === "string" && summary.length > 0 ? summary : undefined;
 }

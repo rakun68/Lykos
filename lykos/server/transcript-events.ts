@@ -4,6 +4,7 @@
  */
 import type { TranscriptRecord } from "../session/replay.js";
 import { activeBranch } from "../session/active-branch.js";
+import { INTERRUPTED_OUTCOME, interruptedToolCalls } from "../session/replay.js";
 import { readTranscript, transcriptFilePath } from "../session/transcript.js";
 import { toolSummary } from "../surface/s0.js";
 import { toolEndData } from "./event-ui.js";
@@ -21,8 +22,10 @@ export function emitHistory(ledgerPath: string, sessionId: string, emit: (data: 
     return false;
   }
   const events = new TranscriptEvents(emit);
-  for (const r of activeBranch(records)) events.record(r);
+  const branch = activeBranch(records);
+  for (const r of branch) events.record(r);
   events.endTurn();
+  events.endInterrupted(branch);
   return true;
 }
 
@@ -31,12 +34,27 @@ export class TranscriptEvents {
   private toolSeq = 0;
   /** Each open tool call's arguments, until its result: an edit's diff is read from them. */
   private readonly args = new Map<string, unknown>();
+  /** Each open tool call's start time and parent, for the end's duration and nesting. */
+  private readonly starts = new Map<string, { at: number | undefined; parentId: string | undefined }>();
 
   constructor(private readonly emit: (data: EventData) => void) {}
 
   endTurn(): void {
     if (this.assistantOpen) this.emit({ type: "message.end" });
     this.assistantOpen = false;
+  }
+
+  /**
+   * A finished archive's tool calls that never got a result end as the replay says they did: interrupted, outcome
+   * unknown. Not for a session still running (a watched one), whose open calls are still working.
+   */
+  endInterrupted(records: readonly TranscriptRecord[]): void {
+    for (const { id, name } of interruptedToolCalls(records)) {
+      const parentId = this.starts.get(id)?.parentId;
+      this.starts.delete(id);
+      this.args.delete(id);
+      this.emit({ type: "tool.end", toolId: id, name, ok: false, preview: INTERRUPTED_OUTCOME, ...(parentId !== undefined ? { parentId } : {}) });
+    }
   }
 
   record(r: TranscriptRecord): void {
@@ -46,8 +64,9 @@ export class TranscriptEvents {
         this.emit({ type: "message.user", text: r.typed ?? r.text });
         return;
       case "steer":
+        // As the live session showed it: a steer as the person's line, a follow-up as queued.
         this.endTurn();
-        this.emit({ type: "message.followup", text: r.text });
+        this.emit(r.mode === "steer" ? { type: "message.user", text: r.text } : { type: "message.followup", text: r.text });
         return;
       case "turn_start":
         this.endTurn();
@@ -64,18 +83,45 @@ export class TranscriptEvents {
         this.endTurn();
         const toolId = r.tool_call_id ?? `tool-${++this.toolSeq}`;
         this.args.set(toolId, r.args);
-        this.emit({ type: "tool.start", toolId, name: r.name, summary: toolSummary(r.name, r.args), args: r.args ?? null });
+        const at = Date.parse(r.ts_utc);
+        this.starts.set(toolId, { at: Number.isNaN(at) ? undefined : at, parentId: r.parent_tool_call_id });
+        this.emit({
+          type: "tool.start",
+          toolId,
+          name: r.name,
+          summary: toolSummary(r.name, r.args),
+          args: r.args ?? null,
+          ...(r.parent_tool_call_id !== undefined ? { parentId: r.parent_tool_call_id } : {}),
+        });
         return;
       }
       case "tool_result": {
         const toolId = r.tool_call_id ?? `tool-${this.toolSeq}`;
         const args = this.args.get(toolId);
         this.args.delete(toolId);
-        this.emit(toolEndData(toolId, r.name, args, r.result, r.state === "error"));
+        const start = this.starts.get(toolId);
+        this.starts.delete(toolId);
+        const end = Date.parse(r.ts_utc);
+        const durationMs = start?.at !== undefined && !Number.isNaN(end) ? Math.max(0, end - start.at) : undefined;
+        const parentId = r.parent_tool_call_id ?? start?.parentId;
+        this.emit(
+          toolEndData(toolId, r.name, args, r.result, r.state === "error", {
+            ...(parentId !== undefined ? { parentId } : {}),
+            ...(durationMs !== undefined ? { durationMs } : {}),
+          }),
+        );
         return;
       }
       case "compaction":
-        this.emit({ type: "system", text: r.phase === "start" ? "compacting…" : "compacted" });
+        this.emit({ type: "system", text: r.phase === "start" ? "compacting…" : r.aborted === true ? "compaction cancelled" : "compacted" });
+        return;
+      case "rewind":
+        // A summarize stays on the active branch in place of the turns it cut: show what the model is sent there.
+        if (r.restore === "summarize" && r.summary !== undefined) {
+          this.endTurn();
+          this.emit({ type: "system", text: `summary of the earlier conversation:
+${r.summary}` });
+        }
         return;
       case "error":
         this.emit({ type: "system", text: `error: ${r.message}` });

@@ -131,6 +131,8 @@ describe("a real session on the engine server", () => {
       await until((e) => e.data.type === "request.resolved", "request.resolved");
       await until((e) => e.data.type === "tool.end" && e.data.ok, "the write finishing");
       assert.ok(model.bodies.at(-1)!.includes("Write note.txt.") && !model.bodies.at(-1)!.includes("What did you just say?"), "the aside is not in the conversation");
+      // The turn ends before the close: a close while it runs interrupts it, and an interrupted session is not gated.
+      await until((e) => e.seq > req.seq && e.data.type === "turn.end", "the second turn.end");
 
       await c.request("session.close", { session: s.id });
       const closed = await until(status("closed"), "closed");

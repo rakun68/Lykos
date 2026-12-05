@@ -62,6 +62,7 @@ import { sessionModelPath } from "../delegate/session-base.js";
 import { preflightResume, formatPreflight, type ResumePreflight } from "../session/resume-preflight.js";
 import type { LaunchInput, LaunchResult, ResumePlan } from "../session/interactive.js";
 import { earlierPrompts } from "../session/rewind.js";
+import { lastNoticeStateFromRecords } from "../session/replay.js";
 import type { LineSource } from "../session/interactive.js";
 import { stdoutWrite } from "../io-mode.js";
 
@@ -186,6 +187,7 @@ export function planFromPreflight(
     replayText: pre.replay?.text ?? "",
     replayEvents: pre.replay?.events ?? 0,
     replayUserTurns: pre.replay?.userTurns ?? 0,
+    ...(pre.branch !== undefined ? { noticeState: lastNoticeStateFromRecords(pre.branch.records) } : {}),
     estimateTokens: pre.cost?.tokens ?? 0,
     estimateUsd: pre.cost?.usd ?? null,
     priceVersion: pre.cost?.priceVersion ?? null,

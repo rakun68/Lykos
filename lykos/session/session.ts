@@ -485,6 +485,8 @@ export function checkStandaloneBudget(opts: {
   ledgerPath: string;
   config: ResolvedConfig;
   modelSpec: string;
+  /** What this live session has spent and not yet ingested: counted against the day and the run. */
+  sessionSpentUsd?: number;
 }): BudgetVerdict {
   return guardToolCall({
     toolName: "run",
@@ -493,6 +495,9 @@ export function checkStandaloneBudget(opts: {
     budget: opts.config.budget,
     defaultModel: opts.modelSpec,
     trippedSessions: new Set(),
+    ...(opts.sessionSpentUsd !== undefined && opts.sessionSpentUsd > 0
+      ? { taskSpentUsd: opts.sessionSpentUsd, unrecordedSpentUsd: opts.sessionSpentUsd }
+      : {}),
   });
 }
 
