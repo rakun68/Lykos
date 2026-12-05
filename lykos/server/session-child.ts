@@ -36,6 +36,8 @@ export type ToChild =
   | { kind: "options"; id: string }
   /** P5 #48: a job's log, a job's stop, or the running shell calls to the background. */
   | { kind: "job"; id: string; op: "logs" | "stop" | "background"; jobId?: string; offset?: number }
+  /** The project's saved permissions changed: reload them now, between turns or mid-turn alike. */
+  | { kind: "permissions"; mode?: InteractionMode }
   | { kind: "close" };
 
 /** What a session child sends the server. */
@@ -248,6 +250,9 @@ export async function runSessionChild(
           (result) => send({ kind: "job", id: msg.id, result }),
           (err: unknown) => send({ kind: "job", id: msg.id, error: err instanceof Error ? err.message : String(err) }),
         );
+        break;
+      case "permissions":
+        handle?.reloadPermissions?.(msg.mode);
         break;
       case "close":
         lines.close();

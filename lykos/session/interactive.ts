@@ -314,6 +314,11 @@ export class DoublePressExit {
 /** Handed to `opts.onReady` before the loop starts consuming input — the CLI wires real SIGINT to it; tests call it directly at a scripted moment. */
 export interface InteractiveHandle {
   interrupt: () => void;
+  /**
+   * The project's saved permissions changed elsewhere (the engine server's permissions popup): the gate reads its
+   * remembered approvals again, and takes `mode` when one was set. Absent on a session with no modes.
+   */
+  reloadPermissions?: (mode?: InteractionMode) => void;
   /** P5 #48: the session's background jobs and running shell calls, for a client's composer. */
   jobs?: JobRegistry;
 }

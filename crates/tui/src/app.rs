@@ -33,7 +33,8 @@ pub enum Action {
     /// A side question, on a connection of its own so the turn's requests never wait on it.
     Aside { session: String, text: String },
     /// Lists the workspace's files for `@` completion.
-    ListFiles,
+    /// List the files under this directory, for `@` completion.
+    ListFiles(String),
     /// Puts text on the system clipboard (OSC 52).
     Copy(String),
     /// Opens a link of the transcript in the system's browser.
@@ -353,6 +354,8 @@ pub struct App {
     pub asides: usize,
     /// The workspace's files, once listed; `Some(empty)` while listing.
     pub files: Option<Vec<String>>,
+    /// The directory `files` lists: the shown session's, which a switch to another project or worktree changes.
+    pub files_dir: Option<String>,
     /// The input's width in columns, as last drawn: what up and down move through.
     pub input_cols: usize,
     pub input_area: Cell<Option<InputArea>>,
@@ -432,6 +435,9 @@ pub struct App {
     pub picker: Option<Result<Vec<lykos_client::ProviderModel>, String>>,
     /// The project's persisted permissions; `None` until `permissions.get` answers.
     pub permissions: Option<PermissionsState>,
+    /// Why the last `permissions.get`/`permissions.set` failed: shown in the popup over what it last read, which then
+    /// may no longer be what the project has.
+    pub permissions_error: Option<String>,
     /// The session tabs as last drawn: each one's columns on the top row, and its session.
     pub tab_hits: RefCell<Vec<(u16, u16, String)>>,
     /// Where the last frame drew the popups, the completion and a request, for the mouse (`mouse.rs`).
@@ -542,6 +548,7 @@ impl App {
             leader: None,
             asides: 0,
             files: None,
+            files_dir: None,
             input_cols: 80,
             input_area: Cell::new(None),
             tick: 0,
@@ -586,6 +593,7 @@ impl App {
             preview: None,
             picker: None,
             permissions: None,
+            permissions_error: None,
             tab_hits: RefCell::new(Vec::new()),
             hits: RefCell::new(crate::mouse::Hits::default()),
             mouse_skip: None,
@@ -1007,6 +1015,8 @@ impl App {
         }
         if matches!(event.data, EventData::TurnEnd) {
             self.tabs.finished(&event.session, self.session.as_deref());
+            // A turn's tools may have added, moved or removed files: the next `@` lists them again.
+            self.files = None;
         }
         if Some(&event.session) != self.session.as_ref() && self.queue_owner.as_ref() == Some(&event.session) && matches!(event.data, EventData::SessionStatus { .. }) {
             return self.flush();
@@ -1048,9 +1058,18 @@ impl App {
         Vec::new()
     }
 
-    pub fn on_files(&mut self, files: Vec<String>) -> Vec<Action> {
+    pub fn on_files(&mut self, dir: String, files: Vec<String>) -> Vec<Action> {
+        // A list for a directory no longer shown is dropped: the next `@` lists the right one.
+        if self.files_dir.as_deref() != Some(dir.as_str()) {
+            return Vec::new();
+        }
         self.files = Some(files);
         self.refresh_menu()
+    }
+
+    /// The directory the shown session works in (a worktree, another project), or the launch directory with none.
+    pub fn work_dir(&self) -> String {
+        self.current().map_or_else(|| self.cwd.clone(), |s| s.summary.cwd.clone())
     }
 
     /// The config layers' key bindings (`config.keybinds`). What cannot be read is shown, and the rest applies.
@@ -1674,6 +1693,7 @@ impl App {
                     allow: serde_json::from_value(v["allow"].clone()).unwrap_or_default(),
                 };
                 self.permissions = Some(state);
+                self.permissions_error = None;
                 let n = self.permission_rows().len();
                 if let Some(Dialog::Permissions { selected, confirm }) = &mut self.dialog {
                     *selected = (*selected).min(n.saturating_sub(1));
@@ -1704,14 +1724,10 @@ impl App {
             Then::Skills => {
                 self.skill_list.get_or_insert_with(Vec::new);
             }
+            // Never a made-up Manual with empty lists: the popup says the settings could not be read or saved.
             Then::Permissions => {
-                self.permissions.get_or_insert_with(|| PermissionsState {
-                    mode: "manual".into(),
-                    outside_read: "ask".into(),
-                    outside_write: "ask".into(),
-                    extra_dirs: Vec::new(),
-                    allow: Vec::new(),
-                });
+                self.permissions_error = Some(e.to_string());
+                self.toast(ToastKind::Error, format!("Permissions: {e}"));
             }
             Then::History | Then::Navigate(_) => {
                 self.past.get_or_insert_with(Past::default);
@@ -3355,9 +3371,11 @@ impl App {
         let entries = match trigger {
             Trigger::Slash => menu::commands(&query, self.current().map_or(&[][..], |s| &s.commands)),
             Trigger::At => {
-                if self.files.is_none() {
+                let dir = self.work_dir();
+                if self.files.is_none() || self.files_dir.as_deref() != Some(dir.as_str()) {
                     self.files = Some(Vec::new());
-                    out.push(Action::ListFiles);
+                    self.files_dir = Some(dir.clone());
+                    out.push(Action::ListFiles(dir));
                 }
                 menu::files(&query, self.files.as_deref().unwrap_or(&[]))
             }
@@ -3420,7 +3438,10 @@ impl App {
     /// `/permissions`: opens the interactive permissions popup and fetches the project's persisted settings.
     pub fn open_permissions(&mut self) -> Vec<Action> {
         self.dialog = Some(Dialog::Permissions { selected: 0, confirm: None });
-        vec![Action::Call { method: "permissions.get", params: json!({ "cwd": self.cwd }), then: Then::Permissions }]
+        // What another project's popup read is not this one's.
+        self.permissions = None;
+        self.permissions_error = None;
+        vec![Action::Call { method: "permissions.get", params: json!({ "cwd": self.work_dir() }), then: Then::Permissions }]
     }
 
     /// The interactive rows of `Dialog::Permissions`, in display order.
@@ -3440,13 +3461,10 @@ impl App {
         rows
     }
 
-    /// Persists a `/permissions <args>` change through the server and syncs the live session when one runs.
+    /// Persists a `/permissions <args>` change through the server, which hands it to every running session of the
+    /// project at once (never as a prompt, which would wait behind a turn).
     fn set_permission(&mut self, args: String) -> Vec<Action> {
-        let mut out = vec![Action::Call { method: "permissions.set", params: json!({ "cwd": self.cwd, "args": args }), then: Then::Permissions }];
-        if let Some(session) = self.live() {
-            out.push(Action::Prompt { session, text: format!("/permissions {args}") });
-        }
-        out
+        vec![Action::Call { method: "permissions.set", params: json!({ "cwd": self.work_dir(), "args": args }), then: Then::Permissions }]
     }
 
     fn permissions_key(&mut self, key: &KeyEvent, ids: &[&str], mut selected: usize, mut confirm: Option<String>) -> Vec<Action> {
@@ -4197,12 +4215,25 @@ mod tests {
     }
 
     #[test]
+    fn at_lists_the_shown_sessions_directory_again_after_a_turn_or_a_switch() {
+        let mut app = idle();
+        typed(&mut app, "@");
+        assert_eq!(app.files_dir.as_deref(), Some("/w"));
+        app.on_files("/w".into(), vec!["a.rs".into()]);
+        press(&mut app, key(KeyCode::Esc));
+        app.on_event(&Event { event: "turn.end".into(), session: "s1".into(), seq: 9, data: EventData::TurnEnd });
+        assert!(app.files.is_none(), "a turn may have changed the tree");
+        app.on_files("/elsewhere".into(), vec!["stale".into()]);
+        assert!(app.files.is_none(), "a list for another directory is dropped");
+    }
+
+    #[test]
     fn at_lists_files_once_and_an_image_becomes_an_attachment() {
         let mut app = idle();
         typed(&mut app, "see @");
         assert_eq!(press(&mut app, key(KeyCode::Char('s'))), vec![], "listed once");
         assert_eq!(app.files, Some(vec![]));
-        app.on_files(vec!["src/main.rs".into(), "shot.png".into()]);
+        app.on_files("/w".into(), vec!["src/main.rs".into(), "shot.png".into()]);
         assert_eq!(app.menu.as_ref().unwrap().entries.len(), 2);
         typed(&mut app, "rc");
         press(&mut app, key(KeyCode::Enter));

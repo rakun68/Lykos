@@ -575,6 +575,13 @@ export class EngineServer {
         const permOpts = { permissionsPath: defaultPermissionsPath(this.opts.globalDir ?? lykosHomeDir()) };
         const res = runPermissionsCommand(params.args, { projectId, opts: permOpts, cwd: root });
         if (!res.ok) throw new Error(res.report);
+        // Every running session of the project takes the change now, not at its next prompt: a tightened setting
+        // must not wait behind a turn. A session not yet started reads the file when it boots.
+        for (const s of this.sessions.values()) {
+          if (s.child instanceof Shelved || !("pid" in s.child)) continue;
+          if (resolveProject(resolvePath(s.summary.cwd)).id !== projectId) continue;
+          this.toChild(s, { kind: "permissions", ...(res.mode !== undefined ? { mode: res.mode } : {}) });
+        }
         const perms = loadPermissions(projectId, permOpts);
         return {
           mode: perms.mode ?? "manual",

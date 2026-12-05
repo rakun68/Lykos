@@ -539,7 +539,23 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
         skillTokens: skillsHeadCost(booted.skillRoster),
         toolNames: session.getActiveToolNames(),
       }),
-      ...(input.onReady !== undefined ? { onReady: (handle: InteractiveHandle) => input.onReady?.({ ...handle, jobs: booted.jobs }) } : {}),
+      ...(input.onReady !== undefined
+        ? {
+            onReady: (handle: InteractiveHandle) =>
+              input.onReady?.({
+                ...handle,
+                jobs: booted.jobs,
+                ...(modes !== undefined
+                  ? {
+                      reloadPermissions: (mode?: InteractionMode) => {
+                        if (mode !== undefined && mode !== modes.mode) applyMode(mode);
+                        modes.setAllowlist(loadPermissions(projectId, permissionsOpts).allow);
+                      },
+                    }
+                  : {}),
+              }),
+          }
+        : {}),
       ...(recorder !== undefined ? { recorder } : {}),
       ...(input.continuation !== undefined ? { initialPrompt: input.continuation.prompt } : {}),
       continuationRequested: () => booted.continuationState.requested,

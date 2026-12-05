@@ -993,7 +993,11 @@ fn dialog(app: &App, buf: &mut Buffer) {
                 idx += 1;
                 lines.push(l);
             };
+            if let Some(e) = &app.permissions_error {
+                lines.push(line(&format!("Could not read or save the permissions: {e}"), Style::fg(c().love)));
+            }
             match &app.permissions {
+                None if app.permissions_error.is_some() => {}
                 None => lines.push(line("Loading permissions…", theme::muted())),
                 Some(p) => {
                     lines.push(heading("Settings"));

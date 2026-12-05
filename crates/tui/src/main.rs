@@ -59,7 +59,7 @@ enum Msg {
     Started(String),
     /// A request failed; for a prompt, its text, to put back.
     Failed(String, Option<String>),
-    Files(Vec<String>),
+    Files(String, Vec<String>),
     /// A side question and its answer.
     Aside(String, Result<String, String>),
     /// `config.keybinds`' answer.
@@ -259,10 +259,11 @@ fn run(args: Args) -> io::Result<()> {
                 Action::Quit => quit = true,
                 Action::Copy(text) => copy(&mut term, &text),
                 Action::OpenUrl(url) => open_url(&url),
-                Action::ListFiles => {
-                    let (tx, cwd) = (side.1.clone(), side.2.clone());
+                Action::ListFiles(dir) => {
+                    let tx = side.1.clone();
                     let _ = thread::Builder::new().name("lykos-files".into()).spawn(move || {
-                        let _ = tx.send(Msg::Files(list_files(&cwd)));
+                        let files = list_files(&dir);
+                        let _ = tx.send(Msg::Files(dir, files));
                     });
                 }
                 Action::Aside { session, text } => {
@@ -284,7 +285,7 @@ fn run(args: Args) -> io::Result<()> {
                     let (w, h) = term.screen();
                     let (cols, rows) = terminal::size_for(w, h);
                     let id = app.terms.next_id();
-                    match terminal::Term::spawn(id, &app.cwd, cols, rows, sink.clone()) {
+                    match terminal::Term::spawn(id, &app.work_dir(), cols, rows, sink.clone()) {
                         Ok(t) => {
                             app.terms.add(t);
                             app.side.open = false;
@@ -395,7 +396,7 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> Vec<Action> {
             app.failed(m, text);
             Vec::new()
         }
-        Msg::Files(files) => app.on_files(files),
+        Msg::Files(dir, files) => app.on_files(dir, files),
         Msg::Aside(question, answer) => {
             app.on_aside(question, answer);
             Vec::new()
@@ -675,7 +676,7 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
             }
             Action::Quit => return,
             // The main loop does these itself.
-            Action::Aside { .. } | Action::ListFiles | Action::Copy(_) | Action::OpenUrl(_) | Action::Editor(_) | Action::NewTerminal | Action::Suspend => continue,
+            Action::Aside { .. } | Action::ListFiles(_) | Action::Copy(_) | Action::OpenUrl(_) | Action::Editor(_) | Action::NewTerminal | Action::Suspend => continue,
         };
         let msg = match reply {
             Ok(Msg::Connected) => continue,
