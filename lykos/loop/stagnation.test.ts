@@ -93,12 +93,17 @@ describe("observeToolCall", () => {
     assert.equal(after.action, "none");
   });
 
-  it("ignores calls with no recoverable target rather than guessing", () => {
+  it("keys a call with no target on its arguments, so only identical calls collide (PR 88 finding 29)", () => {
     const s = newStagnationState();
-    for (let i = 0; i < 5; i++) {
-      assert.equal(observeToolCall(s, { toolName: "edit", input: {}, isError: true }, "x").action, "none");
-    }
-    assert.equal(s.trips, 0);
+    const search = (query: string) => ({ toolName: "web_search", input: { query }, isError: true });
+    assert.equal(observeToolCall(s, search("a"), "x").action, "none");
+    assert.equal(observeToolCall(s, search("b"), "x").action, "none");
+    assert.equal(observeToolCall(s, search("c"), "x").action, "none");
+    assert.equal(s.trips, 0, "different searches are progress");
+    observeToolCall(s, search("a"), "x");
+    const third = observeToolCall(s, search("a"), "rate limited");
+    assert.equal(third.action, "warn", "the same search failing three times trips");
+    assert.match(third.action === "warn" ? third.note : "", /web_search \{"query":"a"\}/);
   });
 });
 

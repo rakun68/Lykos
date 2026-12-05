@@ -18,6 +18,8 @@
 // Breaking a loop requires acting between turns, on state accumulated across
 // them, which is the harness's job and nothing else's.
 
+import { canonicalJson } from "../seal/crypto.js";
+
 /** Consecutive identical failures before the brake trips. */
 export const DEFAULT_STAGNATION_THRESHOLD = 3;
 
@@ -88,8 +90,24 @@ export function newStagnationState(): StagnationState {
   return { failures: new Map(), lastError: new Map(), warned: new Set(), trips: 0, stopped: false };
 }
 
+/** How much of a call's arguments a note quotes. */
+const NOTE_WHAT_MAX = 200;
+
+/**
+ * The brake's key for a call: its target, or, for a call with none (a web search, an extension's tool), the call
+ * itself, so only the same tool with the same arguments collides (PR 88 finding 29). Not `targetKey`, which the
+ * substrate metric shares and which must stay a target.
+ */
+function brakeKey(call: StagnationToolCall): string | undefined {
+  const key = targetKey(call);
+  if (key !== undefined) return key;
+  if (call.toolName.length === 0) return undefined;
+  return `${call.toolName}:${call.toolName} ${canonicalJson(call.input ?? {})}`;
+}
+
 function buildNote(key: string, failures: number, error: string | undefined, stopping: boolean): string {
-  const what = key.slice(key.indexOf(":") + 1);
+  const full = key.slice(key.indexOf(":") + 1);
+  const what = full.length > NOTE_WHAT_MAX ? `${full.slice(0, NOTE_WHAT_MAX)}…` : full;
   const quoted = error && error.trim().length > 0 ? `\nThe error was: ${error.trim()}` : "";
   if (stopping) {
     return (
@@ -117,10 +135,8 @@ export function observeToolCall(
   errorText: string | undefined,
   threshold: number = DEFAULT_STAGNATION_THRESHOLD,
 ): StagnationVerdict {
-  const key = targetKey(call);
-  // A call with no recoverable target is not counted. Claiming a repeat
-  // needs to know what was repeated, and a guess would trip on unrelated
-  // work — the same discipline countEditRetries already applies.
+  const key = brakeKey(call);
+  // A call with no tool name is not counted: claiming a repeat needs to know what was repeated.
   if (key === undefined) return { action: "none" };
 
   if (call.isError !== true) {
