@@ -66,7 +66,8 @@ import {
 } from "../gate/modes.js";
 import { resolveProject } from "../session/identity.js";
 import { resolveGatePolicy } from "../gate/verify-gate.js";
-import type { StandaloneSessionState } from "../session/session.js";
+import { refuseImages, type StandaloneSessionState } from "../session/session.js";
+import { mentionedImages } from "../cli/brief.js";
 import { askAside } from "../session/aside.js";
 import { skillsHeadCost } from "../session/skills.js";
 import { type RunInteractiveStandaloneSessionResult as Result } from "../session/interactive.js";
@@ -542,6 +543,13 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       listOutputStyles: outputStyleSwitcher.listOutputStyles,
       switchOutputStyle: outputStyleSwitcher.switchOutputStyle,
       takeOutputStyleNotice: outputStyleSwitcher.takeOutputStyleNotice,
+      attachImages: async (text) => {
+        const { images, problems } = await mentionedImages(text, cwd);
+        const current = session.model;
+        const refusal = current !== undefined && images.length > 0 ? refuseImages(current, images) : undefined;
+        if (refusal !== undefined) return { images: [], problems: [...problems, `${refusal}: the mentioned images were sent as paths only`] };
+        return { images: images.map((i) => ({ type: "image" as const, mimeType: i.mimeType, data: i.data })), problems };
+      },
       ui,
       compactionRecords: () => compactionRecordsOf(booted),
       contextInfo: () => ({

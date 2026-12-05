@@ -179,6 +179,38 @@ export async function resolveRunBrief(args: RunBriefArgs, src: BriefSources): Pr
   return { brief, fromStdin: stdinText !== undefined, files, images };
 }
 
+/**
+ * The images an interactive prompt's `@path` mentions name, as image input: the prompt keeps its text, and a mention
+ * that is not an image stays a path for the model to read. A mention the path rules refuse, or an image that cannot
+ * be read, is a problem to show the person, never a silent drop.
+ */
+export async function mentionedImages(message: string, cwd: string): Promise<{ images: ImageAttachment[]; problems: string[] }> {
+  const images: ImageAttachment[] = [];
+  const problems: string[] = [];
+  const mentions = promptMentions(message).map((m) => trimMention(m, cwd));
+  if (mentions.length === 0) return { images, problems };
+  const pathRules = await resolvePathRulesAndContext(cwd);
+  const seen = new Set<string>();
+  for (const rel of mentions) {
+    const abs = resolveEditPath(rel, cwd);
+    if (seen.has(abs) || !existsSync(abs)) continue;
+    seen.add(abs);
+    const { verdict } = confinedPathVerdict(rel, cwd, "read", pathRules.rules, pathRules.ctx);
+    if (verdict.decision !== "allow") continue; // the model asks through a tool, where the person can answer
+    let image: Awaited<ReturnType<typeof readImage>>;
+    try {
+      image = await readImage(abs);
+    } catch (err) {
+      problems.push(`@${rel} was not attached: ${readFailure(err)}`);
+      continue;
+    }
+    if (image === undefined) continue;
+    if ("error" in image) problems.push(`@${rel} was not attached: ${image.error}`);
+    else images.push(image.image);
+  }
+  return { images, problems };
+}
+
 function readFailure(err: unknown): string {
   return (err as NodeJS.ErrnoException).code === "ENOENT" ? "no such file" : String((err as Error).message ?? err);
 }

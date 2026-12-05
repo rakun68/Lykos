@@ -158,7 +158,7 @@ export interface InteractiveSession extends RewindableSession {
    * Engine resolves `prompt()` only when the run settles; `preflightResult("started")` fires once the run exists, which
    * is when the loop starts listening for steers. A session without it (a test's) is treated as started on return.
    */
-  prompt(text: string, options?: { preflightResult?: (disposition: string) => void }): Promise<void>;
+  prompt(text: string, options?: { preflightResult?: (disposition: string) => void; images?: Array<{ type: "image"; mimeType: string; data: string }> }): Promise<void>;
   /** Engine resolves whether the line was handled or queued; this loop does not read it. */
   steer(text: string): Promise<unknown>;
   abort(): Promise<void>;
@@ -404,6 +404,11 @@ export interface RunInteractiveLoopOpts {
   codemode?: (args: string) => string;
   /** T217: Drains a pending output-style-switch notice and style text to prepend to next turn. */
   takeOutputStyleNotice?: () => string | undefined;
+  /**
+   * The images a typed prompt's `@path` mentions name, sent as image input with it, and what kept any from being
+   * attached, said to the person. Absent: mentions stay paths.
+   */
+  attachImages?: (text: string) => Promise<{ images: Array<{ type: "image"; mimeType: string; data: string }>; problems: string[] }>;
   /**
    * T131: the interaction mode, owned by whichever surface is driving. Both
    * the append-only and full-screen paths share this loop, and only one of
@@ -1377,12 +1382,15 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     // Engine's `prompt()` resolves when the run settles, tools and retries included. Awaiting it here would hold
     // every line typed meanwhile until the turn ended, so a steer would run as a turn of its own: the loop waits
     // only for the run to start, and the steering race below runs while it works.
+    const attached = turnOpts?.automatic === true || opts.attachImages === undefined ? undefined : await opts.attachImages(rawText);
+    for (const problem of attached?.problems ?? []) chrome(`lykos: ${problem}`);
     let markStarted!: () => void;
     const started = new Promise<void>((resolve) => (markStarted = resolve));
     const run = session.prompt(text, {
       preflightResult: (disposition) => {
         if (disposition === "started") markStarted();
       },
+      ...(attached !== undefined && attached.images.length > 0 ? { images: attached.images } : {}),
     });
     runSettled = run.then(
       () => undefined,

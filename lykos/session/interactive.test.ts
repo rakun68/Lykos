@@ -136,8 +136,10 @@ class FakeSession implements InteractiveSession {
   private steerSignal = defer<void>();
 
   /** As Engine's: the run starts (`preflightResult("started")`) and `prompt()` resolves only once it is idle again. */
-  async prompt(text: string, options?: { preflightResult?: (disposition: string) => void }): Promise<void> {
+  readonly promptImages: unknown[] = [];
+  async prompt(text: string, options?: { preflightResult?: (disposition: string) => void; images?: unknown[] }): Promise<void> {
     this.promptCalls.push(text);
+    this.promptImages.push(options?.images);
     this.idle = false;
     options?.preflightResult?.("started");
     this.promptSignal.resolve();
@@ -1285,6 +1287,36 @@ describe("P14.6 ticket 06: /login and /credential in the TUI", () => {
       await run;
       assert.ok(printed.includes("usage: /login <provider> [--api-key]"));
       assert.equal(openCredentialDb(dbPath, { create: false }), undefined);
+    });
+  });
+});
+
+describe("runInteractiveLoop (PR 88 audit: mentioned images, finding 40)", () => {
+  it("sends the images attachImages found with the prompt, and says what it could not attach", async () => {
+    await withTempWorkspace(async (dir) => {
+      const session = new FakeSession();
+      const lineSource = new ScriptedLineSource();
+      const said: string[] = [];
+      const image = { type: "image" as const, mimeType: "image/png", data: "AAAA" };
+      const run = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "deepseek/deepseek-v4-flash",
+        ui: { writeSystem: (t: string) => said.push(t), writeUser: () => {}, writeHud: () => {}, attach: () => () => {}, renderApproval: () => "" } as never,
+        attachImages: async () => ({ images: [image], problems: ["@big.png was not attached: too large"] }),
+      });
+      await lineSource.onWaiting();
+      lineSource.push("what is in @shot.png");
+      await session.waitForPromptCall();
+      session.resolveIdle();
+      await lineSource.onWaiting();
+      lineSource.push("/exit");
+      await run;
+      assert.deepEqual(session.promptImages[0], [image]);
+      assert.ok(said.includes("lykos: @big.png was not attached: too large"), JSON.stringify(said));
     });
   });
 });
