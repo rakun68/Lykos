@@ -54,7 +54,7 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { claimSession } from "../session/claim.js";
+import { claimRefusal, claimSession } from "../session/claim.js";
 import { AGENT_TOOL_NAME, canonicalToolName } from "../tools/tool-surface.js";
 
 import { openLedgerSync, type Ledger } from "../ledger/use.js";
@@ -308,7 +308,7 @@ async function resumeOnce(
     if (opts?.fork !== true) {
       const release = claimSession(ledgerPath, sessionId);
       if (release === null) {
-        refuse(`lykos resume: session ${sessionId} is already running in another process.\n`, `session ${sessionId} is already running in another process`);
+        refuse(`lykos resume: ${claimRefusal(ledgerPath, sessionId)}.\n`, claimRefusal(ledgerPath, sessionId));
         return 1;
       }
       held.release = release;

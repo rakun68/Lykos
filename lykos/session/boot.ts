@@ -187,7 +187,7 @@ import { stderrWrite } from "../io-mode.js";
 import { JobWakeQueue } from "./job-wake.js";
 import { LiveTranscriptRecorder } from "./live-capture.js";
 import { readSessionMeta, transcriptDir, type SessionResumeContract } from "./transcript.js";
-import { claimSession } from "./claim.js";
+import { claimRefusal, claimSession } from "./claim.js";
 import { currentGitCommit, gitStatus, isGitDirty } from "./identity.js";
 import { currentPriceTable } from "../ledger/prices.js";
 import { AUTO_SEARCH_PROVIDER, resolveAutoSearchKeys, resolveSearchApiKey, type SearchBackendKeys } from "../tools/web-search.js";
@@ -1993,7 +1993,7 @@ export function startLiveCapture(opts: {
   // PR 88 finding 60: the process writing a session's transcript holds its claim, so a resume of a session still
   // running in its first process is refused rather than run beside it. A resume claimed it already (same process).
   const release = claimSession(opts.ledgerPath, opts.session.sessionId);
-  if (release === null) throw new Error(`session ${opts.session.sessionId} is already running in another process`);
+  if (release === null) throw new Error(claimRefusal(opts.ledgerPath, opts.session.sessionId));
   const recorder = LiveTranscriptRecorder.create(opts.ledgerPath, opts.session.sessionId);
   if (!recorder) {
     release();

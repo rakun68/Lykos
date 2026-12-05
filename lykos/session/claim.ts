@@ -4,7 +4,7 @@
  * leaves it to go stale. Within one process it is counted, so a resume that claims before it boots and the boot's
  * own claim are one claim.
  */
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { lockSync } from "proper-lockfile";
 import { transcriptDir } from "./transcript.js";
@@ -47,4 +47,20 @@ export function claimSession(ledgerPath: string, sessionId: string): (() => void
       // A claim already gone stale is released.
     }
   };
+}
+
+/**
+ * Why a claim was refused, for the person (PR 88 finding 61): the holder may have died, and its claim then lapses
+ * within `CLAIM_STALE_MS` of its last refresh, which the lock's age tells.
+ */
+export function claimRefusal(ledgerPath: string, sessionId: string): string {
+  const base = `session ${sessionId} is already running in another process`;
+  let ageMs: number;
+  try {
+    ageMs = Date.now() - statSync(join(transcriptDir(ledgerPath, sessionId), "resume.lock")).mtimeMs;
+  } catch {
+    return base;
+  }
+  const leftS = Math.min(CLAIM_STALE_MS / 1000, Math.max(1, Math.ceil((CLAIM_STALE_MS - ageMs) / 1000)));
+  return `${base}. If that process has exited, its claim lapses within ${leftS}s; retry then`;
 }

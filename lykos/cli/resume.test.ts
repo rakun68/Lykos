@@ -450,6 +450,7 @@ describe("PR 88 audit: one process continues a session at a time (findings 9 and
     assert.equal(second, 1);
     assert.equal(launched, false);
     assert.match(refusals.join(" "), /already running in another process/);
+    assert.match(refusals.join(" "), /claim lapses within [0-9]+s; retry then/, "PR 88 finding 61: says when a dead holder's claim lapses");
     await release();
     const third = await runResume(dir, ledgerPath, "busy", { yes: true, now: OFF_PEAK, launch: ok });
     assert.equal(third, 0, "the claim is released when the other process ends");
