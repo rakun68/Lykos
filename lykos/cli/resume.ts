@@ -53,9 +53,8 @@
 // written to.
 
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
-import { lockSync } from "proper-lockfile";
+import { existsSync } from "node:fs";
+import { claimSession } from "../session/claim.js";
 import { AGENT_TOOL_NAME, canonicalToolName } from "../tools/tool-surface.js";
 
 import { openLedgerSync, type Ledger } from "../ledger/use.js";
@@ -65,7 +64,7 @@ import { preflightResume, formatPreflight, type ResumePreflight } from "../sessi
 import type { LaunchInput, LaunchResult, ResumePlan } from "../session/interactive.js";
 import { earlierPrompts } from "../session/rewind.js";
 import { lastInterventionDetail, lastNoticeStateFromRecords } from "../session/replay.js";
-import { readSessionMeta, transcriptDir } from "../session/transcript.js";
+import { readSessionMeta } from "../session/transcript.js";
 import type { LineSource } from "../session/interactive.js";
 import { stdoutWrite } from "../io-mode.js";
 
@@ -268,26 +267,6 @@ export function actualReplayCost(
     tokens: (row.input_tokens ?? 0) + (row.cache_write_tokens ?? 0),
     usd: row.cost_usd,
   };
-}
-
-/** A claim a process that died holds no longer than this; the holder refreshes it at half. */
-const CLAIM_STALE_MS = 30_000;
-
-/**
- * PR 88 finding 9: one process continues a session at a time, whichever started it (the CLI, a TUI tab through the
- * server). The claim is a lock in the session's own directory, so it holds across processes; a holder that dies
- * leaves it to go stale. Returns its release, or null when another process holds it.
- */
-export function claimSession(ledgerPath: string, sessionId: string): (() => void) | null {
-  const dir = transcriptDir(ledgerPath, sessionId);
-  mkdirSync(dir, { recursive: true });
-  try {
-    // A refresh that fails (the event loop blocked past the stale time) must not throw from a timer and kill the run.
-    return lockSync(join(dir, "resume"), { realpath: false, stale: CLAIM_STALE_MS, onCompromised: () => {} });
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ELOCKED") return null;
-    throw err;
-  }
 }
 
 export async function runResume(

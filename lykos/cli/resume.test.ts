@@ -16,6 +16,7 @@ import { TranscriptWriter, readTranscript, writeSessionMeta } from "../session/t
 import { applyInheritedFlags, planFromPreflight, runResume, type LaunchInput } from "./resume.js";
 import { preflightResume, type ResumePreflight } from "../session/resume-preflight.js";
 import { LiveTranscriptRecorder } from "../session/live-capture.js";
+import { holdElsewhere } from "../session/claim.fixture.js";
 
 const OFF_PEAK = new Date("2026-08-29T12:00:00Z");
 
@@ -432,25 +433,25 @@ describe("PR 88 audit: a resume keeps the specialist and effort (finding 12)", (
   });
 });
 
-describe("PR 88 audit: one process continues a session at a time (finding 9)", () => {
-  it("refuses a second resume while the first runs, and allows one after it ends", async () => {
+describe("PR 88 audit: one process continues a session at a time (findings 9 and 60)", () => {
+  it("refuses a resume while another process runs the session, and allows one after it ends", async () => {
     const { ledger, ledgerPath, dir } = realLedger();
     seedOriginal(ledger, ledgerPath, "busy");
     ledger.close();
-    let second: number | undefined;
+    const release = await holdElsewhere(ledgerPath, "busy");
+    assert.ok(release !== null);
     const refusals: string[] = [];
-    const first = await runResume(dir, ledgerPath, "busy", {
-      yes: true,
-      now: OFF_PEAK,
-      launch: async () => {
-        second = await runResume(dir, ledgerPath, "busy", { yes: true, now: OFF_PEAK, onRefusal: (r) => refusals.push(r), launch: async () => ({ status: "ok" as const }) });
-        return { status: "ok" as const };
-      },
-    });
-    assert.equal(first, 0);
+    let launched = false;
+    const ok = async (): Promise<{ status: "ok" }> => {
+      launched = true;
+      return { status: "ok" };
+    };
+    const second = await runResume(dir, ledgerPath, "busy", { yes: true, now: OFF_PEAK, onRefusal: (r) => refusals.push(r), launch: ok });
     assert.equal(second, 1);
-    assert.match(refusals.join("\n"), /already running in another process/);
-    const third = await runResume(dir, ledgerPath, "busy", { yes: true, now: OFF_PEAK, launch: async () => ({ status: "ok" as const }) });
-    assert.equal(third, 0, "the claim is released when the run ends");
+    assert.equal(launched, false);
+    assert.match(refusals.join(" "), /already running in another process/);
+    await release();
+    const third = await runResume(dir, ledgerPath, "busy", { yes: true, now: OFF_PEAK, launch: ok });
+    assert.equal(third, 0, "the claim is released when the other process ends");
   });
 });
