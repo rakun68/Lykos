@@ -657,3 +657,22 @@ describe("T160: a language server that is not ready says so", () => {
     }
   });
 });
+
+describe("PR 88 audit: cancelling an LSP call (finding 34)", () => {
+  it("a cancelled turn stops waiting on a server that never answers", async () => {
+    const dir = tmp("lykos-lsp-abort-");
+    writeFileSync(join(dir, "a.ts"), "export const a = 1;\n", "utf8");
+    const silent = {
+      ensureReady: async () => "file:///a.ts",
+      request: () => new Promise<never>(() => {}),
+      close: () => {},
+    };
+    const pool = { clientFor: async () => ({ ok: true, client: silent }), status: () => [] } as unknown as LspServerPool;
+    const tool = buildLspTool({ cwd: dir, gate: new AutoApproveGate(), pool });
+    const controller = new AbortController();
+    const def = tool as unknown as { execute: (...args: unknown[]) => Promise<TextResult> };
+    const call = def.execute("call-1", { action: "symbols", file: "a.ts" }, controller.signal, undefined, undefined);
+    setTimeout(() => controller.abort(new Error("cancelled")), 20);
+    await assert.rejects(call, /cancelled/);
+  });
+});

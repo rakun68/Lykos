@@ -76,3 +76,28 @@ describe("askAside", () => {
     assert.equal(s.usage.calls.length, 1);
   });
 });
+
+describe("PR 88 audit: asides", () => {
+  it("sends the context the main request would, after its transforms (finding 27)", async () => {
+    const { session, seen } = fake(reply({}));
+    const withAgent = {
+      ...session,
+      agent: {
+        transformContext: async (messages: unknown[]) => messages.map(() => ({ role: "user", content: "pruned", timestamp: 1 })),
+        convertToLlm: (messages: unknown[]) => messages,
+      },
+    } as unknown as AsideSession;
+    await askAside(withAgent, state(), "q");
+    const context = seen[0] as { messages: { content: unknown }[] };
+    assert.equal(context.messages[0]!.content, "pruned");
+  });
+
+  it("passes the close signal to the call and counts a reply cut short (finding 28)", async () => {
+    const { session, seen } = fake(reply({ stopReason: "aborted", content: [] }));
+    const s = state();
+    const closing = new AbortController();
+    await assert.rejects(askAside(session, s, "q", closing.signal));
+    assert.equal((seen[1] as { signal?: AbortSignal }).signal, closing.signal);
+    assert.equal(s.usage.calls.length, 1);
+  });
+});

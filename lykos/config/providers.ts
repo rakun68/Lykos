@@ -14,8 +14,9 @@
 // `unknown` and `unpriced` are legitimate values — better than a confident
 // wrong one.
 
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { writeFileAtomic } from "../locked-file.js";
 import type { AuthMode, PriceBasis, SessionModelSource } from "../ledger/ledger.js";
 import { isPriced, providerHasVerifiedPricing } from "../ledger/prices.js";
 import { DEFAULT_MODEL_EFFORTS, isModelEffort, MODEL_EFFORTS, thinkingLevelMapOf, type ThinkingLevelMap } from "./model-efforts.js";
@@ -280,9 +281,29 @@ export function generateProviderConfig(input: GenerateProviderConfigInput): Gene
     return { written: false, targetPath: input.targetPath, providers: [], errors: [] };
   }
 
-  mkdirSync(dirname(input.targetPath), { recursive: true });
-  writeFileSync(input.targetPath, `${JSON.stringify({ providers: engineProviders }, null, 2)}\n`, "utf8");
+  writeModelCache(input.targetPath, `${JSON.stringify({ providers: engineProviders }, null, 2)}\n`);
   return { written: true, targetPath: input.targetPath, providers: names, errors: [] };
+}
+
+/**
+ * PR 88 finding 64: replaced whole, since another session booting in this workspace reads it meanwhile, and left
+ * alone when it already says the same, as it does on almost every boot. Windows refuses the rename while a reader
+ * holds the file open; an engine registry in this process reading it asynchronously cannot close it while this
+ * waits, so that case writes in place, as it always did.
+ */
+function writeModelCache(path: string, text: string): void {
+  try {
+    if (existsSync(path) && readFileSync(path, "utf8") === text) return;
+  } catch {
+    // Unreadable: write it.
+  }
+  try {
+    writeFileAtomic(path, text);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY") throw err;
+    writeFileSync(path, text, "utf8");
+  }
 }
 
 export function cacheModelsPath(workspace: string): string {

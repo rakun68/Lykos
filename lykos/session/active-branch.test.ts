@@ -192,3 +192,21 @@ describe("undo and redo on the active branch (P5 #42)", () => {
     assert.equal(pendingUndos(records(ledgerPath, "u2")), undefined);
   });
 });
+
+describe("PR 88 audit: a long branch", () => {
+  it("a redo restores a branch longer than one call's argument limit (finding 52)", () => {
+    const ledgerPath = tempLedgerPath();
+    const p = liveProcess(ledgerPath, "long");
+    p.prompt("first", "one");
+    p.prompt("second", "two");
+    p.recorder.rewind({ restore: "conversation", prompt: "second", to_turn: 1, undone_turns: [1, 1], undo: true });
+    p.recorder.redo({ undos: 1 });
+    const recs = records(ledgerPath, "long");
+    const second = recs.findIndex((r) => r.kind === "user_message" && r.text === "second");
+    const filler = recs.slice(1, second).find((r) => r.kind !== "user_message")!;
+    const many = [...recs.slice(0, second), ...Array.from({ length: 300_000 }, () => filler), ...recs.slice(second)];
+    const branch = activeBranch(many);
+    assert.deepEqual(said(branch).slice(-2), ["second", "two"]);
+    assert.ok(branch.length > 300_000);
+  });
+});

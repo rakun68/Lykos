@@ -24,19 +24,29 @@ export interface AsideAnswer {
 }
 
 /** The parts of an Engine session an aside reads. `AgentSession` has them all. */
-export type AsideSession = Pick<AgentSession, "model" | "modelRuntime" | "messages" | "systemPrompt" | "sessionId">;
+export type AsideSession = Pick<AgentSession, "model" | "modelRuntime" | "messages" | "systemPrompt" | "sessionId"> & {
+  agent?: Pick<AgentSession["agent"], "transformContext" | "convertToLlm">;
+};
 
-export async function askAside(session: AsideSession, state: StandaloneSessionState, question: string): Promise<AsideAnswer> {
+/**
+ * `signal` cuts the call short when the session closes: the reply that comes back still carries what the provider
+ * billed, and it is counted before the session's usage is ingested.
+ */
+export async function askAside(session: AsideSession, state: StandaloneSessionState, question: string, signal?: AbortSignal): Promise<AsideAnswer> {
   const model = session.model;
   if (model === undefined) throw new Error("no model is selected");
   const started = Date.now();
+  // The context the main request would send: its transforms (pruning, extensions' context hooks) first.
+  const transform = session.agent?.transformContext;
+  const projected = transform !== undefined ? await transform(session.messages, signal) : session.messages;
+  const llm = session.agent !== undefined ? await session.agent.convertToLlm(projected) : convertToLlm(projected);
   const reply: AssistantMessage = await session.modelRuntime.completeSimple(
     model,
     {
       systemPrompt: session.systemPrompt,
-      messages: [...convertToLlm(session.messages), { role: "user", content: `${INSTRUCTIONS}\n\n${question}`, timestamp: started }],
+      messages: [...llm, { role: "user", content: `${INSTRUCTIONS}\n\n${question}`, timestamp: started }],
     },
-    { sessionId: session.sessionId },
+    { sessionId: session.sessionId, ...(signal !== undefined ? { signal } : {}) },
   );
   addSideCall(state, reply, "aside", Date.now() - started);
   if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new Error(reply.errorMessage ?? `the model stopped: ${reply.stopReason}`);

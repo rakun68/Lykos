@@ -36,6 +36,8 @@ export type ToChild =
   | { kind: "options"; id: string }
   /** P5 #48: a job's log, a job's stop, or the running shell calls to the background. */
   | { kind: "job"; id: string; op: "logs" | "stop" | "background"; jobId?: string; offset?: number }
+  /** The project's saved permissions changed: reload them now, between turns or mid-turn alike. */
+  | { kind: "permissions"; mode?: InteractionMode }
   | { kind: "close" };
 
 /** What a session child sends the server. */
@@ -64,6 +66,8 @@ export interface ChildStartParams {
 
 /** A line source the server feeds. */
 class QueuedLines implements LineSource {
+  /** The client sends what a person typed, when they typed it: a prompt during a run steers it. */
+  readonly live = true;
   private readonly lines: string[] = [];
   private readonly waiting: Array<(line: string | null) => void> = [];
   private closed = false;
@@ -247,6 +251,9 @@ export async function runSessionChild(
           (err: unknown) => send({ kind: "job", id: msg.id, error: err instanceof Error ? err.message : String(err) }),
         );
         break;
+      case "permissions":
+        handle?.reloadPermissions?.(msg.mode);
+        break;
       case "close":
         lines.close();
         for (const resolve of answers.values()) resolve(null);
@@ -377,12 +384,27 @@ export async function runSessionChild(
               const events = new TranscriptEvents(emit);
               for (const r of pre.branch?.records ?? []) events.record(r);
               events.endTurn();
+              events.endInterrupted(pre.branch?.records ?? []);
             },
           }
         : {}),
       ...(opts.inputText !== undefined ? { inputText: opts.inputText } : {}),
-      // Opening a session from the list is the agreement: the client asks nothing more. A refusal still stops it.
-      confirm: async () => true,
+      // A hazard the preflight wants agreed (a moved tree, a costly rebuild) is asked of the client with the report;
+      // opening the session from the list agreed only to see it. A refusal still stops it.
+      confirm: async (report: string) => {
+        open({
+          kind: "question",
+          title: "Resume this session?",
+          detail: report,
+          options: [
+            { value: "1", label: "Resume" },
+            { value: "2", label: "Cancel" },
+          ],
+        });
+        const reply = await answer();
+        if (reply !== "1") refusal = "resume cancelled";
+        return reply === "1";
+      },
       onRefusal: (reason) => {
         refusal = reason;
       },

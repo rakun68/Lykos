@@ -266,8 +266,12 @@ tui:
 ```
 
 The roles: `background` (painted under every cell, as a light theme does), `surface`, `overlay`, `muted`, `subtle`,
-`text`, `error`, `warning`, `success`, `accent`, `selection`, `keybind`. The palette in effect is resolved once per
+`text`, `error`, `warning`, `success`, `accent`, `selection`, `keybind`, `thought`. The palette in effect is resolved once per
 theme or colour change; a frame reads it through a reference.
+
+**No hardcoded colours.** Every colour drawn in the TUI must come from a semantic role on the active theme palette
+(`theme::c()`, or derived from those roles via `theme::mix`). Never hardcode RGB/ANSI colour literals in views,
+transcripts, or dialogs so theme switching and `tui.colors` overrides remain consistent everywhere.
 
 **Toasts (#58).** Short messages (`Copied to clipboard`, `Press ctrl+c again to exit`) show at the top right over
 everything, three at most, each for 2.5 s, 48 columns wide with longer text wrapped, with a bar in its kind's colour:
@@ -328,7 +332,7 @@ Where the keybinds differ from OpenCode on purpose:
 - Lykos's defaults are this table's: `app.exit` has no `<leader>q` (that is the queue), and the
   input actions keep the readline keys of section 2.1 (`Ctrl+A` line start, `Ctrl+Z` undo on Windows, where it does not suspend).
 - A value is a string or a list of strings; OpenCode's key stroke objects are not read.
-- The palette has no suggested section, and leaves out the palette itself.
+- The palette opens with a `Suggested` section when the query is empty, and leaves out the palette itself.
 - OpenCode's help dialog only points at the palette; Lykos's lists every key.
 - The keys inside the images list (`Left`, `Right`), the aside dialog (`j`, `k`, `q`), the history
   search and the answer digits are fixed.

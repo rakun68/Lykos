@@ -195,7 +195,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
             hooks.emit({ type: "system", text: "compacting…" });
             break;
           case "compaction_end":
-            hooks.emit({ type: "system", text: "compacted" });
+            hooks.emit({ type: "system", text: (ev as { aborted?: boolean }).aborted === true ? "compaction cancelled" : "compacted" });
             break;
           default:
             break;

@@ -225,6 +225,7 @@ fn session_screen(app: &App, session: &Session, buf: &mut Buffer, pad: u16) -> O
         let total = lay.total;
         let view_h = box_h.saturating_sub(2) as usize;
         let max_scroll = total.saturating_sub(view_h);
+        app.max_scroll.set(Some(max_scroll));
         // A jump (the timeline, the message keys): the message's first row at the top, an answer's with the row
         // above it (`message-navigation.ts`).
         if let Some(i) = app.jump.take() {
@@ -289,7 +290,8 @@ pub fn paint_row(buf: &mut Buffer, x: u16, y: u16, width: u16, row: &Row) {
 /// `paint_row`, with the link under the mouse shown reversed, every row of it.
 fn paint_link_row(buf: &mut Buffer, x: u16, y: u16, width: u16, row: &Row, hover: Option<&str>) {
     if let Some(bg) = row.bg {
-        buf.fill(x, y, width, 1, bg);
+        let inset = row.bg_inset.min(width);
+        buf.fill(x + inset, y, width - inset, 1, bg);
     }
     if let Some(bar) = row.bar {
         buf.set(x, y, Cell { ch: '┃', style: bar });
@@ -612,6 +614,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
     let close = format!("{} close", k("dialog.close"));
     let keyed = Style::fg(c().keybind);
     let mut scrolled = None;
+    let mut dialog_max_scroll = None;
     let mut search: Option<(&str, String)> = None;
     let (title, lines, selected, keys): (String, Vec<Line>, Option<usize>, String) = match d {
         Dialog::Queue { selected } => (
@@ -848,7 +851,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
                 ),
                 List::Efforts => ("Select thinking effort", if app.offered().is_some() { "This model has no effort levels" } else { "Loading…" }, String::new()),
                 List::Agents => ("Select specialist", if app.offered().is_some() { "No specialists" } else { "Loading…" }, String::new()),
-                List::Themes { .. } => ("Themes", "No themes", String::new()),
+                List::Themes { .. } => ("Themes", "No themes", "←→ variant".into()),
                 List::Providers => ("Connect a provider", if app.providers.is_none() { "Loading providers…" } else { "No providers" }, String::new()),
             };
             // A search that matches nothing says so, whatever the list.
@@ -979,6 +982,67 @@ fn dialog(app: &App, buf: &mut Buffer) {
             );
             ("Worktrees".into(), lines, at, keys)
         }
+        Dialog::Permissions { selected, confirm } => {
+            let mut lines = Vec::new();
+            let mut at = None;
+            let mut idx = 0usize;
+            let mut push_item = |lines: &mut Vec<Line>, l: Line| {
+                if idx == *selected {
+                    at = Some(lines.len());
+                }
+                idx += 1;
+                lines.push(l);
+            };
+            if let Some(e) = &app.permissions_error {
+                lines.push(line(&format!("Could not read or save the permissions: {e}"), Style::fg(c().love)));
+            }
+            match &app.permissions {
+                None if app.permissions_error.is_some() => {}
+                None => lines.push(line("Loading permissions…", theme::muted())),
+                Some(p) => {
+                    lines.push(heading("Settings"));
+                    let setting = |name: &str, val: &str, hint: &str| Line {
+                        left: format!("{name}: "),
+                        right: hint.to_string(),
+                        style: theme::text(),
+                        right_style: theme::muted(),
+                        value: Some((val.to_string(), Style::fg(c().accent))),
+                        heading: false,
+                        with_prev: false,
+                        runs: Vec::new(),
+                    };
+                    push_item(&mut lines, setting("Mode", &p.mode, "manual · accept-edits · auto"));
+                    push_item(&mut lines, setting("Outside read", &p.outside_read, "allow · ask · deny"));
+                    push_item(&mut lines, setting("Outside write", &p.outside_write, "allow · ask · deny"));
+                    lines.push(heading("Extra directories"));
+                    for dir in &p.extra_dirs {
+                        push_item(&mut lines, pair(dir.clone(), "d remove", theme::text(), theme::muted()));
+                    }
+                    push_item(&mut lines, pair("Add extra directory…", "path", Style::fg(c().accent), theme::muted()));
+                    if !p.allow.is_empty() {
+                        lines.push(heading("Remembered approvals"));
+                        for pat in &p.allow {
+                            push_item(&mut lines, pair(pat.clone(), "d revoke", theme::text(), theme::muted()));
+                        }
+                        let right = if confirm.as_deref() == Some("all") { "Enter again to confirm" } else { "clear all" };
+                        let rs = if confirm.as_deref() == Some("all") { Style::fg(c().love) } else { theme::muted() };
+                        push_item(&mut lines, pair("Revoke all approvals", right, Style::fg(c().love), rs));
+                    }
+                }
+            }
+            let keys = format!("{} / ←→ switch · d remove · {close}", k("dialog.select.submit"));
+            ("Permissions".into(), lines, at, keys)
+        }
+        Dialog::Trust { cwd } => {
+            let lines = vec![
+                line("This workspace is not trusted yet.", theme::text()),
+                line(cwd.clone(), Style::fg(c().accent)),
+                line("", theme::text()),
+                line("Trusting allows Lykos to load project config, skills, and tools here.", theme::muted()),
+            ];
+            let keys = format!("{} / y trust · n / {close}", k("dialog.select.submit"));
+            ("Trust workspace?".into(), lines, None, keys)
+        }
         Dialog::Context { data, scroll } => {
             scrolled = Some(*scroll);
             ("Context Usage".into(), context_lines(app, data.as_ref()), None, format!("↑↓ scroll · {close}"))
@@ -990,7 +1054,9 @@ fn dialog(app: &App, buf: &mut Buffer) {
                 Err(e) => (e.as_str(), Style::fg(c().love)),
             };
             let all = wrap(text, inner.max(1));
-            let start = (*scroll).min(all.len().saturating_sub(room));
+            let end = all.len().saturating_sub(room);
+            dialog_max_scroll = Some(end);
+            let start = (*scroll).min(end);
             let shown = all.into_iter().skip(start).take(room).map(|l| line(l, style)).collect();
             (title.clone(), shown, None, format!("{} copy · ↑↓ scroll · {close}", k("aside.copy")))
         }
@@ -1022,6 +1088,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
                 (None, Some(_)) => text.trim_end_matches('\n').split('\n').flat_map(|l| wrap(l, inner.max(1))).map(|l| line(l, theme::text())).collect(),
             };
             let end = all.len().saturating_sub(room);
+            dialog_max_scroll = Some(end);
             let start = end.saturating_sub(*scroll);
             all.truncate(start + room);
             let shown = all.split_off(start);
@@ -1035,10 +1102,17 @@ fn dialog(app: &App, buf: &mut Buffer) {
         || {
             selected.map_or(0, |s| {
                 let span = 1 + usize::from(lines.get(s + 1).is_some_and(|l| l.with_prev));
-                // Where the mouse left it, while the selection is in view: the rows stay put under the cursor.
+                // Where the mouse left it: adjust minimally to keep the selection in view, never jumping to center.
                 match app.mouse_skip {
-                    Some(p) if s >= p && s + span <= p + room && p <= lines.len().saturating_sub(room) => p,
-                    _ => crate::menu::centered(s, span, lines.len(), room),
+                    Some(p) => {
+                        let p = crate::menu::keep_in_view(p, s, span, lines.len(), room);
+                        if p > 0 && s == p && lines.get(p - 1).is_some_and(|l| l.heading) {
+                            p - 1
+                        } else {
+                            p
+                        }
+                    }
+                    None => crate::menu::centered(s, span, lines.len(), room),
                 }
             })
         },
@@ -1075,6 +1149,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
         let mut hits = app.hits.borrow_mut();
         hits.dialog = Some((x, y, dw, dh));
         hits.dialog_skip = skip;
+        hits.dialog_max_scroll = dialog_max_scroll.or_else(|| scrolled.map(|_| lines.len().saturating_sub(room)));
         if selected.is_some() {
             let mut item = None;
             let mut next = 0;
@@ -1589,11 +1664,16 @@ mod tests {
     #[test]
     fn the_old_slash_commands_are_palette_actions_that_send_them() {
         let mut app = app_with_session();
-        for (id, text) in [("lykos.mode", "/mode"), ("lykos.permissions", "/permissions"), ("lykos.output_style", "/output-style"), ("lykos.codemode", "/codemode"), ("lykos.credential", "/credential")] {
+        for (id, text) in [("lykos.mode", "/mode"), ("lykos.output_style", "/output-style"), ("lykos.codemode", "/codemode"), ("lykos.credential", "/credential")] {
             assert!(app.palette("").iter().any(|d| d.id == id), "{id} is in the palette");
             let actions = app.run(id, std::time::Instant::now(), 10);
             assert!(matches!(actions.as_deref(), Some([crate::app::Action::Prompt { text: t, .. }]) if t == text), "{id}: {actions:?}");
         }
+        // `/permissions` opens an interactive settings popup rather than printing a report.
+        assert!(app.palette("").iter().any(|d| d.id == "lykos.permissions"));
+        let actions = app.run("lykos.permissions", std::time::Instant::now(), 10);
+        assert!(matches!(app.dialog, Some(Dialog::Permissions { selected: 0, .. })));
+        assert!(matches!(actions.as_deref(), Some([crate::app::Action::Call { method: "permissions.get", .. }])));
     }
 
     #[test]
@@ -1927,6 +2007,169 @@ mod tests {
     fn groups_thousands() {
         assert_eq!(group(0), "0");
         assert_eq!(group(1234567), "1,234,567");
+    }
+
+    #[test]
+    fn chat_and_dialog_scroll_never_overshoot_past_either_end() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        let summary = lykos_client::SessionSummary { id: "s1".into(), cwd: "/w".into(), status: lykos_client::SessionStatus::Idle, model: "m".into(), title: None, started_at: String::new(), origin: "tui".into(), ledger_session_id: None };
+        let mut s = lykos_client::Session::new(summary);
+        for i in 0..40 {
+            s.items.push(Item::User(format!("prompt {i}")));
+            s.items.push(Item::Assistant(format!("answer {i}")));
+        }
+        app.store.sessions.insert("s1".into(), s);
+        app.session = Some("s1".into());
+        let mut buf = Buffer::new(80, 20);
+        draw(&app, &mut buf);
+        let max = app.max_scroll.get().expect("max_scroll recorded after draw");
+        assert!(max > 10, "long transcript scrolls");
+        // Scrolling up 100 times past the top must stay clamped at max.
+        for _ in 0..100 {
+            app.scroll_chat(true, 3);
+        }
+        assert_eq!(app.scroll, max, "clamped at top");
+        // One scroll down immediately moves off the top.
+        app.scroll_chat(false, 3);
+        assert_eq!(app.scroll, max - 3, "first scroll down moves immediately");
+        // Scrolling down 100 times past the bottom stays at 0.
+        for _ in 0..100 {
+            app.scroll_chat(false, 3);
+        }
+        assert_eq!(app.scroll, 0, "clamped at bottom");
+        app.scroll_chat(true, 3);
+        assert_eq!(app.scroll, 3, "first scroll up moves immediately");
+        // Aside dialog clamps down-scroll too.
+        let long_text = (0..60).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        app.dialog = Some(Dialog::Aside { title: "Aside".into(), answer: Ok(long_text), scroll: 0 });
+        draw(&app, &mut buf);
+        let dmax = app.hits.borrow().dialog_max_scroll.expect("dialog_max_scroll recorded");
+        assert!(dmax > 0);
+        for _ in 0..100 {
+            app.on_scroll(false, 3);
+        }
+        assert!(matches!(app.dialog, Some(Dialog::Aside { scroll, .. }) if scroll == dmax), "aside clamped at bottom");
+        app.on_scroll(true, 3);
+        assert!(matches!(app.dialog, Some(Dialog::Aside { scroll, .. }) if scroll == dmax - 3), "first scroll up moves immediately");
+    }
+
+    #[test]
+    fn popup_wheel_scrolls_smoothly_regardless_of_cursor_position() {
+        use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+        let mouse = |kind, column, row| MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE };
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.dialog = Some(Dialog::Palette { query: String::new(), selected: 0 });
+        let mut buf = Buffer::new(80, 24);
+        draw(&app, &mut buf);
+        let now = std::time::Instant::now();
+        let (col, bottom_y) = {
+            let h = app.hits.borrow();
+            let area = h.dialog.expect("dialog drawn");
+            let &(y, _) = h.dialog_rows.last().expect("rows drawn");
+            (area.0 + 4, y)
+        };
+        // Hover on the bottom visible row of the popup.
+        app.on_mouse(mouse(MouseEventKind::Moved, col, bottom_y), now);
+        draw(&app, &mut buf);
+        assert_eq!(app.hits.borrow().dialog_skip, 0, "hover keeps viewport still");
+        let hovered_sel = match app.dialog {
+            Some(Dialog::Palette { selected, .. }) => selected,
+            _ => panic!("palette open"),
+        };
+        assert!(hovered_sel > 5, "cursor is in the lower half");
+        // Scrolling UP while cursor is at the bottom must NOT jump the viewport down!
+        app.on_mouse(mouse(MouseEventKind::ScrollUp, col, bottom_y), now);
+        draw(&app, &mut buf);
+        assert_eq!(app.hits.borrow().dialog_skip, 0, "wheel up at bottom does not jump viewport down");
+        let after_up = match app.dialog {
+            Some(Dialog::Palette { selected, .. }) => selected,
+            _ => panic!("palette open"),
+        };
+        assert_eq!(after_up, hovered_sel - 1);
+        // A redundant Moved at the same coordinates must not hijack selection back.
+        app.on_mouse(mouse(MouseEventKind::Moved, col, bottom_y), now);
+        assert!(matches!(app.dialog, Some(Dialog::Palette { selected, .. }) if selected == after_up));
+        // Scrolling DOWN repeatedly must advance skip monotonically without jumping backward.
+        let mut prev_skip = app.hits.borrow().dialog_skip;
+        for _ in 0..10 {
+            app.on_mouse(mouse(MouseEventKind::ScrollDown, col, bottom_y), now);
+            draw(&app, &mut buf);
+            let next_skip = app.hits.borrow().dialog_skip;
+            assert!(next_skip >= prev_skip, "skip must not jump backwards ({prev_skip} -> {next_skip})");
+            prev_skip = next_skip;
+        }
+        assert!(prev_skip > 0, "viewport actually scrolled down");
+    }
+
+    #[test]
+    fn permissions_popup_switches_mode_outside_rules_dirs_and_approvals() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let now = std::time::Instant::now();
+        let mut app = App::new("/w".into());
+        app.connected();
+        let out = app.open_permissions();
+        assert!(matches!(&out[..], [crate::app::Action::Call { method: "permissions.get", .. }]));
+        assert!(matches!(app.dialog, Some(Dialog::Permissions { selected: 0, .. })));
+        app.on_reply(
+            crate::app::Then::Permissions,
+            Ok(serde_json::json!({
+                "mode": "manual",
+                "outside": { "read": "ask", "write": "deny" },
+                "extraDirs": ["/data/shared"],
+                "allow": ["git status"]
+            })),
+        );
+        let mut buf = Buffer::new(80, 24);
+        draw(&app, &mut buf);
+        let s = screen(&buf);
+        assert!(s.contains("Permissions") && s.contains("Mode: manual") && s.contains("Outside read: ask") && s.contains("/data/shared") && s.contains("git status"), "{s}");
+        // Enter on Mode cycles manual -> accept-edits.
+        let out = app.on_key(key(KeyCode::Enter), now, 10);
+        assert!(matches!(&out[..], [crate::app::Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode accept-edits"));
+        // Down to Outside read, Right cycles ask -> deny.
+        app.on_key(key(KeyCode::Down), now, 10);
+        let out = app.on_key(key(KeyCode::Right), now, 10);
+        assert!(matches!(&out[..], [crate::app::Action::Call { method: "permissions.set", params, .. }] if params["args"] == "outside read deny"));
+        // Down to Outside write, Left cycles deny -> ask.
+        app.on_key(key(KeyCode::Down), now, 10);
+        let out = app.on_key(key(KeyCode::Left), now, 10);
+        assert!(matches!(&out[..], [crate::app::Action::Call { method: "permissions.set", params, .. }] if params["args"] == "outside write ask"));
+        // Down to extra dir, `d` removes it.
+        app.on_key(key(KeyCode::Down), now, 10);
+        let out = app.on_key(key(KeyCode::Char('d')), now, 10);
+        assert!(matches!(&out[..], [crate::app::Action::Call { method: "permissions.set", params, .. }] if params["args"] == "dir remove /data/shared"));
+        // Down to Add extra directory..., Enter opens input dialog.
+        app.on_key(key(KeyCode::Down), now, 10);
+        app.on_key(key(KeyCode::Enter), now, 10);
+        assert!(matches!(app.dialog, Some(Dialog::Input { purpose: crate::app::Purpose::PermissionDir, .. })));
+    }
+
+    #[test]
+    fn untrusted_workspace_opens_trust_dialog_and_confirming_trusts_and_retries() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let now = std::time::Instant::now();
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.editor.set("hello");
+        app.on_key(key(KeyCode::Enter), now, 10);
+        app.failed("untrusted workspace: workspace is not trusted: /w".into(), None);
+        assert!(matches!(&app.dialog, Some(Dialog::Trust { cwd }) if cwd == "/w"));
+        assert_eq!(app.editor.text(), "hello", "prompt restored");
+        let mut buf = Buffer::new(80, 20);
+        draw(&app, &mut buf);
+        let s = screen(&buf);
+        assert!(s.contains("Trust workspace?") && s.contains("/w"), "{s}");
+        // Pressing Enter sends workspace.trust; its reply retries the prompt.
+        let out = app.on_key(key(KeyCode::Enter), now, 10);
+        assert!(matches!(&out[..], [crate::app::Action::Call { method: "workspace.trust", .. }]));
+        assert!(app.dialog.is_none());
+        let retry = app.on_reply(crate::app::Then::Trusted, Ok(serde_json::json!({ "projectId": "p1", "source": "prompt" })));
+        assert_eq!(retry, vec![crate::app::Action::Start { model: None }]);
+        assert!(app.notice.is_none());
     }
 }
 

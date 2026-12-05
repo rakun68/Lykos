@@ -143,7 +143,7 @@ async function runOneCommand(
   dir: string,
   session: InteractiveSession,
   command: string,
-  opts: { state?: StandaloneSessionState; contextInfo?: () => { systemPromptChars: number; contextFiles: Array<{ name: string; bytes: number }>; skills: string[]; toolNames: string[] } } = {},
+  opts: { state?: StandaloneSessionState; interventions?: Array<[string, string | undefined]>; contextInfo?: () => { systemPromptChars: number; contextFiles: Array<{ name: string; bytes: number }>; skills: string[]; toolNames: string[] } } = {},
 ): Promise<{ stderr: string; systemMessages: Array<{ text: string; parts?: readonly SystemPart[] }> }> {
   const lineSource = new ScriptedLineSource();
   const state = opts.state ?? freshState();
@@ -185,6 +185,9 @@ async function runOneCommand(
       writeReply: () => {},
       ui,
       ...(opts.contextInfo ? { contextInfo: opts.contextInfo } : {}),
+      ...(opts.interventions
+        ? { recorder: { userMessage: () => {}, steer: () => {}, answer: () => {}, error: () => {}, intervention: (a: string, d?: string) => void opts.interventions!.push([a, d]) } as never }
+        : {}),
     });
     await lineSource.onWaiting();
     lineSource.push(command);
@@ -247,6 +250,14 @@ describe("item 7: /effort's message is informative and coloured, and is not refu
       const msg = systemMessages.find((m) => m.text.includes("unknown effort"))!;
       assert.ok(msg);
       assert.equal(session.thinkingLevel, "medium", "an unknown level must not change anything");
+    });
+  });
+
+  it("/effort is recorded, so a resume goes on at it (PR 88 finding 12)", async () => {
+    await withTempWorkspace(async (dir) => {
+      const interventions: Array<[string, string | undefined]> = [];
+      await runOneCommand(dir, new FakeEffortSession(), "/effort high", { interventions });
+      assert.deepEqual(interventions, [["effort", "high"]]);
     });
   });
 

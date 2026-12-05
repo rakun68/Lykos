@@ -72,6 +72,8 @@ function flush(): Promise<void> {
 }
 
 class ScriptedLineSource implements LineSource {
+  /** A person typing: a line during a turn steers it. */
+  readonly live = true;
   private queue: string[] = [];
   private waiters: Array<(v: string | null) => void> = [];
   private waitingNotify: (() => void) | null = null;
@@ -133,11 +135,16 @@ class FakeSession implements InteractiveSession {
   private promptSignal = defer<void>();
   private steerSignal = defer<void>();
 
-  async prompt(text: string): Promise<void> {
+  /** As Engine's: the run starts (`preflightResult("started")`) and `prompt()` resolves only once it is idle again. */
+  readonly promptImages: unknown[] = [];
+  async prompt(text: string, options?: { preflightResult?: (disposition: string) => void; images?: unknown[] }): Promise<void> {
     this.promptCalls.push(text);
+    this.promptImages.push(options?.images);
     this.idle = false;
+    options?.preflightResult?.("started");
     this.promptSignal.resolve();
     this.promptSignal = defer();
+    await this.waitForIdle();
   }
 
   async steer(text: string): Promise<void> {
@@ -304,6 +311,97 @@ describe("runInteractiveLoop (T34.1 multi-turn)", () => {
 
       await run;
       assert.deepEqual(session.promptCalls, ["one", "two"]);
+    });
+  });
+});
+
+describe("runInteractiveLoop (PR 88 audit: steer, provider failure, blocked notices)", () => {
+  it("a line typed while the run works reaches it as a steer before prompt() settles (finding 1)", async () => {
+    await withTempWorkspace(async (dir) => {
+      const session = new FakeSession();
+      const lineSource = new ScriptedLineSource();
+      const run = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "deepseek/deepseek-v4-flash",
+      });
+      await lineSource.onWaiting();
+      lineSource.push("first prompt");
+      await session.waitForPromptCall();
+      lineSource.push("actually, use the other file");
+      await session.waitForSteerCall();
+      assert.deepEqual(session.steerCalls, ["actually, use the other file"], "steered while the run was still busy");
+      session.resolveIdle();
+      await lineSource.onWaiting();
+      lineSource.push("/exit");
+      await run;
+      assert.deepEqual(session.promptCalls, ["first prompt"]);
+    });
+  });
+
+  it("a run that ended in a provider error says so and records it (finding 2)", async () => {
+    await withTempWorkspace(async (dir) => {
+      const session = new FakeSession() as FakeSession & { messages: unknown[] };
+      session.messages = [];
+      const lineSource = new ScriptedLineSource();
+      const said: string[] = [];
+      const errors: string[] = [];
+      const run = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "deepseek/deepseek-v4-flash",
+        ui: { writeSystem: (t: string) => said.push(t), writeUser: () => {}, writeHud: () => {}, attach: () => () => {}, renderApproval: () => "" } as never,
+        recorder: { userMessage: () => {}, steer: () => {}, answer: () => {}, intervention: () => {}, error: (m: string) => errors.push(m) },
+      });
+      await lineSource.onWaiting();
+      lineSource.push("hi");
+      await session.waitForPromptCall();
+      session.messages.push({ role: "user", content: "hi" }, { role: "assistant", stopReason: "error", errorMessage: "402 Payment Required" });
+      session.resolveIdle();
+      await lineSource.onWaiting();
+      lineSource.push("/exit");
+      await run;
+      assert.ok(said.includes("error: 402 Payment Required"), JSON.stringify(said));
+      assert.deepEqual(errors, ["402 Payment Required"]);
+    });
+  });
+
+  it("a prompt the budget blocks keeps the notices it took for the next prompt (finding 17)", async () => {
+    await withTempWorkspace(async (dir) => {
+      const session = new FakeSession();
+      const lineSource = new ScriptedLineSource();
+      let notice: string | undefined = "Interaction mode is now Auto: x";
+      const config = { ...SHIPPED_DEFAULTS, budget: { ...SHIPPED_DEFAULTS.budget, per_run_usd: 0.0001 } };
+      const run = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config,
+        modelSpec: "deepseek/deepseek-v4-flash",
+        takeModeNotice: () => {
+          const n = notice;
+          notice = undefined;
+          return n;
+        },
+      });
+      await lineSource.onWaiting();
+      lineSource.push("x".repeat(400_000));
+      await lineSource.onWaiting();
+      lineSource.push("short");
+      await session.waitForPromptCall();
+      assert.equal(session.promptCalls.length, 1, "the long prompt was blocked");
+      assert.match(session.promptCalls[0]!, /Interaction mode is now Auto[\s\S]*short$/);
+      session.resolveIdle();
+      await lineSource.onWaiting();
+      lineSource.push("/exit");
+      await run;
     });
   });
 });
@@ -1189,6 +1287,36 @@ describe("P14.6 ticket 06: /login and /credential in the TUI", () => {
       await run;
       assert.ok(printed.includes("usage: /login <provider> [--api-key]"));
       assert.equal(openCredentialDb(dbPath, { create: false }), undefined);
+    });
+  });
+});
+
+describe("runInteractiveLoop (PR 88 audit: mentioned images, finding 40)", () => {
+  it("sends the images attachImages found with the prompt, and says what it could not attach", async () => {
+    await withTempWorkspace(async (dir) => {
+      const session = new FakeSession();
+      const lineSource = new ScriptedLineSource();
+      const said: string[] = [];
+      const image = { type: "image" as const, mimeType: "image/png", data: "AAAA" };
+      const run = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "deepseek/deepseek-v4-flash",
+        ui: { writeSystem: (t: string) => said.push(t), writeUser: () => {}, writeHud: () => {}, attach: () => () => {}, renderApproval: () => "" } as never,
+        attachImages: async () => ({ images: [image], problems: ["@big.png was not attached: too large"] }),
+      });
+      await lineSource.onWaiting();
+      lineSource.push("what is in @shot.png");
+      await session.waitForPromptCall();
+      session.resolveIdle();
+      await lineSource.onWaiting();
+      lineSource.push("/exit");
+      await run;
+      assert.deepEqual(session.promptImages[0], [image]);
+      assert.ok(said.includes("lykos: @big.png was not attached: too large"), JSON.stringify(said));
     });
   });
 });

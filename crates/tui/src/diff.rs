@@ -37,7 +37,7 @@ pub fn parse(patch: &str) -> Vec<Hunk> {
     for raw in patch.strip_suffix('\n').unwrap_or(patch).split('\n') {
         let line = raw.strip_suffix('\r').unwrap_or(raw);
         if let Some(rest) = line.strip_prefix("@@ ") {
-            let mut nums = rest.split(' ').take(2).map(|r| r[1..].split(',').next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(1));
+            let mut nums = rest.split(' ').take(2).map(|r| r.strip_prefix(['-', '+']).unwrap_or(r).split(',').next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(1));
             old = nums.next().unwrap_or(1);
             new = nums.next().unwrap_or(1);
             hunks.push(Hunk { header: line.to_string(), lines: Vec::new() });

@@ -88,6 +88,8 @@ export interface AssistantMessageEvent {
    * means what it says rather than describing the capture path's limits.
    */
   final: boolean;
+  /** `provider/model` that wrote this reply, where the stream said: what a resume continues on. */
+  model?: string;
 }
 
 /** T53: a prompt the human typed at the top level. Stream capture only — the snapshot path never saw one. */
@@ -204,6 +206,8 @@ export interface CompactionEvent {
   aborted?: boolean;
   tokens_before?: number;
   tokens_after?: number;
+  /** The summary the model was sent in place of what the compaction cut. Absent before it was recorded. */
+  summary?: string;
 }
 
 /** T53: an answer the human gave to a question Lykos asked (an approval prompt, the T52.1 outcome question). */

@@ -76,6 +76,8 @@ export interface BudgetGuardInput {
    * expensive children must not get another free pass on a "fresh" node.
    */
   taskSpentUsd?: number;
+  /** Spend not yet in the ledger (a live session ingests at close): added to today's total. */
+  unrecordedSpentUsd?: number;
 }
 
 function fmtUsd(n: number): string {
@@ -137,7 +139,7 @@ export function guardToolCall(input: BudgetGuardInput): BudgetVerdict {
   const now = input.now ?? new Date();
 
   const rollup = readTodayRollup(input.ledgerPath);
-  const spentToday = rollup?.spentUsd ?? 0;
+  const spentToday = (rollup?.spentUsd ?? 0) + (input.unrecordedSpentUsd ?? 0);
   if (spentToday >= input.budget.per_day_usd) {
     return {
       tripped: true,

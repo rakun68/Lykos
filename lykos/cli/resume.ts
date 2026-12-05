@@ -54,6 +54,7 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { claimSession } from "../session/claim.js";
 import { AGENT_TOOL_NAME, canonicalToolName } from "../tools/tool-surface.js";
 
 import { openLedgerSync, type Ledger } from "../ledger/use.js";
@@ -62,6 +63,8 @@ import { sessionModelPath } from "../delegate/session-base.js";
 import { preflightResume, formatPreflight, type ResumePreflight } from "../session/resume-preflight.js";
 import type { LaunchInput, LaunchResult, ResumePlan } from "../session/interactive.js";
 import { earlierPrompts } from "../session/rewind.js";
+import { lastInterventionDetail, lastNoticeStateFromRecords } from "../session/replay.js";
+import { readSessionMeta } from "../session/transcript.js";
 import type { LineSource } from "../session/interactive.js";
 import { stdoutWrite } from "../io-mode.js";
 
@@ -178,6 +181,11 @@ export function planFromPreflight(
   taskIdentity: { taskId: string | null; projectId: string | null; isChild?: boolean },
 ): ResumePlan {
   const tools = inheritedTools(pre.meta?.tools?.active, taskIdentity.isChild === true);
+  const noticeState = pre.branch !== undefined ? lastNoticeStateFromRecords(pre.branch.records) : undefined;
+  // PR 88 finding 12: the specialist and effort the session last ran with, else the ones it booted with.
+  const records = pre.branch?.records ?? [];
+  const specialist = lastInterventionDetail(records, "specialist") ?? noticeState?.specialist ?? pre.meta?.specialist;
+  const effort = lastInterventionDetail(records, "effort") ?? pre.meta?.effort;
   return {
     ...(tools !== undefined ? { tools } : {}),
     fromSessionId: pre.sessionId,
@@ -186,6 +194,9 @@ export function planFromPreflight(
     replayText: pre.replay?.text ?? "",
     replayEvents: pre.replay?.events ?? 0,
     replayUserTurns: pre.replay?.userTurns ?? 0,
+    ...(noticeState !== undefined ? { noticeState } : {}),
+    ...(specialist !== undefined ? { specialist } : {}),
+    ...(effort !== undefined ? { effort } : {}),
     estimateTokens: pre.cost?.tokens ?? 0,
     estimateUsd: pre.cost?.usd ?? null,
     priceVersion: pre.cost?.priceVersion ?? null,
@@ -202,12 +213,27 @@ export function planFromPreflight(
  * other than the default resolved against the default and the resume failed to boot. The session's own calls name the
  * provider that served it.
  */
-function qualifiedModel(ledger: Ledger, sessionId: string, model: string | null): string | null {
-  if (model === null || model.includes("/")) return model;
+function qualifiedModel(
+  ledger: Ledger,
+  sessionId: string,
+  model: string | null,
+  metaModel?: string | null,
+): string | null {
+  if (model === null) return metaModel ?? null;
+  // A gateway model id can itself contain `/` (e.g. `bpm/deepseek-r1` on `omniroute`),
+  // so never assume `model.includes("/")` means it already carries its provider prefix.
   const row = ledger.db
-    .prepare(`SELECT provider FROM calls WHERE session_id = ? AND model = ? AND provider IS NOT NULL AND provider != '' ORDER BY ts_utc LIMIT 1`)
+    .prepare(
+      `SELECT provider FROM calls WHERE session_id = ? AND model = ? AND provider IS NOT NULL AND provider != '' ORDER BY ts_utc DESC LIMIT 1`,
+    )
     .get(sessionId, model) as { provider: string } | undefined;
-  return row !== undefined ? `${row.provider}/${model}` : model;
+  if (row !== undefined) {
+    return model.startsWith(`${row.provider}/`) ? model : `${row.provider}/${model}`;
+  }
+  if (metaModel != null && metaModel !== "" && (metaModel === model || metaModel.endsWith(`/${model}`))) {
+    return metaModel;
+  }
+  return model;
 }
 
 async function confirm(lineSource: LineSource | undefined, question: string): Promise<boolean> {
@@ -225,13 +251,15 @@ async function confirm(lineSource: LineSource | undefined, question: string): Pr
 export function actualReplayCost(
   ledger: Ledger,
   sessionId: string,
+  /** When this resume launched: a resume keeps its session's id, so the calls before it are the original run's. */
+  sinceUtc: string,
 ): { tokens: number; usd: number | null } | null {
   const row = ledger.db
     .prepare(
       `SELECT input_tokens, cache_write_tokens, cost_usd
-         FROM calls WHERE session_id = ? ORDER BY ts_utc ASC, rowid ASC LIMIT 1`,
+         FROM calls WHERE session_id = ? AND ts_utc >= ? ORDER BY ts_utc ASC, rowid ASC LIMIT 1`,
     )
-    .get(sessionId) as
+    .get(sessionId, sinceUtc) as
     | { input_tokens: number | null; cache_write_tokens: number | null; cost_usd: number | null }
     | undefined;
   if (!row) return null;
@@ -247,6 +275,21 @@ export async function runResume(
   idOrPrefix: string,
   opts?: ResumeOptions,
 ): Promise<number> {
+  const held: { release?: () => void } = {};
+  try {
+    return await resumeOnce(cwd, ledgerPath, idOrPrefix, opts, held);
+  } finally {
+    held.release?.();
+  }
+}
+
+async function resumeOnce(
+  cwd: string,
+  ledgerPath: string,
+  idOrPrefix: string,
+  opts: ResumeOptions | undefined,
+  held: { release?: () => void },
+): Promise<number> {
   const refuse = (message: string, reason: string = message): void => {
     process.stderr.write(message);
     opts?.onRefusal?.(reason.trim());
@@ -261,11 +304,33 @@ export async function runResume(
   try {
     const sessionId = resolveSessionId(ledger, idOrPrefix, refuse);
     if (!sessionId) return 1;
+    // A fork leaves the session as it is and writes its own; only a continuation claims it.
+    if (opts?.fork !== true) {
+      const release = claimSession(ledgerPath, sessionId);
+      if (release === null) {
+        refuse(`lykos resume: session ${sessionId} is already running in another process.\n`, `session ${sessionId} is already running in another process`);
+        return 1;
+      }
+      held.release = release;
+    }
 
+    const identity = ledger.db
+      .prepare(`SELECT task_id, project_id, model, execution_shape, parent_session_id FROM sessions WHERE id = ?`)
+      .get(sessionId) as {
+      task_id: string | null;
+      project_id: string | null;
+      model: string | null;
+      execution_shape: string | null;
+      parent_session_id: string | null;
+    };
+    // The full path (`provider/model`) when one was recorded: the row's bare id can resolve to another provider.
+    const recordedModel = sessionModelPath(ledger, sessionId) ?? qualifiedModel(ledger, sessionId, identity?.model ?? null, readSessionMeta(ledgerPath, sessionId)?.model);
     const pre = preflightResume({
       ledger,
       sessionId,
       workspace: cwd,
+      ...(opts?.model !== undefined ? { model: opts.model } : {}),
+      ...(recordedModel !== null ? { recordedModel } : {}),
       ...(opts?.force ? { allowMissingFiles: true } : {}),
       ...(opts?.now !== undefined ? { now: opts.now } : {}),
       ...(opts?.fork === true ? { fork: true } : {}),
@@ -295,15 +360,6 @@ export async function runResume(
       }
     }
 
-    const identity = ledger.db
-      .prepare(`SELECT task_id, project_id, model, execution_shape, parent_session_id FROM sessions WHERE id = ?`)
-      .get(sessionId) as {
-      task_id: string | null;
-      project_id: string | null;
-      model: string | null;
-      execution_shape: string | null;
-      parent_session_id: string | null;
-    };
     const flags = applyInheritedFlags(pre.meta, opts ?? {});
     plan = planFromPreflight(pre, flags, {
       taskId: identity.task_id,
@@ -322,9 +378,9 @@ export async function runResume(
       };
     }
     // A substitute model is always the caller's explicit choice — the
-    // preflight refuses rather than picking one.
-    // The full path (`provider/model`) when one was recorded: the row's bare id can resolve to another provider.
-    model = opts?.model ?? sessionModelPath(ledger, sessionId) ?? qualifiedModel(ledger, sessionId, identity.model) ?? undefined;
+    // preflight refuses rather than picking one. Otherwise the session goes on
+    // with the model that last answered on its branch, the one the preflight priced.
+    model = pre.model;
 
     // 2026-09-07 (UI feedback item 1): reopen the row this resume is about
     // to continue. `endSession()` refuses to end a session that has already
@@ -369,6 +425,7 @@ export async function runResume(
         : { status: "error", message: result.message };
     });
 
+  const launchedUtc = new Date().toISOString();
   const result = await launch({ workspace: cwd, ledgerPath, model, resume: plan });
   if (result.status === "error") {
     process.stderr.write(`lykos resume: ${result.message ?? "the resumed session ended in error"}\n`);
@@ -380,7 +437,7 @@ export async function runResume(
   if (result.sessionId) {
     const after = openLedgerSync(ledgerPath);
     try {
-      const actual = actualReplayCost(after, result.sessionId);
+      const actual = actualReplayCost(after, result.sessionId, launchedUtc);
       if (actual) {
         stdoutWrite(
           `lykos resume: replay estimated ${plan.estimateTokens} tokens` +
@@ -395,6 +452,8 @@ export async function runResume(
     }
   }
   // T266: `/fork` typed in the session this started: fork it, as `lykos run` does.
+  held.release?.();
+  delete held.release;
   if (result.forkRequested === true && result.sessionId !== undefined) {
     const { forkAt: _cut, inputText: _text, ...rest } = opts ?? {};
     const at = result.forkAt !== undefined ? { forkAt: result.forkAt.turn, inputText: result.forkAt.inputText } : {};

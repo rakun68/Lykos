@@ -66,7 +66,8 @@ import {
 } from "../gate/modes.js";
 import { resolveProject } from "../session/identity.js";
 import { resolveGatePolicy } from "../gate/verify-gate.js";
-import type { StandaloneSessionState } from "../session/session.js";
+import { refuseImages, type StandaloneSessionState } from "../session/session.js";
+import { mentionedImages } from "../cli/brief.js";
 import { askAside } from "../session/aside.js";
 import { skillsHeadCost } from "../session/skills.js";
 import { type RunInteractiveStandaloneSessionResult as Result } from "../session/interactive.js";
@@ -265,7 +266,6 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     if (input.mode !== undefined) rememberMode(projectId, input.mode, permissionsOpts);
     const initial = input.mode ?? startingMode(projectId, permissionsOpts);
     modeGate.setMode(initial);
-    pendingModeNotice = modeSwitchNotice(initial);
     modes = modeGate;
     gate = modeGate;
   }
@@ -400,10 +400,44 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       specialist: specialistSwitcher.currentSpecialistName(),
       providers: config.providers ?? {},
     });
-  ui = input.createUi !== undefined ? input.createUi(uiOptions, session, (question) => askAside(session, state, question), options) : createAgentUi(uiOptions);
+  // Asides in flight when the session closes are cut short and joined, so their calls are counted before ingest.
+  const asides = new Set<Promise<unknown>>();
+  const asidesClosing = new AbortController();
+  const aside = (question: string): ReturnType<typeof askAside> => {
+    const call = askAside(session, state, question, asidesClosing.signal);
+    asides.add(call);
+    call.then(
+      () => asides.delete(call),
+      () => asides.delete(call),
+    );
+    return call;
+  };
+  ui = input.createUi !== undefined ? input.createUi(uiOptions, session, aside, options) : createAgentUi(uiOptions);
   const unsubUi = session.subscribe
     ? ui.attach({ subscribe: (fn) => session.subscribe!((ev) => fn(ev as import("./s0.js").StreamEvent)) }, () => state)
     : undefined;
+
+  // Avoid re-injecting duplicate specialist/mode boilerplate when already stated in
+  // the replayed transcript or already included inside `booted.specialistMessage`.
+  const replayedNotices =
+    input.resume !== undefined && input.resume.replayUserTurns > 0
+      ? (input.resume.noticeState ?? {})
+      : undefined;
+  const activeSpecialist = booted.specialistName ?? DEFAULT_SPECIALIST;
+  const initialSpecialistMessage =
+    replayedNotices !== undefined && replayedNotices.specialist === activeSpecialist
+      ? undefined
+      : booted.specialistMessage;
+  if (modes !== undefined) {
+    const activeModeLabel = MODE_INFO[modes.mode]?.label;
+    if (replayedNotices !== undefined) {
+      if (input.mode !== undefined || (replayedNotices.modeLabel !== undefined && replayedNotices.modeLabel !== activeModeLabel)) {
+        pendingModeNotice = modeSwitchNotice(modes.mode);
+      }
+    } else if (initialSpecialistMessage === undefined) {
+      pendingModeNotice = modeSwitchNotice(modes.mode);
+    }
+  }
 
   // Ticket 04: `/specialist`'s live half. The append-only header is painted
   // once, so a switch here changes what `/specialist` itself reports and
@@ -418,7 +452,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     state,
     events: booted.extensionHost.sink,
     readOnlyPosture: booted.readOnlyPosture,
-    initialSpecialistMessage: booted.specialistMessage,
+    initialSpecialistMessage,
   });
   // P14.6 ticket 06: `/login`, `/credential`, and the one-line rotation notice.
   const credentialCommands = createCredentialCommands({ session, config });
@@ -496,6 +530,8 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       takeSpecialistNotice: specialistSwitcher.takeSpecialistNotice,
       switchSpecialist: async (name) => {
         const outcome = await specialistSwitcher.switchSpecialist(name);
+        // A resume boots as the specialist the session last switched to (PR 88 finding 12).
+        if (outcome.ok) recorder?.intervention("specialist", specialistSwitcher.currentSpecialistName() ?? name);
         ui.writeHud(state, session.sessionId);
         return outcome;
       },
@@ -509,6 +545,13 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       listOutputStyles: outputStyleSwitcher.listOutputStyles,
       switchOutputStyle: outputStyleSwitcher.switchOutputStyle,
       takeOutputStyleNotice: outputStyleSwitcher.takeOutputStyleNotice,
+      attachImages: async (text) => {
+        const { images, problems } = await mentionedImages(text, cwd);
+        const current = session.model;
+        const refusal = current !== undefined && images.length > 0 ? refuseImages(current, images) : undefined;
+        if (refusal !== undefined) return { images: [], problems: [...problems, `${refusal}: the mentioned images were sent as paths only`] };
+        return { images: images.map((i) => ({ type: "image" as const, mimeType: i.mimeType, data: i.data })), problems };
+      },
       ui,
       compactionRecords: () => compactionRecordsOf(booted),
       contextInfo: () => ({
@@ -518,7 +561,23 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
         skillTokens: skillsHeadCost(booted.skillRoster),
         toolNames: session.getActiveToolNames(),
       }),
-      ...(input.onReady !== undefined ? { onReady: (handle: InteractiveHandle) => input.onReady?.({ ...handle, jobs: booted.jobs }) } : {}),
+      ...(input.onReady !== undefined
+        ? {
+            onReady: (handle: InteractiveHandle) =>
+              input.onReady?.({
+                ...handle,
+                jobs: booted.jobs,
+                ...(modes !== undefined
+                  ? {
+                      reloadPermissions: (mode?: InteractionMode) => {
+                        if (mode !== undefined && mode !== modes.mode) applyMode(mode);
+                        modes.setAllowlist(loadPermissions(projectId, permissionsOpts).allow);
+                      },
+                    }
+                  : {}),
+              }),
+          }
+        : {}),
       ...(recorder !== undefined ? { recorder } : {}),
       ...(input.continuation !== undefined ? { initialPrompt: input.continuation.prompt } : {}),
       continuationRequested: () => booted.continuationState.requested,
@@ -538,6 +597,8 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     unsubUi?.();
     unsubscribe();
     detach();
+    asidesClosing.abort(new Error("the session closed"));
+    await Promise.allSettled([...asides]);
   }
 
   return finish({

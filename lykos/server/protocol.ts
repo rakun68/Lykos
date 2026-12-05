@@ -10,6 +10,8 @@ import type { Alert, OutcomeView, TokenCounters } from "../surface/types.js";
 import type { ContextBreakdown } from "../session/context-breakdown.js";
 import type { ProviderEntry } from "../config/provider-catalog.js";
 import type { ProviderModel } from "../session/provider-models.js";
+import type { InteractionMode } from "../gate/modes.js";
+import type { PathDecision } from "../gate/path-rules.js";
 export type { ModelOption, ProviderOption, SessionOptions, SpecialistOption } from "../session/session-options.js";
 
 /** Bumped on any change a client of the previous version would misread. A client of another version is refused. */
@@ -128,7 +130,21 @@ export type Method =
    * steers the session as `lykos steer` does, an interrupt stops it as `lykos stop` does; its owner keeps running it.
    */
   | "session.watch"
+  /** Reads persisted project permissions for `/permissions`, `{ cwd }`. */
+  | "permissions.get"
+  /** Updates persisted project permissions via `/permissions <args>`, `{ cwd, args }`. */
+  | "permissions.set"
+  /** Persists workspace trust after an explicit interactive confirmation in the TUI, `{ cwd }`. */
+  | "workspace.trust"
   | "subscribe";
+
+export interface PermissionsResult {
+  mode: InteractionMode;
+  outside: { read: PathDecision; write: PathDecision };
+  extraDirs: string[];
+  allow: string[];
+  report?: string;
+}
 
 // --- Events ------------------------------------------------------------------------------------------------------
 

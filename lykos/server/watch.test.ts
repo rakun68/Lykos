@@ -137,3 +137,32 @@ describe("P5 #51: delegated sessions on the engine server", () => {
     }
   });
 });
+
+describe("PR 88 audit: watching across a read boundary (finding 35)", () => {
+  it("a character split between two reads arrives whole", async () => {
+    const { appendFileSync, mkdirSync } = await import("node:fs");
+    const { dirname } = await import("node:path");
+    const { DelegatedWatch } = await import("./watch.js");
+    const { transcriptFilePath } = await import("../session/transcript.js");
+    const ws = mkdtempSync(join(tmpdir(), "lykos-watch-utf8-"));
+    const file = transcriptFilePath(defaultLedgerPath(ws), "w1");
+    mkdirSync(dirname(file), { recursive: true });
+    const texts: string[] = [];
+    const watch = new DelegatedWatch({
+      workspace: ws,
+      id: "w1",
+      onMessage: (m) => {
+        if (m.kind === "event" && m.data.type === "message.user") texts.push(m.data.text);
+      },
+      onExit: () => {},
+    });
+    const line = Buffer.from(`${JSON.stringify({ kind: "user_message", text: "héllo ✓", ts_utc: new Date().toISOString(), turn_index: 0 })}\n`, "utf8");
+    const cut = line.indexOf(Buffer.from("✓", "utf8")) + 1;
+    const read = (watch as unknown as { readTranscript(): void }).readTranscript.bind(watch);
+    appendFileSync(file, line.subarray(0, cut));
+    read();
+    appendFileSync(file, line.subarray(cut));
+    read();
+    assert.deepEqual(texts, ["héllo ✓"]);
+  });
+});

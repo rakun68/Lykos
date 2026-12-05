@@ -150,19 +150,25 @@ describe("T4.1 baselines: with vs without engine-subagents", () => {
 
 describe("schemaShareOfPrompt", () => {
   it("uses fresh + cache-read as the prompt denominator", () => {
-    const s = schemaShareOfPrompt(100, 400, 600);
+    const s = schemaShareOfPrompt(100, 400, 600, 0);
     assert.ok(s);
     assert.equal(s.promptTokens, 1000);
     assert.equal(s.share, 0.1);
     assert.equal(formatShare(s.share), "10.0%");
   });
 
+  it("counts a cold call's cache write in the prompt (PR 88 finding 62)", () => {
+    const s = schemaShareOfPrompt(100, 50, 0, 950);
+    assert.equal(s?.promptTokens, 1000);
+    assert.equal(s?.share, 0.1);
+  });
+
   it("returns null for an unmeasured schema, not 0%", () => {
-    assert.equal(schemaShareOfPrompt(null, 1000, 0), null);
+    assert.equal(schemaShareOfPrompt(null, 1000, 0, 0), null);
   });
 
   it("returns a null share when the prompt is empty, not Infinity", () => {
-    const s = schemaShareOfPrompt(100, 0, 0);
+    const s = schemaShareOfPrompt(100, 0, 0, 0);
     assert.ok(s);
     assert.equal(s.share, null);
     assert.equal(formatShare(null), "?%");

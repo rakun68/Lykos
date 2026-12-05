@@ -10,7 +10,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, it } from "node:test";
 import { crc32, deflateSync } from "node:zlib";
-import { parseRunBriefArgs, resolveRunBrief, type BriefSources } from "./brief.js";
+import { mentionedImages, parseRunBriefArgs, resolveRunBrief, type BriefSources } from "./brief.js";
 
 const TASK = 'Fix D18: a Monday "22:00-02:00" window\ncovers Tuesday 01:00.\n\nDo not commit.\n';
 
@@ -249,3 +249,16 @@ function png1x1(): Buffer {
   ihdr[9] = 6;
   return Buffer.concat([PNG_SIGNATURE, chunk("IHDR", ihdr), chunk("IDAT", deflateSync(Buffer.from([0, 255, 0, 0, 255]))), chunk("IEND", Buffer.alloc(0))]);
 }
+
+describe("PR 88 audit: images an interactive prompt mentions (finding 40)", () => {
+  it("reads a mentioned PNG as image input and leaves text files and missing paths alone", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-mention-img-"));
+    writeFileSync(join(dir, "shot.png"), png1x1());
+    writeFileSync(join(dir, "notes.md"), "hello\n");
+    const r = await mentionedImages("look at @shot.png and @notes.md and @gone.png", dir);
+    assert.deepEqual(r.problems, []);
+    assert.equal(r.images.length, 1);
+    assert.equal(r.images[0]!.path, resolve(dir, "shot.png"));
+    assert.equal(r.images[0]!.mimeType, "image/png");
+  });
+});
