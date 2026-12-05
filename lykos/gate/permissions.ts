@@ -24,11 +24,10 @@
 // it is a security-relevant list, so it has to be reviewable and editable by
 // hand without a command.
 
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { lockSync } from "proper-lockfile";
+import { withFileLock as withLock, writeFileAtomic } from "../locked-file.js";
 import { parseInteractionMode, type InteractionMode } from "./modes.js";
 import type { PathAccess, PathDecision } from "./path-rules.js";
 
@@ -81,41 +80,7 @@ function read(path: string): PermissionsFile {
 
 /** Replaced whole by a rename, so a reader in another process never sees half a file. */
 function write(path: string, file: PermissionsFile): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporary, `${JSON.stringify(file, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
-    renameSync(temporary, path);
-  } finally {
-    rmSync(temporary, { force: true });
-  }
-}
-
-const LOCK_WAIT_MS = 2000;
-
-/**
- * Holds the store's lock across a read, change and write, so the server and a
- * session child changing it at once both keep their change. A lock left by a
- * holder that died goes stale under `proper-lockfile`'s own timeout.
- */
-function withLock<T>(path: string, fn: () => T): T {
-  mkdirSync(dirname(path), { recursive: true });
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  let release: () => void;
-  for (;;) {
-    try {
-      release = lockSync(path, { realpath: false });
-      break;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ELOCKED" || Date.now() > deadline) throw err;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-    }
-  }
-  try {
-    return fn();
-  } finally {
-    release();
-  }
+  writeFileAtomic(path, `${JSON.stringify(file, null, 2)}\n`);
 }
 
 function pathFrom(opts: PermissionsOptions | undefined): string {

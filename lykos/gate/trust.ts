@@ -4,7 +4,8 @@
 // are loaded.  The registry identity is the key, so moving a checkout keeps
 // its decision while two unrelated checkouts never share one.
 
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { withFileLock, writeFileAtomic } from "../locked-file.js";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { listProjects, resolveProject } from "../session/identity.js";
@@ -56,9 +57,16 @@ function readTrust(path: string): TrustFile {
   }
 }
 
-function writeTrust(path: string, trust: TrustFile): void {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(trust, null, 2)}\n`, "utf8");
+/**
+ * Trusts one project in the store: read, changed and written under the store's lock and replaced whole, so two
+ * processes trusting at once both keep theirs and a reader never sees half a file (PR 88 finding 63).
+ */
+function storeTrust(path: string, projectId: string): void {
+  withFileLock(path, () => {
+    const trust = readTrust(path);
+    trust.projects[projectId] = { trustedUtc: new Date().toISOString() };
+    writeFileAtomic(path, `${JSON.stringify(trust, null, 2)}\n`);
+  });
 }
 
 export interface EnsureTrustOptions {
@@ -128,9 +136,7 @@ export function recordWorkspaceTrust(
 ): TrustDecision {
   const project = resolveProject(workspace, opts?.registryPath ? { registryPath: opts.registryPath } : {});
   const path = opts?.trustPath ?? defaultTrustPath();
-  const trust = readTrust(path);
-  trust.projects[project.id] = { trustedUtc: new Date().toISOString() };
-  writeTrust(path, trust);
+  storeTrust(path, project.id);
   return { projectId: project.id, source: "prompt" };
 }
 
@@ -171,8 +177,7 @@ export async function ensureWorkspaceTrust(opts: EnsureTrustOptions): Promise<Tr
   const answer = await readOneLine(input, output, `Trust workspace ${opts.workspace}? [y/N] `);
   if (!/^\s*y(?:es)?\s*$/i.test(answer ?? "")) throw new WorkspaceTrustError(opts.workspace);
 
-  trust.projects[project.id] = { trustedUtc: new Date().toISOString() };
-  writeTrust(path, trust);
+  storeTrust(path, project.id);
   return { projectId: project.id, source: "prompt" };
 }
 

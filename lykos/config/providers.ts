@@ -14,8 +14,8 @@
 // `unknown` and `unpriced` are legitimate values — better than a confident
 // wrong one.
 
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { writeFileAtomic } from "../locked-file.js";
 import type { AuthMode, PriceBasis, SessionModelSource } from "../ledger/ledger.js";
 import { isPriced, providerHasVerifiedPricing } from "../ledger/prices.js";
 import { DEFAULT_MODEL_EFFORTS, isModelEffort, MODEL_EFFORTS, thinkingLevelMapOf, type ThinkingLevelMap } from "./model-efforts.js";
@@ -280,8 +280,8 @@ export function generateProviderConfig(input: GenerateProviderConfigInput): Gene
     return { written: false, targetPath: input.targetPath, providers: [], errors: [] };
   }
 
-  mkdirSync(dirname(input.targetPath), { recursive: true });
-  writeFileSync(input.targetPath, `${JSON.stringify({ providers: engineProviders }, null, 2)}\n`, "utf8");
+  // Replaced whole: another session booting in this workspace reads it meanwhile (PR 88 finding 64).
+  writeFileAtomic(input.targetPath, `${JSON.stringify({ providers: engineProviders }, null, 2)}\n`);
   return { written: true, targetPath: input.targetPath, providers: names, errors: [] };
 }
 
