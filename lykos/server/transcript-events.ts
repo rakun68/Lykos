@@ -3,7 +3,7 @@
  * and a resumed one show the conversation the archive holds.
  */
 import type { TranscriptRecord } from "../session/replay.js";
-import { activeBranch } from "../session/active-branch.js";
+import { activeBranch, lastAnsweredModel } from "../session/active-branch.js";
 import { INTERRUPTED_OUTCOME, interruptedToolCalls } from "../session/replay.js";
 import { readTranscript, transcriptFilePath } from "../session/transcript.js";
 import { toolSummary } from "../surface/s0.js";
@@ -12,9 +12,10 @@ import type { EventData } from "./protocol.js";
 
 /**
  * An archived session's conversation, as its resume would show it (the active branch, without the turns a rewind
- * undid), read from its transcript file. Returns false when there is no transcript to read.
+ * undid), read from its transcript file. Returns false when there is no transcript to read, else the model the
+ * last reply on the branch names: the one its resume goes on with.
  */
-export function emitHistory(ledgerPath: string, sessionId: string, emit: (data: EventData) => void): boolean {
+export function emitHistory(ledgerPath: string, sessionId: string, emit: (data: EventData) => void): false | { model?: string } {
   let records: TranscriptRecord[];
   try {
     records = readTranscript(transcriptFilePath(ledgerPath, sessionId)).events as TranscriptRecord[];
@@ -26,7 +27,8 @@ export function emitHistory(ledgerPath: string, sessionId: string, emit: (data: 
   for (const r of branch) events.record(r);
   events.endTurn();
   events.endInterrupted(branch);
-  return true;
+  const model = lastAnsweredModel(branch);
+  return model !== undefined ? { model } : {};
 }
 
 export class TranscriptEvents {

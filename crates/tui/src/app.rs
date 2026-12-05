@@ -1166,6 +1166,8 @@ impl App {
         usage
             .or_else(|| self.options.as_ref().map(|o| o.model.clone()))
             .filter(|m| !m.is_empty())
+            // An open tab that has not answered yet (an archived one reopened) names its own model, not a new session's.
+            .or_else(|| self.current().map(|s| s.summary.model.clone()).filter(|m| !m.is_empty()))
             .or_else(|| self.next_model.clone())
             .or_else(|| self.defaults.as_ref().map(|d| d.model.clone()).filter(|m| !m.is_empty()))
     }
@@ -4842,6 +4844,13 @@ mod tests {
         app.started("s2".into());
         session_event(&mut app, "s2", 1, SessionStatus::Idle, "L2", "second");
         app
+    }
+
+    #[test]
+    fn a_reopened_tab_names_its_own_model_not_the_next_sessions() {
+        let mut app = two_tabs();
+        app.next_model = Some("other/default".into());
+        assert_eq!(app.model_now().as_deref(), Some("m1"), "PR 88 finding 25");
     }
 
     #[test]

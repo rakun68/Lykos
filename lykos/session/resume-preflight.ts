@@ -31,7 +31,7 @@ import { estimateTokensChars4 } from "../ledger/tool-schema.js";
 import { currentGitCommit } from "./identity.js";
 import { hostGit } from "../git/host-git.js";
 import { buildReplay, interruptedToolCalls, type ReplayBundle, type TranscriptRecord } from "./replay.js";
-import { activeBranch, nextTurn, pendingUndos, promptStarting } from "./active-branch.js";
+import { activeBranch, lastAnsweredModel, nextTurn, pendingUndos, promptStarting } from "./active-branch.js";
 import {
   readSessionMeta,
   readTranscript,
@@ -534,14 +534,7 @@ export function preflightResume(input: PreflightInput): ResumePreflight {
   };
 }
 
-/** The model of the last reply on the branch that says which model wrote it. */
-export function lastAnsweredModel(records: readonly TranscriptRecord[]): string | undefined {
-  for (let i = records.length - 1; i >= 0; i--) {
-    const r = records[i]!;
-    if (r.kind === "assistant_message" && typeof r.model === "string" && r.model !== "") return r.model;
-  }
-  return undefined;
-}
+export { lastAnsweredModel };
 
 /** T238: `git status --short` and `git diff --stat` now; a field git could not answer is absent. */
 export function recoveryState(workspace: string, interrupted: readonly string[]): Omit<RecoveryEvent, "kind"> {

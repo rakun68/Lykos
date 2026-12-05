@@ -704,7 +704,13 @@ export class EngineServer {
       this.resuming.delete(resume);
       this.emit(live, { type: "session.status", session: { ...summary } });
       const { emitHistory } = await import("./transcript-events.js");
-      if (emitHistory(ledgerPath, resume, (data) => this.emit(live, data))) {
+      const shown = emitHistory(ledgerPath, resume, (data) => this.emit(live, data));
+      if (shown !== false) {
+        // PR 88 finding 25: the tab names the model its resume goes on with, the last that answered, not the boot model.
+        if (shown.model !== undefined && typeof params.model !== "string" && shown.model !== summary.model) {
+          summary.model = shown.model;
+          this.emit(live, { type: "session.status", session: { ...summary } });
+        }
         this.log(`[${tag}] opened ${resume} in ${cwd} from its transcript`);
       } else {
         // Nothing to show is not an empty conversation: say so, and start the process now, so its preflight's

@@ -549,6 +549,34 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
     }
   });
 
+  it("names the model that last answered on a reopened session's tab (PR 88 finding 25)", async () => {
+    const { server, key } = setup();
+    await server.listen();
+    const cwd = project();
+    try {
+      const dir = join(cwd, ".lykos", "sessions", "s8");
+      mkdirSync(dir, { recursive: true });
+      const records = [
+        { kind: "user_message", text: "fix the parser", turn_index: 0, ts_utc: "2026-11-25T00:00:00.000Z" },
+        { kind: "assistant_message", text: "fixed", final: true, model: "faux/later", turn_index: 1, ts_utc: "2026-11-25T00:00:01.000Z" },
+      ];
+      writeFileSync(join(dir, "transcript.jsonl"), records.map((r) => JSON.stringify(r)).join("\n") + "\n");
+      const c = await connectEngine(server.address, key);
+      const seen: Event[] = [];
+      c.onEvent((e) => seen.push(e));
+      await c.request("subscribe");
+      const opened = await c.request<SessionSummary>("session.start", { cwd, resume: "s8" });
+      const named = (): boolean => seen.some((e) => e.session === opened.id && e.data.type === "session.status" && (e.data as { session: SessionSummary }).session.model === "faux/later");
+      for (let i = 0; i < 100 && !named(); i += 1) await new Promise((r) => setTimeout(r, 20));
+      const last = seen.filter((e) => e.session === opened.id && e.data.type === "session.status").at(-1);
+      assert.equal((last!.data as { session: SessionSummary }).session.model, "faux/later");
+      c.close();
+    } finally {
+      await server.stop("test");
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("moves a session keeping its ledger, checks the target before closing it, and never resumes one ledger session twice", async () => {
     const { server, key } = setup();
     await server.listen();
