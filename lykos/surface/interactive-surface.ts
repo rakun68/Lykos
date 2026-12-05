@@ -399,7 +399,19 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       specialist: specialistSwitcher.currentSpecialistName(),
       providers: config.providers ?? {},
     });
-  ui = input.createUi !== undefined ? input.createUi(uiOptions, session, (question) => askAside(session, state, question), options) : createAgentUi(uiOptions);
+  // Asides in flight when the session closes are cut short and joined, so their calls are counted before ingest.
+  const asides = new Set<Promise<unknown>>();
+  const asidesClosing = new AbortController();
+  const aside = (question: string): ReturnType<typeof askAside> => {
+    const call = askAside(session, state, question, asidesClosing.signal);
+    asides.add(call);
+    call.then(
+      () => asides.delete(call),
+      () => asides.delete(call),
+    );
+    return call;
+  };
+  ui = input.createUi !== undefined ? input.createUi(uiOptions, session, aside, options) : createAgentUi(uiOptions);
   const unsubUi = session.subscribe
     ? ui.attach({ subscribe: (fn) => session.subscribe!((ev) => fn(ev as import("./s0.js").StreamEvent)) }, () => state)
     : undefined;
@@ -575,6 +587,8 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     unsubUi?.();
     unsubscribe();
     detach();
+    asidesClosing.abort(new Error("the session closed"));
+    await Promise.allSettled([...asides]);
   }
 
   return finish({
