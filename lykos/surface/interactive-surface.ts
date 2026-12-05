@@ -530,6 +530,8 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       takeSpecialistNotice: specialistSwitcher.takeSpecialistNotice,
       switchSpecialist: async (name) => {
         const outcome = await specialistSwitcher.switchSpecialist(name);
+        // A resume boots as the specialist the session last switched to (PR 88 finding 12).
+        if (outcome.ok) recorder?.intervention("specialist", specialistSwitcher.currentSpecialistName() ?? name);
         ui.writeHud(state, session.sessionId);
         return outcome;
       },

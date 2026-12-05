@@ -14,7 +14,7 @@ import { describe, it } from "node:test";
 import { Ledger } from "../ledger/ledger.js";
 import { TranscriptWriter, readTranscript, writeSessionMeta } from "../session/transcript.js";
 import { applyInheritedFlags, planFromPreflight, runResume, type LaunchInput } from "./resume.js";
-import { preflightResume } from "../session/resume-preflight.js";
+import { preflightResume, type ResumePreflight } from "../session/resume-preflight.js";
 import { LiveTranscriptRecorder } from "../session/live-capture.js";
 
 const OFF_PEAK = new Date("2026-08-29T12:00:00Z");
@@ -401,5 +401,33 @@ describe("PR 88 audit: the replay's actual cost (finding 24)", () => {
     }
     const report = out.join("");
     assert.match(report, /first call actually sent 777 tokens/);
+  });
+});
+
+describe("PR 88 audit: a resume keeps the specialist and effort (finding 12)", () => {
+  const flags = { promptDiet: false, outputDiet: false, overridden: false };
+  const ids = { taskId: null, projectId: null };
+  it("takes the last switch and the last /effort on the branch over what the session booted with", () => {
+    const pre = {
+      sessionId: "s",
+      meta: { effort: "low", specialist: "general" },
+      branch: {
+        records: [
+          { kind: "intervention", action: "effort", detail: "high" },
+          { kind: "intervention", action: "specialist", detail: "debug" },
+          { kind: "intervention", action: "effort", detail: "xhigh" },
+        ],
+      },
+    } as unknown as ResumePreflight;
+    const plan = planFromPreflight(pre, flags, ids);
+    assert.equal(plan.effort, "xhigh");
+    assert.equal(plan.specialist, "debug");
+  });
+
+  it("falls back to what the session booted with", () => {
+    const pre = { sessionId: "s", meta: { effort: "low", specialist: "review" }, branch: { records: [] } } as unknown as ResumePreflight;
+    const plan = planFromPreflight(pre, flags, ids);
+    assert.equal(plan.effort, "low");
+    assert.equal(plan.specialist, "review");
   });
 });

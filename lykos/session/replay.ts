@@ -363,6 +363,15 @@ export function lastNoticeStateFromRecords(records: readonly TranscriptRecord[])
   };
 }
 
+/** The detail of the last intervention of `action` on the branch: the effort `/effort` set, the specialist a switch chose. */
+export function lastInterventionDetail(records: readonly TranscriptRecord[], action: string): string | undefined {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const r = records[i]!;
+    if (r.kind === "intervention" && r.action === action && r.detail) return r.detail;
+  }
+  return undefined;
+}
+
 /**
  * Reads the last specialist name and permission mode label already announced in
  * a replayed transcript so a resumed session skips re-injecting unchanged notices.

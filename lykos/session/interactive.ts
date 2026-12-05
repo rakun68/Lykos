@@ -69,7 +69,7 @@ import { setSkillCommands, skillPrompt } from "../surface/commands.js";
 import { nestSessions, type SessionListRow } from "./listing.js";
 import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import type { ResolvedConfig } from "../config/types.js";
+import type { ResolvedConfig, ThinkingLevel } from "../config/types.js";
 import { loadConfig } from "../config/load.js";
 import { resolveGatePolicy, renderGateOutcome, renderGateStart, runSessionGate, type GateOutcome } from "../gate/verify-gate.js";
 import { createSealOrder } from "../seal/order.js";
@@ -700,6 +700,8 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     // supports, and reporting the requested level when it was clamped is
     // the kind of small lie the footer would then repeat all session.
     const now = session.thinkingLevel !== undefined ? shown(session.thinkingLevel) : level;
+    // A resume goes on at the effort the session last ran at (PR 88 finding 12).
+    if (session.thinkingLevel !== undefined) opts.recorder?.intervention("effort", session.thinkingLevel);
     return {
       text: `effort is set to ${now}`,
       parts: [
@@ -1715,6 +1717,9 @@ export interface ResumePlan {
   replayUserTurns: number;
   /** The specialist and mode the earlier prompts' notices last announced, read from its records (`lastNoticeStateFromRecords`). */
   noticeState?: { specialist?: string; modeLabel?: string };
+  /** The specialist the session last ran as, and the engine effort it last ran at: the resume boots with both. */
+  specialist?: string;
+  effort?: string;
   estimateTokens: number;
   estimateUsd: number | null;
   priceVersion: string | null;
@@ -2003,7 +2008,7 @@ export function closeSessionForBrowser(path: string, sessionId: string): void {
 export async function runInteractiveStandaloneSession(
   input: RunInteractiveStandaloneSessionInput,
 ): Promise<RunInteractiveStandaloneSessionResult> {
-  input = { ...input, specialist: input.specialist ?? DEFAULT_SPECIALIST };
+  input = { ...input, specialist: input.specialist ?? input.resume?.specialist ?? DEFAULT_SPECIALIST };
   const cwd = input.workspace;
   const ledgerPath = input.ledgerPath ?? defaultLedgerPath(cwd);
   // T113: a booted project is visible globally even if the session later
@@ -2027,6 +2032,11 @@ export async function runInteractiveStandaloneSession(
   const request = resolveContainmentRequest({ config, layers, delegated: false });
   if (!request.ok) return { status: "error", message: request.message };
   config = request.config;
+  // PR 88 finding 12: a resume runs at the effort the session last ran at, not the configured default.
+  const resumedEffort = input.resume?.effort;
+  if (resumedEffort !== undefined && (EFFORT_LEVELS as readonly string[]).includes(resumedEffort)) {
+    config = { ...config, thinkingLevel: resumedEffort as ThinkingLevel };
+  }
 
   // Specialists ticket 02: `provider`+`model`, resolved through the config
   // layers — `runStandaloneTask`'s own seam (`session.ts`'s `specialistModel`),

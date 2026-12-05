@@ -62,7 +62,7 @@ import { sessionModelPath } from "../delegate/session-base.js";
 import { preflightResume, formatPreflight, type ResumePreflight } from "../session/resume-preflight.js";
 import type { LaunchInput, LaunchResult, ResumePlan } from "../session/interactive.js";
 import { earlierPrompts } from "../session/rewind.js";
-import { lastNoticeStateFromRecords } from "../session/replay.js";
+import { lastInterventionDetail, lastNoticeStateFromRecords } from "../session/replay.js";
 import { readSessionMeta } from "../session/transcript.js";
 import type { LineSource } from "../session/interactive.js";
 import { stdoutWrite } from "../io-mode.js";
@@ -180,6 +180,11 @@ export function planFromPreflight(
   taskIdentity: { taskId: string | null; projectId: string | null; isChild?: boolean },
 ): ResumePlan {
   const tools = inheritedTools(pre.meta?.tools?.active, taskIdentity.isChild === true);
+  const noticeState = pre.branch !== undefined ? lastNoticeStateFromRecords(pre.branch.records) : undefined;
+  // PR 88 finding 12: the specialist and effort the session last ran with, else the ones it booted with.
+  const records = pre.branch?.records ?? [];
+  const specialist = lastInterventionDetail(records, "specialist") ?? noticeState?.specialist ?? pre.meta?.specialist;
+  const effort = lastInterventionDetail(records, "effort") ?? pre.meta?.effort;
   return {
     ...(tools !== undefined ? { tools } : {}),
     fromSessionId: pre.sessionId,
@@ -188,7 +193,9 @@ export function planFromPreflight(
     replayText: pre.replay?.text ?? "",
     replayEvents: pre.replay?.events ?? 0,
     replayUserTurns: pre.replay?.userTurns ?? 0,
-    ...(pre.branch !== undefined ? { noticeState: lastNoticeStateFromRecords(pre.branch.records) } : {}),
+    ...(noticeState !== undefined ? { noticeState } : {}),
+    ...(specialist !== undefined ? { specialist } : {}),
+    ...(effort !== undefined ? { effort } : {}),
     estimateTokens: pre.cost?.tokens ?? 0,
     estimateUsd: pre.cost?.usd ?? null,
     priceVersion: pre.cost?.priceVersion ?? null,
