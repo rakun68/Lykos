@@ -219,3 +219,17 @@ describe("T53 LiveTranscriptRecorder", () => {
     assert.equal(LiveTranscriptRecorder.create(":memory:", "sess-live-8"), undefined);
   });
 });
+
+describe("PR 88 audit: which model wrote a reply (finding 10)", () => {
+  it("records the provider/model the stream's message names on its reply", () => {
+    const ledgerPath = fakeLedgerPath();
+    const rec = new LiveTranscriptRecorder(ledgerPath, "sess-model");
+    const { source, emit } = fakeSource();
+    rec.attach(source);
+    rec.userMessage("q");
+    emit({ type: "message_update", message: { role: "assistant", provider: "anthropic", model: "claude-sonnet-4-5" }, assistantMessageEvent: { type: "text_end", content: "a" } });
+    const { events } = readTranscript(transcriptFilePath(ledgerPath, "sess-model"));
+    const reply = events.find((e) => e.kind === "assistant_message") as { model?: string };
+    assert.equal(reply.model, "anthropic/claude-sonnet-4-5");
+  });
+});

@@ -93,7 +93,7 @@ interface AgentEventish {
   reason?: string;
   aborted?: boolean;
   assistantMessageEvent?: { type?: string; content?: string };
-  message?: { role?: string; customType?: string; content?: unknown };
+  message?: { role?: string; customType?: string; content?: unknown; provider?: string; model?: string };
 }
 
 /**
@@ -335,7 +335,8 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
           // reader the difference between one turn's reply and the snapshot
           // path's single closing blob.
           if (inner.type === "text_end" && inner.content) {
-            this.append({ kind: "assistant_message", text: inner.content, final: false });
+            const by = ev.message?.provider && ev.message.model ? `${ev.message.provider}/${ev.message.model}` : undefined;
+            this.append({ kind: "assistant_message", text: inner.content, final: false, ...(by !== undefined ? { model: by } : {}) });
           } else if (inner.type === "thinking_end" && inner.content) {
             this.append({ kind: "thinking", text: inner.content });
           }

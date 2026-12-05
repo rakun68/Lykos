@@ -99,6 +99,11 @@ export interface ResumePreflight {
   branch?: { records: TranscriptRecord[]; turn?: number; undos?: PendingUndos };
   /** T264: the turn the continuing process starts at: one past the highest in the whole transcript. */
   nextTurn?: number;
+  /**
+   * The model the resume runs on, and the one priced and checked: `--model`, else the model of the last reply on
+   * the branch, else the one the ledger recorded. Absent when none is known.
+   */
+  model?: string;
 }
 
 export interface PreflightInput {
@@ -121,6 +126,10 @@ export interface PreflightInput {
   fork?: boolean;
   /** A fork from before one prompt: the branch is cut before the prompt that started this turn. */
   forkAt?: number;
+  /** `--model`: the model the resume will run on, whatever the session last used. */
+  model?: string;
+  /** The model the ledger recorded for the session (`provider/model`), used when no reply on the branch names one. */
+  recordedModel?: string;
 }
 
 interface SessionRow {
@@ -392,6 +401,7 @@ export function preflightResume(input: PreflightInput): ResumePreflight {
       checks.push({ id: "transcript_integrity", verdict: "refuse", message: `the transcript has no prompt that started turn ${input.forkAt} to fork from` });
     } else kept.length = cut;
   }
+  const launchModel = input.model ?? lastAnsweredModel(kept) ?? input.recordedModel ?? modelSpec ?? null;
   const interrupted = interruptedToolCalls(kept).map((c) => c.id);
   if (records.length > 0 && (row.ended_utc === null || interrupted.length > 0)) {
     recovery = recoveryState(workspace, interrupted);
@@ -409,7 +419,7 @@ export function preflightResume(input: PreflightInput): ResumePreflight {
         ? [{ kind: "recovery", ...recovery, ts_utc: now.toISOString(), turn_index: records.length }]
         : [];
     replay = buildReplay(row.id, [...(branch?.records ?? records), ...tail]);
-    const ref = splitModel(modelSpec);
+    const ref = splitModel(launchModel);
     const tokens = estimateTokensChars4(replay.text);
     const replaying = input.fork === true ? "forking replays" : "resuming replays";
     if (ref) {
@@ -453,22 +463,22 @@ export function preflightResume(input: PreflightInput): ResumePreflight {
   }
 
   // --- Model availability -------------------------------------------------
-  if (!modelSpec) {
+  if (!launchModel) {
     checks.push({ id: "model_availability", verdict: "warn", message: "no model recorded for this session" });
   } else if (!input.modelAvailable) {
     checks.push({
       id: "model_availability",
       verdict: "warn",
-      message: `model availability not checked (${modelSpec})`,
+      message: `model availability not checked (${launchModel})`,
     });
-  } else if (input.modelAvailable(modelSpec)) {
-    checks.push({ id: "model_availability", verdict: "proceed", message: `model ${modelSpec} is available` });
+  } else if (input.modelAvailable(launchModel)) {
+    checks.push({ id: "model_availability", verdict: "proceed", message: `model ${launchModel} is available` });
   } else {
     checks.push({
       id: "model_availability",
       verdict: "refuse",
       message:
-        `model ${modelSpec} is no longer in the registry. Name a substitute explicitly with --model; ` +
+        `model ${launchModel} is no longer in the registry. Name a substitute explicitly with --model; ` +
         "it will be recorded as model_source=caller_override, never substituted silently.",
     });
   }
@@ -520,7 +530,17 @@ export function preflightResume(input: PreflightInput): ResumePreflight {
     ...(recovery !== undefined ? { recovery } : {}),
     ...(branch !== undefined ? { branch } : {}),
     ...(records.length > 0 ? { nextTurn: nextTurn(records) } : {}),
+    ...(launchModel !== null ? { model: launchModel } : {}),
   };
+}
+
+/** The model of the last reply on the branch that says which model wrote it. */
+export function lastAnsweredModel(records: readonly TranscriptRecord[]): string | undefined {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const r = records[i]!;
+    if (r.kind === "assistant_message" && typeof r.model === "string" && r.model !== "") return r.model;
+  }
+  return undefined;
 }
 
 /** T238: `git status --short` and `git diff --stat` now; a field git could not answer is absent. */

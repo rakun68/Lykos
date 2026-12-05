@@ -88,6 +88,8 @@ export interface AssistantMessageEvent {
    * means what it says rather than describing the capture path's limits.
    */
   final: boolean;
+  /** `provider/model` that wrote this reply, where the stream said: what a resume continues on. */
+  model?: string;
 }
 
 /** T53: a prompt the human typed at the top level. Stream capture only — the snapshot path never saw one. */

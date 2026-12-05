@@ -63,6 +63,7 @@ import { preflightResume, formatPreflight, type ResumePreflight } from "../sessi
 import type { LaunchInput, LaunchResult, ResumePlan } from "../session/interactive.js";
 import { earlierPrompts } from "../session/rewind.js";
 import { lastNoticeStateFromRecords } from "../session/replay.js";
+import { readSessionMeta } from "../session/transcript.js";
 import type { LineSource } from "../session/interactive.js";
 import { stdoutWrite } from "../io-mode.js";
 
@@ -281,10 +282,23 @@ export async function runResume(
     const sessionId = resolveSessionId(ledger, idOrPrefix, refuse);
     if (!sessionId) return 1;
 
+    const identity = ledger.db
+      .prepare(`SELECT task_id, project_id, model, execution_shape, parent_session_id FROM sessions WHERE id = ?`)
+      .get(sessionId) as {
+      task_id: string | null;
+      project_id: string | null;
+      model: string | null;
+      execution_shape: string | null;
+      parent_session_id: string | null;
+    };
+    // The full path (`provider/model`) when one was recorded: the row's bare id can resolve to another provider.
+    const recordedModel = sessionModelPath(ledger, sessionId) ?? qualifiedModel(ledger, sessionId, identity?.model ?? null, readSessionMeta(ledgerPath, sessionId)?.model);
     const pre = preflightResume({
       ledger,
       sessionId,
       workspace: cwd,
+      ...(opts?.model !== undefined ? { model: opts.model } : {}),
+      ...(recordedModel !== null ? { recordedModel } : {}),
       ...(opts?.force ? { allowMissingFiles: true } : {}),
       ...(opts?.now !== undefined ? { now: opts.now } : {}),
       ...(opts?.fork === true ? { fork: true } : {}),
@@ -314,15 +328,6 @@ export async function runResume(
       }
     }
 
-    const identity = ledger.db
-      .prepare(`SELECT task_id, project_id, model, execution_shape, parent_session_id FROM sessions WHERE id = ?`)
-      .get(sessionId) as {
-      task_id: string | null;
-      project_id: string | null;
-      model: string | null;
-      execution_shape: string | null;
-      parent_session_id: string | null;
-    };
     const flags = applyInheritedFlags(pre.meta, opts ?? {});
     plan = planFromPreflight(pre, flags, {
       taskId: identity.task_id,
@@ -341,9 +346,9 @@ export async function runResume(
       };
     }
     // A substitute model is always the caller's explicit choice — the
-    // preflight refuses rather than picking one.
-    // The full path (`provider/model`) when one was recorded: the row's bare id can resolve to another provider.
-    model = opts?.model ?? sessionModelPath(ledger, sessionId) ?? qualifiedModel(ledger, sessionId, identity.model, pre.meta?.model) ?? undefined;
+    // preflight refuses rather than picking one. Otherwise the session goes on
+    // with the model that last answered on its branch, the one the preflight priced.
+    model = pre.model;
 
     // 2026-09-07 (UI feedback item 1): reopen the row this resume is about
     // to continue. `endSession()` refuses to end a session that has already
