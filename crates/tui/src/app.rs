@@ -337,6 +337,9 @@ pub struct App {
     pub search: Option<Search>,
     /// Prompts waiting for the turn to end (OpenCode `prompt.queue`), or for the connection or a session.
     pub queue: Vec<String>,
+    /// The session the queue was typed for; None while it waits for a session to start. Switching tabs never moves a
+    /// queued prompt to another conversation: it goes to this one when it is idle.
+    pub queue_owner: Option<String>,
     pub link: Link,
     /// The last thing that went wrong, shown until the next prompt.
     pub notice: Option<String>,
@@ -530,6 +533,7 @@ impl App {
             dialog: None,
             search: None,
             queue: Vec::new(),
+            queue_owner: None,
             link: Link::Connecting,
             notice: None,
             scroll: 0,
@@ -870,6 +874,9 @@ impl App {
     pub fn started(&mut self, id: String) -> Vec<Action> {
         self.starting = false;
         self.tabs.open(&id);
+        if self.queue_owner.is_none() {
+            self.queue_owner = Some(id.clone());
+        }
         self.session = Some(id);
         self.scroll = 0;
         // The effort the model list set for the model this session started on goes first.
@@ -1000,6 +1007,9 @@ impl App {
         }
         if matches!(event.data, EventData::TurnEnd) {
             self.tabs.finished(&event.session, self.session.as_deref());
+        }
+        if Some(&event.session) != self.session.as_ref() && self.queue_owner.as_ref() == Some(&event.session) && matches!(event.data, EventData::SessionStatus { .. }) {
+            return self.flush();
         }
         if Some(&event.session) == self.session.as_ref() {
             if let EventData::Report { text, context, .. } = &event.data {
@@ -2231,8 +2241,36 @@ impl App {
 
     /// Sends the first queued prompt once there is a connection and an idle session for it, starting one if none.
     fn flush(&mut self) -> Vec<Action> {
-        if self.queue.is_empty() || self.link != Link::Ready {
+        if self.queue.is_empty() {
+            self.queue_owner = None;
             return Vec::new();
+        }
+        if self.link != Link::Ready {
+            return Vec::new();
+        }
+        // The queue goes to the session it was typed for, whichever tab is shown.
+        if let Some(owner) = self.queue_owner.clone() {
+            match self.store.sessions.get(&owner).map(|s| s.summary.status) {
+                Some(SessionStatus::Idle) => {
+                    let text = self.queue.remove(0);
+                    if self.queue.is_empty() {
+                        self.queue_owner = None;
+                    }
+                    return vec![Action::Prompt { session: owner, text }];
+                }
+                // Closed: what was queued for it comes back to the prompt rather than going to another session.
+                Some(SessionStatus::Closed) => {
+                    let text = self.queue.drain(..).collect::<Vec<_>>().join("
+");
+                    self.queue_owner = None;
+                    let now = self.editor.text().to_string();
+                    self.editor.set(&if now.is_empty() { text } else { format!("{text}
+{now}") });
+                    self.toast(ToastKind::Info, "The session these prompts were queued for closed: they are back in the prompt".into());
+                    return self.refresh_menu();
+                }
+                _ => return Vec::new(),
+            }
         }
         // A session that closed (its child exited) takes no more prompts: the next one starts a new session.
         if self.status() == Some(SessionStatus::Closed) {
@@ -2834,7 +2872,7 @@ impl App {
                     // Steers the turn with it now.
                     let text = self.queue.remove(selected);
                     self.close_if_empty(n - 1, selected);
-                    return match (self.session.clone(), self.link == Link::Ready) {
+                    return match (self.queue_owner.clone().or_else(|| self.session.clone()), self.link == Link::Ready) {
                         (Some(session), true) => vec![Action::Prompt { session, text }],
                         _ => {
                             self.queue.insert(0, text);
@@ -3582,8 +3620,16 @@ impl App {
                 return vec![Action::Prompt { session: id, text }];
             }
         }
-        self.queue.push(text);
+        self.enqueue(text);
         self.flush()
+    }
+
+    /// Queues a prompt for the session shown now (or for the one about to start).
+    fn enqueue(&mut self, text: String) {
+        if self.queue.is_empty() {
+            self.queue_owner = self.session.clone().filter(|_| self.status() != Some(SessionStatus::Closed));
+        }
+        self.queue.push(text);
     }
 
     /// <leader>return: the prompt waits for the turn to end, then goes as the next one.
@@ -3592,7 +3638,7 @@ impl App {
         if let Some(out) = self.slash_here(&text) {
             return out;
         }
-        self.queue.push(text);
+        self.enqueue(text);
         self.flush()
     }
 
@@ -3938,6 +3984,46 @@ mod tests {
         app.store.sessions.get_mut("s1").unwrap().requests.clear();
         request(&mut app, 4, "approval", "bash: run pwd", &[("y", "Allow once"), ("n", "Deny")]);
         assert_eq!(app.request_ui().selected, 0);
+    }
+
+    fn status_of(app: &mut App, id: &str, seq: u64, status: SessionStatus) -> Vec<Action> {
+        let summary = SessionSummary {
+            id: id.into(),
+            cwd: "/w".into(),
+            status,
+            model: "m1".into(),
+            title: None,
+            started_at: "2026-11-23T00:00:00Z".into(),
+            origin: "tui".into(),
+            ledger_session_id: None,
+        };
+        app.on_event(&Event { event: "session.status".into(), session: id.into(), seq, data: EventData::SessionStatus { session: summary } })
+    }
+
+    #[test]
+    fn a_prompt_queued_in_one_tab_goes_to_that_session_after_switching_tabs() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        typed(&mut app, "for s1");
+        press(&mut app, ctrl('x'));
+        press(&mut app, key(KeyCode::Enter));
+        assert_eq!(app.queue, ["for s1"]);
+        app.started("s2".into());
+        assert_eq!(status_of(&mut app, "s2", 1, SessionStatus::Idle), vec![], "the shown tab never takes another's queue");
+        assert_eq!(status_of(&mut app, "s1", 3, SessionStatus::Idle), vec![Action::Prompt { session: "s1".into(), text: "for s1".into() }]);
+        assert!(app.queue.is_empty() && app.queue_owner.is_none());
+    }
+
+    #[test]
+    fn a_prompt_queued_for_a_session_that_closes_comes_back_to_the_prompt() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        typed(&mut app, "lost?");
+        press(&mut app, ctrl('x'));
+        press(&mut app, key(KeyCode::Enter));
+        assert_eq!(status(&mut app, 3, SessionStatus::Closed), vec![]);
+        assert!(app.queue.is_empty() && !app.starting, "no fresh session takes it");
+        assert_eq!(app.editor.text(), "lost?");
     }
 
     #[test]

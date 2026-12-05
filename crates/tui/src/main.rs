@@ -211,6 +211,13 @@ fn run(args: Args) -> io::Result<()> {
     let opts = Options::from_env("lykos-tui")?;
     let side = (opts.clone(), tx.clone(), args.cwd.clone());
     let term_tx = std::sync::Mutex::new(tx.clone());
+    // Interrupts and answers go on a connection of their own: one slow request on the main worker (a session waking
+    // for its options, a job call) must never hold the way out of a turn or the answer to another tab's approval.
+    let (urgent_tx, urgent_rx) = mpsc::channel::<Action>();
+    {
+        let (opts, tx) = (opts.clone(), tx.clone());
+        thread::Builder::new().name("lykos-urgent".into()).spawn(move || urgent(opts, urgent_rx, tx))?;
+    }
     thread::Builder::new().name("lykos-requests".into()).spawn(move || requests(opts, args, act_rx, tx))?;
 
     let sink: terminal::Sink = Arc::new(move |id, data| {
@@ -289,6 +296,9 @@ fn run(args: Args) -> io::Result<()> {
                 Action::Suspend => {
                     suspend(&input);
                     term.invalidate();
+                }
+                a @ (Action::Interrupt { .. } | Action::Answer { .. }) => {
+                    let _ = urgent_tx.send(a);
                 }
                 a => {
                     let _ = act_tx.send(a);
@@ -580,6 +590,32 @@ fn external_editor(input: &Input, text: &str) -> (Option<String>, Option<String>
     };
     let _ = std::fs::remove_file(&path);
     result
+}
+
+/// Interrupts and answers, on their own connection, made at the first one (the request thread has started the server
+/// by then).
+fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>) {
+    let mut client: Option<Client> = None;
+    for action in actions {
+        let (method, params) = match &action {
+            Action::Interrupt { session } => ("session.interrupt", json!({ "session": session })),
+            Action::Answer { session, request_id, answer } => ("session.answer", json!({ "session": session, "requestId": request_id, "answer": answer })),
+            _ => continue,
+        };
+        let res = match client.as_mut() {
+            Some(c) => c.request(method, params),
+            None => Client::connect(opts.clone()).and_then(|mut c| {
+                let r = c.request(method, params);
+                client = Some(c);
+                r
+            }),
+        };
+        if let Err(e) = res {
+            if tx.send(Msg::Failed(e.to_string(), None)).is_err() {
+                return;
+            }
+        }
+    }
 }
 
 /// The request thread: connects (starting a server when none runs), follows events, then sends each action.
