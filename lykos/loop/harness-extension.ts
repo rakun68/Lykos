@@ -493,7 +493,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
           const e = event as { toolName: string; input?: unknown; isError?: boolean };
           const verdict = observeToolCall(
             stagnation,
-            { toolName: e.toolName, input: e.input, isError: e.isError },
+            { toolName: e.toolName, input: e.input, isError: e.isError, result: resultTextOf(applied.content) },
             errorTextOf(applied.content),
             threshold,
           );
@@ -581,6 +581,17 @@ function errorTextOf(content: unknown): string | undefined {
     if (parts.length > 0) return parts.join("").slice(0, 400);
   }
   return undefined;
+}
+
+/** The whole text a call returned, for the brake's repeat check; unlike `errorTextOf`, never cut. */
+function resultTextOf(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((block: unknown) =>
+      block && typeof block === "object" && typeof (block as { text?: unknown }).text === "string" ? (block as { text: string }).text : "",
+    )
+    .join("");
 }
 
 /** Append a note preserving whichever content shape the tool produced. */
