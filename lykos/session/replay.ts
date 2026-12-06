@@ -62,7 +62,8 @@ export interface BuildReplayOptions {
 export function artifactReader(root: string): (artifact: string) => { args?: unknown; result?: unknown } | undefined {
   return (artifact) => {
     try {
-      return JSON.parse(readFileSync(join(root, artifact), "utf8")) as { args?: unknown; result?: unknown };
+      const parsed: unknown = JSON.parse(readFileSync(join(root, artifact), "utf8"));
+      return parsed !== null && typeof parsed === "object" ? (parsed as { args?: unknown; result?: unknown }) : undefined;
     } catch {
       return undefined;
     }

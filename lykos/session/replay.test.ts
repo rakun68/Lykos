@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { AssistantMessage } from "@lykos/ai/compat";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readTranscript, TranscriptWriter } from "./transcript.js";
@@ -68,6 +68,10 @@ describe("buildReplay", () => {
       assert.match(text, /\[tool\] write \(c1\) \{"path":"big\.txt","content":"HEADyyy/);
       assert.match(text, /\[spilled\] the full call \(\d+ bytes\) is saved at .*artifacts.*0001-write\.json; read it for the rest/);
       assert.ok(text.length < 4000, "the excerpt is clipped like any call's arguments");
+
+      writeFileSync(join(dir, "artifacts", "0001-write.json"), "null", "utf8");
+      const nullArt = buildReplay("sess-spill", records, { artifactRoot: dir, readArtifact: artifactReader(dir) }).text;
+      assert.match(nullArt, /\[tool\] write \(c1\)\n\[spilled\] .* which is missing or unreadable/);
 
       rmSync(join(dir, "artifacts"), { recursive: true });
       const gone = buildReplay("sess-spill", records, { artifactRoot: dir, readArtifact: artifactReader(dir) }).text;

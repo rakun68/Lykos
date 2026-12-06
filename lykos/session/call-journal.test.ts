@@ -13,7 +13,9 @@ import { reply, say, SCRIPTED_MODEL, scriptedWorld } from "../cli/scripted-sessi
 import { appendCallJournal, callJournalPath, readCallJournal, sweepCallJournals } from "./call-journal.js";
 import { claimSession } from "./claim.js";
 import { runInteractiveStandaloneSession, type LineSource } from "./interactive.js";
-import { readTranscript, transcriptFilePath } from "./transcript.js";
+import { runStandaloneTask } from "./session.js";
+import { readTranscript, transcriptFilePath, TranscriptWriter } from "./transcript.js";
+import type { LiveTranscriptRecorder } from "./live-capture.js";
 
 const allowAllGate: ApprovalGate = {
   async request() {
@@ -159,5 +161,72 @@ describe("call journal", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it("sweeping own journal through the live writer keeps transcript turn_index monotonic", () => {
+    const { root, ledgerPath } = tempLedger();
+    try {
+      const ledger = openLedgerSync(ledgerPath);
+      const id = ledger.startSession({ harnessCommit: "journal" });
+      appendCallJournal(ledgerPath, id, call(10));
+      appendCallJournal(ledgerPath, id, call(20));
+
+      const writer = new TranscriptWriter(ledgerPath, id);
+      writer.append({ kind: "user_message", text: "before crash" });
+      const liveTranscript = { writer } as LiveTranscriptRecorder;
+      assert.deepEqual(sweepCallJournals(ledger, { own: id, ownTranscript: liveTranscript }), [id]);
+      writer.append({ kind: "user_message", text: "after resume" });
+      ledger.close();
+
+      const events = readTranscript(transcriptFilePath(ledgerPath, id)).events;
+      assert.deepEqual(
+        events.map((e) => e.turn_index),
+        [0, 1, 2, 3],
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("sweeping a crashed subagent session records hop=1 and its agent_role", () => {
+    const { root, ledgerPath } = tempLedger();
+    try {
+      const ledger = openLedgerSync(ledgerPath);
+      const parent = ledger.startSession({ harnessCommit: "journal" });
+      const child = ledger.startSession({ harnessCommit: "journal", parentSessionId: parent, agentRole: "reviewer" });
+      appendCallJournal(ledgerPath, child, call(77));
+
+      assert.deepEqual(sweepCallJournals(ledger), [child]);
+      const rows = ledger.db
+        .prepare(`SELECT hop, agent, input_tokens FROM calls WHERE session_id = ?`)
+        .all(child) as { hop: number; agent: string; input_tokens: number }[];
+      ledger.close();
+
+      assert.deepEqual(rows, [{ hop: 1, agent: "reviewer", input_tokens: 77 }]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a one-shot session sweeps leftover journals and removes its own journal once ingested", async () => {
+    const world = await scriptedWorld({ script: [reply(say("done"))] });
+    const ledger = openLedgerSync(world.ledgerPath);
+    const crashed = ledger.startSession({ harnessCommit: "journal" });
+    ledger.close();
+    appendCallJournal(world.ledgerPath, crashed, call(99));
+
+    const result = await runStandaloneTask({
+      prompt: "do it",
+      workspace: world.workspace,
+      ledgerPath: world.ledgerPath,
+      model: SCRIPTED_MODEL,
+      nativeProviders: [world.provider],
+      approvalGate: allowAllGate,
+    });
+    assert.equal(result.status, "ok");
+    assert.deepEqual(callRows(world.ledgerPath, crashed).map((r) => r.input_tokens), [99]);
+    assert.equal(existsSync(callJournalPath(world.ledgerPath, crashed)), false);
+    assert.equal(existsSync(callJournalPath(world.ledgerPath, result.sessionId)), false);
+    assert.equal(callRows(world.ledgerPath, result.sessionId).length, 1);
   });
 });

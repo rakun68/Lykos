@@ -2258,6 +2258,7 @@ export async function writeInteractiveBootRow(
       ...(ingestOpts.providers !== undefined ? { providers: ingestOpts.providers } : {}),
       ...(ingestOpts.workspace !== undefined ? { workspace: ingestOpts.workspace } : {}),
       own: opts.session.sessionId,
+      ...(ingestOpts.liveTranscript !== undefined ? { ownTranscript: ingestOpts.liveTranscript } : {}),
     });
     const sessionId = opts.session.sessionId;
     opts.state.onCall = (call) => appendCallJournal(opts.ledgerPath, sessionId, call);

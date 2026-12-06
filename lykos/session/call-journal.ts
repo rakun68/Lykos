@@ -11,6 +11,7 @@ import type { Ledger } from "../ledger/ledger.js";
 import { sessionsDir } from "../ledger/live.js";
 import type { ProvidersConfig } from "../config/types.js";
 import { claimSession, claimedInThisProcess } from "./claim.js";
+import type { LiveTranscriptRecorder } from "./live-capture.js";
 
 const SUFFIX = ".calls.jsonl";
 
@@ -56,7 +57,10 @@ export function removeCallJournal(ledgerPath: string, sessionId: string): void {
  * still claims, is skipped. `own` is the session booting now, whose journal can only be from an earlier run of it.
  * Each swept journal is removed. Returns the swept session ids.
  */
-export function sweepCallJournals(ledger: Ledger, opts?: { providers?: ProvidersConfig; workspace?: string; own?: string }): string[] {
+export function sweepCallJournals(
+  ledger: Ledger,
+  opts?: { providers?: ProvidersConfig; workspace?: string; own?: string; ownTranscript?: LiveTranscriptRecorder },
+): string[] {
   if (ledger.path === ":memory:") return [];
   let names: string[];
   try {
@@ -76,6 +80,7 @@ export function sweepCallJournals(ledger: Ledger, opts?: { providers?: Providers
       ingestJournalCalls(ledger, sessionId, readCallJournal(join(sessionsDir(ledger.path), name)), {
         ...(opts?.providers !== undefined ? { providers: opts.providers } : {}),
         ...(opts?.workspace !== undefined ? { workspace: opts.workspace } : {}),
+        ...(own && opts?.ownTranscript !== undefined ? { liveTranscript: opts.ownTranscript } : {}),
       });
       removeCallJournal(ledger.path, sessionId);
       swept.push(sessionId);

@@ -138,6 +138,7 @@ import { CompactionLatencyTracker, LatencyTracker } from "../loop/latency.js";
 import { stderrWrite } from "../io-mode.js";
 import { extensionFailureNotice, renderSessionEndReports, type ChildSessionResult, type SessionEndEvent } from "../extensions/api.js";
 import { readSessionMeta, transcriptDir, writeSessionMeta } from "./transcript.js";
+import { appendCallJournal, removeCallJournal, sweepCallJournals } from "./call-journal.js";
 import { buildContinuationPrompt, decideContinuation, type ContinuationPlan } from "../loop/continuation.js";
 import { listCheckpoints } from "../loop/checkpoint.js";
 import {
@@ -1838,6 +1839,13 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
         }),
         ingestOpts,
       );
+      sweepCallJournals(bootLedger, {
+        ...(ingestOpts.providers !== undefined ? { providers: ingestOpts.providers } : {}),
+        ...(ingestOpts.workspace !== undefined ? { workspace: ingestOpts.workspace } : {}),
+        own: session.sessionId,
+        ...(recorder !== undefined ? { ownTranscript: recorder } : {}),
+      });
+      state.onCall = (call) => appendCallJournal(ledgerPath, session.sessionId, call);
     } finally {
       bootLedger.close();
     }
@@ -2016,6 +2024,8 @@ ${decision.note}
   const ledger = await openLedger(ledgerPath);
   try {
     ingestDelegateSnapshot(ledger, snapshot, ingestOpts);
+    delete state.onCall;
+    removeCallJournal(ledgerPath, sessionId);
   } finally {
     ledger.close();
   }

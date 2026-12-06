@@ -784,14 +784,19 @@ export function ingestJournalCalls(
   ledger: Ledger,
   sessionId: string,
   calls: readonly DelegateUsageCall[],
-  opts?: Pick<IngestOpts, "providers" | "workspace">,
+  opts?: Pick<IngestOpts, "providers" | "workspace" | "liveTranscript">,
 ): number {
   const write = ledger.db.transaction((): number => {
-    const row = ledger.db.prepare(`SELECT ended_utc, model FROM sessions WHERE id = ?`).get(sessionId) as
-      | { ended_utc: string | null; model: string | null }
+    const row = ledger.db
+      .prepare(`SELECT ended_utc, model, parent_session_id, agent_role FROM sessions WHERE id = ?`)
+      .get(sessionId) as
+      | { ended_utc: string | null; model: string | null; parent_session_id: string | null; agent_role: string | null }
       | undefined;
     if (row === undefined || row.ended_utc !== null) return 0;
-    const writer = ledger.path !== ":memory:" ? new TranscriptWriter(ledger.path, sessionId) : undefined;
+    const isLykosChild = row.parent_session_id !== null;
+    const agentRole = row.agent_role ?? (isLykosChild ? "subagent" : "worker");
+    const writer =
+      opts?.liveTranscript?.writer ?? (ledger.path !== ":memory:" ? new TranscriptWriter(ledger.path, sessionId) : undefined);
     const fallbackModel = parseProviderModel(row.model ?? undefined).model;
     const providers = providersForIngest(opts);
     const ts = new Date();
@@ -800,8 +805,8 @@ export function ingestJournalCalls(
       if (call.source === "tool_details") continue;
       recordUsageCall(ledger, call, {
         snap: { sessionId, ...(row.model !== null ? { model: row.model } : {}) },
-        isLykosChild: false,
-        agentRole: "worker",
+        isLykosChild,
+        agentRole,
         fallbackModel,
         providers,
         ts,
