@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { AssistantMessage } from "@lykos/ai/compat";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { readTranscript, TranscriptWriter } from "./transcript.js";
 import {
+  artifactReader,
   buildReplay,
   injectReplayIntoSession,
   lastNoticeStateFromRecords,
@@ -46,6 +51,30 @@ describe("buildReplay", () => {
     assert.doesNotMatch(bundle.text, /Wait for the next thing the user says/);
     assert.match(bundle.text, /\[user\] hi bro/);
     assert.match(bundle.text, /\[assistant\] hey/);
+  });
+
+  it("a call spilled to an artifact replays an excerpt of its arguments and names the file (PR 88 finding 23)", () => {
+    const root = mkdtempSync(join(tmpdir(), "lykos-replay-spill-"));
+    try {
+      const writer = new TranscriptWriter(join(root, "ledger.db"), "sess-spill");
+      writer.append({ kind: "user_message", text: "write it" });
+      const content = `HEAD${"y".repeat(20_000)}`;
+      writer.append({ kind: "tool_call", name: "write", state: "running", tool_call_id: "c1", args: { path: "big.txt", content } });
+      writer.append({ kind: "tool_result", name: "write", state: "ok", tool_call_id: "c1", result: "wrote big.txt" });
+      const { path } = writer.finalize();
+      const records = readTranscript(path).events as TranscriptRecord[];
+      const dir = dirname(path);
+      const text = buildReplay("sess-spill", records, { artifactRoot: dir, readArtifact: artifactReader(dir) }).text;
+      assert.match(text, /\[tool\] write \(c1\) \{"path":"big\.txt","content":"HEADyyy/);
+      assert.match(text, /\[spilled\] the full call \(\d+ bytes\) is saved at .*artifacts.*0001-write\.json; read it for the rest/);
+      assert.ok(text.length < 4000, "the excerpt is clipped like any call's arguments");
+
+      rmSync(join(dir, "artifacts"), { recursive: true });
+      const gone = buildReplay("sess-spill", records, { artifactRoot: dir, readArtifact: artifactReader(dir) }).text;
+      assert.match(gone, /\[tool\] write \(c1\)\n\[spilled\] .* which is missing or unreadable/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("returns empty text when there are no replayable events", () => {

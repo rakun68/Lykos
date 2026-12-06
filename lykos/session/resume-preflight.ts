@@ -22,7 +22,7 @@
 // T62 counts refusals as a plain count instead.
 
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { canonicalToolName } from "../tools/tool-surface.js";
 import type { Ledger } from "../ledger/ledger.js";
 import type { PendingUndos } from "./rewind.js";
@@ -30,7 +30,7 @@ import { priceCall, type PriceCallResult } from "../ledger/prices.js";
 import { estimateTokensChars4 } from "../ledger/tool-schema.js";
 import { currentGitCommit } from "./identity.js";
 import { hostGit } from "../git/host-git.js";
-import { buildReplay, interruptedToolCalls, type ReplayBundle, type TranscriptRecord } from "./replay.js";
+import { artifactReader, buildReplay, interruptedToolCalls, type ReplayBundle, type TranscriptRecord } from "./replay.js";
 import { activeBranch, lastAnsweredModel, nextTurn, pendingUndos, promptStarting } from "./active-branch.js";
 import {
   readSessionMeta,
@@ -420,7 +420,8 @@ export function preflightResume(input: PreflightInput): ResumePreflight {
       recovery !== undefined
         ? [{ kind: "recovery", ...recovery, ts_utc: now.toISOString(), turn_index: records.length }]
         : [];
-    replay = buildReplay(row.id, [...(branch?.records ?? records), ...tail]);
+    const artifactRoot = dirname(resolved?.path ?? rawPath);
+    replay = buildReplay(row.id, [...(branch?.records ?? records), ...tail], { artifactRoot, readArtifact: artifactReader(artifactRoot) });
     const ref = splitModel(launchModel);
     const tokens = estimateTokensChars4(replay.text);
     const replaying = input.fork === true ? "forking replays" : "resuming replays";
