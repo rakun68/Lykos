@@ -56,6 +56,35 @@ describe("discoverGateCommand", () => {
     }
   });
 
+  it("finds the test command of a Rust, Go or pytest project (PR 88 finding 32)", () => {
+    const cases: Array<[string, string, string]> = [
+      ["Cargo.toml", "[package]\nname = \"x\"\n", "cargo test"],
+      ["go.mod", "module x\n", "go test ./..."],
+      ["pyproject.toml", "[tool.pytest.ini_options]\n", "python -m pytest"],
+      ["setup.cfg", "[tool:pytest]\n", "python -m pytest"],
+      ["conftest.py", "", "python -m pytest"],
+    ];
+    for (const [file, body, command] of cases) {
+      const dir = tempProject(undefined);
+      try {
+        writeFileSync(join(dir, file), body, "utf8");
+        assert.equal(discoverGateCommand(dir), command, file);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("names no command for a Python project that never says it uses pytest", () => {
+    const dir = tempProject(undefined);
+    try {
+      writeFileSync(join(dir, "pyproject.toml"), "[project]\nname = \"x\"\n", "utf8");
+      assert.equal(discoverGateCommand(dir), undefined);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("returns undefined when the project declares no test script", () => {
     const dir = tempProject({ scripts: { build: "tsc" } });
     try {

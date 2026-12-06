@@ -290,7 +290,7 @@ feedback:
 # Verification gate (outcome='success' writer)
 gate:
   enabled: true
-  command: ""                 # auto-discovered if empty (e.g. npm test)
+  command: ""                 # if empty: npm test (package.json test script), cargo test, go test ./..., or python -m pytest (pytest config or conftest.py)
   timeout_seconds: 900        # T176: a run past it is killed (SIGTERM) and recorded as fail, exit code 143, never NULL
   gate_read_only_sessions: false
   rerun_failures: true        # T167, ADR-0030: rerun only the failed test files, once; false turns it off

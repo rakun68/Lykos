@@ -53,7 +53,7 @@ import { isWorkspaceTrusted } from "../gate/trust.js";
 import { resolveContainmentRequest } from "../containment/request.js";
 import type { ContainerRuntimeDriver } from "../containment/runtime.js";
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import {
   DEFAULT_INTERACTION_MODE,
   INTERACTION_MODES,
@@ -71,7 +71,7 @@ import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import type { ResolvedConfig, ThinkingLevel } from "../config/types.js";
 import { loadConfig } from "../config/load.js";
-import { resolveGatePolicy, renderGateOutcome, renderGateStart, runSessionGate, type GateOutcome } from "../gate/verify-gate.js";
+import { discoverGateCommand, resolveGatePolicy, renderGateOutcome, renderGateStart, runSessionGate, type GateOutcome } from "../gate/verify-gate.js";
 import { createSealOrder } from "../seal/order.js";
 
 /** T131: the three answers the exit-plan prompt offers. Named constants because the tool's caller has to compare against the exact strings `parseAskAnswer` returns. */
@@ -2606,12 +2606,5 @@ export async function askSessionOutcome(opts: {
  * config key nobody sets would have the same effect with more surface.
  */
 export function suggestedVerificationCommand(workspace: string): string | undefined {
-  try {
-    const pkg = JSON.parse(readFileSync(join(workspace, "package.json"), "utf8")) as {
-      scripts?: Record<string, string>;
-    };
-    return pkg.scripts?.test ? "npm test" : undefined;
-  } catch {
-    return undefined;
-  }
+  return discoverGateCommand(workspace);
 }

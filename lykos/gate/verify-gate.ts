@@ -52,7 +52,7 @@
 // read-only conversation produces a row about the repository rather than
 // about the session.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { createCommandRunner, spawnCommandRunner, type CommandRunner } from "../loop/post-edit.js";
 import type { ProjectExecutor } from "../tools/executor.js";
@@ -115,10 +115,32 @@ export function discoverGateCommand(cwd: string): string | undefined {
     const pkg = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;
     };
-    return pkg.scripts?.test ? "npm test" : undefined;
+    if (pkg.scripts?.test) return "npm test";
   } catch {
-    return undefined;
+    // No package.json, or an unreadable one: the other ecosystems below.
   }
+  // PR 88 finding 32: a Rust, Go or pytest project has a test command of its own without declaring one.
+  if (existsSync(join(cwd, "Cargo.toml"))) return "cargo test";
+  if (existsSync(join(cwd, "go.mod"))) return "go test ./...";
+  if (usesPytest(cwd)) return "python -m pytest";
+  return undefined;
+}
+
+/** A project that says it runs pytest: its own config file, a conftest, or a pytest section in a shared one. */
+function usesPytest(cwd: string): boolean {
+  if (["pytest.ini", "conftest.py", join("tests", "conftest.py")].some((f) => existsSync(join(cwd, f)))) return true;
+  const sections: Array<[string, string]> = [
+    ["pyproject.toml", "[tool.pytest"],
+    ["setup.cfg", "[tool:pytest]"],
+    ["tox.ini", "[pytest]"],
+  ];
+  return sections.some(([file, header]) => {
+    try {
+      return readFileSync(join(cwd, file), "utf8").includes(header);
+    } catch {
+      return false;
+    }
+  });
 }
 
 export function resolveGatePolicy(cwd: string, config?: GateConfig): GatePolicy {
