@@ -12,15 +12,16 @@ export function holdElsewhere(ledgerPath: string, id: string): Promise<(() => Pr
   return new Promise((done, fail) => {
     const script =
       `const m = await import(${JSON.stringify(module)}); const r = m.claimSession(${JSON.stringify(ledgerPath)}, ${JSON.stringify(id)});` +
-      `process.stdout.write(r === null ? "busy\\n" : "held\\n"); if (r === null) process.exit(0);` +
+      `process.send(r === null ? "busy" : "held", () => { if (r === null) process.exit(0); });` +
       `process.stdin.on("data", () => {}); process.stdin.on("end", () => { r(); process.exit(0); });`;
-    const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { stdio: ["pipe", "pipe", "inherit"] });
+    const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { stdio: ["pipe", "inherit", "inherit", "ipc"] });
     const exited = new Promise<void>((resolve) => child.on("exit", () => resolve()));
     child.on("error", fail);
-    child.stdout.once("data", (d: Buffer) => {
-      if (d.toString().startsWith("held")) {
+    // Over the IPC channel, not stdout, which only io-mode.ts writes.
+    child.once("message", (said: unknown) => {
+      if (said === "held") {
         done(async () => {
-          child.stdin.end();
+          child.stdin?.end();
           await exited;
         });
       } else {
