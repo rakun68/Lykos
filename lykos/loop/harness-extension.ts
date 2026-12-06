@@ -258,6 +258,26 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
       // ledger has not measured, so it stays off until a measurement decides it (ADR-0065, decision 9).
       engine.on("cache_warming_decision", () => ({ action: "stop" }));
 
+      // PR 88 finding 30: a turn that ran no tool has no result to carry T86's notice, so a context filled by long
+      // replies was never announced. The next prompt carries a band crossed since, as a message beside it.
+      if (noticeOn) {
+        engine.on("before_agent_start", () => {
+          const note = budgetNotice(
+            budget,
+            {
+              contextTokens: obs.contextTokens,
+              contextWindow: obs.contextWindow > 0 ? obs.contextWindow : undefined,
+              compactionThreshold,
+            },
+            undefined,
+            events,
+          );
+          if (note === undefined) return undefined;
+          obs.contextNotices = budget.notices;
+          return { message: { customType: CONTEXT_NOTICE_TYPE, content: [{ type: "text" as const, text: note }], display: true } };
+        });
+      }
+
       // T150: the T109 continuation threshold watch that lived here is now the
       // `lykos-continuation` default extension (`extensions/defaults/`).
 
@@ -567,6 +587,9 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
     },
   };
 }
+
+/** The custom message that carries T86's notice on a prompt (PR 88 finding 30). */
+export const CONTEXT_NOTICE_TYPE = "lykos-context";
 
 /** Best-effort error text from whatever shape the tool produced. Never throws. */
 function errorTextOf(content: unknown): string | undefined {

@@ -212,6 +212,31 @@ describe("T86 context budget notice inside the harness extension", () => {
     assert.ok(!textOf(await fire(ok)).includes("[lykos-context]"));
   });
 
+  it("carries a band crossed by a turn with no tool on the next prompt, once (PR 88 finding 30)", async () => {
+    const observation = newHarnessObservation();
+    observation.contextWindow = 100_000;
+    const ext = createHarnessExtension({
+      maxBytes: 1_000_000,
+      observation,
+      compactionThreshold: 0.8,
+      env: {} as NodeJS.ProcessEnv,
+    }) as { factory: (engine: unknown) => void };
+    let start: (() => unknown) | undefined;
+    ext.factory({
+      on: (e: string, h: () => unknown) => {
+        if (e === "before_agent_start") start = h;
+      },
+    });
+    observation.contextTokens = 10_000;
+    assert.equal(start!(), undefined, "plenty of room: nothing to say");
+    observation.contextTokens = 86_000;
+    const out = start!() as { message: { customType: string; content: Array<{ text: string }> } };
+    assert.equal(out.message.customType, "lykos-context");
+    assert.match(out.message.content[0]!.text, /\[lykos-context\] 86,000 of 100,000 tokens used \(86%\)/);
+    assert.equal(observation.contextNotices, 1);
+    assert.equal(start!(), undefined, "the same band is said once");
+  });
+
   it("says nothing at all when the window is unknown", async () => {
     const { observation, fire } = driveBudget(0);
     observation.contextTokens = 900_000;
