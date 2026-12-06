@@ -750,12 +750,17 @@ pub fn layout(cache: &RefCell<Cache>, session: &Session, look: Look, width: usiz
     let opened_hash = opened.map_or(0, |o| o.iter().fold(17u64, |h, ((i, k), on)| h.wrapping_mul(1_000_003) ^ ((*i as u64) << 3 | (*k as u64) << 1 | u64::from(*on))));
     let same = cache.key.session == session.summary.id && cache.key.width == width && cache.key.look == Some(look) && cache.key.theme == theme::version();
     // A session rebuilt shorter (an undo) has new items where the kept ones were.
-    if !same || items.len() < cache.items || session.tool_ends != cache.tool_ends {
+    let rebuilt = !same || items.len() < cache.items || session.tool_ends < cache.tool_ends;
+    if rebuilt {
         cache.key = Key { session: session.summary.id.clone(), width, look: Some(look), theme: theme::version() };
         cache.blocks.clear();
+    } else if session.tool_ends != cache.tool_ends {
+        // A tool that finished changed its own item: only the blocks from it on are laid out again.
+        let from = session.changed.get(cache.tool_ends as usize..).and_then(|c| c.iter().min().copied()).unwrap_or(0);
+        cache.blocks.retain(|_, (last, _, _)| *last < from);
     }
     // A click lays the settled run out again, from the kept blocks.
-    if !same || items.len() < cache.items || cache.opened != opened_hash || session.tool_ends != cache.tool_ends {
+    if rebuilt || cache.opened != opened_hash || session.tool_ends != cache.tool_ends {
         cache.opened = opened_hash;
         cache.tool_ends = session.tool_ends;
         (cache.head, cache.head_items, cache.head_rows) = (Rc::default(), 0, 0);
@@ -961,6 +966,32 @@ mod tests {
         assert!(Rc::ptr_eq(&first.head, &again.head), "the settled run is shared, not walked");
         assert_eq!((first.total, again.total), (again.total, first.blocks().count() * 3), "a blank, the text, a blank");
         assert_eq!(again.row(again.total - 2).map(|r| r.text.as_str()), Some("a9999"));
+    }
+
+    /// PR 88 audit finding 47: a late tool end lays out its own block again, not the history before it.
+    #[test]
+    fn a_late_tool_end_keeps_the_blocks_before_it() {
+        let mut items = Vec::new();
+        for i in 0..10_000 {
+            items.push(if i % 2 == 0 { Item::User(format!("q{i}")) } else { Item::Assistant(format!("a{i}")) });
+        }
+        let late = items.len();
+        items.push(tool("bash", ToolState::Running));
+        items.push(Item::Assistant("after".into()));
+        let mut s = session(items, SessionStatus::Idle);
+        let cache = RefCell::new(Cache::default());
+        let look = Look { verbosity: Verbosity::High, animations: false, ..Look::default() };
+        let before = layout(&cache, &s, look, 60, 0, None);
+        s.items[late] = tool("bash", ToolState::Ok);
+        (s.tool_ends, s.changed) = (1, vec![late]);
+        let at = std::time::Instant::now();
+        let after = layout(&cache, &s, look, 60, 0, None);
+        let took = at.elapsed();
+        assert!(Rc::ptr_eq(before.block(0).0, after.block(0).0), "the first block is kept");
+        assert!(Rc::ptr_eq(before.block(late - 1).0, after.block(late - 1).0), "the block right before the tool is kept");
+        assert!(!Rc::ptr_eq(before.block(late).0, after.block(late).0), "the tool's own block is laid out again");
+        assert!(text(&after).contains(&"$ bash x".to_string()));
+        eprintln!("relayout after a late tool end, 10,000 items: {took:?}");
     }
 
     #[test]

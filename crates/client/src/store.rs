@@ -53,8 +53,11 @@ pub struct Session {
     /// The slash commands the session runs, once it has said.
     pub commands: Vec<CommandInfo>,
     pub last_seq: u64,
-    /// Tool calls finished: what a view kept from the items reads again when it changes.
+    /// Tool calls finished, and nested ones started: what a view kept from the items reads again when it changes.
     pub tool_ends: u64,
+    /// Which item each of those changed, in order (`changed.len() == tool_ends`): a view lays out again only
+    /// from the earliest item changed since it last looked, not the whole transcript (PR 88 audit finding 47).
+    pub changed: Vec<usize>,
     /// The session's background jobs, and its shell calls holding the turn (P5 #48).
     pub jobs: Vec<JobInfo>,
     pub foreground: Vec<ForegroundInfo>,
@@ -65,7 +68,13 @@ pub struct Session {
 
 impl Session {
     pub fn new(summary: SessionSummary) -> Self {
-        Session { summary, items: Vec::new(), usage: None, requests: Vec::new(), commands: Vec::new(), last_seq: 0, tool_ends: 0, jobs: Vec::new(), foreground: Vec::new(), open_assistant: false, open_thinking: false }
+        Session { summary, items: Vec::new(), usage: None, requests: Vec::new(), commands: Vec::new(), last_seq: 0, tool_ends: 0, changed: Vec::new(), jobs: Vec::new(), foreground: Vec::new(), open_assistant: false, open_thinking: false }
+    }
+
+    /// Item `i` changed in place.
+    fn touched(&mut self, i: usize) {
+        self.tool_ends += 1;
+        self.changed.push(i);
     }
 
     fn close_stream(&mut self) {
@@ -116,8 +125,8 @@ impl Session {
             EventData::TurnEnd => self.close_stream(),
             EventData::ToolStart { tool_id, name, summary, parent_id, .. } => {
                 if let Some(pid) = parent_id {
-                    if let Some(children) = self.items.iter_mut().rev().find_map(|it| match it {
-                        Item::Tool { id, children, .. } if id == pid => Some(children),
+                    if let Some((i, children)) = self.items.iter_mut().enumerate().rev().find_map(|(i, it)| match it {
+                        Item::Tool { id, children, .. } if id == pid => Some((i, children)),
                         _ => None,
                     }) {
                         children.push(NestedTool {
@@ -127,7 +136,7 @@ impl Session {
                             state: ToolState::Running,
                             duration_ms: None,
                         });
-                        self.tool_ends += 1;
+                        self.touched(i);
                         return;
                     }
                 }
@@ -145,31 +154,31 @@ impl Session {
             }
             EventData::ToolEnd { tool_id, ok, preview: p, diff: d, parent_id, duration_ms: dur, .. } => {
                 if let Some(pid) = parent_id {
-                    let child = self.items.iter_mut().rev().find_map(|it| match it {
+                    let child = self.items.iter_mut().enumerate().rev().find_map(|(i, it)| match it {
                         Item::Tool { id, children, .. } if id == pid => {
-                            children.iter_mut().rev().find(|c| c.id == *tool_id)
+                            children.iter_mut().rev().find(|c| c.id == *tool_id).map(|c| (i, c))
                         }
                         _ => None,
                     });
-                    if let Some(c) = child {
+                    if let Some((i, c)) = child {
                         c.state = if *ok { ToolState::Ok } else { ToolState::Error };
                         c.duration_ms = *dur;
-                        self.tool_ends += 1;
+                        self.touched(i);
                         return;
                     }
                 }
-                let found = self.items.iter_mut().rev().find_map(|it| match it {
-                    Item::Tool { id, state, preview, diff, duration_ms, .. } if id == tool_id => Some((state, preview, diff, duration_ms)),
+                let found = self.items.iter_mut().enumerate().rev().find_map(|(i, it)| match it {
+                    Item::Tool { id, state, preview, diff, duration_ms, .. } if id == tool_id => Some((i, state, preview, diff, duration_ms)),
                     _ => None,
                 });
-                if let Some((state, preview, diff, duration_ms)) = found {
+                if let Some((i, state, preview, diff, duration_ms)) = found {
                     *state = if *ok { ToolState::Ok } else { ToolState::Error };
                     *duration_ms = *dur;
-                    self.tool_ends += 1;
                     *preview = p.clone();
                     if d.is_some() {
                         *diff = d.clone();
                     }
+                    self.touched(i);
                 }
             }
             EventData::System { text } => {
