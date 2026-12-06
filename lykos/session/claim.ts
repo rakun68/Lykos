@@ -49,6 +49,11 @@ export function claimSession(ledgerPath: string, sessionId: string): (() => void
   };
 }
 
+/** Whether this process holds the session's claim. */
+export function claimedInThisProcess(ledgerPath: string, sessionId: string): boolean {
+  return held.has(transcriptDir(ledgerPath, sessionId));
+}
+
 /**
  * Why a claim was refused, for the person (PR 88 finding 61): the holder may have died, and its claim then lapses
  * within `CLAIM_STALE_MS` of its last refresh, which the lock's age tells.

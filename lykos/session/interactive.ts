@@ -79,6 +79,7 @@ export const PLAN_CONTINUE_AUTO = "yes — continue in Auto";
 export const PLAN_CONTINUE_MANUAL = "yes — continue in Manual, approving each step";
 export const PLAN_STAY = "no — keep planning";
 import { transcriptDir, type RecoveryEvent } from "./transcript.js";
+import { appendCallJournal, removeCallJournal, sweepCallJournals } from "./call-journal.js";
 import { injectReplayIntoSession, type TranscriptRecord } from "./replay.js";
 import { sessionMarkdown } from "./export-markdown.js";
 import { builtinProviderDecls, cacheModelsPath, generateProviderConfig, specialistModelSpec, resolveBootModel } from "../config/providers.js";
@@ -2250,6 +2251,16 @@ export async function writeInteractiveBootRow(
       }),
       interactiveIngestOpts(opts),
     );
+    // PR 88 finding 37: calls a crashed session left in its journal reach the ledger now, this session's own from
+    // an earlier run included; from here on each call this session makes is journaled as it completes.
+    const ingestOpts = interactiveIngestOpts(opts);
+    sweepCallJournals(ledger, {
+      ...(ingestOpts.providers !== undefined ? { providers: ingestOpts.providers } : {}),
+      ...(ingestOpts.workspace !== undefined ? { workspace: ingestOpts.workspace } : {}),
+      own: opts.session.sessionId,
+    });
+    const sessionId = opts.session.sessionId;
+    opts.state.onCall = (call) => appendCallJournal(opts.ledgerPath, sessionId, call);
   } finally {
     ledger.close();
   }
@@ -2354,6 +2365,9 @@ export async function finishInteractiveSession(opts: {
       ...interactiveIngestOpts(opts),
       ...(loopResult.closeRequested ? { closedUtc: new Date().toISOString() } : {}),
     });
+    // PR 88 finding 37: the calls are in the ledger, so the journal kept for a crash is done.
+    delete state.onCall;
+    removeCallJournal(ledgerPath, sessionId);
     // A CONTINUED session (UI feedback item 1) already had a row, so
     // `startSession()` was skipped and the brief above never landed. A name
     // the human typed is not allowed to be lost to that: write it directly.
