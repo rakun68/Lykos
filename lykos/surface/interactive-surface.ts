@@ -67,7 +67,7 @@ import {
 import { resolveProject } from "../session/identity.js";
 import { resolveGatePolicy } from "../gate/verify-gate.js";
 import { refuseImages, type StandaloneSessionState } from "../session/session.js";
-import { mentionedImages } from "../cli/brief.js";
+import { mentionedImages } from "../session/prompt-images.js";
 import { askAside } from "../session/aside.js";
 import { skillsHeadCost } from "../session/skills.js";
 import { type RunInteractiveStandaloneSessionResult as Result } from "../session/interactive.js";

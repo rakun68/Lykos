@@ -10,7 +10,8 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, it } from "node:test";
 import { crc32, deflateSync } from "node:zlib";
-import { mentionedImages, parseRunBriefArgs, resolveRunBrief, type BriefSources } from "./brief.js";
+import { parseRunBriefArgs, resolveRunBrief, type BriefSources } from "./brief.js";
+import { mentionedImages } from "../session/prompt-images.js";
 
 const TASK = 'Fix D18: a Monday "22:00-02:00" window\ncovers Tuesday 01:00.\n\nDo not commit.\n';
 
