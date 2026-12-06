@@ -35,6 +35,8 @@
 // *different* run of it), `usage` (a ledger join, not conversation) and
 // `outcome` (a fact about the row, not something said).
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Api, AssistantMessage } from "@lykos/ai/compat";
 import { PRUNE_NOTICES } from "../loop/tool-result-prune.js";
 import { SHAKE_NOTICE } from "../loop/shake.js";
@@ -47,6 +49,32 @@ export interface BuildReplayOptions {
   maxToolResultChars?: number;
   /** Per tool call's arguments, in characters. */
   maxToolArgChars?: number;
+  /**
+   * PR 88 finding 23: the folder a spilled call's `artifacts/...` path is under, so the replay can name the file.
+   * The transcript's own folder.
+   */
+  artifactRoot?: string;
+  /** PR 88 finding 23: reads a spilled call's artifact back, or undefined when it is missing or unreadable. */
+  readArtifact?: (artifact: string) => { args?: unknown; result?: unknown } | undefined;
+}
+
+/** PR 88 finding 23: `readArtifact` for a transcript in `root`, its own folder. */
+export function artifactReader(root: string): (artifact: string) => { args?: unknown; result?: unknown } | undefined {
+  return (artifact) => {
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(join(root, artifact), "utf8"));
+      return parsed !== null && typeof parsed === "object" ? (parsed as { args?: unknown; result?: unknown }) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+}
+
+/** The pointer a transcript writes in place of an oversized call: `{ truncated, bytes, artifact }`. */
+function spillPointer(result: unknown): { bytes: number; artifact: string } | undefined {
+  if (result === null || typeof result !== "object") return undefined;
+  const r = result as { truncated?: unknown; bytes?: unknown; artifact?: unknown };
+  return r.truncated === true && typeof r.artifact === "string" && typeof r.bytes === "number" ? { bytes: r.bytes, artifact: r.artifact } : undefined;
 }
 
 export interface ReplayBundle {
@@ -147,10 +175,24 @@ export function buildReplay(
         events += 1;
         break;
       case "tool_call": {
-        const args = record.args === undefined ? "" : ` ${clip(record.args, maxArgs).text}`;
+        // PR 88 finding 23: an oversized call was written to an artifact and its arguments dropped from the line.
+        // Its arguments are read back for the same excerpt any call gets, and the file is named so the model can
+        // read the whole call.
+        const spill = spillPointer(record.result);
+        const saved = spill !== undefined ? opts?.readArtifact?.(spill.artifact) : undefined;
+        const callArgs = spill !== undefined ? saved?.args : record.args;
+        const args = callArgs === undefined ? "" : ` ${clip(callArgs, maxArgs).text}`;
         const repeat = record.repeat_count && record.repeat_count > 1 ? ` (x${record.repeat_count})` : "";
         const id = record.tool_call_id !== undefined ? ` (${record.tool_call_id})` : "";
         lines.push(`[tool] ${record.name}${id}${args}${repeat}`);
+        if (spill !== undefined) {
+          const where = opts?.artifactRoot !== undefined ? join(opts.artifactRoot, spill.artifact) : spill.artifact;
+          lines.push(
+            saved !== undefined
+              ? `[spilled] the full call (${spill.bytes} bytes) is saved at ${where}; read it for the rest`
+              : `[spilled] the full call (${spill.bytes} bytes) was saved at ${where}, which is missing or unreadable`,
+          );
+        }
         events += 1;
         // T238: no rerun. The call is reported as cut off; the recovery note says what the tree looks like now.
         if (record.tool_call_id !== undefined && interrupted.has(record.tool_call_id)) {

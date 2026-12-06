@@ -124,8 +124,18 @@ export interface TaskItem {
    * gate that runs it land in the same phase.
    */
   verify?: string;
-  /** T100: what the gate's last run of `verify` decided. Absent means never run. */
-  verified?: { ok: boolean; exitCode: number | null; at: string };
+  /**
+   * T100: what the gate's last run of `verify` decided. Absent means never run. PR 88 finding 33: `problem` is set
+   * when the command could not run (it timed out or never started): the step was not blocked, and it is not
+   * verified either.
+   */
+  verified?: { ok: boolean; exitCode: number | null; at: string; problem?: string };
+}
+
+/** How an item's last check reads: verified, failed, or never ran. */
+export function verdictLabel(verified: NonNullable<TaskItem["verified"]>): string {
+  if (verified.problem !== undefined) return `check did not run (${verified.problem})`;
+  return verified.ok ? "verified" : "VERIFY FAILED";
 }
 
 export interface TaskListState {
@@ -274,7 +284,7 @@ export function renderTaskList(state: TaskListState): string {
   const lines = state.items.map((item) => {
     const verify = item.verify !== undefined ? `  (verify: ${item.verify})` : "";
     const verdict =
-      item.verified !== undefined ? `  ${item.verified.ok ? "verified" : "VERIFY FAILED"}` : "";
+      item.verified !== undefined ? `  ${verdictLabel(item.verified)}` : "";
     return `${item.id} ${MARK[item.status]} ${item.text}${verify}${verdict}`;
   });
   const open = state.items.filter((i) => i.status === "pending" || i.status === "in_progress").length;
@@ -410,7 +420,7 @@ export function resumeTaskListState(file: TaskListFile | null): TaskListState {
  */
 export type TaskItemVerifier = (
   item: TaskItem,
-) => Promise<{ ok: boolean; exitCode: number | null; output: string }>;
+) => Promise<{ ok: boolean; exitCode: number | null; output: string; problem?: string }>;
 
 export interface TaskListToolOpts {
   state: TaskListState;
@@ -560,8 +570,14 @@ async function runGate(
     const item = byId.get(id);
     if (item === undefined || item.verify === undefined) continue;
     const run = await verifier(item);
-    item.verified = { ok: run.ok, exitCode: run.exitCode, at: new Date().toISOString() };
-    if (!run.ok) {
+    item.verified = {
+      ok: run.ok,
+      exitCode: run.exitCode,
+      at: new Date().toISOString(),
+      ...(run.problem !== undefined ? { problem: run.problem } : {}),
+    };
+    // A command that could not run does not block the step: the model did not write it and may not be able to fix it.
+    if (!run.ok && run.problem === undefined) {
       failures.push(
         `item ${id} (${item.text}) — \`${item.verify}\` exited ${run.exitCode ?? "?"}:\n${run.output}`,
       );

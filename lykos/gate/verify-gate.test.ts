@@ -106,7 +106,9 @@ describe("buildTaskVerifier — the gate at step granularity", () => {
       cwd: "/repo",
       run: runner({ exitCode: null, problem: "spawn ENOENT" }),
     })(item);
-    assert.equal(result.ok, true);
+    // PR 88 finding 33: not blocked, and not passed either.
+    assert.equal(result.ok, false);
+    assert.equal(result.problem, "spawn ENOENT");
     assert.match(result.output, /could not run/);
   });
 

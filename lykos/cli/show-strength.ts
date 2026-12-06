@@ -29,7 +29,7 @@ import type { Ledger } from "../ledger/use.js";
 import { REVIEWER_EXTENSION } from "../extensions/defaults/index.js";
 import { resolveTranscriptFile, readTranscript, transcriptFilePath } from "../session/transcript.js";
 import { readPostEditRuns, type PostEditRunRecord } from "../loop/post-edit.js";
-import { readTaskListFile, type TaskItem } from "../tools/task-list.js";
+import { readTaskListFile, verdictLabel, type TaskItem } from "../tools/task-list.js";
 import {
   classifyEditFailure,
   EDIT_FAILURE_REASONS,
@@ -355,7 +355,11 @@ function writeTaskList(t: StrengthRecord["task_list"]): void {
   stdoutWrite(` task list  ${t.items.length} item(s) at the end, ${open} open  (as of ${t.updated_utc ?? "?"})\n`);
   for (const item of t.items) {
     const verified =
-      item.verified !== undefined ? `  ${item.verified.ok ? "verified" : "VERIFY FAILED"} (exit ${item.verified.exitCode ?? "?"})` : "";
+      item.verified === undefined
+        ? ""
+        : item.verified.problem !== undefined
+          ? `  ${verdictLabel(item.verified)}`
+          : `  ${verdictLabel(item.verified)} (exit ${item.verified.exitCode ?? "?"})`;
     stdoutWrite(`   ${item.id} ${MARK[item.status]}  ${item.text}${verified}\n`);
   }
 }

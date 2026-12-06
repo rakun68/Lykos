@@ -138,6 +138,7 @@ import { CompactionLatencyTracker, LatencyTracker } from "../loop/latency.js";
 import { stderrWrite } from "../io-mode.js";
 import { extensionFailureNotice, renderSessionEndReports, type ChildSessionResult, type SessionEndEvent } from "../extensions/api.js";
 import { readSessionMeta, transcriptDir, writeSessionMeta } from "./transcript.js";
+import { appendCallJournal, removeCallJournal, sweepCallJournals } from "./call-journal.js";
 import { buildContinuationPrompt, decideContinuation, type ContinuationPlan } from "../loop/continuation.js";
 import { listCheckpoints } from "../loop/checkpoint.js";
 import {
@@ -578,6 +579,14 @@ export interface StandaloneSessionState {
    * looked exactly like one that never hit any. See `loop/retry-observer.ts`.
    */
   retry: RetryObservation;
+  /** PR 88 finding 37: told of each call as it completes, so a session killed before its ingest keeps its calls. */
+  onCall?: (call: DelegateUsageCall) => void;
+}
+
+/** One completed model call: into the accumulator the session-end ingest reads, and to `onCall`. */
+function pushCall(state: StandaloneSessionState, call: DelegateUsageCall): void {
+  state.usage.calls.push(call);
+  state.onCall?.(call);
 }
 
 /**
@@ -627,7 +636,7 @@ export function subscribeStandaloneUsage(
     state.usage.cacheWrite += u.cacheWrite ?? 0;
     state.usage.cacheWrite1h += u.cacheWrite1h ?? 0;
     state.usage.reasoning += u.reasoning ?? 0;
-    state.usage.calls.push({
+    pushCall(state, {
       hop: "direct",
       source: "compaction",
       input: u.input ?? 0,
@@ -737,7 +746,7 @@ export function subscribeStandaloneUsage(
           // call, keyed by the message object the rotation wrapper returned.
           // Absent when no pool row served it (an ambient env key).
           const servedBy = servedCredentialFor(ev.message);
-          state.usage.calls.push({
+          pushCall(state, {
             hop: "direct",
             source: "assistant_message",
             ...(servedBy !== undefined ? { credentialLabel: servedBy.label, credentialType: servedBy.type } : {}),
@@ -814,7 +823,7 @@ export function addSideCall(
   state.usage.cacheWrite += u.cacheWrite ?? 0;
   state.usage.cacheWrite1h += u.cacheWrite1h ?? 0;
   state.usage.reasoning += u.reasoning ?? 0;
-  state.usage.calls.push({
+  pushCall(state, {
     hop: "direct",
     source,
     ...(msg.provider !== undefined ? { provider: msg.provider } : {}),
@@ -1830,6 +1839,13 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
         }),
         ingestOpts,
       );
+      sweepCallJournals(bootLedger, {
+        ...(ingestOpts.providers !== undefined ? { providers: ingestOpts.providers } : {}),
+        ...(ingestOpts.workspace !== undefined ? { workspace: ingestOpts.workspace } : {}),
+        own: session.sessionId,
+        ...(recorder !== undefined ? { ownTranscript: recorder } : {}),
+      });
+      state.onCall = (call) => appendCallJournal(ledgerPath, session.sessionId, call);
     } finally {
       bootLedger.close();
     }
@@ -2008,6 +2024,8 @@ ${decision.note}
   const ledger = await openLedger(ledgerPath);
   try {
     ingestDelegateSnapshot(ledger, snapshot, ingestOpts);
+    delete state.onCall;
+    removeCallJournal(ledgerPath, sessionId);
   } finally {
     ledger.close();
   }

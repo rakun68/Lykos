@@ -774,6 +774,159 @@ function resolveIdentity(
   };
 }
 
+/**
+ * PR 88 finding 37: a crashed session's journaled calls, as `calls` rows and transcript `usage` lines. The session
+ * row is otherwise left as it is: `ended_utc` stays null, so a resume still knows the run did not end cleanly.
+ * Writes nothing when the session has no row or has ended, which is when its own ingest already wrote these calls.
+ * Returns how many calls were written.
+ */
+export function ingestJournalCalls(
+  ledger: Ledger,
+  sessionId: string,
+  calls: readonly DelegateUsageCall[],
+  opts?: Pick<IngestOpts, "providers" | "workspace" | "liveTranscript">,
+): number {
+  const write = ledger.db.transaction((): number => {
+    const row = ledger.db
+      .prepare(`SELECT ended_utc, model, parent_session_id, agent_role FROM sessions WHERE id = ?`)
+      .get(sessionId) as
+      | { ended_utc: string | null; model: string | null; parent_session_id: string | null; agent_role: string | null }
+      | undefined;
+    if (row === undefined || row.ended_utc !== null) return 0;
+    const isLykosChild = row.parent_session_id !== null;
+    const agentRole = row.agent_role ?? (isLykosChild ? "subagent" : "worker");
+    const writer =
+      opts?.liveTranscript?.writer ?? (ledger.path !== ":memory:" ? new TranscriptWriter(ledger.path, sessionId) : undefined);
+    const fallbackModel = parseProviderModel(row.model ?? undefined).model;
+    const providers = providersForIngest(opts);
+    const ts = new Date();
+    let written = 0;
+    for (const call of calls) {
+      if (call.source === "tool_details") continue;
+      recordUsageCall(ledger, call, {
+        snap: { sessionId, ...(row.model !== null ? { model: row.model } : {}) },
+        isLykosChild,
+        agentRole,
+        fallbackModel,
+        providers,
+        ts,
+        hop1Session: () => {
+          throw new Error("ingestJournalCalls: a journal holds the session's own calls, never a hop-1 one");
+        },
+        parentWriter: writer,
+        childWriter: () => undefined,
+      });
+      written += 1;
+    }
+    return written;
+  });
+  return write.immediate();
+}
+
+/** What `recordUsageCall` needs from the ingest around it. */
+interface UsageCallContext {
+  snap: Pick<DelegateSnapshot, "sessionId" | "model" | "activeTools">;
+  isLykosChild: boolean;
+  agentRole: string;
+  fallbackModel: string;
+  providers: ProvidersConfig;
+  /** When a call carries no timestamp of its own. */
+  ts: Date;
+  hop1Session: (agent: string, model: string) => string;
+  parentWriter: TranscriptWriter | undefined;
+  childWriter: () => TranscriptWriter | undefined;
+}
+
+/**
+ * One model call's `calls` row and its transcript `usage` line. The one place a call becomes a row: the session-end
+ * ingest and the crashed-session journal sweep (PR 88 finding 37) both come through here.
+ */
+function recordUsageCall(ledger: Ledger, call: DelegateUsageCall, ctx: UsageCallContext): void {
+  // A "direct" call carries `provider` and `model` as two
+  // separate bare fields (`provider: ev.message.provider, model:
+  // ev.message.model`), never as one "provider/model" string. Combining them
+  // directly is required: falling through to parseProviderModel(call.model)
+  // alone would treat a bare non-DeepSeek model id (e.g. "claude-haiku-4-5")
+  // as DeepSeek's own default and mis-price or throw. Only bare-string
+  // parsing (which assumes DeepSeek) applies when the call carries no
+  // explicit provider of its own.
+  const ref = call.provider && call.model
+    ? { provider: call.provider, model: call.model }
+    : parseProviderModel(call.model ?? (call.provider ? `${call.provider}/${ctx.fallbackModel}` : ctx.snap.model));
+  // T39: every call on a Lykos-spawned child session is hop=1 — the child
+  // session is the hop boundary, not a nested* aggregate on the parent.
+  const hop = ctx.isLykosChild ? 1 : call.hop === "nested" || call.hop === 1 ? 1 : 0;
+  const agent = hop === 0 ? "worker" : (call.subagentType ?? ctx.agentRole).toLowerCase();
+  const sessionId = ctx.isLykosChild
+    ? ctx.snap.sessionId
+    : hop === 0
+      ? ctx.snap.sessionId
+      : ctx.hop1Session(agent, ref.model);
+  const ttl = cacheTtlSeconds(call.cacheWrite ?? 0, call.cacheWrite1h);
+  const callTimestamp = callTs(call, ctx.ts);
+  const accounting = resolveCallAccounting(ref.provider, ref.model, ctx.providers, call.credentialType);
+  const callId = ledger.recordCall({
+    sessionId,
+    hop,
+    ts: callTimestamp,
+    agent,
+    ...(call.source === "compaction" ? { phase: "compact", compactionTriggered: true } : {}),
+    // P5 #38: a `/btw` side question, a call outside every turn.
+    ...(call.source === "aside" ? { phase: "aside" } : {}),
+    provider: ref.provider,
+    model: ref.model,
+    authMode: accounting.authMode,
+    ...(call.credentialLabel !== undefined ? { credentialLabel: call.credentialLabel } : {}),
+    priceBasis: accounting.priceBasis,
+    tokens: {
+      input: call.input ?? 0,
+      output: call.output ?? 0,
+      cacheRead: call.cacheRead ?? 0,
+      cacheWrite: call.cacheWrite ?? 0,
+      reasoning: call.reasoning ?? 0,
+    },
+    ...(ttl !== undefined ? { cacheTtlSeconds: ttl } : {}),
+    ...(call.tool !== undefined ? { toolName: call.tool } : {}),
+    ...(call.wireTool !== undefined ? { wireToolName: call.wireTool } : {}),
+    ...riskTierField(call.tool),
+    ...hop0ToolNames(ctx.snap, hop, ctx.isLykosChild),
+    ...((hop === 0 || ctx.isLykosChild) && call.headFingerprint !== undefined
+      ? { prefixFingerprint: call.headFingerprint }
+      : {}),
+    ...(call.source === "compaction"
+      ? {
+          ...(call.contextBefore !== undefined ? { contextBefore: call.contextBefore } : {}),
+          ...(call.contextAfter !== undefined ? { contextAfter: call.contextAfter } : {}),
+          ...(call.snipTokensRemoved !== undefined ? { snipTokensRemoved: call.snipTokensRemoved } : {}),
+          ...(call.pruneTokensRemoved !== undefined ? { pruneTokensRemoved: call.pruneTokensRemoved } : {}),
+        }
+      : {}),
+    // T26.1: undefined stays undefined — recordCall() already leaves
+    // latency_ms/ttft_ms NULL rather than guessing when omitted.
+    ...(call.latencyMs !== undefined ? { latencyMs: call.latencyMs } : {}),
+    ...(call.ttftMs !== undefined ? { ttftMs: call.ttftMs } : {}),
+    ...(call.modelSwitched === true ? { modelSwitched: true } : {}),
+    ...(call.specialistSwitched === true ? { specialistSwitched: true } : {}),
+  });
+  (hop === 0 || ctx.isLykosChild ? ctx.parentWriter : ctx.childWriter())?.append(
+    {
+      kind: "usage",
+      call_id: callId,
+      hop,
+      ...(call.source !== undefined ? { source: call.source } : {}),
+      provider: ref.provider,
+      model: ref.model,
+      input: call.input ?? 0,
+      output: call.output ?? 0,
+      cache_read: call.cacheRead ?? 0,
+      cache_write: call.cacheWrite ?? 0,
+      ...(call.tool !== undefined ? { tool_name: call.tool } : {}),
+      ...(call.source === "compaction" ? { phase: "compact" } : {}),
+    },
+    callTimestamp,
+  );
+}
+
 function ingestSnapshotBody(
   ledger: Ledger,
   snap: DelegateSnapshot,
@@ -1113,90 +1266,18 @@ function ingestSnapshotBody(
         notes.push("skipped nested tool_details row (foreign cost, no tokens to re-price)");
         continue;
       }
-      // A "direct" call carries `provider` and `model` as two
-      // separate bare fields (`provider: ev.message.provider, model:
-      // ev.message.model`), never as one "provider/model" string. Combining them
-      // directly is required: falling through to parseProviderModel(call.model)
-      // alone would treat a bare non-DeepSeek model id (e.g. "claude-haiku-4-5")
-      // as DeepSeek's own default and mis-price or throw. Only bare-string
-      // parsing (which assumes DeepSeek) applies when the call carries no
-      // explicit provider of its own.
-      const ref = call.provider && call.model
-        ? { provider: call.provider, model: call.model }
-        : parseProviderModel(call.model ?? (call.provider ? `${call.provider}/${fallback.model}` : snap.model));
-      // T39: every call on a Lykos-spawned child session is hop=1 — the child
-      // session is the hop boundary, not a nested* aggregate on the parent.
-      const hop = isLykosChild ? 1 : call.hop === "nested" || call.hop === 1 ? 1 : 0;
-      const agent = hop === 0 ? "worker" : (call.subagentType ?? agentRole).toLowerCase();
-      const sessionId = isLykosChild
-        ? snap.sessionId
-        : hop === 0
-          ? snap.sessionId
-          : hop1Session(agent, ref.model);
-      const ttl = cacheTtlSeconds(call.cacheWrite ?? 0, call.cacheWrite1h);
-      const callTimestamp = callTs(call, ts);
-      const accounting = resolveCallAccounting(ref.provider, ref.model, providers, call.credentialType);
-      const callId = ledger.recordCall({
-        sessionId,
-        hop,
-        ts: callTimestamp,
-        agent,
-        ...(call.source === "compaction" ? { phase: "compact", compactionTriggered: true } : {}),
-        // P5 #38: a `/btw` side question, a call outside every turn.
-        ...(call.source === "aside" ? { phase: "aside" } : {}),
-        provider: ref.provider,
-        model: ref.model,
-        authMode: accounting.authMode,
-        ...(call.credentialLabel !== undefined ? { credentialLabel: call.credentialLabel } : {}),
-        priceBasis: accounting.priceBasis,
-        tokens: {
-          input: call.input ?? 0,
-          output: call.output ?? 0,
-          cacheRead: call.cacheRead ?? 0,
-          cacheWrite: call.cacheWrite ?? 0,
-          reasoning: call.reasoning ?? 0,
-        },
-        ...(ttl !== undefined ? { cacheTtlSeconds: ttl } : {}),
-        ...(call.tool !== undefined ? { toolName: call.tool } : {}),
-        ...(call.wireTool !== undefined ? { wireToolName: call.wireTool } : {}),
-        ...riskTierField(call.tool),
-        ...hop0ToolNames(snap, hop, isLykosChild),
-        ...((hop === 0 || isLykosChild) && call.headFingerprint !== undefined
-          ? { prefixFingerprint: call.headFingerprint }
-          : {}),
-        ...(call.source === "compaction"
-          ? {
-              ...(call.contextBefore !== undefined ? { contextBefore: call.contextBefore } : {}),
-              ...(call.contextAfter !== undefined ? { contextAfter: call.contextAfter } : {}),
-              ...(call.snipTokensRemoved !== undefined ? { snipTokensRemoved: call.snipTokensRemoved } : {}),
-              ...(call.pruneTokensRemoved !== undefined ? { pruneTokensRemoved: call.pruneTokensRemoved } : {}),
-            }
-          : {}),
-        // T26.1: undefined stays undefined — recordCall() already leaves
-        // latency_ms/ttft_ms NULL rather than guessing when omitted.
-        ...(call.latencyMs !== undefined ? { latencyMs: call.latencyMs } : {}),
-        ...(call.ttftMs !== undefined ? { ttftMs: call.ttftMs } : {}),
-        ...(call.modelSwitched === true ? { modelSwitched: true } : {}),
-        ...(call.specialistSwitched === true ? { specialistSwitched: true } : {}),
-      });
-      (hop === 0 || isLykosChild ? parentWriter : childWriter)?.append(
-        {
-          kind: "usage",
-          call_id: callId,
-          hop,
-          ...(call.source !== undefined ? { source: call.source } : {}),
-          provider: ref.provider,
-          model: ref.model,
-          input: call.input ?? 0,
-          output: call.output ?? 0,
-          cache_read: call.cacheRead ?? 0,
-          cache_write: call.cacheWrite ?? 0,
-          ...(call.tool !== undefined ? { tool_name: call.tool } : {}),
-          ...(call.source === "compaction" ? { phase: "compact" } : {}),
-        },
-        callTimestamp,
-      );
-    }
+        recordUsageCall(ledger, call, {
+          snap,
+          isLykosChild,
+          agentRole,
+          fallbackModel: fallback.model,
+          providers,
+          ts,
+          hop1Session,
+          parentWriter,
+          childWriter: () => childWriter,
+        });
+      }
   } else {
     const ttl = cacheTtlSeconds(usage.cacheWrite ?? 0, usage.cacheWrite1h);
     const fallbackAccounting = resolveCallAccounting(fallback.provider, fallback.model, providers);
