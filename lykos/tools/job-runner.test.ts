@@ -288,10 +288,11 @@ describe("P10.5 D5: output streams to a file under .lykos/", () => {
         [
           `const { spawn } = require('child_process');`,
           `spawn(process.execPath, [${JSON.stringify(join(tree.dir, "grandchild.js"))}], { stdio: 'ignore' });`,
-          // Only once the grandchild has written its pid: under load the cap
-          // could otherwise fire, and reap it, before it ever said who it was.
+          // Only once the test has seen the grandchild alive and says go: the
+          // cap otherwise fires within a few writes, and can reap the
+          // grandchild before the test has asked the OS about it.
           `const ready = setInterval(() => {`,
-          `  if (!require('fs').existsSync(${JSON.stringify(join(tree.dir, "grand.pid"))})) return;`,
+          `  if (!require('fs').existsSync(${JSON.stringify(join(tree.dir, "go"))})) return;`,
           `  clearInterval(ready);`,
           `  setInterval(() => process.stdout.write('x'.repeat(500) + '\\n'), 10);`,
           `}, 10);`,
@@ -301,6 +302,7 @@ describe("P10.5 D5: output streams to a file under .lykos/", () => {
       const job = registry.start({ command: `node ${JSON.stringify(join(tree.dir, "noisy.js"))}` });
       const grandPid = await waitFor(tree.grandchildPid);
       assert.equal(await osProcessAlive(grandPid), true, "grandchild is alive before the cap fires");
+      writeFileSync(join(tree.dir, "go"), "", "utf8");
 
       await waitFor(() => (registry.get(job.id)?.status === "capped" ? true : undefined));
       const capped = registry.get(job.id);
