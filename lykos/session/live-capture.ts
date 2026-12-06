@@ -56,6 +56,7 @@ import { readLiveSnapshot, recordLiveTurns } from "../ledger/live.js";
 import { SELF_COMPACT_NOTE_TYPE } from "../loop/self-compact.js";
 import { PRUNE_ENTRY_TYPE, prunePartialFromEntry } from "../loop/tool-result-prune.js";
 import { SHAKE_ENTRY_TYPE, shakeRecordFromData } from "../loop/shake.js";
+import { ReplyClock, replyModel } from "./reply-clock.js";
 
 /** The subset of `AgentSession` this module needs — narrow so tests can drive it with a fake emitter. */
 export interface EventSource {
@@ -129,6 +130,8 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
   private toolCallArgs = new Map<string, unknown>();
   /** P24 T312: each running nested call's parent id, carried onto its result. */
   private toolCallParents = new Map<string, string>();
+  /** Times each reply and thinking block from the engine's events. */
+  private readonly clock = new ReplyClock();
   /** T146: the next `turn_start`'s number — the same session-wide count the harness writes on checkpoints. T264: a resumed process continues it (`continues`). */
   private nextTurn = 0;
   /**
@@ -262,6 +265,7 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
   attach(source: EventSource): () => void {
     return source.subscribe((raw) => {
       const ev = raw as AgentEventish;
+      const took = this.clock.observe(ev.type, ev.assistantMessageEvent?.type);
       switch (ev.type) {
         case "turn_start": {
           const turn = this.nextTurn++;
@@ -335,10 +339,16 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
           // reader the difference between one turn's reply and the snapshot
           // path's single closing blob.
           if (inner.type === "text_end" && inner.content) {
-            const by = ev.message?.provider && ev.message.model ? `${ev.message.provider}/${ev.message.model}` : undefined;
-            this.append({ kind: "assistant_message", text: inner.content, final: false, ...(by !== undefined ? { model: by } : {}) });
+            const by = replyModel(ev.message);
+            this.append({
+              kind: "assistant_message",
+              text: inner.content,
+              final: false,
+              ...(by !== undefined ? { model: by } : {}),
+              ...(took !== undefined ? { duration_ms: took } : {}),
+            });
           } else if (inner.type === "thinking_end" && inner.content) {
-            this.append({ kind: "thinking", text: inner.content });
+            this.append({ kind: "thinking", text: inner.content, ...(took !== undefined ? { duration_ms: took } : {}) });
           }
           break;
         }

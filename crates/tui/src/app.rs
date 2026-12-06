@@ -1826,7 +1826,7 @@ impl App {
                 Item::User(t) | Item::Followup(t) => out.push(format!("## User\n\n{t}")),
                 Item::Assistant(t) => out.push(format!("## Assistant\n\n{}", t.trim_end())),
                 Item::Tool { name, summary, .. } => out.push(format!("**Tool: {name}** {summary}")),
-                Item::Thinking(_) | Item::System(_) => {}
+                Item::Thinking(..) | Item::System(_) | Item::ReplyEnd { .. } => {}
             }
         }
         out.join("\n\n") + "\n"
@@ -5034,7 +5034,7 @@ mod tests {
         for i in 0..n {
             event(&mut app, "s1", seq, EventData::MessageUser { text: format!("prompt {i}") });
             event(&mut app, "s1", seq + 1, EventData::MessageDelta { text: format!("answer {i}") });
-            event(&mut app, "s1", seq + 2, EventData::MessageEnd);
+            event(&mut app, "s1", seq + 2, EventData::MessageEnd { model: None, duration_ms: None });
             seq += 3;
         }
         draw(&app);

@@ -221,8 +221,11 @@ export type EventData =
   | { type: "message.user"; text: string }
   | { type: "message.followup"; text: string }
   | { type: "message.delta"; text: string }
-  | { type: "message.end" }
+  /** A reply closed: the model that wrote it and how long its turn took, where the stream said. */
+  | { type: "message.end"; model?: string; durationMs?: number }
   | { type: "thinking.delta"; text: string }
+  /** A thinking block closed, with how long it took where the stream marked its start. */
+  | { type: "thinking.end"; durationMs?: number }
   | { type: "tool.start"; toolId: string; name: string; summary: string; args: unknown; parentId?: string }
   | { type: "tool.end"; toolId: string; name: string; ok: boolean; preview?: string; diff?: DiffData; parentId?: string; durationMs?: number }
   | { type: "turn.end" }

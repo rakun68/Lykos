@@ -26,7 +26,8 @@ pub enum Item {
     User(String),
     Followup(String),
     Assistant(String),
-    Thinking(String),
+    /// A thought, and how long it took once its block closed.
+    Thinking(String, Option<u64>),
     Tool {
         id: String,
         name: String,
@@ -38,6 +39,8 @@ pub enum Item {
         children: Vec<NestedTool>,
     },
     System(String),
+    /// Under a reply: the model that wrote it and how long its turn took.
+    ReplyEnd { model: Option<String>, duration_ms: Option<u64> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,14 +94,26 @@ impl Session {
             EventData::ThinkingDelta { text } => {
                 self.open_assistant = false;
                 match self.items.last_mut() {
-                    Some(Item::Thinking(s)) if self.open_thinking => s.push_str(text),
+                    Some(Item::Thinking(s, _)) if self.open_thinking => s.push_str(text),
                     _ => {
-                        self.items.push(Item::Thinking(text.clone()));
+                        self.items.push(Item::Thinking(text.clone(), None));
                         self.open_thinking = true;
                     }
                 }
             }
-            EventData::MessageEnd | EventData::TurnEnd => self.close_stream(),
+            EventData::MessageEnd { model, duration_ms } => {
+                if self.open_assistant && (model.is_some() || duration_ms.is_some()) {
+                    self.items.push(Item::ReplyEnd { model: model.clone(), duration_ms: *duration_ms });
+                }
+                self.close_stream();
+            }
+            EventData::ThinkingEnd { duration_ms } => {
+                if let Some(Item::Thinking(_, ms)) = self.items.last_mut().filter(|_| self.open_thinking) {
+                    *ms = *duration_ms;
+                }
+                self.open_thinking = false;
+            }
+            EventData::TurnEnd => self.close_stream(),
             EventData::ToolStart { tool_id, name, summary, parent_id, .. } => {
                 if let Some(pid) = parent_id {
                     if let Some(children) = self.items.iter_mut().rev().find_map(|it| match it {

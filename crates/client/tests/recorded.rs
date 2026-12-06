@@ -121,7 +121,7 @@ fn a_run_of_deltas_folded_mid_run_completes_the_reply() {
     let status = recorded()[0].clone();
     let at = |seq: u64, data: lykos_client::EventData| Event { event: String::new(), session: status.session.clone(), seq, from: None, data };
     let delta = |seq: u64, text: &str| Event { event: "message.delta".into(), ..at(seq, lykos_client::EventData::MessageDelta { text: text.into() }) };
-    let live = vec![status.clone(), delta(2, "Hel"), delta(3, "lo "), delta(4, "there"), at(5, lykos_client::EventData::MessageEnd)];
+    let live = vec![status.clone(), delta(2, "Hel"), delta(3, "lo "), delta(4, "there"), at(5, lykos_client::EventData::MessageEnd { model: None, duration_ms: None })];
     let whole = fed(&live);
     let mut store = fed(&live[..2]);
     // The server's replay after seq 2: the rest of the run as one event, standing for seqs 3 to 4.
@@ -129,4 +129,30 @@ fn a_run_of_deltas_folded_mid_run_completes_the_reply() {
     assert!(store.apply(&rest));
     assert!(store.apply(&live[4]));
     assert_eq!(store, whole);
+}
+
+/// PR 88 audit findings 38, 39: a reply keeps its model and time, a thought its duration.
+#[test]
+fn a_reply_keeps_its_model_and_time_and_a_thought_its_duration() {
+    use lykos_client::EventData;
+    let status = recorded()[0].clone();
+    let at = |seq: u64, data: EventData| Event { event: String::new(), session: status.session.clone(), seq, from: None, data };
+    let mut store = fed(&[status.clone()]);
+    for e in [
+        at(2, EventData::ThinkingDelta { text: "hm".into() }),
+        at(3, EventData::ThinkingEnd { duration_ms: Some(1_500) }),
+        at(4, EventData::MessageDelta { text: "a".into() }),
+        at(5, EventData::MessageEnd { model: Some("p/m".into()), duration_ms: Some(4_200) }),
+        at(6, EventData::MessageEnd { model: Some("p/m".into()), duration_ms: Some(1) }),
+    ] {
+        assert!(store.apply(&e));
+    }
+    let s = store.sessions.values().next().unwrap();
+    assert_eq!(
+        s.items,
+        [Item::Thinking("hm".into(), Some(1_500)), Item::Assistant("a".into()), Item::ReplyEnd { model: Some("p/m".into()), duration_ms: Some(4_200) }],
+        "a second end with no reply open adds nothing"
+    );
+    let wire: Event = serde_json::from_str(r#"{"event":"x","session":"s","seq":1,"data":{"type":"message.end"}}"#).unwrap();
+    assert_eq!(wire.data, EventData::MessageEnd { model: None, duration_ms: None }, "a bare end still parses");
 }

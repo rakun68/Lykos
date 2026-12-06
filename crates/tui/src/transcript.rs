@@ -200,7 +200,7 @@ fn exploration(name: &str) -> bool {
 fn path(item: &Item, look: Look) -> Vec<Kind> {
     let mut out = Vec::new();
     let (inner, part) = match item {
-        Item::Thinking(_) => ((!look.show_thinking).then_some(Kind::Reasoning), true),
+        Item::Thinking(..) => ((!look.show_thinking).then_some(Kind::Reasoning), true),
         Item::Tool { name, .. } if name != "ask" => ((look.grouping && exploration(name)).then_some(Kind::Exploration), true),
         _ => (None, false),
     };
@@ -288,7 +288,7 @@ impl Ctx<'_> {
 
     fn active(&self, i: usize) -> bool {
         match &self.items[i] {
-            Item::Thinking(_) => !self.done(i),
+            Item::Thinking(..) => !self.done(i),
             Item::Tool { state, .. } => *state == ToolState::Running,
             _ => false,
         }
@@ -324,7 +324,7 @@ fn activity_label(ctx: &Ctx, ids: &[usize]) -> (String, bool) {
             continue;
         }
         match &ctx.items[i] {
-            Item::Thinking(t) if !t.trim().is_empty() => bump("thought"),
+            Item::Thinking(t, _) if !t.trim().is_empty() => bump("thought"),
             Item::Tool { name, .. } => bump(category(name)),
             _ => {}
         }
@@ -402,12 +402,12 @@ fn render(ctx: &Ctx, node: &Node, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                     }
                 }
                 Kind::Reasoning => {
-                    let thoughts: Vec<usize> = ids.iter().copied().filter(|&i| matches!(&ctx.items[i], Item::Thinking(t) if !t.trim().is_empty())).collect();
+                    let thoughts: Vec<usize> = ids.iter().copied().filter(|&i| matches!(&ctx.items[i], Item::Thinking(t, _) if !t.trim().is_empty())).collect();
                     if thoughts.is_empty() {
                         return;
                     }
                     let latest = thoughts.iter().rev().find_map(|&i| match &ctx.items[i] {
-                        Item::Thinking(t) => thought_title(t).0,
+                        Item::Thinking(t, _) => thought_title(t).0,
                         _ => None,
                     });
                     let done = closed || thoughts.iter().all(|&i| ctx.done(i));
@@ -416,6 +416,10 @@ fn render(ctx: &Ctx, node: &Node, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                         format!("{} {}", ctx.spinner(), latest.map_or(format!("{word}…"), |t| format!("{word}: {t}")))
                     } else {
                         let mut h = format!("{} Thought", if open { '-' } else { '+' });
+                        let took: Vec<u64> = thoughts.iter().filter_map(|&i| if let Item::Thinking(_, ms) = &ctx.items[i] { *ms } else { None }).collect();
+                        if !took.is_empty() {
+                            h.push_str(&format!(" for {}", fmt_duration(took.iter().sum())));
+                        }
                         if let Some(t) = latest.filter(|_| !open) {
                             h.push_str(&format!(": {t}"));
                         }
@@ -434,7 +438,7 @@ fn render(ctx: &Ctx, node: &Node, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                         let edge = Row { indent: 0, text: String::new(), style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() };
                         rows.push(edge.clone());
                         for &i in &thoughts {
-                            if let Item::Thinking(t) = &ctx.items[i] {
+                            if let Item::Thinking(t, _) = &ctx.items[i] {
                                 for line in wrap(t.trim(), box_w) {
                                     rows.push(Row { indent: text_indent, text: line, style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() });
                                 }
@@ -498,8 +502,14 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
             }
             rows.push(Row::blank());
         }
+        // Under a reply: which model wrote it and how long its turn took.
+        Item::ReplyEnd { model, duration_ms } => {
+            let line = [model.clone(), duration_ms.map(fmt_duration)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            push_wrapped(rows, indent + 3, &format!("▣ {line}"), w.saturating_sub(3), theme::muted());
+            rows.push(Row::blank());
+        }
         // Thinking shown (`ReasoningPart` outside hide mode): a header, then the thought in an inset surface box.
-        Item::Thinking(text) => {
+        Item::Thinking(text, ms) => {
             if text.trim().is_empty() {
                 return;
             }
@@ -515,7 +525,11 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                 spans.extend(shimmer(&format!("{}...", busy_word(turn_of(ctx.items, i))), ctx.tick, gold, c().text, ctx.look.animations));
                 spans
             };
-            let header = if spans.is_empty() { "Thought".to_string() } else { spans.iter().map(|s| s.text.as_str()).collect() };
+            let header = if !spans.is_empty() {
+                spans.iter().map(|s| s.text.as_str()).collect()
+            } else {
+                ms.map_or("Thought".to_string(), |ms| format!("Thought for {}", fmt_duration(ms)))
+            };
             rows.push(Row { indent: indent + 2, text: header, style: gold, bar: None, bg: None, bg_inset: 0, spans });
             let edge = Row { indent: 0, text: String::new(), style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() };
             rows.push(edge.clone());
@@ -806,12 +820,12 @@ mod tests {
     fn work() -> Vec<Item> {
         vec![
             Item::User("go".into()),
-            Item::Thinking("**Reading the code**\n\nfirst".into()),
+            Item::Thinking("**Reading the code**\n\nfirst".into(), None),
             tool("read", ToolState::Ok),
             tool("grep", ToolState::Ok),
             tool("bash", ToolState::Ok),
             tool("edit", ToolState::Ok),
-            Item::Thinking("again".into()),
+            Item::Thinking("again".into(), None),
             Item::Assistant("done".into()),
         ]
     }
@@ -866,6 +880,23 @@ mod tests {
         let low_exp = layout(&cache, &s, Look::default(), 60, 0, Some(&low_opened));
         let low_thought = find_row(&low_exp, "first").expect("low-verbosity expanded thought row");
         assert_eq!(low_thought.bg_inset, 2, "nested thought box stays inset by 2 cols, not 4");
+    }
+
+    /// PR 88 audit findings 38, 39.
+    #[test]
+    fn a_reply_shows_its_model_and_time_and_a_thought_how_long_it_took() {
+        let items = vec![
+            Item::User("go".into()),
+            Item::Thinking("hm".into(), Some(2_500)),
+            Item::Assistant("done".into()),
+            Item::ReplyEnd { model: Some("p/m".into()), duration_ms: Some(4_200) },
+        ];
+        let s = session(items, SessionStatus::Idle);
+        let cache = RefCell::new(Cache::default());
+        let medium = Look { verbosity: Verbosity::Medium, ..Look::default() };
+        assert_eq!(text(&layout(&cache, &s, medium, 60, 0, None)), ["go", "+ Thought for 2.5s", "done", "▣ p/m · 4.2s"]);
+        let shown = Look { verbosity: Verbosity::Medium, show_thinking: true, ..Look::default() };
+        assert_eq!(text(&layout(&cache, &s, shown, 60, 0, None))[1], "Thought for 2.5s");
     }
 
     #[test]

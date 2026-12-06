@@ -719,7 +719,7 @@ fn bench(app: &mut App, term: &mut Terminal<io::Stdout>) {
         for i in 0..messages / 2 {
             push(app, EventData::MessageUser { text: format!("Question {i}: where does the time go in frame {i}?") });
             push(app, EventData::MessageDelta { text: format!("Answer {i}: the frame is drawn into a buffer of cells, diffed against the last one, and written once.") });
-            push(app, EventData::MessageEnd);
+            push(app, EventData::MessageEnd { model: None, duration_ms: None });
         }
         let mut times = Vec::with_capacity(frames);
         let rows = std::env::var("BENCH_ROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(3);

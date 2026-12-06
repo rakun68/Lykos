@@ -346,10 +346,22 @@ pub enum EventData {
     MessageFollowup { text: String },
     #[serde(rename = "message.delta")]
     MessageDelta { text: String },
-    #[serde(rename = "message.end")]
-    MessageEnd,
+    /// A reply closed: the model that wrote it and how long its turn took, where the server knew.
+    #[serde(rename = "message.end", rename_all = "camelCase")]
+    MessageEnd {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+    },
     #[serde(rename = "thinking.delta")]
     ThinkingDelta { text: String },
+    /// A thinking block closed, with how long it took where the server saw it start.
+    #[serde(rename = "thinking.end", rename_all = "camelCase")]
+    ThinkingEnd {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+    },
     #[serde(rename = "tool.start", rename_all = "camelCase")]
     ToolStart {
         tool_id: String,

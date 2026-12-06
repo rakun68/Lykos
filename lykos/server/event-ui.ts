@@ -11,6 +11,7 @@ import { extractDiff, type ConversationView } from "../surface/renderers/convers
 import { renderJson } from "../surface/renderers/json.js";
 import type { EventData, SessionStatus, UsageData } from "./protocol.js";
 import { headTokens } from "../session/context-breakdown.js";
+import { ReplyClock, replyModel } from "../session/reply-clock.js";
 
 /** A tool's output is shown, not stored, here: the transcript keeps all of it. */
 const PREVIEW_MAX = 8 * 1024;
@@ -51,6 +52,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
   const toolStarts = new Map<string, number>();
   let streamed = false;
   let assistantOpen = false;
+  const clock = new ReplyClock();
   let toolSeq = 0;
 
   // The head's estimate, worked out again only when the prompt or the tool set changes.
@@ -134,6 +136,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
     },
     attach(source) {
       return source.subscribe((ev: StreamEvent) => {
+        const took = clock.observe(ev.type, ev.assistantMessageEvent?.type);
         switch (ev.type) {
           case "agent_start":
             hooks.status("running");
@@ -151,10 +154,15 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
               assistantOpen = true;
               hooks.emit({ type: "message.delta", text: ame.delta });
             } else if (ame.type === "text_end") {
-              if (assistantOpen) hooks.emit({ type: "message.end" });
+              if (assistantOpen) {
+                const model = replyModel(ev.message);
+                hooks.emit({ type: "message.end", ...(model !== undefined ? { model } : {}), ...(took !== undefined ? { durationMs: took } : {}) });
+              }
               assistantOpen = false;
             } else if (ame.type === "thinking_delta" && typeof ame.delta === "string") {
               hooks.emit({ type: "thinking.delta", text: ame.delta });
+            } else if (ame.type === "thinking_end") {
+              hooks.emit({ type: "thinking.end", ...(took !== undefined ? { durationMs: took } : {}) });
             }
             break;
           }
