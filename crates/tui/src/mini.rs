@@ -86,7 +86,7 @@ mod tests {
         app.started("s1".into());
         let mut seq = 1;
         let mut ev = |app: &mut App, data| {
-            app.on_event(&Event { event: String::new(), session: "s1".into(), seq, data });
+            app.on_event(&Event { event: String::new(), session: "s1".into(), seq, from: None, data });
             seq += 1;
         };
         let mut m = Mini::default();

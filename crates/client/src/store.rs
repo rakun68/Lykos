@@ -190,7 +190,8 @@ impl Store {
                 self.sessions.entry(event.session.clone()).or_insert_with(|| Session::new(session.clone()))
             }
         };
-        if event.seq != session.last_seq + 1 {
+        // A folded run of deltas stands for the seqs `from` to `seq`: it applies when it starts right after the last.
+        if event.from.unwrap_or(event.seq) != session.last_seq + 1 || event.seq < session.last_seq + 1 {
             return false;
         }
         session.apply(&event.data);

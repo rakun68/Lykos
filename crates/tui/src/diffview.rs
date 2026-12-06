@@ -703,7 +703,7 @@ mod tests {
         let mut app = App::new("/w".into());
         app.connected();
         app.started("s1".into());
-        let ev = |seq, data| lykos_client::Event { event: "x".into(), session: "s1".into(), seq, data };
+        let ev = |seq, data| lykos_client::Event { event: "x".into(), session: "s1".into(), seq, from: None, data };
         let summary = lykos_client::SessionSummary { id: "s1".into(), cwd: "C:/w".into(), status: lykos_client::SessionStatus::Idle, model: "m".into(), title: None, started_at: "x".into(), origin: "tui".into(), ledger_session_id: None };
         app.on_event(&ev(1, lykos_client::EventData::SessionStatus { session: summary }));
         app.on_event(&ev(2, lykos_client::EventData::MessageUser { text: "go".into() }));

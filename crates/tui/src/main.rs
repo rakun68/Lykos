@@ -698,7 +698,7 @@ fn bench(app: &mut App, term: &mut Terminal<io::Stdout>) {
     let mut seq = 0;
     let mut push = |app: &mut App, data: EventData| {
         seq += 1;
-        app.on_event(&Event { event: String::new(), session: "bench".into(), seq, data });
+        app.on_event(&Event { event: String::new(), session: "bench".into(), seq, from: None, data });
     };
     let summary = SessionSummary {
         id: "bench".into(),

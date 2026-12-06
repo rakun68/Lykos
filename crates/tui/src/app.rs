@@ -3819,7 +3819,7 @@ mod tests {
             origin: "tui".into(),
             ledger_session_id: None,
         };
-        app.on_event(&Event { event: "session.status".into(), session: "s1".into(), seq, data: EventData::SessionStatus { session: summary } })
+        app.on_event(&Event { event: "session.status".into(), session: "s1".into(), seq, from: None, data: EventData::SessionStatus { session: summary } })
     }
 
     fn typed(app: &mut App, text: &str) {
@@ -3972,7 +3972,7 @@ mod tests {
     fn request(app: &mut App, seq: u64, kind: &str, title: &str, options: &[(&str, &str)]) {
         let options = options.iter().map(|(v, l)| lykos_client::RequestOption { value: (*v).into(), label: (*l).into(), note: None }).collect();
         let request = lykos_client::RequestData { request_id: format!("r{seq}"), kind: kind.into(), title: title.into(), detail: "ls".into(), body: None, patch: None, options, assumption: None, secret: false };
-        app.on_event(&Event { event: "request".into(), session: "s1".into(), seq, data: EventData::Request { request } });
+        app.on_event(&Event { event: "request".into(), session: "s1".into(), seq, from: None, data: EventData::Request { request } });
     }
 
     fn answer(id: &str, a: &str) -> Vec<Action> {
@@ -4058,7 +4058,7 @@ mod tests {
             origin: "tui".into(),
             ledger_session_id: None,
         };
-        app.on_event(&Event { event: "session.status".into(), session: id.into(), seq, data: EventData::SessionStatus { session: summary } })
+        app.on_event(&Event { event: "session.status".into(), session: id.into(), seq, from: None, data: EventData::SessionStatus { session: summary } })
     }
 
     #[test]
@@ -4235,7 +4235,7 @@ mod tests {
     fn slash_completes_commands_and_runs_the_prompts_own() {
         let mut app = idle();
         let commands = vec![CommandInfo { name: "/skill:tdd".into(), description: "tests first".into(), source: "skill".into() }];
-        app.on_event(&Event { event: "commands".into(), session: "s1".into(), seq: 2, data: EventData::Commands { commands } });
+        app.on_event(&Event { event: "commands".into(), session: "s1".into(), seq: 2, from: None, data: EventData::Commands { commands } });
         typed(&mut app, "/td");
         let m = app.menu.as_ref().expect("the menu opens");
         assert_eq!(m.entries[0].label, "/skill:tdd");
@@ -4264,7 +4264,7 @@ mod tests {
         assert_eq!(app.files_dir.as_deref(), Some("/w"));
         app.on_files("/w".into(), vec!["a.rs".into()]);
         press(&mut app, key(KeyCode::Esc));
-        app.on_event(&Event { event: "turn.end".into(), session: "s1".into(), seq: 9, data: EventData::TurnEnd });
+        app.on_event(&Event { event: "turn.end".into(), session: "s1".into(), seq: 9, from: None, data: EventData::TurnEnd });
         assert!(app.files.is_none(), "a turn may have changed the tree");
         app.on_files("/elsewhere".into(), vec!["stale".into()]);
         assert!(app.files.is_none(), "a list for another directory is dropped");
@@ -4320,7 +4320,7 @@ mod tests {
 
     fn with_options() -> App {
         let mut app = idle();
-        let out = app.on_event(&Event { event: "commands".into(), session: "s1".into(), seq: 2, data: EventData::Commands { commands: Vec::new() } });
+        let out = app.on_event(&Event { event: "commands".into(), session: "s1".into(), seq: 2, from: None, data: EventData::Commands { commands: Vec::new() } });
         assert!(out.contains(&Action::Options { session: "s1".into(), wake: true }), "a booted session's lists are asked for");
         let o: SessionOptions = serde_json::from_value(serde_json::json!({
             "model": "p/a",
@@ -4737,7 +4737,7 @@ mod tests {
     fn the_palette_changes_a_setting_in_place_and_keeps_skills_in_their_own_list() {
         let mut app = idle();
         let commands = vec![CommandInfo { name: "/skill:tdd".into(), description: "tests first".into(), source: "skill".into() }];
-        app.on_event(&Event { event: "commands".into(), session: "s1".into(), seq: 2, data: EventData::Commands { commands } });
+        app.on_event(&Event { event: "commands".into(), session: "s1".into(), seq: 2, from: None, data: EventData::Commands { commands } });
         let rows = app.palette("");
         let at = rows.iter().position(|r| r.id == "session.verbosity.cycle").unwrap();
         assert_eq!(rows[at].value.as_deref(), Some(app.prefs.verbosity.name()));
@@ -4803,11 +4803,11 @@ mod tests {
             origin: "tui".into(),
             ledger_session_id: Some(ledger.into()),
         };
-        app.on_event(&Event { event: "session.status".into(), session: id.into(), seq, data: EventData::SessionStatus { session: summary } })
+        app.on_event(&Event { event: "session.status".into(), session: id.into(), seq, from: None, data: EventData::SessionStatus { session: summary } })
     }
 
     fn event(app: &mut App, id: &str, seq: u64, data: EventData) -> Vec<Action> {
-        app.on_event(&Event { event: String::new(), session: id.into(), seq, data })
+        app.on_event(&Event { event: String::new(), session: id.into(), seq, from: None, data })
     }
 
     fn summary(id: &str, ledger: Option<&str>, status: SessionStatus) -> EventData {
@@ -5398,7 +5398,7 @@ two
             parts: vec![lykos_client::ContextPart { name: "Tools".into(), tokens: 200.0, count: Some(3), items: Vec::new() }],
         };
         let report = EventData::Report { command: "context".into(), text: "context".into(), context: Some(data.clone()) };
-        app.on_event(&Event { event: "report".into(), session: "s1".into(), seq: 90, data: report });
+        app.on_event(&Event { event: "report".into(), session: "s1".into(), seq: 90, from: None, data: report });
         assert_eq!(app.dialog, Some(Dialog::Context { data: Some(data), scroll: 0 }));
         app.dialog = None;
         typed(&mut app, "/usage");
@@ -5411,7 +5411,7 @@ two
     fn a_commands_report_is_a_popup_or_a_toast_and_one_nobody_asked_for_is_left_out() {
         let mut app = idle();
         let report = |app: &mut App, seq, text: &str| {
-            app.on_event(&Event { event: "report".into(), session: "s1".into(), seq, data: EventData::Report { command: "session".into(), text: text.into(), context: None } });
+            app.on_event(&Event { event: "report".into(), session: "s1".into(), seq, from: None, data: EventData::Report { command: "session".into(), text: text.into(), context: None } });
         };
         report(&mut app, 10, "replayed");
         assert!(app.dialog.is_none() && app.toasts.is_empty(), "not asked for here");

@@ -47,6 +47,7 @@ import type { ChildStartParams, FromChild, ToChild } from "./session-child.js";
 import type { DelegatedWatch } from "./watch.js";
 import { PROTOCOL_VERSION, type AsideResult, type Event, type KeybindsResult, type PermissionsResult, type ProvidersResult, type ProviderModelsResult, type EventData, type SessionOptions, type Method, type Request, type Response, type SessionStatus, type SessionSummary } from "./protocol.js";
 import { LineReader, send, serverHandshake } from "./wire.js";
+import { EventLog } from "./event-log.js";
 
 export interface EngineServerOptions {
   address?: EngineAddress;
@@ -77,7 +78,7 @@ interface LiveSession {
   summary: SessionSummary;
   /** Its `lykos server-session` child, the watch of a delegated session, or an old session's before it runs. */
   child: ChildProcess | DelegatedWatch | Shelved;
-  events: Event[];
+  events: EventLog;
   exited: Promise<void>;
   /** The ledger the session writes, fixed when it starts: a later `session.cd` moves its cwd, never its ledger. */
   ledgerPath: string;
@@ -119,6 +120,10 @@ interface Client {
   name: string;
   /** null: not subscribed. A set: the sessions it follows. "all": every session, including later ones. */
   follows: Set<string> | "all" | null;
+  /** The last seq written to it, per session: where it catches up from once its socket drains (PR 88 finding 50). */
+  sent?: Map<string, number>;
+  /** Its socket's buffer is full: events wait in the sessions' logs, not in a second queue, until it drains. */
+  lagging?: boolean;
 }
 
 const CHILD_EXIT_GRACE_MS = 10_000;
@@ -660,7 +665,7 @@ export class EngineServer {
     const live: LiveSession = {
       summary,
       child: new Shelved(() => undefined, () => undefined),
-      events: [],
+      events: new EventLog(summary.id),
       exited: new Promise((resolve) => (exited = resolve)),
       ledgerPath,
       asides: new Map(),
@@ -807,7 +812,7 @@ export class EngineServer {
         this.checkIdle();
       },
     });
-    const live: LiveSession = { summary, child: watch, events: [], exited: new Promise((resolve) => (ended = resolve)), ledgerPath: ledgerFor(root), asides: new Map() };
+    const live: LiveSession = { summary, child: watch, events: new EventLog(summary.id), exited: new Promise((resolve) => (ended = resolve)), ledgerPath: ledgerFor(root), asides: new Map() };
     this.sessions.set(id, live);
     this.log(`[${tag}] watching ${view.owner} session ${ledgerId}`);
     this.emit(live, { type: "session.status", session: { ...summary } });
@@ -880,10 +885,31 @@ export class EngineServer {
   }
 
   private emit(s: LiveSession, data: EventData): void {
-    const event: Event = { event: data.type, session: s.summary.id, seq: s.events.length + 1, data };
-    s.events.push(event);
+    const event = s.events.push(data);
     for (const c of this.clients) {
-      if (c.follows === "all" || c.follows?.has(event.session)) send(c.socket, event);
+      if (c.lagging === true) continue;
+      if (c.follows === "all" || c.follows?.has(event.session)) this.write(c, event);
+    }
+  }
+
+  /**
+   * One event to one client. A full socket buffer stops the writes to that client: it is caught up from the
+   * sessions' logs when the socket drains, so a slow or stalled terminal never grows a queue of its own.
+   */
+  private write(c: Client, event: Event): boolean {
+    if (c.socket.destroyed) return false;
+    (c.sent ??= new Map()).set(event.session, event.seq);
+    if (c.socket.write(`${JSON.stringify(event)}\n`)) return true;
+    c.lagging = true;
+    c.socket.once("drain", () => this.catchUp(c));
+    return false;
+  }
+
+  private catchUp(c: Client): void {
+    c.lagging = false;
+    for (const s of this.sessions.values()) {
+      if (c.follows !== "all" && !c.follows?.has(s.summary.id)) continue;
+      for (const e of s.events.after(c.sent?.get(s.summary.id) ?? 0)) if (!this.write(c, e)) return;
     }
   }
 
@@ -898,12 +924,12 @@ export class EngineServer {
     // sent, and only then does the client follow live events: an event emitted in between is in the replay, never
     // ahead of it (a live event before the replay would leave the client with a gap it never fills).
     setImmediate(() => {
-      for (const s of this.sessions.values()) {
-        if (wanted !== "all" && !wanted.has(s.summary.id)) continue;
-        const from = typeof after[s.summary.id] === "number" ? (after[s.summary.id] as number) : 0;
-        for (const e of s.events.slice(from)) send(client.socket, e);
-      }
+      const sessions = [...this.sessions.values()].filter((s) => wanted === "all" || wanted.has(s.summary.id));
+      client.sent = new Map(sessions.map((s) => [s.summary.id, typeof after[s.summary.id] === "number" ? (after[s.summary.id] as number) : 0]));
       client.follows = wanted;
+      client.lagging = false;
+      // A buffer that fills mid-replay leaves the rest to the catch-up on drain, which starts where this stopped.
+      this.catchUp(client);
     });
     return { sessions: [...this.sessions.values()].filter((s) => wanted === "all" || wanted.has(s.summary.id)).map((s) => s.summary) };
   }

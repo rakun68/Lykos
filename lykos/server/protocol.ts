@@ -15,7 +15,7 @@ import type { PathDecision } from "../gate/path-rules.js";
 export type { ModelOption, ProviderOption, SessionOptions, SpecialistOption } from "../session/session-options.js";
 
 /** Bumped on any change a client of the previous version would misread. A client of another version is refused. */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 // --- The handshake -----------------------------------------------------------------------------------------------
 
@@ -307,6 +307,11 @@ export interface Event {
   event: EventData["type"];
   session: string;
   seq: number;
+  /**
+   * PR 88 finding 50: a replayed run of deltas folded into one event stands for the seqs `from` to `seq`. Absent,
+   * the event is the one seq.
+   */
+  from?: number;
   data: EventData;
 }
 

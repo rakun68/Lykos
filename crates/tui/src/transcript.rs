@@ -914,7 +914,7 @@ mod tests {
         let mut seq = 0u64;
         let mut push = |data: lykos_client::EventData| {
             seq += 1;
-            assert!(store.apply(&lykos_client::Event { event: "e".into(), session: "s1".into(), seq, data }));
+            assert!(store.apply(&lykos_client::Event { event: "e".into(), session: "s1".into(), seq, from: None, data }));
         };
         push(lykos_client::EventData::SessionStatus { session: summary });
         push(lykos_client::EventData::MessageUser { text: "run script".into() });

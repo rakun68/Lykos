@@ -1616,7 +1616,7 @@ mod tests {
             },
         ];
         for (i, data) in events.into_iter().enumerate() {
-            app.on_event(&Event { event: "x".into(), session: "s1".into(), seq: i as u64 + 1, data });
+            app.on_event(&Event { event: "x".into(), session: "s1".into(), seq: i as u64 + 1, from: None, data });
         }
         app
     }
@@ -1624,7 +1624,7 @@ mod tests {
     fn with_request(app: &mut App, kind: &str, title: &str, detail: &str, patch: Option<&str>, options: &[(&str, &str, Option<&str>)]) {
         let options = options.iter().map(|(v, l, n)| lykos_client::RequestOption { value: (*v).into(), label: (*l).into(), note: n.map(Into::into) }).collect();
         let request = lykos_client::RequestData { request_id: "r1".into(), kind: kind.into(), title: title.into(), detail: detail.into(), body: None, patch: patch.map(Into::into), options, assumption: Some("go on".into()), secret: false };
-        app.on_event(&Event { event: "x".into(), session: "s1".into(), seq: 6, data: EventData::Request { request } });
+        app.on_event(&Event { event: "x".into(), session: "s1".into(), seq: 6, from: None, data: EventData::Request { request } });
     }
 
     #[test]
@@ -1644,7 +1644,7 @@ mod tests {
             outcome: Some(lykos_client::Outcome { value: "success".into(), source: Some("verification_command".into()), verified: true }),
             ..Default::default()
         };
-        app.on_event(&Event { event: "x".into(), session: "s1".into(), seq: 6, data: EventData::Usage { usage } });
+        app.on_event(&Event { event: "x".into(), session: "s1".into(), seq: 6, from: None, data: EventData::Usage { usage } });
         assert_eq!(
             usage_line(&app, 200).as_deref(),
             Some("↑1.2k ⚡74% ✎ 500 ↓230 · 12,345 tokens · 6% used · cache 74% fresh · $0.038 · ⚠ context.full +1")
@@ -1826,7 +1826,7 @@ mod tests {
         let commands: Vec<lykos_client::CommandInfo> = (0..30)
             .map(|i| lykos_client::CommandInfo { name: format!("/skill:s{i:02}"), description: if i == 0 { long.clone() } else { "short".into() }, source: "skill".into() })
             .collect();
-        app.on_event(&Event { event: "commands".into(), session: "s1".into(), seq: 6, data: EventData::Commands { commands } });
+        app.on_event(&Event { event: "commands".into(), session: "s1".into(), seq: 6, from: None, data: EventData::Commands { commands } });
         app.dialog = Some(Dialog::Skills { query: String::new(), selected: 0 });
         let mut buf = Buffer::new(120, 30);
         draw(&app, &mut buf);

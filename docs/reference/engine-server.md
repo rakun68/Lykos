@@ -83,10 +83,15 @@ on the address cannot pose as the server. Each step has a 5 s deadline.
 
 ### 2.3 Events
 
-`{event, session, seq, data}`. `seq` counts from 1 for each session and has no gaps. The server
-keeps every event of a live session. A `subscribe` replays what came after each `after` seq (all of
-it when absent), then streams. A client applies an event only when its `seq` is one past the last it
-applied, so an overlapping replay changes nothing and a gap waits.
+`{event, session, seq, from?, data}`. `seq` counts from 1 for each session and has no gaps. The server
+keeps every event of a live session, except that a run of `message.delta` or `thinking.delta` events is
+kept as one event once another event follows it: its `text` is the run's, its `seq` the run's last, and
+`from` the run's first (protocol 2, PR 88 finding 50). A `subscribe` replays what came after each `after`
+seq (all of it when absent), then streams; an `after` inside a folded run gets the rest of the run's
+text, with `from` one past that seq. A client applies an event only when its `from` (its `seq` when
+absent) is one past the last seq it applied, so an overlapping replay changes nothing and a gap waits.
+A client whose socket stops taking writes gets nothing more until it drains, then the events it missed
+from what the server kept: the server builds no second queue for it.
 
 `data.type`: `session.status` (with the whole `SessionSummary`), `message.user`, `message.followup`,
 `message.delta`, `thinking.delta`, `message.end`, `tool.start`, `tool.end` (preview capped at 8 KB,

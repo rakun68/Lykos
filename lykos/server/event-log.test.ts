@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { EventLog } from "./event-log.js";
+import type { Event } from "./protocol.js";
+
+function texts(events: Event[]): string[] {
+  return events.map((e) => ("text" in e.data ? `${e.data.type}:${e.data.text}` : e.data.type));
+}
+
+describe("EventLog (PR 88 finding 50)", () => {
+  function reply(log: EventLog): void {
+    log.push({ type: "message.user", text: "hi" }); // 1
+    log.push({ type: "thinking.delta", text: "th" }); // 2
+    log.push({ type: "thinking.delta", text: "ink" }); // 3
+    log.push({ type: "message.delta", text: "Hel" }); // 4
+    log.push({ type: "message.delta", text: "lo " }); // 5
+    log.push({ type: "message.delta", text: "there" }); // 6
+    log.push({ type: "message.end" }); // 7
+  }
+
+  it("folds a finished run of deltas into one event at the run's last seq", () => {
+    const log = new EventLog("s");
+    reply(log);
+    assert.equal(log.lastSeq, 7);
+    assert.equal(log.size, 4);
+    const all = log.after(0);
+    assert.deepEqual(texts(all), ["message.user:hi", "thinking.delta:think", "message.delta:Hello there", "message.end"]);
+    assert.deepEqual(
+      all.map((e) => [e.from ?? e.seq, e.seq]),
+      [
+        [1, 1],
+        [2, 3],
+        [4, 6],
+        [7, 7],
+      ],
+      "a folded event says which seqs it stands for",
+    );
+  });
+
+  it("sends a client that left mid-run only the text after what it saw", () => {
+    const log = new EventLog("s");
+    reply(log);
+    assert.deepEqual(texts(log.after(4)), ["message.delta:lo there", "message.end"]);
+    assert.equal(log.after(4)[0]!.from, 5, "it stands for the seqs the client missed, so the client applies it");
+    assert.deepEqual(texts(log.after(5)), ["message.delta:there", "message.end"]);
+    assert.deepEqual(texts(log.after(6)), ["message.end"]);
+    assert.deepEqual(texts(log.after(2)), ["thinking.delta:ink", "message.delta:Hello there", "message.end"]);
+    assert.deepEqual(log.after(7), []);
+  });
+
+  it("keeps a run still streaming as its separate deltas", () => {
+    const log = new EventLog("s");
+    log.push({ type: "message.delta", text: "a" });
+    log.push({ type: "message.delta", text: "b" });
+    assert.deepEqual(texts(log.after(0)), ["message.delta:a", "message.delta:b"]);
+    assert.deepEqual(texts(log.after(1)), ["message.delta:b"]);
+    log.push({ type: "turn.end" });
+    assert.deepEqual(texts(log.after(0)), ["message.delta:ab", "turn.end"]);
+  });
+
+  it("joined, a resumed client's pieces are exactly the text a live client saw", () => {
+    const log = new EventLog("s");
+    const pieces = Array.from({ length: 50 }, (_, i) => `w${i} `);
+    for (const text of pieces) log.push({ type: "message.delta", text });
+    log.push({ type: "message.end" });
+    for (let seen = 0; seen <= pieces.length; seen++) {
+      const missed = log
+        .after(seen)
+        .filter((e) => e.data.type === "message.delta")
+        .map((e) => ("text" in e.data ? e.data.text : ""))
+        .join("");
+      assert.equal(pieces.slice(0, seen).join("") + missed, pieces.join(""), `after seq ${seen}`);
+    }
+  });
+});
