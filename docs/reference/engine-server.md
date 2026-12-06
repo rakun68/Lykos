@@ -164,6 +164,6 @@ no window, elsewhere in its own process group.
 
 - `node --import tsx --test lykos/server/*.test.ts`: the handshake, ordering, replay, trust, idle
   rules and key permissions against a scripted child, and one real session against a fake model.
-- `cargo test -p lykos-client`: the store against the recorded session.
+- `cargo test -p lykos-client`: the store against the recorded session. The real-server test shows as ignored.
 - `node scripts/tui/client-test.mjs`: the Rust client against the real server: start, reuse, a
-  dropped connection replayed, and an old protocol refused.
+  dropped connection replayed, and an old protocol refused. CI's `rust` job runs it on every pull request.
