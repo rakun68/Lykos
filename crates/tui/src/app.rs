@@ -3006,7 +3006,8 @@ impl App {
         // `command-palette.tsx` leaves the palette's own action out.
         let mut actions: Vec<PaletteRow> = keymap::DEFS
             .iter()
-            .filter(|d| keymap::in_palette(d.group) && d.id != "command.palette.show")
+            // Lykos connects to no MCP server: `/mcps` still says so when asked, the palette does not list it.
+            .filter(|d| keymap::in_palette(d.group) && d.id != "command.palette.show" && d.id != "mcp.list")
             .map(|d| {
                 let (title, value) = match self.setting(d.id) {
                     Some((name, value)) => (name.to_string(), Some(value)),
@@ -3031,7 +3032,7 @@ impl App {
         };
         // A slash command that does what an action does is that action's row: its name shows there when no key does.
         let mut commands = Vec::new();
-        for e in menu::all_commands(&not_skills) {
+        for e in menu::all_commands(&not_skills).into_iter().filter(|e| e.label != "/mcps") {
             let title = first_line(&e.detail).to_string();
             if let Some(a) = actions.iter_mut().find(|a| a.title == title) {
                 if a.keys.is_empty() {
@@ -3056,6 +3057,8 @@ impl App {
                     })
                 })
                 .collect();
+            // A suggested row is listed once, at the top: not again in its own group.
+            all.retain(|r| !SUGGESTED.iter().any(|&(id, _)| id == r.id));
             all.sort_by_key(|r| PALETTE_GROUPS.iter().position(|g| *g == r.group));
             return suggested.into_iter().chain(all).collect();
         }
@@ -4142,6 +4145,10 @@ mod tests {
             g
         });
         assert_eq!(groups, PALETTE_GROUPS, "each group once, in order");
+        // PR 88 audit finding 44: no row twice, and no static MCP row.
+        let ids: Vec<&str> = all.iter().map(|d| d.id).filter(|id| !id.is_empty()).collect();
+        assert_eq!(ids.len(), ids.iter().collect::<std::collections::BTreeSet<_>>().len(), "a suggested action is not listed again");
+        assert!(all.iter().all(|d| d.id != "mcp.list" && d.slash.as_ref().is_none_or(|e| e.label != "/mcps")));
         typed(&mut app, "selall");
         let Some(Dialog::Palette { query, .. }) = &app.dialog else { panic!("still open") };
         assert_eq!(app.palette(query)[0].id, "input.select.all");
@@ -4751,9 +4758,9 @@ mod tests {
         press(&mut app, key(KeyCode::Right));
         assert_eq!(app.prefs.verbosity, before.next());
         app.prefs.verbosity = before;
-        // A slash command that does what an action does is one row: /connect shows on "Connect a provider".
+        // A slash command that does what an action does is one row: /connect shows on the provider.connect row.
         let all = app.palette("");
-        assert_eq!(all.iter().filter(|r| r.title == "Connect a provider").count(), 1);
+        assert_eq!(all.iter().filter(|r| r.id == "provider.connect" || r.slash.as_ref().is_some_and(|e| e.label == "/connect")).count(), 1);
         assert!(all.iter().any(|r| r.id == "provider.connect" && r.keys == "/connect"));
         // Skills are one row, and a search finds commands only.
         assert!(app.palette("tdd").iter().all(|r| r.slash.as_ref().is_none_or(|e| e.label != "/skill:tdd")));

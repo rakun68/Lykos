@@ -332,7 +332,8 @@ Where the keybinds differ from OpenCode on purpose:
 - Lykos's defaults are this table's: `app.exit` has no `<leader>q` (that is the queue), and the
   input actions keep the readline keys of section 2.1 (`Ctrl+A` line start, `Ctrl+Z` undo on Windows, where it does not suspend).
 - A value is a string or a list of strings; OpenCode's key stroke objects are not read.
-- The palette opens with a `Suggested` section when the query is empty, and leaves out the palette itself.
+- The palette opens with a `Suggested` section when the query is empty, and leaves out the palette itself. A
+  suggested action is listed once, there, and not again in its own group.
 - OpenCode's help dialog only points at the palette; Lykos's lists every key.
 - The keys inside the images list (`Left`, `Right`), the aside dialog (`j`, `k`, `q`), the history
   search and the answer digits are fixed.
@@ -351,7 +352,7 @@ command, so it takes effect on the next request.
 | `Ctrl+X A`, `Shift+Tab` | `/agents`, `/specialist` | The primary specialists; `Shift+Tab` the next. Sends `/specialist name` |
 | | `/themes` | The themes, previewed under the cursor; `Esc` puts back the one open before |
 | | `/connect`, `/login` | The providers; a browser sign-in and an API key each open a popup of their own, with no session |
-| `Ctrl+X S` | `/status` | Engine server, session, model, effort, specialist, theme, MCP servers |
+| `Ctrl+X S` | `/status` | Engine server, session, model, effort, specialist, theme, context |
 | | `/mcps` | MCP servers |
 | | `/debug` | Version, OS, terminal, session id, model; `c` copies |
 
@@ -389,7 +390,8 @@ Where the lists differ from OpenCode on purpose:
 - The model list shows no usage limits; the usage dialog shows Lykos's own cost and cache figures.
 - No variant list follows a model choice.
 - Eight palettes, no `ansi16` or `mono`, and no `theme.mode.lock`; `ui.theme` in config is not read.
-- A Lykos session connects to no MCP servers, so both dialogs say so.
+- A Lykos session connects to no MCP servers: `/mcps` says so when asked, and neither the palette nor `/status`
+  carries it.
 - An API key is never typed into the TUI.
 - The debug dialog has no date row.
 - `/usage` and `/thinking` stay the session's commands.

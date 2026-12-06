@@ -890,7 +890,6 @@ fn dialog(app: &App, buf: &mut Buffer) {
                     let tokens = if tokens.is_empty() { usage.head_tokens.map(|t| format!(" · ~{} tokens before a message", group(t.round() as u64))).unwrap_or_default() } else { tokens };
                     let (cells, pct, colour) = context_bar(app).unwrap_or_else(|| (bar_cells(0.0), "0%".into(), c().accent));
                     rows.push(pair("Context", format!("{cells} {pct}{tokens}"), theme::muted(), Style::fg(colour)));
-                    rows.extend(no_mcp);
                     ("Status".into(), rows, None, close.clone())
                 }
                 Info::Mcp => ("MCP servers".into(), no_mcp, None, close.clone()),
