@@ -79,19 +79,24 @@ try {
   await step("leader b opens the sidebar over the session", () => s.screen().includes("Context") && / {2}6% used *$/m.test(s.screen()));
   await key("esc");
   await step("esc closes it", () => !s.screen().includes("Context"));
-  // The palette's verbosity entry: low, medium, high, and back to low.
+  // The palette's verbosity setting: return changes it in place and the palette stays open (low, medium, high,
+  // and back to low); esc closes it.
   const verbosity = async (now) => {
-    await key("ctrl+p");
-    await type("verbosity");
-    await step(`the palette offers Verbosity: ${now}`, () => s.screen().includes(`Verbosity: ${now}`));
+    await step(`the palette shows Verbosity: ${now}`, () => s.screen().includes(`Verbosity: ${now}`));
     await key("enter");
   };
-  await verbosity("Low");
-  await verbosity("Medium");
+  await key("ctrl+p");
+  await type("verbosity");
+  await verbosity("low");
+  await verbosity("medium");
+  await key("esc");
   await step("a tool call shows with its icon at high verbosity", () => s.screen().includes("→ read README.md"));
-  await verbosity("High");
+  await key("ctrl+p");
+  await type("verbosity");
+  await verbosity("high");
+  await key("esc");
   await step("back to low", () => s.screen().includes("+ 1 read"));
-  await step("model, effort and context use update", () => s.screen().includes("faux/scripted · high") && s.screen().includes("6% ctx"));
+  await step("model, effort and context use update", () => s.screen().includes("Scripted · high") && s.screen().includes("6% ctx"));
   // P5 #53: the old footer's triad, cost and top alert, as the server sent them.
   await step("the footer shows the tokens, cost and alert", () => s.screen().includes("↑1.2k ⚡74% ✎ 500 ↓230") && s.screen().includes("$? · ⚠ budget.run"));
   await submit("hold");
@@ -203,7 +208,7 @@ try {
   s.write("\x1b[1;3A");
   await step("alt+up shows the first tab", () => s.screen().includes("hello there"));
   await key("ctrl+x", "l");
-  await step("the session list opens", () => s.screen().includes("Sessions  Search sessions"));
+  await step("the session list opens", () => s.screen().includes("Sessions") && s.screen().includes("Search sessions"));
   s.press("esc");
   await step("esc closes it", () => !s.screen().includes("Search sessions"));
   await key("ctrl+x", "w");
@@ -213,6 +218,9 @@ try {
   // One key at a time, as a person types: ConPTY delivers only the first of two ctrl+c bytes sent together.
   s.press("ctrl+c");
   await step("ctrl+c clears the prompt", () => !s.screen().includes("bye"));
+  // #58 item 5: on an empty prompt the first ctrl+c only asks, and a second within the window quits.
+  s.press("ctrl+c");
+  await step("ctrl+c on an empty prompt asks first", () => s.screen().includes("again to exit"));
   s.press("ctrl+c");
   const quitAt = performance.now();
   await step("a second ctrl+c quits", () => s.exit !== null, 30000);
