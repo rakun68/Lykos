@@ -154,7 +154,7 @@ export function buildTaskVerifier(opts: {
   run?: CommandRunner;
   /** T172: where the command runs when `run` is not given. Absent means this machine. */
   executor?: ProjectExecutor;
-}): (item: TaskItem) => Promise<{ ok: boolean; exitCode: number | null; output: string }> {
+}): (item: TaskItem) => Promise<{ ok: boolean; exitCode: number | null; output: string; problem?: string }> {
   const run = opts.run ?? (opts.executor !== undefined ? createCommandRunner(opts.executor) : spawnCommandRunner);
   const timeoutMs = opts.timeoutMs ?? 300_000;
   const maxOutputBytes = opts.maxOutputBytes ?? 2000;
@@ -163,10 +163,13 @@ export function buildTaskVerifier(opts: {
     if (result.problem !== undefined) {
       // A command that could not run is NOT a failed step. Refusing `done`
       // here would trap the model behind a broken command it cannot fix and
-      // did not write. It passes, and says why.
+      // did not write. PR 88 finding 33: it is not a passed one either, so
+      // `ok` is false and `problem` says why; the task-list gate does not
+      // block on it, and nothing counts it as verified.
       return {
-        ok: true,
+        ok: false,
         exitCode: null,
+        problem: result.problem,
         output: `lykos: the verify command could not run (${result.problem}) — the step is not being blocked on it`,
       };
     }

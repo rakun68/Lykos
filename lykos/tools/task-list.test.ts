@@ -334,6 +334,22 @@ describe("the gate, wired into the tool (T100)", () => {
     assert.equal(state.gateRefusals, 0);
   });
 
+  it("a check that could not run lets done through, and the item says it was not verified (PR 88 finding 33)", async () => {
+    const state = newTaskListState();
+    const tool = buildTaskListTool({
+      state,
+      verifier: async () => ({ ok: false, exitCode: null, output: "could not run", problem: "timed out after 300s" }),
+    });
+    await call(tool, { add: [{ text: "make it pass", verify: "npm test" }] });
+    const result = await call(tool, { done: [1] });
+    assert.equal(state.items[0]!.status, "done");
+    assert.equal(state.gateRefusals, 0);
+    assert.equal(state.items[0]!.verified?.ok, false);
+    assert.equal(state.items[0]!.verified?.problem, "timed out after 300s");
+    assert.match(result.content[0]!.text, /check did not run \(timed out after 300s\)/);
+    assert.doesNotMatch(renderTaskList(state), /  verified/);
+  });
+
   it("never runs a command for an item that has none", async () => {
     const state = newTaskListState();
     let runs = 0;
