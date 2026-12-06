@@ -417,11 +417,12 @@ rename, archive, export and worktrees go to the engine server (`sessions.history
 TUI commands: `/sessions` (bare `/resume` too) the list, `/open` every project's, `/timeline`,
 `/worktrees`; bare `/new` and `/rename` run the TUI's, and with an argument go to the session.
 
-The session list shows root sessions that are not archived: Pinned first, then by the UTC day they
-started (`Today`, else the date), newest first, the one shown marked `●` and a pinned one `*`.
+The session list shows root sessions: Pinned first, then by the UTC day they started (`Today`, else the
+date), newest first, then the archived ones under `Archived`, each marked `archived`; the one shown is marked
+`●` and a pinned one `*`.
 Typing filters by title. `Enter` shows the session's tab when it runs here, and resumes it otherwise
-(it asks nothing: the TUI agrees to the resume's preflight). `Ctrl+D` twice archives it: the ledger row and
-transcript stay, `lykos session --all` lists it, and a resume clears the archive. `Ctrl+R` renames it,
+(it asks nothing: the TUI agrees to the resume's preflight), an archived one as well. `Ctrl+D` twice archives
+it: the ledger row and transcript stay, it moves to `Archived`, and a resume clears the archive. `Ctrl+R` renames it,
 `Ctrl+F` pins it (kept in `state.json`), `Ctrl+A` switches between this project and every project.
 
 Manage workspaces (`/worktrees`) lists the

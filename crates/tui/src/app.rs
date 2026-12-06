@@ -1467,8 +1467,9 @@ impl App {
         Vec::new()
     }
 
-    /// `dialog-session-list.tsx`: root sessions, not archived; Pinned, then by day ("Today", else the date), newest
-    /// first. A search ranks the titles. Lykos groups by the UTC day the session started.
+    /// `dialog-session-list.tsx`: root sessions; Pinned, then by day ("Today", else the date), newest first, then
+    /// the archived ones, to reopen. A search ranks the titles, archived ones too. Lykos groups by the UTC day the
+    /// session started.
     pub fn session_rows(&self, query: &str, confirm: Option<&str>) -> Vec<Row> {
         let Some(past) = &self.past else { return Vec::new() };
         let me = self.ledger_id();
@@ -1485,20 +1486,24 @@ impl App {
             if let Some(d) = past.delegated.get(&r.id) {
                 detail = format!("{} {} · {detail}", owner_label(&d.owner).unwrap_or(d.owner.as_str()), d.state);
             }
+            if r.archived {
+                detail = format!("archived · {detail}");
+            }
             Row { value: r.id.clone(), title, detail, group, current: me.as_deref() == Some(r.id.as_str()), favorite: self.prefs.pinned.contains(&r.id) }
         };
-        let roots = past.rows.iter().filter(|r| r.parent_session_id.is_none() && !r.archived);
+        let roots = past.rows.iter().filter(|r| r.parent_session_id.is_none());
         if !query.is_empty() {
             let mut scored: Vec<(u32, Row)> = roots.filter_map(|r| Some((menu::score(query, r.title.as_deref().unwrap_or_default())?, make(r, String::new())))).collect();
             scored.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
             return scored.into_iter().map(|(_, r)| r).collect();
         }
-        let roots: Vec<&HistoryRow> = roots.collect();
+        let (archived, roots): (Vec<&HistoryRow>, Vec<&HistoryRow>) = roots.partition(|r| r.archived);
         let mut out: Vec<Row> = self.prefs.pinned.iter().filter_map(|p| roots.iter().find(|r| &r.id == p)).map(|r| make(r, "Pinned".into())).collect();
         for r in roots.iter().filter(|r| !self.prefs.pinned.contains(&r.id)) {
             let day = r.started_utc.get(..10).unwrap_or_default();
             out.push(make(r, if day == today { "Today".into() } else { day.to_string() }));
         }
+        out.extend(archived.iter().map(|r| make(r, "Archived".into())));
         out
     }
 
@@ -1537,8 +1542,10 @@ impl App {
             .collect()
     }
 
+    /// The session list asks for archived sessions too: they are listed last, to reopen (PR 88 audit finding 46).
     pub(crate) fn history_call(&self, all: bool, then: Then) -> Action {
-        Action::Call { method: "sessions.history", params: json!({ "cwd": self.cwd, "all": all }), then }
+        let params = if matches!(then, Then::History) { json!({ "cwd": self.cwd, "all": all, "archived": true }) } else { json!({ "cwd": self.cwd, "all": all }) };
+        Action::Call { method: "sessions.history", params, then }
     }
 
     fn worktrees_call(&self) -> Action {
@@ -1994,10 +2001,10 @@ impl App {
                 self.dialog = Some(Dialog::Sessions { query, selected, all, confirm: Some(r.value) });
                 return Vec::new();
             }
-            // Nothing is deleted: the session is archived, and stays in `lykos session --all`.
+            // Nothing is deleted: the session is archived, and moves to the list's Archived group.
             let cwd = cwd_of(self, &r.value).unwrap_or_else(|| self.cwd.clone());
-            if let Some(p) = self.past.as_mut() {
-                p.rows.retain(|x| x.id != r.value);
+            if let Some(x) = self.past.as_mut().and_then(|p| p.rows.iter_mut().find(|x| x.id == r.value)) {
+                x.archived = true;
             }
             self.dialog = Some(Dialog::Sessions { query, selected: selected.min(rows.len().saturating_sub(2)), all, confirm: None });
             return vec![Action::Call { method: "session.archive", params: json!({ "cwd": cwd, "ledgerSessionId": r.value }), then: Then::Refresh { all } }];
@@ -4984,7 +4991,7 @@ mod tests {
         let mut app = two_tabs();
         press(&mut app, ctrl('x'));
         let out = press(&mut app, key(KeyCode::Char('l')));
-        assert_eq!(calls(&out), [("sessions.history", json!({ "cwd": "/w", "all": false }))]);
+        assert_eq!(calls(&out), [("sessions.history", json!({ "cwd": "/w", "all": false, "archived": true }))]);
         let today = format!("{}T09:30:00Z", today_utc());
         let history = json!({
             "rows": [
@@ -5025,7 +5032,22 @@ mod tests {
         let out = press(&mut app, ctrl('d'));
         assert_eq!(calls(&out), [("session.archive", json!({ "cwd": "/w", "ledgerSessionId": "L0" }))]);
         let out = app.on_reply(Then::Refresh { all: false }, Err("no ledger".into()));
-        assert_eq!(calls(&out), [("sessions.history", json!({ "cwd": "/w", "all": false }))], "a failed archive reloads the list");
+        assert_eq!(calls(&out), [("sessions.history", json!({ "cwd": "/w", "all": false, "archived": true }))], "a failed archive reloads the list");
+        // PR 88 audit finding 46: an archived session is listed last, marked, and opens like any other.
+        app.on_reply(Then::History, Ok(json!({ "rows": [
+            { "id": "L0", "title": "old", "startedUtc": "2026-01-01T08:00:00Z", "endedUtc": null, "model": null, "parentSessionId": null, "archived": true, "resumable": true, "projectPath": null, "projectName": null },
+            { "id": "L5", "title": "new", "startedUtc": "2026-01-03T08:00:00Z", "endedUtc": null, "model": null, "parentSessionId": null, "archived": false, "resumable": true, "projectPath": null, "projectName": null }
+        ], "live": {} })));
+        let rows = app.session_rows("", None);
+        let groups: Vec<(&str, &str)> = rows.iter().map(|r| (r.value.as_str(), r.group.as_str())).collect();
+        assert_eq!(groups, [("L5", "2026-01-03"), ("L0", "Archived")], "archived last, pinned or not");
+        assert!(rows[1].detail.starts_with("archived"), "{}", rows[1].detail);
+        assert_eq!(app.session_rows("old", None)[0].value, "L0", "a search finds it");
+        press(&mut app, key(KeyCode::Down));
+        let out = press(&mut app, key(KeyCode::Enter));
+        assert_eq!(calls(&out), [("session.start", json!({ "cwd": "/w", "origin": "tui", "resume": "L0" }))]);
+        press(&mut app, ctrl('x'));
+        press(&mut app, key(KeyCode::Char('l')));
         // Rename from the list.
         app.on_reply(Then::History, Ok(json!({ "rows": [{ "id": "L0", "title": "old", "startedUtc": "2026-01-01T08:00:00Z", "endedUtc": null, "model": null, "parentSessionId": null, "archived": false, "resumable": true, "projectPath": null, "projectName": null }], "live": {} })));
         press(&mut app, ctrl('r'));
