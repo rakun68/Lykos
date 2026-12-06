@@ -1474,6 +1474,7 @@ async function startTrackedSession(
     }
     sessionEntry.builtResult = builtResult;
     endOwnership(sessionEntry, targetSessionId);
+    forgetFinished(registry);
 
     const notifyList = sessionEntry.listeners;
     sessionEntry.listeners = [];
@@ -1583,6 +1584,21 @@ function endOwnership(s: TrackedSession, ownedId: string): void {
   } catch (err) {
     stderrWrite(`lykos: could not record the end of session ${ownedId} in the ledger: ${err instanceof Error ? err.message : String(err)}\n`);
   }
+}
+
+/**
+ * PR 88 finding 36: how many finished sessions a server keeps in memory. An older one is answered from the ledger,
+ * which `endOwnership` gave its result, as a session another process owns is.
+ */
+export const RETAINED_FINISHED_SESSIONS = 16;
+
+/** Drops the oldest finished sessions past `RETAINED_FINISHED_SESSIONS`, under every id each is registered by. */
+export function forgetFinished(registry: Map<string, TrackedSession>): void {
+  const finished = [...new Set(registry.values())].filter((s) => s.state !== "running" && s.state !== "waiting");
+  if (finished.length <= RETAINED_FINISHED_SESSIONS) return;
+  finished.sort((a, b) => (a.endTime ?? 0) - (b.endTime ?? 0));
+  const drop = new Set(finished.slice(0, finished.length - RETAINED_FINISHED_SESSIONS));
+  for (const [id, s] of registry) if (drop.has(s)) registry.delete(id);
 }
 
 /** How often a process waiting on another process's session reads the ledger. */
@@ -1764,15 +1780,17 @@ async function handleStatus(
     });
   }
 
+  // Read once: a session that finishes while this waits may be forgotten by the registry (PR 88 finding 36).
+  const tracked = new Map(ids.map((id) => [id, registry.get(id)!] as const));
   let waitSeconds = args.wait_seconds ?? 0;
   if (waitSeconds < 0) waitSeconds = 0;
   if (waitSeconds > 300) waitSeconds = 300;
 
   const isSatisfied = (): boolean => {
     if (args.any) {
-      return ids.some((id) => registry.get(id)!.state !== "running");
+      return ids.some((id) => tracked.get(id)!.state !== "running");
     } else {
-      return ids.every((id) => registry.get(id)!.state !== "running");
+      return ids.every((id) => tracked.get(id)!.state !== "running");
     }
   };
 
@@ -1786,7 +1804,7 @@ async function handleStatus(
         resolved = true;
         if (timer !== undefined) clearTimeout(timer);
         for (const id of ids) {
-          const s = registry.get(id);
+          const s = tracked.get(id);
           if (s) {
             const idx = s.listeners.indexOf(check);
             if (idx >= 0) s.listeners.splice(idx, 1);
@@ -1804,7 +1822,7 @@ async function handleStatus(
       timer = setTimeout(done, waitSeconds * 1000);
 
       for (const id of ids) {
-        const s = registry.get(id);
+        const s = tracked.get(id);
         if (s) {
           s.listeners.push(check);
         }
@@ -1818,12 +1836,12 @@ async function handleStatus(
     const ledgerPath = defaultLedgerPath(workspace);
     if (existsSync(ledgerPath)) {
       withLedgerSync(ledgerPath, (ledger) => {
-        for (const id of ids) extras.set(id, ledgerDetails(ledger, registry.get(id)!.ownedId));
+        for (const id of ids) extras.set(id, ledgerDetails(ledger, tracked.get(id)!.ownedId));
       });
     }
   } catch {}
   const sessions = ids.map((id) => {
-    const s = registry.get(id)!;
+    const s = tracked.get(id)!;
     const metrics = querySessionMetrics(s.workspace, id);
     const elapsed_seconds = Math.round(((s.endTime ?? Date.now()) - s.startTime) / 1000);
     return {
@@ -2224,6 +2242,7 @@ async function handleScript(
       try {
         withLedgerSync(ledgerPath, (ledger) => finish(ledger, targetSessionId, finalOwnerState, tracked.builtResult));
       } catch {}
+      forgetFinished(registry);
       const listeners = tracked.listeners.splice(0);
       for (const fn of listeners) {
         try {
