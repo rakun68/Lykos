@@ -69,6 +69,11 @@ impl Tabs {
         self.at = self.at.saturating_sub(before - self.history.len()).min(self.history.len().saturating_sub(1));
     }
 
+    /// Whether `id` is one of the closed tabs a reopen can bring back.
+    pub fn reopenable(&self, id: &str) -> bool {
+        self.closed.iter().any(|(t, _)| t == id)
+    }
+
     /// The last closed tab, back where it was.
     pub fn reopen(&mut self) -> Option<String> {
         let (id, at) = self.closed.pop()?;

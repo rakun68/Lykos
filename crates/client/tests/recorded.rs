@@ -137,7 +137,7 @@ fn a_reply_keeps_its_model_and_time_and_a_thought_its_duration() {
     use lykos_client::EventData;
     let status = recorded()[0].clone();
     let at = |seq: u64, data: EventData| Event { event: String::new(), session: status.session.clone(), seq, from: None, data };
-    let mut store = fed(&[status.clone()]);
+    let mut store = fed(std::slice::from_ref(&status));
     for e in [
         at(2, EventData::ThinkingDelta { text: "hm".into() }),
         at(3, EventData::ThinkingEnd { duration_ms: Some(1_500) }),

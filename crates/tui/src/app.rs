@@ -1021,6 +1021,31 @@ impl App {
     }
 
     pub fn on_event(&mut self, event: &Event) -> Vec<Action> {
+        let out = self.handle_event(event);
+        if matches!(event.data, EventData::SessionStatus { .. }) {
+            self.prune();
+        }
+        out
+    }
+
+    /// Forgets the sessions that ended and have no tab, open or to reopen: their transcripts, drafts and opened
+    /// groups (PR 88 audit finding 51). A session that runs keeps its data, tab or not: it can be shown again.
+    fn prune(&mut self) {
+        let gone: Vec<String> = self
+            .store
+            .sessions
+            .iter()
+            .filter(|(id, s)| s.summary.status == SessionStatus::Closed && !self.tabs.open.contains(id) && !self.tabs.reopenable(id) && self.session.as_ref() != Some(id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in gone {
+            self.store.sessions.remove(&id);
+            self.drafts.remove(&id);
+            self.opened.remove(&id);
+        }
+    }
+
+    fn handle_event(&mut self, event: &Event) -> Vec<Action> {
         let was_starting = self.store.sessions.get(&event.session).is_some_and(|s| s.summary.status == SessionStatus::Starting);
         self.store.apply(event);
         // A session that ends before it ever ran leaves no tab behind: why it could not start is a toast.
@@ -1877,6 +1902,7 @@ impl App {
                 let Some(id) = current else { return Some(Vec::new()) };
                 let next = self.tabs.close(&id);
                 self.session = None;
+                self.prune();
                 self.show(next)
             }
             "session.tab.reopen" => {
@@ -4880,6 +4906,22 @@ mod tests {
         app.started("s2".into());
         session_event(&mut app, "s2", 1, SessionStatus::Idle, "L2", "second");
         app
+    }
+
+    /// PR 88 audit finding 51: a session that ended with no tab to show or reopen leaves the store.
+    #[test]
+    fn a_closed_session_with_no_tab_is_forgotten() {
+        let mut app = two_tabs();
+        app.run("session.tab.close", Instant::now(), 10);
+        assert!(app.store.sessions.contains_key("s2"), "a closed tab can be reopened");
+        session_event(&mut app, "s2", 2, SessionStatus::Closed, "L2", "second");
+        assert!(app.store.sessions.contains_key("s2"), "still reopenable after it ended");
+        app.tabs.forget_closed("s2");
+        session_event(&mut app, "s2", 3, SessionStatus::Closed, "L2", "second");
+        assert!(!app.store.sessions.contains_key("s2"), "ended, no tab: forgotten");
+        session_event(&mut app, "s2", 4, SessionStatus::Closed, "L2", "second");
+        assert!(!app.store.sessions.contains_key("s2"), "a later status does not bring an empty one back");
+        assert!(app.store.sessions.contains_key("s1"), "the open tab keeps its session");
     }
 
     #[test]

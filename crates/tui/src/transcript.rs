@@ -904,7 +904,7 @@ mod tests {
     #[test]
     fn the_phase_names_what_a_running_turn_waits_on() {
         let user = Item::User("go".into());
-        assert_eq!(phase(&[user.clone()]), "waiting for the model");
+        assert_eq!(phase(std::slice::from_ref(&user)), "waiting for the model");
         assert_eq!(phase(&[user.clone(), Item::Thinking("hm".into(), None)]), "thinking");
         assert_eq!(phase(&[user.clone(), Item::Thinking("hm".into(), Some(5))]), "waiting for the model");
         assert_eq!(phase(&[user.clone(), Item::Assistant("a".into())]), "writing");

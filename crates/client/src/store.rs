@@ -209,8 +209,12 @@ impl Store {
         let session = match self.sessions.get_mut(&event.session) {
             Some(s) => s,
             None => {
-                // A session's first event is always its status; anything else for an unknown session is ignored.
+                // A session's first event is always its status; anything else for an unknown session is ignored, and
+                // so is a later status of one this store forgot.
                 let EventData::SessionStatus { session } = &event.data else { return false };
+                if event.from.unwrap_or(event.seq) != 1 {
+                    return false;
+                }
                 self.sessions.entry(event.session.clone()).or_insert_with(|| Session::new(session.clone()))
             }
         };
