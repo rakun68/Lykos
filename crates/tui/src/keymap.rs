@@ -164,7 +164,7 @@ pub const DEFS: &[Def] = &[
     // P5 #53: the old TUI's slash commands with no OpenCode action; each sends the command, and the session's
     // answer shows as its system lines. `/login` is `provider.connect`, `/specialist` is `agent.list`.
     def("lykos.mode", "none", "Show interaction mode", "Agent"),
-    def("lykos.permissions", "none", "Show permissions", "Agent"),
+    def("lykos.permissions", "none", "Manage permissions", "Agent"),
     def("lykos.output_style", "none", "List output styles", "Agent"),
     def("lykos.codemode", "none", "Show Code Mode", "Agent"),
     def("lykos.credential", "none", "List credentials", "Agent"),

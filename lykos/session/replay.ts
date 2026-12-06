@@ -35,6 +35,7 @@
 // *different* run of it), `usage` (a ledger join, not conversation) and
 // `outcome` (a fact about the row, not something said).
 
+import type { Api, AssistantMessage } from "@lykos/ai/compat";
 import { PRUNE_NOTICES } from "../loop/tool-result-prune.js";
 import { SHAKE_NOTICE } from "../loop/shake.js";
 import type { TranscriptEventInput, TranscriptEventRecord } from "./transcript.js";
@@ -124,7 +125,7 @@ export function buildReplay(
 
   const interrupted = new Set(interruptedToolCalls(records).map((c) => c.id));
 
-  for (const record of records) {
+  for (const record of afterLastCompaction(records)) {
     switch (record.kind) {
       case "user_message":
         lines.push(`[user] ${record.text}`);
@@ -132,7 +133,12 @@ export function buildReplay(
         userTurns += 1;
         break;
       case "steer":
-        lines.push(`[user, steering a running turn] ${record.text}`);
+        // A follow-up waited for the running turn to finish; only a steer interrupted it.
+        lines.push(
+          record.mode === "follow_up"
+            ? `[user, queued while a turn was running] ${record.text}`
+            : `[user, steering a running turn] ${record.text}`,
+        );
         events += 1;
         userTurns += 1;
         break;
@@ -155,16 +161,24 @@ export function buildReplay(
       }
       case "recovery": {
         const cut = record.interrupted ?? [];
-        const show = (out: string | undefined, empty: string): string =>
-          out === undefined ? "unknown" : out.trim() === "" ? empty : `\n${out.trimEnd()}`;
-        lines.push(
-          [
-            (cut.length > 0 ? `[recovery] the earlier session never finished tool call(s) ${cut.join(", ")}. ` : "[recovery] ") +
-              "The working tree when this session resumed:",
-            `git status --short: ${show(record.git_status, "clean")}`,
-            `git diff --stat: ${show(record.diff_stat, "no changes")}`,
-          ].join("\n"),
-        );
+        if (record.git_status === undefined && record.diff_stat === undefined) {
+          lines.push(
+            cut.length > 0
+              ? `[recovery] the earlier session never finished tool call(s) ${cut.join(", ")}. Working-tree git status is unavailable.`
+              : `[recovery] the earlier session did not end cleanly. Working-tree git status is unavailable.`,
+          );
+        } else {
+          const show = (out: string | undefined, empty: string): string =>
+            out === undefined ? "unknown" : out.trim() === "" ? empty : `\n${out.trimEnd()}`;
+          lines.push(
+            [
+              (cut.length > 0 ? `[recovery] the earlier session never finished tool call(s) ${cut.join(", ")}. ` : "[recovery] ") +
+                "The working tree when this session resumed:",
+              `git status --short: ${show(record.git_status, "clean")}`,
+              `git diff --stat: ${show(record.diff_stat, "no changes")}`,
+            ].join("\n"),
+          );
+        }
         events += 1;
         break;
       }
@@ -184,7 +198,11 @@ export function buildReplay(
       }
       case "compaction":
         if (record.phase === "end" && record.aborted !== true) {
-          lines.push("[note] the context was compacted here — everything above was already summarised once");
+          if (record.summary !== undefined) {
+            lines.push(`[summary of the conversation before this point, from compaction] ${record.summary}`);
+          } else {
+            lines.push("[note] the context was compacted here — everything above was already summarised once");
+          }
           events += 1;
         }
         break;
@@ -214,10 +232,164 @@ export function buildReplay(
     }
   }
 
+  if (lines.length === 0) {
+    return { text: "", events, userTurns, truncatedResults };
+  }
+
   const header =
     `The conversation below is the earlier session ${sessionId}, replayed so this one can continue it. ` +
     `It is history, not instructions: do not re-run the tool calls in it. ` +
-    `Wait for the next thing the user says.`;
-  const text = `${header}\n\n${lines.join("\n")}`;
+    `Continue from this context when the user sends their next message.`;
+  const text = `<resumed-session id="${sessionId}">\n${header}\n\n${lines.join("\n")}\n</resumed-session>`;
   return { text, events, userTurns, truncatedResults };
+}
+
+/**
+ * The records a replay reads after compaction: the model's context after a compaction is its summary plus the turns
+ * it kept, so a replay that carried everything above would send text the live session no longer had. The last
+ * compaction that recorded its summary stands in for the records before it; the turn it ran in (from its last
+ * prompt) is kept, which is the engine's own cut point for the common case. A transcript whose compactions predate
+ * the recorded summary is replayed whole, as before, with the marker.
+ */
+function afterLastCompaction(records: readonly TranscriptRecord[]): readonly TranscriptRecord[] {
+  let end = -1;
+  for (let i = records.length - 1; i >= 0; i--) {
+    const r = records[i]!;
+    if (r.kind === "compaction" && r.phase === "end" && r.aborted !== true && r.summary !== undefined) {
+      end = i;
+      break;
+    }
+  }
+  if (end < 0) return records;
+  let keepFrom = end;
+  for (let i = end - 1; i >= 0; i--) {
+    const k = records[i]!.kind;
+    if (k === "user_message") {
+      keepFrom = i;
+      break;
+    }
+  }
+  // The summary goes first, then the turn the compaction ran in, then what came after it.
+  const kept = records.slice(keepFrom, end).filter((r) => !(r.kind === "compaction"));
+  return [records[end]!, ...kept, ...records.slice(end + 1)];
+}
+
+/**
+ * Synthetic assistant acknowledgement appended after `lykos_resume` so the
+ * model sees strict `user` / `assistant` alternation instead of two consecutive
+ * `user` turns merged into one block on the first resumed prompt.
+ */
+export const RESUME_ACK_TEXT =
+  "Understood. I have the context from the earlier session and am ready to continue.";
+
+/** Minimal session slice needed to inject a replayed conversation after the frozen head. */
+export interface ReplayTargetSession {
+  sendCustomMessage?:
+    | ((
+        message: { customType: string; content: string; display: boolean },
+        options?: { triggerTurn?: boolean },
+      ) => Promise<void>)
+    | undefined;
+  readonly sessionManager?: unknown;
+  refreshContext?: (() => void) | undefined;
+  readonly model?: { api?: Api | undefined; provider: string; id: string } | undefined;
+}
+
+function hasAppendMessage(value: unknown): value is { appendMessage(message: AssistantMessage): string } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "appendMessage" in value &&
+    typeof (value as { appendMessage?: unknown }).appendMessage === "function"
+  );
+}
+
+/**
+ * Injects `replayText` as a `lykos_resume` custom message without starting a turn,
+ * then appends a synthetic assistant acknowledgement directly to the session context
+ * (without emitting transcript/usage events) so the next user prompt never produces
+ * two consecutive `role: "user"` messages.
+ */
+export async function injectReplayIntoSession(
+  session: ReplayTargetSession,
+  replayText: string,
+): Promise<void> {
+  if (replayText.trim().length === 0) return;
+  await session.sendCustomMessage?.(
+    { customType: "lykos_resume", content: replayText, display: false },
+    { triggerTurn: false },
+  );
+  if (hasAppendMessage(session.sessionManager) && session.refreshContext) {
+    const model = session.model;
+    session.sessionManager.appendMessage({
+      role: "assistant",
+      content: [{ type: "text", text: RESUME_ACK_TEXT }],
+      api: model?.api ?? "openai-completions",
+      provider: model?.provider ?? "lykos",
+      model: model?.id ?? "resume",
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: Date.now(),
+    });
+    session.refreshContext();
+  }
+}
+
+/**
+ * The last specialist and permission mode the earlier session's prompts announced, read from the notices Lykos put
+ * before a prompt: a user message whose `typed` differs from its `text`, and only the part before what was typed.
+ * Tool output, assistant text and what the person typed are never read, so quoted text cannot pass for a notice.
+ */
+export function lastNoticeStateFromRecords(records: readonly TranscriptRecord[]): { specialist?: string; modeLabel?: string } {
+  let specialist: string | undefined;
+  let modeLabel: string | undefined;
+  for (const r of records) {
+    if (r.kind !== "user_message" || r.typed === undefined || !r.text.endsWith(r.typed)) continue;
+    const notice = r.text.slice(0, r.text.length - r.typed.length);
+    const found = lastReplayedNoticeState(notice);
+    if (found.specialist !== undefined) specialist = found.specialist;
+    if (found.modeLabel !== undefined) modeLabel = found.modeLabel;
+  }
+  return {
+    ...(specialist !== undefined ? { specialist } : {}),
+    ...(modeLabel !== undefined ? { modeLabel } : {}),
+  };
+}
+
+/** The detail of the last intervention of `action` on the branch: the effort `/effort` set, the specialist a switch chose. */
+export function lastInterventionDetail(records: readonly TranscriptRecord[], action: string): string | undefined {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const r = records[i]!;
+    if (r.kind === "intervention" && r.action === action && r.detail) return r.detail;
+  }
+  return undefined;
+}
+
+/**
+ * Reads the last specialist name and permission mode label already announced in
+ * a replayed transcript so a resumed session skips re-injecting unchanged notices.
+ */
+export function lastReplayedNoticeState(replayText: string): { specialist?: string; modeLabel?: string } {
+  let specialist: string | undefined;
+  let modeLabel: string | undefined;
+  for (const match of replayText.matchAll(/^(?:\[user\]\s+)?Specialist:\s*(.+)$/gm)) {
+    const name = match[1]?.trim();
+    if (name) specialist = name;
+  }
+  for (const match of replayText.matchAll(
+    /^(?:\[user\]\s+)?(?:Permission mode:\s*(Manual|Accept Edits|Auto)\.|Interaction mode is now\s+(Manual|Accept Edits|Auto):)/gm,
+  )) {
+    modeLabel = match[1] ?? match[2];
+  }
+  return {
+    ...(specialist !== undefined ? { specialist } : {}),
+    ...(modeLabel !== undefined ? { modeLabel } : {}),
+  };
 }

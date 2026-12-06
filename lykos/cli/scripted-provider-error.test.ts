@@ -30,3 +30,49 @@ describe("a provider error ends the session in error", () => {
     assert.equal(run.result.status, "ok", JSON.stringify(run.result));
   });
 });
+
+describe("PR 88 audit: a fallback after tool work (finding 26)", () => {
+  const config = ["retry:", "  max_retries: 1", "  base_delay_ms: 1", "models:", "  fallback:", "    chain: [faux/scripted-2]", ""].join("\n");
+  const lastUser = (context: { messages: Array<{ role: string; content: unknown }> }): string => {
+    const m = [...context.messages].reverse().find((x) => x.role === "user");
+    return typeof m?.content === "string" ? m.content : JSON.stringify(m?.content ?? "");
+  };
+
+  it("continues the task on the new model instead of sending it again", async () => {
+    let sentToFallback = "";
+    const run = await runScriptedSession({
+      prompt: "Write a.txt, then finish.",
+      config,
+      script: [
+        reply(call("write", { path: "a.txt", content: "a\n" })),
+        fail("503 Service Unavailable"),
+        fail("503 Service Unavailable"),
+        (context) => {
+          sentToFallback = lastUser(context);
+          return reply(say("done"));
+        },
+      ],
+    });
+    assert.equal(run.result.status, "ok", JSON.stringify(run.result));
+    assert.doesNotMatch(sentToFallback, /Write a\.txt/);
+    assert.match(sentToFallback, /Continue the task/);
+  });
+
+  it("sends the task again when nothing ran before the failure", async () => {
+    let sentToFallback = "";
+    const run = await runScriptedSession({
+      prompt: "Reply OK.",
+      config,
+      script: [
+        fail("503 Service Unavailable"),
+        fail("503 Service Unavailable"),
+        (context) => {
+          sentToFallback = lastUser(context);
+          return reply(say("OK"));
+        },
+      ],
+    });
+    assert.equal(run.result.status, "ok", JSON.stringify(run.result));
+    assert.match(sentToFallback, /Reply OK\./);
+  });
+});

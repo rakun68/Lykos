@@ -334,7 +334,8 @@ export function buildLspTool(opts: LspToolOpts): ToolDefinition {
       "A rename here rewrites every reference the compiler knows about, in one approval. Reach for it instead of an ast_edit pattern whenever the thing being renamed is a symbol.",
     ],
     parameters: LSP_PARAMETERS,
-    async execute(_toolCallId, params) {
+    async execute(_toolCallId, params, signal) {
+      signal?.throwIfAborted();
       const action = String(params.action ?? "").trim() as LspAction;
       if (!(LSP_ACTIONS as readonly string[]).includes(action)) {
         throw new Error(
@@ -349,7 +350,7 @@ export function buildLspTool(opts: LspToolOpts): ToolDefinition {
       // An explicit `timeout` is how long the caller is willing to wait for
       // this call, so it caps the project-load wait too rather than being
       // spent entirely on the request that follows it.
-      const got = await target(params.file, action, timeoutMs);
+      const got = await untilAborted(target(params.file, action, timeoutMs), signal);
       if ("unavailable" in got) {
         // D4: ordinary text, `success: false`, no throw. The model can act on
         // "configure this"; it cannot act on a spawn error.
@@ -360,15 +361,15 @@ export function buildLspTool(opts: LspToolOpts): ToolDefinition {
         switch (action) {
           case "definition":
           case "references":
-            return await runNavigation(opts, got, action, positionOf(got, params.line, params.symbol, action), timeoutMs);
+            return await untilAborted(runNavigation(opts, got, action, positionOf(got, params.line, params.symbol, action), timeoutMs), signal);
           case "hover":
-            return await runHover(opts, got, positionOf(got, params.line, params.symbol, action), timeoutMs);
+            return await untilAborted(runHover(opts, got, positionOf(got, params.line, params.symbol, action), timeoutMs), signal);
           case "symbols":
-            return await runSymbols(opts, got, timeoutMs);
+            return await untilAborted(runSymbols(opts, got, timeoutMs), signal);
           case "diagnostics":
-            return await runDiagnostics(opts, got, timeoutMs);
+            return await untilAborted(runDiagnostics(opts, got, timeoutMs), signal);
           case "rename":
-            return await runRename(opts, got, params.line, params.symbol, params.new_name, timeoutMs);
+            return await untilAborted(runRename(opts, got, params.line, params.symbol, params.new_name, timeoutMs, signal), signal);
         }
       } catch (err) {
         // A timeout and a bad position are both things the model can fix, so
@@ -380,6 +381,30 @@ export function buildLspTool(opts: LspToolOpts): ToolDefinition {
       }
     },
   }) as ToolDefinition;
+}
+
+/**
+ * Settles with `work`, or rejects as soon as the turn is cancelled: a language
+ * server that never answers must not hold the tool until its timeout. The
+ * request itself is left to finish or time out on its own.
+ */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) return work;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (v) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(v);
+      },
+      (e: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(e);
+      },
+    );
+  });
 }
 
 function renderStatus(opts: LspToolOpts): { content: Array<{ type: "text"; text: string }>; details: Record<string, unknown> } {
@@ -692,6 +717,7 @@ async function runRename(
   symbol: string | undefined,
   newName: unknown,
   timeoutMs: number | undefined,
+  signal?: AbortSignal,
 ): Promise<{ content: Array<{ type: "text"; text: string }>; details: EditToolDetails | Record<string, unknown> }> {
   if (typeof newName !== "string" || newName.trim() === "") {
     throw new Error("lykos lsp: rename needs `new_name`. A rename with no new name is a mistake, not a no-op.");
@@ -783,7 +809,8 @@ async function runRename(
     }
   }
 
-  // ---- Only now does anything reach the disk ----
+  // ---- Only now does anything reach the disk, and not after a cancel ----
+  signal?.throwIfAborted();
   const lines: string[] = [];
   let total = 0;
   for (const file of staged) {

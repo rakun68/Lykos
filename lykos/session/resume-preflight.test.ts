@@ -344,3 +344,37 @@ describe("T56 priceReplay — the cache-write asymmetry, on the correct side", (
     assert.equal(got.priceVersion, null);
   });
 });
+
+describe("PR 88 audit: the model a resume runs on (findings 10 and 11)", () => {
+  function seedSwitched(ledger: Ledger, ledgerPath: string, id: string): void {
+    const writer = new TranscriptWriter(ledgerPath, id);
+    writer.append({ kind: "user_message", text: "first" });
+    writer.append({ kind: "assistant_message", text: "one", final: false, model: "deepseek/deepseek-v4-flash" });
+    writer.append({ kind: "user_message", text: "second" });
+    writer.append({ kind: "assistant_message", text: "two", final: false, model: "anthropic/claude-sonnet-4-5" });
+    const fin = writer.finalize();
+    ledger.startSession({ id, brief: id, model: "deepseek-v4-flash", captureMode: "stream", startedUtc: "2026-09-01T00:00:00.000Z" });
+    ledger.endSession({ id, endedUtc: "2026-09-01T01:00:00.000Z", transcriptPath: fin.path, transcriptSha256: fin.sha256, transcriptBytes: fin.bytes });
+  }
+
+  it("runs on, prices and checks the model of the last reply, not the boot model", () => {
+    const { ledger, ledgerPath, dir } = realLedger();
+    seedSwitched(ledger, ledgerPath, "sw1");
+    const seen: string[] = [];
+    const pre = preflightResume({ ledger, sessionId: "sw1", workspace: dir, now: OFF_PEAK, recordedModel: "deepseek/deepseek-v4-flash", modelAvailable: (m) => (seen.push(m), true) });
+    assert.equal(pre.model, "anthropic/claude-sonnet-4-5");
+    assert.deepEqual(seen, ["anthropic/claude-sonnet-4-5"]);
+    assert.equal(pre.cost?.provider, "anthropic");
+    assert.equal(pre.cost?.model, "claude-sonnet-4-5");
+    ledger.close();
+  });
+
+  it("--model wins over every recorded model, and is what is priced", () => {
+    const { ledger, ledgerPath, dir } = realLedger();
+    seedSwitched(ledger, ledgerPath, "sw2");
+    const pre = preflightResume({ ledger, sessionId: "sw2", workspace: dir, now: OFF_PEAK, model: "deepseek/deepseek-v4-pro" });
+    assert.equal(pre.model, "deepseek/deepseek-v4-pro");
+    assert.equal(pre.cost?.model, "deepseek-v4-pro");
+    ledger.close();
+  });
+});

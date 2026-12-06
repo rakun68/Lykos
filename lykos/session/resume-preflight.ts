@@ -31,7 +31,7 @@ import { estimateTokensChars4 } from "../ledger/tool-schema.js";
 import { currentGitCommit } from "./identity.js";
 import { hostGit } from "../git/host-git.js";
 import { buildReplay, interruptedToolCalls, type ReplayBundle, type TranscriptRecord } from "./replay.js";
-import { activeBranch, nextTurn, pendingUndos, promptStarting } from "./active-branch.js";
+import { activeBranch, lastAnsweredModel, nextTurn, pendingUndos, promptStarting } from "./active-branch.js";
 import {
   readSessionMeta,
   readTranscript,
@@ -99,6 +99,11 @@ export interface ResumePreflight {
   branch?: { records: TranscriptRecord[]; turn?: number; undos?: PendingUndos };
   /** T264: the turn the continuing process starts at: one past the highest in the whole transcript. */
   nextTurn?: number;
+  /**
+   * The model the resume runs on, and the one priced and checked: `--model`, else the model of the last reply on
+   * the branch, else the one the ledger recorded. Absent when none is known.
+   */
+  model?: string;
 }
 
 export interface PreflightInput {
@@ -121,6 +126,10 @@ export interface PreflightInput {
   fork?: boolean;
   /** A fork from before one prompt: the branch is cut before the prompt that started this turn. */
   forkAt?: number;
+  /** `--model`: the model the resume will run on, whatever the session last used. */
+  model?: string;
+  /** The model the ledger recorded for the session (`provider/model`), used when no reply on the branch names one. */
+  recordedModel?: string;
 }
 
 interface SessionRow {
@@ -293,16 +302,18 @@ export function preflightResume(input: PreflightInput): ResumePreflight {
   const rawPath = row.transcript_path ?? transcriptFilePath(ledger.path, row.id);
   const resolved = resolveTranscriptFile(rawPath);
   let records: TranscriptRecord[] = [];
+  // Hashed once: a clean transcript was hashed twice here before (PR 88 finding 49).
+  const whole = resolved !== null && row.transcript_sha256 ? verifyTranscriptHash(resolved.path, row.transcript_sha256) : true;
   // T238: a resumed run killed before its ingest appended to a hashed transcript. The hashed part must still match.
   const continued =
     resolved !== null &&
     row.transcript_sha256 !== null &&
     row.transcript_bytes !== null &&
-    !verifyTranscriptHash(resolved.path, row.transcript_sha256) &&
+    !whole &&
     verifyTranscriptPrefix(resolved.path, row.transcript_sha256, row.transcript_bytes);
   if (!resolved) {
     checks.push({ id: "transcript_integrity", verdict: "refuse", message: `transcript file missing: ${rawPath}` });
-  } else if (row.transcript_sha256 && !continued && !verifyTranscriptHash(resolved.path, row.transcript_sha256)) {
+  } else if (row.transcript_sha256 && !continued && !whole) {
     checks.push({
       id: "transcript_integrity",
       verdict: "refuse",
@@ -392,6 +403,7 @@ export function preflightResume(input: PreflightInput): ResumePreflight {
       checks.push({ id: "transcript_integrity", verdict: "refuse", message: `the transcript has no prompt that started turn ${input.forkAt} to fork from` });
     } else kept.length = cut;
   }
+  const launchModel = input.model ?? lastAnsweredModel(kept) ?? input.recordedModel ?? modelSpec ?? null;
   const interrupted = interruptedToolCalls(kept).map((c) => c.id);
   if (records.length > 0 && (row.ended_utc === null || interrupted.length > 0)) {
     recovery = recoveryState(workspace, interrupted);
@@ -409,7 +421,7 @@ export function preflightResume(input: PreflightInput): ResumePreflight {
         ? [{ kind: "recovery", ...recovery, ts_utc: now.toISOString(), turn_index: records.length }]
         : [];
     replay = buildReplay(row.id, [...(branch?.records ?? records), ...tail]);
-    const ref = splitModel(modelSpec);
+    const ref = splitModel(launchModel);
     const tokens = estimateTokensChars4(replay.text);
     const replaying = input.fork === true ? "forking replays" : "resuming replays";
     if (ref) {
@@ -453,22 +465,22 @@ export function preflightResume(input: PreflightInput): ResumePreflight {
   }
 
   // --- Model availability -------------------------------------------------
-  if (!modelSpec) {
+  if (!launchModel) {
     checks.push({ id: "model_availability", verdict: "warn", message: "no model recorded for this session" });
   } else if (!input.modelAvailable) {
     checks.push({
       id: "model_availability",
       verdict: "warn",
-      message: `model availability not checked (${modelSpec})`,
+      message: `model availability not checked (${launchModel})`,
     });
-  } else if (input.modelAvailable(modelSpec)) {
-    checks.push({ id: "model_availability", verdict: "proceed", message: `model ${modelSpec} is available` });
+  } else if (input.modelAvailable(launchModel)) {
+    checks.push({ id: "model_availability", verdict: "proceed", message: `model ${launchModel} is available` });
   } else {
     checks.push({
       id: "model_availability",
       verdict: "refuse",
       message:
-        `model ${modelSpec} is no longer in the registry. Name a substitute explicitly with --model; ` +
+        `model ${launchModel} is no longer in the registry. Name a substitute explicitly with --model; ` +
         "it will be recorded as model_source=caller_override, never substituted silently.",
     });
   }
@@ -520,8 +532,11 @@ export function preflightResume(input: PreflightInput): ResumePreflight {
     ...(recovery !== undefined ? { recovery } : {}),
     ...(branch !== undefined ? { branch } : {}),
     ...(records.length > 0 ? { nextTurn: nextTurn(records) } : {}),
+    ...(launchModel !== null ? { model: launchModel } : {}),
   };
 }
+
+export { lastAnsweredModel };
 
 /** T238: `git status --short` and `git diff --stat` now; a field git could not answer is absent. */
 export function recoveryState(workspace: string, interrupted: readonly string[]): Omit<RecoveryEvent, "kind"> {

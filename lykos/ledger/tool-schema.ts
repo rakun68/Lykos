@@ -178,14 +178,18 @@ export function piDefaultPlusSubagentsBaseline(): ReturnType<typeof measureSpeci
   return measureSpecialist(ENGINE_DEFAULT_PLUS_SUBAGENTS);
 }
 
-/** schema_tokens / billed input-side tokens (fresh + cache-read). */
+/**
+ * schema_tokens / billed input-side tokens (fresh + cache-read + cache-write). A provider that reports newly cached
+ * input as a cache write leaves it out of fresh input, so the prompt is all three (PR 88 finding 62).
+ */
 export function schemaShareOfPrompt(
   schemaTokens: number | null,
   inputTokens: number,
   cacheReadTokens: number,
+  cacheWriteTokens: number,
 ): SchemaTaxShare | null {
   if (schemaTokens === null) return null;
-  const promptTokens = inputTokens + cacheReadTokens;
+  const promptTokens = inputTokens + cacheReadTokens + cacheWriteTokens;
   return {
     schemaTokens,
     promptTokens,

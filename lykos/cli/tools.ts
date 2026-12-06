@@ -392,7 +392,7 @@ function writeCostSection(ledger: Ledger | null, fromIso: string, toIso: string)
                 SUM(tool_schema_tokens IS NOT NULL) AS measured,
                 SUM(tool_schema_tokens) AS sum_schema,
                 SUM(CASE WHEN tool_schema_tokens IS NOT NULL
-                         THEN input_tokens + cache_read_tokens END) AS sum_prompt
+                         THEN input_tokens + cache_read_tokens + cache_write_tokens END) AS sum_prompt
            FROM calls WHERE ts_utc >= ? AND ts_utc < ?`,
       )
       .get(fromIso, toIso) as SchemaLedgerRow;
@@ -402,10 +402,10 @@ function writeCostSection(ledger: Ledger | null, fromIso: string, toIso: string)
         `  ${pad("share of prompt", 24)}${UNMEASURED} (no call in the window recorded tool_schema_tokens)\n`,
       );
     } else {
-      // `schemaShareOfPrompt` sums its last two arguments; the denominator is
+      // `schemaShareOfPrompt` sums its last three arguments; the denominator is
       // already summed here, so it is passed as the input term with 0 cache —
       // the same call `lykos cost` makes, for the same reason.
-      const share = schemaShareOfPrompt(row.sum_schema ?? null, row.sum_prompt ?? 0, 0);
+      const share = schemaShareOfPrompt(row.sum_schema ?? null, row.sum_prompt ?? 0, 0, 0);
       stdoutWrite(
         `  ${pad("share of prompt", 24)}${formatShare(share?.share ?? null)}` +
           `  (schema / (input + cache_read) over ${measured} measured call(s) of ${row.calls})\n`,

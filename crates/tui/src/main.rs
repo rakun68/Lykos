@@ -59,7 +59,7 @@ enum Msg {
     Started(String),
     /// A request failed; for a prompt, its text, to put back.
     Failed(String, Option<String>),
-    Files(Vec<String>),
+    Files(String, Vec<String>),
     /// A side question and its answer.
     Aside(String, Result<String, String>),
     /// `config.keybinds`' answer.
@@ -211,6 +211,13 @@ fn run(args: Args) -> io::Result<()> {
     let opts = Options::from_env("lykos-tui")?;
     let side = (opts.clone(), tx.clone(), args.cwd.clone());
     let term_tx = std::sync::Mutex::new(tx.clone());
+    // Interrupts and answers go on a connection of their own: one slow request on the main worker (a session waking
+    // for its options, a job call) must never hold the way out of a turn or the answer to another tab's approval.
+    let (urgent_tx, urgent_rx) = mpsc::channel::<Action>();
+    {
+        let (opts, tx) = (opts.clone(), tx.clone());
+        thread::Builder::new().name("lykos-urgent".into()).spawn(move || urgent(opts, urgent_rx, tx))?;
+    }
     thread::Builder::new().name("lykos-requests".into()).spawn(move || requests(opts, args, act_rx, tx))?;
 
     let sink: terminal::Sink = Arc::new(move |id, data| {
@@ -252,10 +259,11 @@ fn run(args: Args) -> io::Result<()> {
                 Action::Quit => quit = true,
                 Action::Copy(text) => copy(&mut term, &text),
                 Action::OpenUrl(url) => open_url(&url),
-                Action::ListFiles => {
-                    let (tx, cwd) = (side.1.clone(), side.2.clone());
+                Action::ListFiles(dir) => {
+                    let tx = side.1.clone();
                     let _ = thread::Builder::new().name("lykos-files".into()).spawn(move || {
-                        let _ = tx.send(Msg::Files(list_files(&cwd)));
+                        let files = list_files(&dir);
+                        let _ = tx.send(Msg::Files(dir, files));
                     });
                 }
                 Action::Aside { session, text } => {
@@ -277,7 +285,7 @@ fn run(args: Args) -> io::Result<()> {
                     let (w, h) = term.screen();
                     let (cols, rows) = terminal::size_for(w, h);
                     let id = app.terms.next_id();
-                    match terminal::Term::spawn(id, &app.cwd, cols, rows, sink.clone()) {
+                    match terminal::Term::spawn(id, &app.work_dir(), cols, rows, sink.clone()) {
                         Ok(t) => {
                             app.terms.add(t);
                             app.side.open = false;
@@ -289,6 +297,9 @@ fn run(args: Args) -> io::Result<()> {
                 Action::Suspend => {
                     suspend(&input);
                     term.invalidate();
+                }
+                a @ (Action::Interrupt { .. } | Action::Answer { .. }) => {
+                    let _ = urgent_tx.send(a);
                 }
                 a => {
                     let _ = act_tx.send(a);
@@ -385,7 +396,7 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> Vec<Action> {
             app.failed(m, text);
             Vec::new()
         }
-        Msg::Files(files) => app.on_files(files),
+        Msg::Files(dir, files) => app.on_files(dir, files),
         Msg::Aside(question, answer) => {
             app.on_aside(question, answer);
             Vec::new()
@@ -582,6 +593,32 @@ fn external_editor(input: &Input, text: &str) -> (Option<String>, Option<String>
     result
 }
 
+/// Interrupts and answers, on their own connection, made at the first one (the request thread has started the server
+/// by then).
+fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>) {
+    let mut client: Option<Client> = None;
+    for action in actions {
+        let (method, params) = match &action {
+            Action::Interrupt { session } => ("session.interrupt", json!({ "session": session })),
+            Action::Answer { session, request_id, answer } => ("session.answer", json!({ "session": session, "requestId": request_id, "answer": answer })),
+            _ => continue,
+        };
+        let res = match client.as_mut() {
+            Some(c) => c.request(method, params),
+            None => Client::connect(opts.clone()).and_then(|mut c| {
+                let r = c.request(method, params);
+                client = Some(c);
+                r
+            }),
+        };
+        if let Err(e) = res {
+            if tx.send(Msg::Failed(e.to_string(), None)).is_err() {
+                return;
+            }
+        }
+    }
+}
+
 /// The request thread: connects (starting a server when none runs), follows events, then sends each action.
 fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg>) {
     let mut client = match Client::connect(opts) {
@@ -607,6 +644,7 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
     }
     let keybinds = client.request("config.keybinds", json!({ "cwd": args.cwd })).map_err(|e| e.to_string());
     let _ = tx.send(Msg::Keybinds(keybinds));
+    let mut trust = args.trust;
     for action in actions {
         let reply = match &action {
             Action::Start { model } => {
@@ -614,7 +652,7 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
                 if let Some(m) = model.as_ref().or(args.model.as_ref()) {
                     p["model"] = Value::String(m.clone());
                 }
-                if args.trust {
+                if trust {
                     p["trust"] = Value::Bool(true);
                 }
                 client.request("session.start", p).map(|v| Msg::Started(v["id"].as_str().unwrap_or_default().to_string()))
@@ -627,14 +665,18 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
             )),
             Action::Call { method, params, then } => {
                 let mut params = params.clone();
-                if *method == "session.start" && args.trust {
+                if *method == "session.start" && trust {
                     params["trust"] = Value::Bool(true);
                 }
-                Ok(Msg::Reply(then.clone(), client.request(method, params).map_err(|e| e.to_string())))
+                let res = client.request(method, params).map_err(|e| e.to_string());
+                if *method == "workspace.trust" && res.is_ok() {
+                    trust = true;
+                }
+                Ok(Msg::Reply(then.clone(), res))
             }
             Action::Quit => return,
             // The main loop does these itself.
-            Action::Aside { .. } | Action::ListFiles | Action::Copy(_) | Action::OpenUrl(_) | Action::Editor(_) | Action::NewTerminal | Action::Suspend => continue,
+            Action::Aside { .. } | Action::ListFiles(_) | Action::Copy(_) | Action::OpenUrl(_) | Action::Editor(_) | Action::NewTerminal | Action::Suspend => continue,
         };
         let msg = match reply {
             Ok(Msg::Connected) => continue,

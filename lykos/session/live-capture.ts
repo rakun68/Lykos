@@ -78,6 +78,8 @@ export interface TranscriptRecorder {
   rewind?(event: Omit<RewindEvent, "kind">): void;
   /** P5 #42: optional for the same reason. */
   redo?(event: Omit<RedoEvent, "kind">): void;
+  /** A provider failure the run ended in; optional for the same reason. */
+  error?(message: string): void;
 }
 
 interface AgentEventish {
@@ -91,7 +93,7 @@ interface AgentEventish {
   reason?: string;
   aborted?: boolean;
   assistantMessageEvent?: { type?: string; content?: string };
-  message?: { role?: string; customType?: string; content?: unknown };
+  message?: { role?: string; customType?: string; content?: unknown; provider?: string; model?: string };
 }
 
 /**
@@ -333,7 +335,8 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
           // reader the difference between one turn's reply and the snapshot
           // path's single closing blob.
           if (inner.type === "text_end" && inner.content) {
-            this.append({ kind: "assistant_message", text: inner.content, final: false });
+            const by = ev.message?.provider && ev.message.model ? `${ev.message.provider}/${ev.message.model}` : undefined;
+            this.append({ kind: "assistant_message", text: inner.content, final: false, ...(by !== undefined ? { model: by } : {}) });
           } else if (inner.type === "thinking_end" && inner.content) {
             this.append({ kind: "thinking", text: inner.content });
           }
@@ -381,6 +384,7 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
             phase: "end",
             ...(ev.reason ? { reason: ev.reason } : {}),
             ...(ev.aborted !== undefined ? { aborted: ev.aborted } : {}),
+            ...(ev.aborted !== true && typeof compactionSummary(ev.result) === "string" ? { summary: compactionSummary(ev.result)! } : {}),
           });
           break;
         default:
@@ -388,4 +392,11 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
       }
     });
   }
+}
+
+/** The summary a successful compaction's result carries, when it carries one. */
+function compactionSummary(result: unknown): string | undefined {
+  if (result === null || typeof result !== "object") return undefined;
+  const summary = (result as { summary?: unknown }).summary;
+  return typeof summary === "string" && summary.length > 0 ? summary : undefined;
 }

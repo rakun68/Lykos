@@ -4,7 +4,8 @@
 // are loaded.  The registry identity is the key, so moving a checkout keeps
 // its decision while two unrelated checkouts never share one.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { withFileLock, writeFileAtomic } from "../locked-file.js";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { listProjects, resolveProject } from "../session/identity.js";
@@ -56,9 +57,16 @@ function readTrust(path: string): TrustFile {
   }
 }
 
-function writeTrust(path: string, trust: TrustFile): void {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(trust, null, 2)}\n`, "utf8");
+/**
+ * Trusts one project in the store: read, changed and written under the store's lock and replaced whole, so two
+ * processes trusting at once both keep theirs and a reader never sees half a file (PR 88 finding 63).
+ */
+function storeTrust(path: string, projectId: string): void {
+  withFileLock(path, () => {
+    const trust = readTrust(path);
+    trust.projects[projectId] = { trustedUtc: new Date().toISOString() };
+    writeFileAtomic(path, `${JSON.stringify(trust, null, 2)}\n`);
+  });
 }
 
 export interface EnsureTrustOptions {
@@ -78,20 +86,58 @@ export interface TrustDecision {
   source: TrustSource;
 }
 
+/** Walks up from `workspace` looking for a `.git` entry, without spawning git. */
+function findGitEntry(workspace: string): string | undefined {
+  let dir = resolve(workspace);
+  while (true) {
+    const candidate = join(dir, ".git");
+    if (existsSync(candidate)) return candidate;
+    const parent = dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+}
+
 /**
- * Whether a project registered at exactly this path is in the trust store, read without git (P5 #52). A path
- * proves no identity, so this only spares `lykos` a question: a session start still checks the identity.
+ * Whether a project registered at exactly this path is in the trust store and still has a git identity on disk
+ * that `resolveProject()` can match, read without spawning git (P5 #52). A row with no git identity (or whose
+ * `.git` was removed/replaced) will always fail `resolveProject()` in the server, so this returns `false` so
+ * `lykos` asks the trust prompt instead of launching the TUI into an untrusted deadlock.
  */
 export function trustedAtPath(workspace: string, opts?: { trustPath?: string; registryPath?: string }): boolean {
   try {
+    const gitEntry = findGitEntry(workspace);
+    if (gitEntry === undefined) return false;
+    let gitConfig: string | undefined;
+    try {
+      const cfgPath = statSync(gitEntry).isDirectory() ? join(gitEntry, "config") : undefined;
+      if (cfgPath !== undefined && existsSync(cfgPath)) gitConfig = readFileSync(cfgPath, "utf8");
+    } catch {
+      gitConfig = undefined;
+    }
     const key = (p: string): string => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
     const trust = readTrust(opts?.trustPath ?? defaultTrustPath());
-    return listProjects(opts?.registryPath !== undefined ? { registryPath: opts.registryPath } : {}).some(
-      (p) => key(p.root_path) === key(workspace) && Boolean(trust.projects[p.id]),
-    );
+    return listProjects(opts?.registryPath !== undefined ? { registryPath: opts.registryPath } : {}).some((p) => {
+      if (key(p.root_path) !== key(workspace)) return false;
+      if (!trust.projects[p.id]) return false;
+      if (p.git_remote === null && p.first_commit === null) return false;
+      if (p.git_remote !== null && gitConfig !== undefined && !gitConfig.includes(p.git_remote)) return false;
+      return true;
+    });
   } catch {
     return false;
   }
+}
+
+/** Persist trust for `workspace` after an explicit interactive confirmation (e.g. TUI trust dialog). */
+export function recordWorkspaceTrust(
+  workspace: string,
+  opts?: { trustPath?: string; registryPath?: string },
+): TrustDecision {
+  const project = resolveProject(workspace, opts?.registryPath ? { registryPath: opts.registryPath } : {});
+  const path = opts?.trustPath ?? defaultTrustPath();
+  storeTrust(path, project.id);
+  return { projectId: project.id, source: "prompt" };
 }
 
 /** Check whether a workspace is trusted without prompting. */
@@ -131,8 +177,7 @@ export async function ensureWorkspaceTrust(opts: EnsureTrustOptions): Promise<Tr
   const answer = await readOneLine(input, output, `Trust workspace ${opts.workspace}? [y/N] `);
   if (!/^\s*y(?:es)?\s*$/i.test(answer ?? "")) throw new WorkspaceTrustError(opts.workspace);
 
-  trust.projects[project.id] = { trustedUtc: new Date().toISOString() };
-  writeTrust(path, trust);
+  storeTrust(path, project.id);
   return { projectId: project.id, source: "prompt" };
 }
 

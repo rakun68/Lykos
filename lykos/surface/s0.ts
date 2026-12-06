@@ -524,7 +524,7 @@ export function createAgentUi(opts: AgentUiOptions): AgentUi {
             emit({ kind: "system", text: "compacting…" });
             break;
           case "compaction_end":
-            emit({ kind: "system", text: "compacted" });
+            emit({ kind: "system", text: (ev as { aborted?: boolean }).aborted === true ? "compaction cancelled" : "compacted" });
             break;
           default:
             break;

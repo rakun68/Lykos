@@ -187,6 +187,7 @@ import { stderrWrite } from "../io-mode.js";
 import { JobWakeQueue } from "./job-wake.js";
 import { LiveTranscriptRecorder } from "./live-capture.js";
 import { readSessionMeta, transcriptDir, type SessionResumeContract } from "./transcript.js";
+import { claimRefusal, claimSession } from "./claim.js";
 import { currentGitCommit, gitStatus, isGitDirty } from "./identity.js";
 import { currentPriceTable } from "../ledger/prices.js";
 import { AUTO_SEARCH_PROVIDER, resolveAutoSearchKeys, resolveSearchApiKey, type SearchBackendKeys } from "../tools/web-search.js";
@@ -1989,8 +1990,15 @@ export function startLiveCapture(opts: {
   continuationsUsed?: number;
   executionShape?: string;
 }): { recorder: LiveTranscriptRecorder | undefined; detach: () => void } {
+  // PR 88 finding 60: the process writing a session's transcript holds its claim, so a resume of a session still
+  // running in its first process is refused rather than run beside it. A resume claimed it already (same process).
+  const release = claimSession(opts.ledgerPath, opts.session.sessionId);
+  if (release === null) throw new Error(claimRefusal(opts.ledgerPath, opts.session.sessionId));
   const recorder = LiveTranscriptRecorder.create(opts.ledgerPath, opts.session.sessionId);
-  if (!recorder) return { recorder: undefined, detach: () => {} };
+  if (!recorder) {
+    release();
+    return { recorder: undefined, detach: () => {} };
+  }
   recorder.watchCutOff(opts.session);
   // T264: each turn_start carries its checkpoint, so a later process can rewind the code to it. A stub has no rewind.
   const rewind: LiveRewind | undefined = opts.booted.rewind;
@@ -2052,7 +2060,7 @@ export function startLiveCapture(opts: {
       // A record that cannot be copied is still in the session's entries and reaches the ledger.
     }
   };
-  const detach = subscribe
+  const unsubscribe = subscribe
     ? recorder.attach({
         subscribe: (fn) =>
           subscribe((ev) => {
@@ -2061,6 +2069,10 @@ export function startLiveCapture(opts: {
           }),
       })
     : () => {};
+  const detach = (): void => {
+    unsubscribe();
+    release();
+  };
   opts.booted.answerSink.record = (question, answer) => {
     try {
       recorder.answer(question, answer);

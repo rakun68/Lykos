@@ -136,17 +136,19 @@ pub struct Row {
     pub style: Style,
     pub bar: Option<Style>,
     pub bg: Option<Style>,
+    /// Columns skipped on the left before painting `bg` (0 fills from the row's left edge).
+    pub bg_inset: u16,
     /// An answer's rows: its markdown drawn (`markdown.rs`); `text` is then what they say, for a copy.
     pub spans: Vec<Span>,
 }
 
 impl Row {
     pub fn plain(indent: u16, text: String, style: Style) -> Row {
-        Row { indent, text, style, bar: None, bg: None, spans: Vec::new() }
+        Row { indent, text, style, bar: None, bg: None, bg_inset: 0, spans: Vec::new() }
     }
 
     pub fn rich(indent: u16, spans: Vec<Span>) -> Row {
-        Row { indent, text: spans.iter().map(|s| s.text.as_str()).collect(), style: theme::text(), bar: None, bg: None, spans }
+        Row { indent, text: spans.iter().map(|s| s.text.as_str()).collect(), style: theme::text(), bar: None, bg: None, bg_inset: 0, spans }
     }
 
     /// The link drawn `col` columns into the row, if one is.
@@ -425,11 +427,21 @@ fn render(ctx: &Ctx, node: &Node, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                     heads.push((rows.len(), id));
                     push_wrapped(rows, indent, &header, w, Style::fg(c().gold));
                     if open {
+                        let bg = Some(thought_bg());
+                        let bg_inset = 2;
+                        let text_indent = 3;
+                        let box_w = ctx.width.saturating_sub(text_indent as usize + 1);
+                        let edge = Row { indent: 0, text: String::new(), style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() };
+                        rows.push(edge.clone());
                         for &i in &thoughts {
                             if let Item::Thinking(t) = &ctx.items[i] {
-                                push_wrapped(rows, indent + 3, t.trim(), w.saturating_sub(3), thought_style());
+                                for line in wrap(t.trim(), box_w) {
+                                    rows.push(Row { indent: text_indent, text: line, style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() });
+                                }
                             }
                         }
+                        rows.push(edge);
+                        rows.push(Row::blank());
                     }
                 }
                 Kind::Codemode => {}
@@ -438,8 +450,12 @@ fn render(ctx: &Ctx, node: &Node, indent: u16, rows: &mut Vec<Row>, heads: &mut 
     }
 }
 
+fn thought_bg() -> Style {
+    Style::default().on(c().thought)
+}
+
 fn thought_style() -> Style {
-    Style { fg: c().muted, attr: Attr::ITALIC, ..Style::default() }
+    Style { fg: c().subtle, attr: Attr::ITALIC, ..Style::default() }
 }
 
 fn push_wrapped(rows: &mut Vec<Row>, indent: u16, text: &str, width: usize, style: Style) {
@@ -454,10 +470,10 @@ fn push_wrapped(rows: &mut Vec<Row>, indent: u16, text: &str, width: usize, styl
 pub fn prompt_rows(text: &str, width: usize, user: bool, rows: &mut Vec<Row>) {
     let user_bg = Style::default().on(c().surface);
     let bar = Style::fg(if user { c().accent } else { c().muted }).on(c().surface);
-    let edge = Row { indent: 0, text: String::new(), style: theme::text(), bar: Some(bar), bg: Some(user_bg), spans: Vec::new() };
+    let edge = Row { indent: 0, text: String::new(), style: theme::text(), bar: Some(bar), bg: Some(user_bg), bg_inset: 0, spans: Vec::new() };
     rows.push(edge.clone());
     for line in wrap(text, width.saturating_sub(3)) {
-        rows.push(Row { indent: 2, text: line, style: theme::text(), bar: Some(bar), bg: Some(user_bg), spans: Vec::new() });
+        rows.push(Row { indent: 2, text: line, style: theme::text(), bar: Some(bar), bg: Some(user_bg), bg_inset: 0, spans: Vec::new() });
     }
     rows.push(edge);
     rows.push(Row::blank());
@@ -482,12 +498,15 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
             }
             rows.push(Row::blank());
         }
-        // Thinking shown (`ReasoningPart` outside hide mode): a header, then the thought, behind a bar.
+        // Thinking shown (`ReasoningPart` outside hide mode): a header, then the thought in an inset surface box.
         Item::Thinking(text) => {
             if text.trim().is_empty() {
                 return;
             }
-            let bar = Some(Style::fg(c().overlay));
+            let bg = Some(thought_bg());
+            let bg_inset = 2;
+            let text_indent = 3;
+            let box_w = ctx.width.saturating_sub(text_indent as usize + 1);
             let gold = Style::fg(c().gold);
             let spans = if ctx.done(i) {
                 Vec::new()
@@ -497,10 +516,13 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                 spans
             };
             let header = if spans.is_empty() { "Thought".to_string() } else { spans.iter().map(|s| s.text.as_str()).collect() };
-            rows.push(Row { indent: indent + 2, text: header, style: gold, bar, bg: None, spans });
-            for line in wrap(text.trim(), w.saturating_sub(5)) {
-                rows.push(Row { indent: indent + 2, text: line, style: thought_style(), bar, bg: None, spans: Vec::new() });
+            rows.push(Row { indent: indent + 2, text: header, style: gold, bar: None, bg: None, bg_inset: 0, spans });
+            let edge = Row { indent: 0, text: String::new(), style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() };
+            rows.push(edge.clone());
+            for line in wrap(text.trim(), box_w) {
+                rows.push(Row { indent: text_indent, text: line, style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() });
             }
+            rows.push(edge);
             rows.push(Row::blank());
         }
         Item::Tool { name, summary, state, duration_ms, children, .. } => {
@@ -821,8 +843,29 @@ mod tests {
         let t = text(&layout(&cache, &s, high, 60, 0, None));
         assert!(t.contains(&"→ read x".to_string()) && t.contains(&"✱ grep x".to_string()), "{t:?}");
         let ungrouped = Look { verbosity: Verbosity::Medium, grouping: false, show_thinking: true, ..Look::default() };
-        let t = text(&layout(&cache, &s, ungrouped, 60, 0, None));
+        let shown = layout(&cache, &s, ungrouped, 60, 0, None);
+        let t = text(&shown);
         assert_eq!(&t[..6], ["go", "Thought", "**Reading the code**", "first", "→ read x", "✱ grep x"], "shown in full, the title in it");
+        fn find_row<'a>(l: &'a Layout, needle: &str) -> Option<&'a Row> {
+            (0..l.total).filter_map(|i| l.row(i)).find(|r| r.text == needle)
+        }
+        let first_shown = find_row(&shown, "first").expect("shown thought row");
+        assert!(first_shown.bg == Some(Style::default().on(c().thought)) && first_shown.bar.is_none() && first_shown.bg_inset == 2, "thinking body uses distinct thought role inset by 2 cols");
+        assert_ne!(c().thought, c().surface, "thought background differs from user message surface");
+        assert!(find_row(&shown, "→ read x").unwrap().bg.is_none() && find_row(&shown, "done").unwrap().bg.is_none(), "tool calls and assistant replies keep default background");
+        let grouped = layout(&cache, &s, medium, 60, 0, None);
+        assert!(find_row(&grouped, "+ Thought: Reading the code").unwrap().bg.is_none(), "collapsed + Thought toggle keeps default background");
+        let head = (0..grouped.total).find_map(|i| grouped.head_at(i)).unwrap();
+        let opened = BTreeMap::from([(head, true)]);
+        let expanded = layout(&cache, &s, medium, 60, 0, Some(&opened));
+        assert!(find_row(&expanded, "- Thought").unwrap().bg.is_none(), "expanded - Thought header stays above the box");
+        let first_exp = find_row(&expanded, "first").expect("expanded thought row");
+        assert!(first_exp.bg == Some(Style::default().on(c().thought)) && first_exp.bar.is_none() && first_exp.bg_inset == 2, "thoughts under - Thought use thought role inset by 2 cols");
+        // At Low verbosity (nested inside Activity with indent = 2), inset must still be 2, not 4.
+        let low_opened = BTreeMap::from([((1, Kind::Activity), true), ((1, Kind::Reasoning), true)]);
+        let low_exp = layout(&cache, &s, Look::default(), 60, 0, Some(&low_opened));
+        let low_thought = find_row(&low_exp, "first").expect("low-verbosity expanded thought row");
+        assert_eq!(low_thought.bg_inset, 2, "nested thought box stays inset by 2 cols, not 4");
     }
 
     #[test]

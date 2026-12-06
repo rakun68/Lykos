@@ -32,7 +32,11 @@ import { NULL_EVENT_SINK, type LykosEventSink } from "../extensions/api.js";
 export const DEFAULT_BUDGET_BANDS = [0.7, 0.85, 0.95] as const;
 
 export interface ContextBudgetState {
-  /** Bands already announced, so each is said exactly once per session. */
+  /**
+   * Bands already announced, so each is said once while the context stays above it. A context that falls back
+   * under a band (a compaction, a rewind) rearms it: the model reading the new context never saw the old notice
+   * (PR 88 finding 30).
+   */
   announced: Set<number>;
   notices: number;
 }
@@ -79,6 +83,9 @@ export function budgetNotice(
   if (contextTokens <= 0) return undefined;
 
   const used = contextTokens / contextWindow;
+  for (const band of state.announced) {
+    if (used < band) state.announced.delete(band);
+  }
   // Highest band crossed, so a jump from 60% to 96% announces 95% rather
   // than dribbling out 70% and 85% on the next two calls.
   let crossed: number | undefined;

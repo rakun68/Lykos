@@ -74,3 +74,15 @@ describe("contextNoticeEnabledFromEnv", () => {
     assert.equal(contextNoticeEnabledFromEnv({ LYKOS_CONTEXT_NOTICE: "0" } as NodeJS.ProcessEnv), false);
   });
 });
+
+describe("PR 88 finding 30: a band rearms once the context falls back under it", () => {
+  it("announces 70% again after a compaction brings the context under it", () => {
+    const state = newContextBudgetState();
+    const at = (tokens: number): string | undefined =>
+      budgetNotice(state, { contextTokens: tokens, contextWindow: 1000, compactionThreshold: 0.8 });
+    assert.ok(at(720), "first crossing");
+    assert.equal(at(740), undefined, "said once while above it");
+    assert.equal(at(300), undefined, "after compaction, nothing to say");
+    assert.ok(at(710), "the new context crosses 70% again");
+  });
+});

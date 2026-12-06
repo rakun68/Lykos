@@ -334,15 +334,24 @@ fn html_heading(t: &str) -> Option<usize> {
     None
 }
 
+/// The longest prefix of `s` of at most `max_bytes` bytes ending on a UTF-8 char boundary.
+fn floor_prefix(s: &str, max_bytes: usize) -> &str {
+    let mut n = s.len().min(max_bytes);
+    while n > 0 && !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    &s[..n]
+}
+
 /// `t` when it is `<tag>…</tag>`, its inside.
 fn strip_tag<'a>(t: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let rest = t.trim_end();
-    if rest.len() >= open.len() && rest[..open.len()].eq_ignore_ascii_case(&open) {
+    if rest.get(..open.len()).is_some_and(|s| s.eq_ignore_ascii_case(&open)) {
         let inner = &rest[open.len()..];
         let n = inner.len();
-        if n >= close.len() && inner[n - close.len()..].eq_ignore_ascii_case(&close) {
+        if n >= close.len() && inner.get(n - close.len()..).is_some_and(|s| s.eq_ignore_ascii_case(&close)) {
             return Some(&inner[..n - close.len()]);
         }
         return Some(inner);
@@ -543,7 +552,7 @@ pub fn inline(s: &str, style: Style, out: &mut Vec<Span>) {
                 }
             }
             '&' => {
-                if let Some(end) = rest[..rest.len().min(12)].find(';') {
+                if let Some(end) = floor_prefix(rest, 12).find(';') {
                     if let Some(decoded) = entity(&rest[1..end]) {
                         push(out, &decoded.to_string(), style);
                         i += end + 1;
@@ -736,7 +745,7 @@ fn decode(s: &str) -> String {
     while i < s.len() {
         let rest = &s[i..];
         if rest.starts_with('&') {
-            if let Some(end) = rest[..rest.len().min(12)].find(';') {
+            if let Some(end) = floor_prefix(rest, 12).find(';') {
                 if let Some(ch) = entity(&rest[1..end]) {
                     out.push(ch);
                     i += end + 1;
@@ -1376,7 +1385,7 @@ fn html_code(line: &str, st: &mut CodeState, p: &Palette, out: &mut Vec<Span>) {
                 push(out, &rest[..n], p.string);
                 i += n;
             } else if ch.is_alphabetic() || ch == '@' || ch == ':' {
-                let n = rest.char_indices().find(|(_, c)| !(c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '@' | '.'))).map_or(rest.len(), |(k, _)| k).max(1);
+                let n = rest.char_indices().find(|(_, c)| !(c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '@' | '.'))).map_or(rest.len(), |(k, _)| k).max(ch.len_utf8());
                 push(out, &rest[..n], p.kind);
                 i += n;
             } else {
@@ -1399,7 +1408,7 @@ fn html_code(line: &str, st: &mut CodeState, p: &Palette, out: &mut Vec<Span>) {
             continue;
         }
         if ch == '&' {
-            if let Some(e) = rest[..rest.len().min(12)].find(';') {
+            if let Some(e) = floor_prefix(rest, 12).find(';') {
                 push(out, &rest[..e + 1], p.number);
                 i += e + 1;
                 continue;
@@ -1471,7 +1480,7 @@ fn css_code(line: &str, st: &mut CodeState, p: &Palette, out: &mut Vec<Span>) {
             c0 if c0.is_alphabetic() || c0 == '-' || c0 == '_' || ((c0 == '.' || c0 == '#' || c0 == ':') && st.depth == 0) => {
                 let lead = usize::from(!c0.is_alphanumeric() && c0 != '-' && c0 != '_');
                 let n = lead + rest[lead..].char_indices().find(|(_, c)| !(c.is_alphanumeric() || matches!(c, '-' | '_'))).map_or(rest.len() - lead, |(k, _)| k);
-                let n = n.max(1);
+                let n = n.max(c0.len_utf8());
                 let word = &rest[..n];
                 let after = rest[n..].trim_start();
                 let s = if st.depth == 0 {
@@ -1671,5 +1680,25 @@ mod tests {
         let rows = render("aaa **bbb ccc** ddd", 9);
         assert_eq!(plain(&rows), vec!["aaa bbb", "ccc ddd"]);
         assert!(rows[1][0].style.attr.has(Attr::BOLD));
+    }
+
+    #[test]
+    fn multibyte_utf8_never_panics_across_tags_entities_and_code() {
+        // Byte 4 inside '—' (bytes 3..6) previously panicked in `strip_tag` for `<li>`.
+        let cases = [
+            "abc—def",
+            "abc—",
+            "<li>abc—",
+            "<summary>ab—",
+            "& aaaaaaaa—more",
+            "<code>& aaaaaaaa—more</code>",
+            "```html\n& aaaaaaaa—\n<div π=\"1\">—</div>\n```",
+            "```css\nπ { color: #fff; }\n```",
+            "Đạo hàm — $f'(x) = \\frac{d}{dx}(x^2) = 2x$ → ∀x ∈ ℝ",
+        ];
+        for text in cases {
+            let rows = render(text, 40);
+            assert!(!rows.is_empty(), "rendered {text:?}");
+        }
     }
 }

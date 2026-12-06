@@ -2,7 +2,7 @@
 //! event goes in, and out come the requests to make (`Action`), which `main` sends. Behaviour follows OpenCode's
 //! TUI at `4332e24` (`packages/tui/src`), read from source; each place says which file.
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -33,7 +33,8 @@ pub enum Action {
     /// A side question, on a connection of its own so the turn's requests never wait on it.
     Aside { session: String, text: String },
     /// Lists the workspace's files for `@` completion.
-    ListFiles,
+    /// List the files under this directory, for `@` completion.
+    ListFiles(String),
     /// Puts text on the system clipboard (OSC 52).
     Copy(String),
     /// Opens a link of the transcript in the system's browser.
@@ -98,6 +99,10 @@ pub enum Then {
     LoginStatus(String),
     /// `session.preview`: what a new session would offer, for the lists before one runs.
     Preview,
+    /// `permissions.get` / `permissions.set`: persisted project permissions.
+    Permissions,
+    /// `workspace.trust`: the user confirmed trusting the workspace from the TUI.
+    Trusted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,6 +120,7 @@ pub enum Purpose {
     Rename { id: String, cwd: String, all: Option<bool> },
     Worktree,
     Cd,
+    PermissionDir,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -183,6 +189,32 @@ pub enum Dialog {
     Login(crate::login::Login),
     /// OpenCode `dialog-message.tsx`: what to do with prompt `item` of the session (`MESSAGE_ACTIONS`).
     Message { item: usize, selected: usize },
+    /// `/permissions`: interactive permission settings for this project.
+    Permissions { selected: usize, confirm: Option<String> },
+    /// Prompted when `session.start` is refused for an untrusted workspace.
+    Trust { cwd: String },
+}
+
+/// Persisted permission settings for the current project (`permissions.get` / `permissions.set`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PermissionsState {
+    pub mode: String,
+    pub outside_read: String,
+    pub outside_write: String,
+    pub extra_dirs: Vec<String>,
+    pub allow: Vec<String>,
+}
+
+/// One interactive row in `Dialog::Permissions`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PermRow {
+    Mode,
+    OutsideRead,
+    OutsideWrite,
+    ExtraDir(String),
+    AddDir,
+    Allow(String),
+    RevokeAll,
 }
 
 /// The message actions, in the order the dialog lists them: a title and what it does.
@@ -197,8 +229,9 @@ pub enum List {
     Efforts,
     /// `dialog-agent.tsx`: Lykos's primary specialists.
     Agents,
-    /// `dialog-theme-list.tsx`: the theme open when the list opened comes back on Esc.
-    Themes { initial: &'static str },
+    /// `dialog-theme-list.tsx`: one row per theme family, `←`/`→` cycles variants; the theme open when the list
+    /// opened comes back on Esc.
+    Themes { initial: &'static str, variants: Vec<usize> },
     /// `dialog-integration.tsx`: each provider and whether Lykos can reach it.
     Providers,
 }
@@ -305,17 +338,28 @@ pub struct App {
     pub search: Option<Search>,
     /// Prompts waiting for the turn to end (OpenCode `prompt.queue`), or for the connection or a session.
     pub queue: Vec<String>,
+    /// The session the queue was typed for; None while it waits for a session to start. Switching tabs never moves a
+    /// queued prompt to another conversation: it goes to this one when it is idle.
+    pub queue_owner: Option<String>,
+    /// Undone prompts a background tab sent back (P5 #42): they reach the box when that tab is shown.
+    drafts: BTreeMap<String, String>,
+    /// Tabs opened on an existing session (reopened, watched, moved): the next session's picks are not theirs.
+    existing: BTreeSet<String>,
     pub link: Link,
     /// The last thing that went wrong, shown until the next prompt.
     pub notice: Option<String>,
     /// Rows scrolled up from the bottom of the transcript; 0 follows the newest.
     pub scroll: usize,
+    /// The furthest the transcript can scroll on the last drawn frame (`total - view_h`).
+    pub max_scroll: Cell<Option<usize>>,
     pub armed: Option<Instant>,
     pub leader: Option<Instant>,
     /// Side questions waiting on an answer.
     pub asides: usize,
     /// The workspace's files, once listed; `Some(empty)` while listing.
     pub files: Option<Vec<String>>,
+    /// The directory `files` lists: the shown session's, which a switch to another project or worktree changes.
+    pub files_dir: Option<String>,
     /// The input's width in columns, as last drawn: what up and down move through.
     pub input_cols: usize,
     pub input_area: Cell<Option<InputArea>>,
@@ -393,12 +437,19 @@ pub struct App {
     pub preview: Option<SessionOptions>,
     /// The model picker's models; `None` until the server answers.
     pub picker: Option<Result<Vec<lykos_client::ProviderModel>, String>>,
+    /// The project's persisted permissions; `None` until `permissions.get` answers.
+    pub permissions: Option<PermissionsState>,
+    /// Why the last `permissions.get`/`permissions.set` failed: shown in the popup over what it last read, which then
+    /// may no longer be what the project has.
+    pub permissions_error: Option<String>,
     /// The session tabs as last drawn: each one's columns on the top row, and its session.
     pub tab_hits: RefCell<Vec<(u16, u16, String)>>,
     /// Where the last frame drew the popups, the completion and a request, for the mouse (`mouse.rs`).
     pub hits: RefCell<crate::mouse::Hits>,
     /// The dialog's first line while the mouse selects in it, so the rows stay put under the cursor.
     pub mouse_skip: Option<usize>,
+    /// The last `(column, row)` seen by `popup_mouse`, so duplicate `Moved` events at the same cell do not hijack scroll.
+    pub last_mouse: Option<(u16, u16)>,
     /// What a starting session said before it closed: the toast its failed start shows.
     start_error: Option<String>,
 }
@@ -423,12 +474,25 @@ pub struct PaletteRow {
 /// The palette's one row for every skill: it opens their own list.
 pub const SKILLS_ROW: &str = "palette.skills";
 
+/// The top section of the command palette when no query is typed, as in OpenCode.
+pub const SUGGESTED_GROUP: &str = "Suggested";
+/// Actions pinned in the Suggested section, in display order: `(action_id, label)`.
+const SUGGESTED: [(&str, &str); 7] = [
+    ("session.list", "Switch session"),
+    ("session.new", "New session"),
+    ("model.list", "Switch model"),
+    ("variant.list", "Switch effort"),
+    ("agent.list", "Switch specialist"),
+    ("provider.connect", "Connect provider"),
+    ("theme.switch", "Switch theme"),
+];
+
 /// The slash commands' group in the palette, and the groups' order.
 pub const SLASH_GROUP: &str = "Commands";
 /// How long after a slash command its report still opens a popup.
 const REPORT_WINDOW: Duration = Duration::from_secs(60);
 
-pub const PALETTE_GROUPS: [&str; 7] = ["App", "Session", SLASH_GROUP, "Agent", "System", "Prompt", "Input"];
+pub const PALETTE_GROUPS: [&str; 8] = [SUGGESTED_GROUP, "App", "Session", SLASH_GROUP, "Agent", "System", "Prompt", "Input"];
 
 fn first_line(s: &str) -> &str {
     s.lines().next().unwrap_or("")
@@ -479,13 +543,18 @@ impl App {
             dialog: None,
             search: None,
             queue: Vec::new(),
+            queue_owner: None,
+            drafts: BTreeMap::new(),
+            existing: BTreeSet::new(),
             link: Link::Connecting,
             notice: None,
             scroll: 0,
+            max_scroll: Cell::new(None),
             armed: None,
             leader: None,
             asides: 0,
             files: None,
+            files_dir: None,
             input_cols: 80,
             input_area: Cell::new(None),
             tick: 0,
@@ -529,9 +598,12 @@ impl App {
             next_specialist: None,
             preview: None,
             picker: None,
+            permissions: None,
+            permissions_error: None,
             tab_hits: RefCell::new(Vec::new()),
             hits: RefCell::new(crate::mouse::Hits::default()),
             mouse_skip: None,
+            last_mouse: None,
             start_error: None,
         }
     }
@@ -814,16 +886,32 @@ impl App {
 
     /// `session.start` answered: this is the session the prompt goes to once it is idle.
     pub fn started(&mut self, id: String) -> Vec<Action> {
+        self.show_started(id, true)
+    }
+
+    /// A tab on a session that already exists (reopened from history, watched, moved): it keeps its own effort and
+    /// specialist, and the ones picked for the next new session wait for that one (PR 88 finding 58).
+    fn opened_existing(&mut self, id: String) -> Vec<Action> {
+        self.existing.insert(id.clone());
+        self.show_started(id, false)
+    }
+
+    fn show_started(&mut self, id: String, fresh: bool) -> Vec<Action> {
         self.starting = false;
         self.tabs.open(&id);
+        if self.queue_owner.is_none() {
+            self.queue_owner = Some(id.clone());
+        }
         self.session = Some(id);
         self.scroll = 0;
         // The effort the model list set for the model this session started on goes first.
-        if let Some(e) = self.next_effort.take() {
-            self.queue.insert(0, format!("/effort {e}"));
-        }
-        if let Some(name) = self.next_specialist.take() {
-            self.queue.insert(0, format!("/specialist {name}"));
+        if fresh {
+            if let Some(e) = self.next_effort.take() {
+                self.queue.insert(0, format!("/effort {e}"));
+            }
+            if let Some(name) = self.next_specialist.take() {
+                self.queue.insert(0, format!("/specialist {name}"));
+            }
         }
         self.flush()
     }
@@ -834,11 +922,21 @@ impl App {
             return Vec::new();
         }
         self.tabs.open(&id);
+        let held = self.drafts.remove(&id);
         self.session = Some(id);
         self.scroll = 0;
         self.options = None;
         self.armed = None;
+        if let Some(text) = held {
+            self.put_back(&text);
+        }
         self.live().map(|session| vec![Action::Options { session, wake: false }]).unwrap_or_default()
+    }
+
+    /// An undone prompt comes back ahead of anything typed since.
+    fn put_back(&mut self, text: &str) {
+        let now = self.editor.text().to_string();
+        self.editor.set(&if now.is_empty() { text.to_string() } else { format!("{text}\n{now}") });
     }
 
     fn show(&mut self, id: Option<String>) -> Vec<Action> {
@@ -916,6 +1014,9 @@ impl App {
             let now = self.editor.text().to_string();
             self.editor.set(&if now.is_empty() { text } else { format!("{text}\n{now}") });
         }
+        if message.contains("untrusted workspace") {
+            self.dialog = Some(Dialog::Trust { cwd: self.cwd.clone() });
+        }
         self.notice = Some(message);
     }
 
@@ -943,6 +1044,18 @@ impl App {
         }
         if matches!(event.data, EventData::TurnEnd) {
             self.tabs.finished(&event.session, self.session.as_deref());
+            // A turn's tools may have added, moved or removed files: the next `@` lists them again.
+            self.files = None;
+        }
+        if let EventData::PromptSet { text } = &event.data {
+            if Some(&event.session) != self.session.as_ref() && !text.is_empty() {
+                let held = self.drafts.entry(event.session.clone()).or_default();
+                *held = if held.is_empty() { text.clone() } else { format!("{text}\n{held}") };
+                return Vec::new();
+            }
+        }
+        if Some(&event.session) != self.session.as_ref() && self.queue_owner.as_ref() == Some(&event.session) && matches!(event.data, EventData::SessionStatus { .. }) {
+            return self.flush();
         }
         if Some(&event.session) == self.session.as_ref() {
             if let EventData::Report { text, context, .. } = &event.data {
@@ -960,8 +1073,7 @@ impl App {
                 if text.is_empty() {
                     return Vec::new();
                 }
-                let now = self.editor.text().to_string();
-                self.editor.set(&if now.is_empty() { text.clone() } else { format!("{text}\n{now}") });
+                self.put_back(text);
                 return self.refresh_menu();
             }
             if let EventData::SessionStatus { session } = &event.data {
@@ -981,9 +1093,18 @@ impl App {
         Vec::new()
     }
 
-    pub fn on_files(&mut self, files: Vec<String>) -> Vec<Action> {
+    pub fn on_files(&mut self, dir: String, files: Vec<String>) -> Vec<Action> {
+        // A list for a directory no longer shown is dropped: the next `@` lists the right one.
+        if self.files_dir.as_deref() != Some(dir.as_str()) {
+            return Vec::new();
+        }
         self.files = Some(files);
         self.refresh_menu()
+    }
+
+    /// The directory the shown session works in (a worktree, another project), or the launch directory with none.
+    pub fn work_dir(&self) -> String {
+        self.current().map_or_else(|| self.cwd.clone(), |s| s.summary.cwd.clone())
     }
 
     /// The config layers' key bindings (`config.keybinds`). What cannot be read is shown, and the rest applies.
@@ -1061,6 +1182,8 @@ impl App {
         usage
             .or_else(|| self.options.as_ref().map(|o| o.model.clone()))
             .filter(|m| !m.is_empty())
+            // An open tab that has not answered yet (an archived one reopened) names its own model, not a new session's.
+            .or_else(|| self.current().map(|s| s.summary.model.clone()).filter(|m| !m.is_empty()))
             .or_else(|| self.next_model.clone())
             .or_else(|| self.defaults.as_ref().map(|d| d.model.clone()).filter(|m| !m.is_empty()))
     }
@@ -1068,20 +1191,26 @@ impl App {
     pub fn effort_now(&self) -> Option<String> {
         let usage = self.current().and_then(|s| s.usage.as_ref()).and_then(|u| u.effort.clone());
         let live = usage.or_else(|| self.options.as_ref().and_then(|o| o.effort.clone())).filter(|e| !e.is_empty());
-        // #58 item 10: before a session answers, the effort a new one would start with.
-        if live.is_some() || self.options.is_some() {
+        // #58 item 10: before a session answers, the effort a new one would start with. A tab on an existing session
+        // is not a new one: until it says, its effort is unknown (PR 88 finding 59).
+        if live.is_some() || self.options.is_some() || self.on_existing() {
             return live;
         }
         self.next_effort.clone().or_else(|| self.defaults.as_ref().map(|d| d.effort.clone()).filter(|e| !e.is_empty()))
     }
 
+    /// Whether the tab shown is on a session that existed before this TUI opened it.
+    fn on_existing(&self) -> bool {
+        self.session.as_ref().is_some_and(|id| self.existing.contains(id))
+    }
+
     /// The specialist in use, else the one a new session starts as.
     pub fn specialist_now(&self) -> Option<String> {
-        self.options
-            .as_ref()
-            .map(|o| o.specialist.clone())
-            .filter(|s| !s.is_empty())
-            .or_else(|| self.next_specialist.clone())
+        let live = self.options.as_ref().map(|o| o.specialist.clone()).filter(|s| !s.is_empty());
+        if live.is_some() || self.on_existing() {
+            return live;
+        }
+        live.or_else(|| self.next_specialist.clone())
             .or_else(|| self.defaults.as_ref().map(|d| d.specialist.clone()).filter(|s| !s.is_empty()))
     }
 
@@ -1098,6 +1227,22 @@ impl App {
     /// A live session to send a command to, and a refresh of the lists for it.
     pub(crate) fn live(&self) -> Option<String> {
         self.session.clone().filter(|_| self.link == Link::Ready && matches!(self.status(), Some(s) if s != SessionStatus::Starting && s != SessionStatus::Closed))
+    }
+
+    /// Opens `/themes` with one row per theme family, preserving the active palette's variant for its family.
+    fn open_themes(&mut self) -> Vec<Action> {
+        let cur = theme::c();
+        let variants: Vec<usize> = theme::FAMILIES
+            .iter()
+            .map(|&f| {
+                if f == cur.family {
+                    theme::family_variants(f).iter().position(|p| p.name == cur.name).unwrap_or(0)
+                } else {
+                    theme::default_variant(f)
+                }
+            })
+            .collect();
+        self.open_list(List::Themes { initial: cur.name, variants })
     }
 
     /// Opens a list on the row in use, and asks the session for fresh lists.
@@ -1193,7 +1338,34 @@ impl App {
                 o.map(|o| o.specialists.iter().map(|s| row(s.name.clone(), s.name.clone(), s.description.clone(), "", now.as_deref() == Some(s.name.as_str()), false)).collect())
                     .unwrap_or_default()
             }
-            List::Themes { initial } => theme::PALETTES.iter().map(|p| row(p.name.into(), p.name.into(), if p.light() { "light".into() } else { "dark".into() }, "", p.name == *initial, false)).collect(),
+            List::Themes { initial, variants } => {
+                let init_family = theme::index(initial).map(|i| theme::PALETTES[i].family);
+                if query.is_empty() {
+                    return theme::FAMILIES
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, &family)| {
+                            let vs = theme::family_variants(family);
+                            let v = variants.get(i).copied().unwrap_or(0).min(vs.len().saturating_sub(1));
+                            let p = vs.get(v)?;
+                            let detail = if vs.len() > 1 { format!("← {} →", p.variant) } else { p.variant.to_string() };
+                            Some(row(p.name.into(), family.into(), detail, "", init_family == Some(family), false))
+                        })
+                        .collect();
+                }
+                let mut scored: Vec<(u32, Row)> = theme::PALETTES
+                    .iter()
+                    .filter_map(|p| {
+                        let s = menu::score(query, p.name)
+                            .or_else(|| menu::score(query, p.family))
+                            .or_else(|| menu::score(query, p.variant))?;
+                        let r = row(p.name.into(), p.family.into(), p.variant.into(), "", p.name == *initial, false);
+                        Some((s, r))
+                    })
+                    .collect();
+                scored.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+                return scored.into_iter().map(|(_, r)| r).collect();
+            }
             List::Providers => {
                 // "Add a custom provider…" asks for an endpoint of one's own, then its key. The rest come from the
                 // server, so the list is whole before any session opens; a configured provider is marked.
@@ -1223,7 +1395,7 @@ impl App {
         let n = rows.len();
         let chosen = rows.get(selected).cloned();
         if has("dialog.close") {
-            if let List::Themes { initial } = list {
+            if let List::Themes { initial, .. } = list {
                 theme::set(initial);
             }
             self.dialog = None;
@@ -1262,15 +1434,35 @@ impl App {
                 return Vec::new();
             }
         }
-        let before = (query.clone(), selected);
-        select(key, ids, Some(&mut query), &mut selected, n, page);
-        // `dialog-theme-list.tsx`: the theme under the cursor shows at once; with an empty query, the first again.
-        if let List::Themes { initial } = list {
+        if let List::Themes { initial, mut variants } = list {
+            if query.is_empty() && matches!(key.code, KeyCode::Left | KeyCode::Right) {
+                if let Some(&family) = theme::FAMILIES.get(selected) {
+                    let vs = theme::family_variants(family);
+                    if !vs.is_empty() {
+                        if variants.len() <= selected {
+                            variants.resize(theme::FAMILIES.len(), 0);
+                        }
+                        let cur = variants[selected].min(vs.len() - 1);
+                        let next = if key.code == KeyCode::Left { (cur + vs.len() - 1) % vs.len() } else { (cur + 1) % vs.len() };
+                        variants[selected] = next;
+                        theme::set(vs[next].name);
+                    }
+                }
+                self.dialog = Some(Dialog::List { list: List::Themes { initial, variants }, query, selected });
+                return Vec::new();
+            }
+            let list = List::Themes { initial, variants };
+            let before = (query.clone(), selected);
+            select(key, ids, Some(&mut query), &mut selected, n, page);
+            // `dialog-theme-list.tsx`: the theme under the cursor shows at once; with an empty query, the first again.
             if (query.clone(), selected) != before {
                 let rows = self.list_rows(&list, &query);
                 theme::set(rows.get(selected).map_or(initial, |r| r.value.as_str()));
             }
+            self.dialog = Some(Dialog::List { list, query, selected });
+            return Vec::new();
         }
+        select(key, ids, Some(&mut query), &mut selected, n, page);
         self.dialog = Some(Dialog::List { list, query, selected });
         Vec::new()
     }
@@ -1468,7 +1660,7 @@ impl App {
                 if let Some(old) = replaces {
                     self.tabs.close(&old);
                 }
-                return self.started(v["id"].as_str().unwrap_or_default().to_string());
+                return self.opened_existing(v["id"].as_str().unwrap_or_default().to_string());
             }
             Then::Notice(text) => self.toast(ToastKind::Info, text.into()),
             Then::Providers => match serde_json::from_value::<lykos_client::ProvidersResult>(v) {
@@ -1535,6 +1727,29 @@ impl App {
             Then::Diff => self.on_diff(Ok(v)),
             Then::Quiet => {}
             Then::JobLog(id) => self.on_job_log(&id, Ok(v)),
+            Then::Permissions => {
+                let state = PermissionsState {
+                    mode: v["mode"].as_str().unwrap_or("manual").to_string(),
+                    outside_read: v["outside"]["read"].as_str().unwrap_or("ask").to_string(),
+                    outside_write: v["outside"]["write"].as_str().unwrap_or("ask").to_string(),
+                    extra_dirs: serde_json::from_value(v["extraDirs"].clone()).unwrap_or_default(),
+                    allow: serde_json::from_value(v["allow"].clone()).unwrap_or_default(),
+                };
+                self.permissions = Some(state);
+                self.permissions_error = None;
+                let n = self.permission_rows().len();
+                if let Some(Dialog::Permissions { selected, confirm }) = &mut self.dialog {
+                    *selected = (*selected).min(n.saturating_sub(1));
+                    *confirm = None;
+                }
+            }
+            Then::Trusted => {
+                self.notice = None;
+                self.toast(ToastKind::Success, "Workspace trusted".into());
+                if self.session.is_none() && !self.editor.is_empty() {
+                    return self.submit();
+                }
+            }
         }
         Vec::new()
     }
@@ -1551,6 +1766,11 @@ impl App {
             }
             Then::Skills => {
                 self.skill_list.get_or_insert_with(Vec::new);
+            }
+            // Never a made-up Manual with empty lists: the popup says the settings could not be read or saved.
+            Then::Permissions => {
+                self.permissions_error = Some(e.to_string());
+                self.toast(ToastKind::Error, format!("Permissions: {e}"));
             }
             Then::History | Then::Navigate(_) => {
                 self.past.get_or_insert_with(Past::default);
@@ -1873,6 +2093,7 @@ impl App {
         if ids.contains(&"dialog.close") {
             self.dialog = match purpose {
                 Purpose::Worktree => Some(Dialog::Worktrees { selected: 0, confirm: None }),
+                Purpose::PermissionDir => Some(Dialog::Permissions { selected: 0, confirm: None }),
                 _ => None,
             };
             return Vec::new();
@@ -1902,6 +2123,10 @@ impl App {
                     Some(session) => vec![Action::Call { method: "session.move", params: json!({ "session": session, "cwd": value }), then: Then::Started { replaces: Some(session) } }],
                     None => self.need_session(),
                 },
+                Purpose::PermissionDir => {
+                    self.dialog = Some(Dialog::Permissions { selected: 0, confirm: None });
+                    self.set_permission(format!("dir add {value}"))
+                }
             };
         }
         if key.code == KeyCode::Backspace {
@@ -2075,8 +2300,36 @@ impl App {
 
     /// Sends the first queued prompt once there is a connection and an idle session for it, starting one if none.
     fn flush(&mut self) -> Vec<Action> {
-        if self.queue.is_empty() || self.link != Link::Ready {
+        if self.queue.is_empty() {
+            self.queue_owner = None;
             return Vec::new();
+        }
+        if self.link != Link::Ready {
+            return Vec::new();
+        }
+        // The queue goes to the session it was typed for, whichever tab is shown.
+        if let Some(owner) = self.queue_owner.clone() {
+            match self.store.sessions.get(&owner).map(|s| s.summary.status) {
+                Some(SessionStatus::Idle) => {
+                    let text = self.queue.remove(0);
+                    if self.queue.is_empty() {
+                        self.queue_owner = None;
+                    }
+                    return vec![Action::Prompt { session: owner, text }];
+                }
+                // Closed: what was queued for it comes back to the prompt rather than going to another session.
+                Some(SessionStatus::Closed) => {
+                    let text = self.queue.drain(..).collect::<Vec<_>>().join("
+");
+                    self.queue_owner = None;
+                    let now = self.editor.text().to_string();
+                    self.editor.set(&if now.is_empty() { text } else { format!("{text}
+{now}") });
+                    self.toast(ToastKind::Info, "The session these prompts were queued for closed: they are back in the prompt".into());
+                    return self.refresh_menu();
+                }
+                _ => return Vec::new(),
+            }
         }
         // A session that closed (its child exited) takes no more prompts: the next one starts a new session.
         if self.status() == Some(SessionStatus::Closed) {
@@ -2152,28 +2405,46 @@ impl App {
 
     pub fn on_scroll(&mut self, up: bool, rows: usize) {
         self.settle();
+        let dialog_max = self.hits.borrow().dialog_max_scroll;
         if let Some(Dialog::Aside { scroll, .. } | Dialog::Context { scroll, .. }) = &mut self.dialog {
-            *scroll = if up { scroll.saturating_sub(rows) } else { scroll.saturating_add(rows).min(200) };
+            let max = dialog_max.unwrap_or(200);
+            let cur = (*scroll).min(max);
+            *scroll = if up { cur.saturating_sub(rows) } else { cur.saturating_add(rows).min(max) };
             return;
         }
         if matches!(self.dialog, Some(Dialog::Help { .. })) {
-            let last = self.help_rows().saturating_sub(1);
+            let max = dialog_max.unwrap_or_else(|| self.help_rows().saturating_sub(1));
             if let Some(Dialog::Help { scroll }) = &mut self.dialog {
-                *scroll = if up { scroll.saturating_sub(rows) } else { scroll.saturating_add(rows).min(last) };
+                let cur = (*scroll).min(max);
+                *scroll = if up { cur.saturating_sub(rows) } else { cur.saturating_add(rows).min(max) };
             }
             return;
         }
         // The output view counts from its end.
         if let Some(Dialog::Output { scroll, .. }) = &mut self.dialog {
-            *scroll = if up { scroll.saturating_add(rows) } else { scroll.saturating_sub(rows) };
+            let cur = dialog_max.map_or(*scroll, |m| (*scroll).min(m));
+            *scroll = if up {
+                let next = cur.saturating_add(rows);
+                dialog_max.map_or(next, |m| next.min(m))
+            } else {
+                cur.saturating_sub(rows)
+            };
             return;
         }
         self.scroll_chat(up, rows);
     }
 
-    /// Scrolls the transcript, whatever is open over it.
+    /// Scrolls the transcript, whatever is open over it, clamped to the last drawn scroll range.
     pub fn scroll_chat(&mut self, up: bool, rows: usize) {
-        self.scroll = if up { self.scroll.saturating_add(rows) } else { self.scroll.saturating_sub(rows) };
+        self.settle();
+        let max = self.max_scroll.get();
+        let cur = max.map_or(self.scroll, |m| self.scroll.min(m));
+        self.scroll = if up {
+            let next = cur.saturating_add(rows);
+            max.map_or(next, |m| next.min(m))
+        } else {
+            cur.saturating_sub(rows)
+        };
         self.nav = None;
     }
 
@@ -2264,9 +2535,11 @@ impl App {
             return Vec::new();
         }
         self.settle();
-        self.mouse_skip = None;
-        if let Some(m) = self.menu.as_mut() {
-            m.pinned = None;
+        if !matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown) {
+            self.mouse_skip = None;
+            if let Some(m) = self.menu.as_mut() {
+                m.pinned = None;
+            }
         }
         if let Some(out) = self.selection_key(&key) {
             return out;
@@ -2435,7 +2708,7 @@ impl App {
             "session.half.page.up" => self.on_scroll(true, (page / 2).max(1)),
             "session.half.page.down" => self.on_scroll(false, (page / 2).max(1)),
             "session.first" => {
-                self.scroll = usize::MAX / 2;
+                self.scroll = self.max_scroll.get().unwrap_or(usize::MAX / 2);
                 self.nav = None;
             }
             "session.last" => {
@@ -2462,11 +2735,11 @@ impl App {
             "provider.connect" => return Some(self.open_list(List::Providers)),
             "app.server.restart" => return Some(self.restart_server()),
             "lykos.mode" => return Some(self.command("/mode".into())),
-            "lykos.permissions" => return Some(self.command("/permissions".into())),
+            "lykos.permissions" => return Some(self.open_permissions()),
             "lykos.output_style" => return Some(self.command("/output-style".into())),
             "lykos.codemode" => return Some(self.command("/codemode".into())),
             "lykos.credential" => return Some(self.command("/credential".into())),
-            "theme.switch" => return Some(self.open_list(List::Themes { initial: theme::c().name })),
+            "theme.switch" => return Some(self.open_themes()),
             "theme.switch_mode" => self.switch_mode(),
             "usage.show" => self.dialog = Some(Dialog::Info { info: Info::Usage }),
             "mcp.list" => self.dialog = Some(Dialog::Info { info: Info::Mcp }),
@@ -2565,6 +2838,19 @@ impl App {
             Dialog::Sessions { query, selected, all, confirm } => return self.sessions_key(key, &ids, query, selected, all, confirm, page),
             Dialog::Timeline { query, selected } => return self.timeline_key(key, &ids, query, selected, page),
             Dialog::Worktrees { selected, confirm } => return self.worktrees_key(key, &ids, selected, confirm, page),
+            Dialog::Permissions { selected, confirm } => return self.permissions_key(key, &ids, selected, confirm),
+            Dialog::Trust { cwd } => {
+                if has("dialog.close") || matches!(key.code, KeyCode::Char('n' | 'N')) {
+                    self.dialog = None;
+                    return Vec::new();
+                }
+                if has("dialog.select.submit") || matches!(key.code, KeyCode::Char('y' | 'Y')) {
+                    self.dialog = None;
+                    return vec![Action::Call { method: "workspace.trust", params: json!({ "cwd": cwd }), then: Then::Trusted }];
+                }
+                self.dialog = Some(Dialog::Trust { cwd });
+                return Vec::new();
+            }
             Dialog::Input { title, text, purpose } => return self.input_key(key, &ids, title, text, purpose),
             _ => {}
         }
@@ -2583,7 +2869,7 @@ impl App {
                     return self.message_action(item, selected);
                 }
             }
-            Dialog::Palette { .. } | Dialog::Skills { .. } | Dialog::Provider(_) | Dialog::Login(_) | Dialog::Accounts { .. } | Dialog::ModelPicker { .. } | Dialog::List { .. } | Dialog::Sessions { .. } | Dialog::Timeline { .. } | Dialog::Worktrees { .. } | Dialog::Input { .. } => {}
+            Dialog::Palette { .. } | Dialog::Skills { .. } | Dialog::Provider(_) | Dialog::Login(_) | Dialog::Accounts { .. } | Dialog::ModelPicker { .. } | Dialog::List { .. } | Dialog::Sessions { .. } | Dialog::Timeline { .. } | Dialog::Worktrees { .. } | Dialog::Permissions { .. } | Dialog::Trust { .. } | Dialog::Input { .. } => {}
             Dialog::Output { .. } => {
                 if has("dialog.select.submit") {
                     self.dialog = None;
@@ -2645,7 +2931,7 @@ impl App {
                     // Steers the turn with it now.
                     let text = self.queue.remove(selected);
                     self.close_if_empty(n - 1, selected);
-                    return match (self.session.clone(), self.link == Link::Ready) {
+                    return match (self.queue_owner.clone().or_else(|| self.session.clone()), self.link == Link::Ready) {
                         (Some(session), true) => vec![Action::Prompt { session, text }],
                         _ => {
                             self.queue.insert(0, text);
@@ -2760,8 +3046,18 @@ impl App {
         let rows = actions.into_iter().chain(std::iter::once(skills_row)).chain(commands);
         if query.is_empty() {
             let mut all: Vec<PaletteRow> = rows.collect();
+            let suggested: Vec<PaletteRow> = SUGGESTED
+                .iter()
+                .filter_map(|&(id, title)| {
+                    all.iter().find(|r| r.id == id).map(|r| PaletteRow {
+                        title: title.to_string(),
+                        group: SUGGESTED_GROUP,
+                        ..r.clone()
+                    })
+                })
+                .collect();
             all.sort_by_key(|r| PALETTE_GROUPS.iter().position(|g| *g == r.group));
-            return all;
+            return suggested.into_iter().chain(all).collect();
         }
         let mut scored: Vec<(u32, PaletteRow)> = rows
             .filter_map(|r| {
@@ -3118,9 +3414,11 @@ impl App {
         let entries = match trigger {
             Trigger::Slash => menu::commands(&query, self.current().map_or(&[][..], |s| &s.commands)),
             Trigger::At => {
-                if self.files.is_none() {
+                let dir = self.work_dir();
+                if self.files.is_none() || self.files_dir.as_deref() != Some(dir.as_str()) {
                     self.files = Some(Vec::new());
-                    out.push(Action::ListFiles);
+                    self.files_dir = Some(dir.clone());
+                    out.push(Action::ListFiles(dir));
                 }
                 menu::files(&query, self.files.as_deref().unwrap_or(&[]))
             }
@@ -3158,12 +3456,13 @@ impl App {
             Local::Models => return self.open_list(List::Models),
             Local::Effort => return self.open_list(List::Efforts),
             Local::Agents => return self.open_list(List::Agents),
-            Local::Themes => return self.open_list(List::Themes { initial: theme::c().name }),
+            Local::Themes => return self.open_themes(),
             Local::Connect => return self.open_list(List::Providers),
             Local::Status => self.dialog = Some(Dialog::Info { info: Info::Status }),
             Local::Context => return self.open_context(),
             Local::Usage => self.dialog = Some(Dialog::Info { info: Info::Usage }),
             Local::Mcps => self.dialog = Some(Dialog::Info { info: Info::Mcp }),
+            Local::Permissions => return self.open_permissions(),
             Local::Debug => self.dialog = Some(Dialog::Info { info: Info::Debug }),
             Local::Run(id) => return self.run_session(id).unwrap_or_default(),
         }
@@ -3177,6 +3476,128 @@ impl App {
             (Some(session), Some(SessionStatus::Idle)) if self.link == Link::Ready => vec![Action::Prompt { session, text: "/context".into() }],
             _ => Vec::new(),
         }
+    }
+
+    /// `/permissions`: opens the interactive permissions popup and fetches the project's persisted settings.
+    pub fn open_permissions(&mut self) -> Vec<Action> {
+        self.dialog = Some(Dialog::Permissions { selected: 0, confirm: None });
+        // What another project's popup read is not this one's.
+        self.permissions = None;
+        self.permissions_error = None;
+        vec![Action::Call { method: "permissions.get", params: json!({ "cwd": self.work_dir() }), then: Then::Permissions }]
+    }
+
+    /// The interactive rows of `Dialog::Permissions`, in display order.
+    pub fn permission_rows(&self) -> Vec<PermRow> {
+        let Some(p) = &self.permissions else { return Vec::new() };
+        let mut rows = vec![PermRow::Mode, PermRow::OutsideRead, PermRow::OutsideWrite];
+        for dir in &p.extra_dirs {
+            rows.push(PermRow::ExtraDir(dir.clone()));
+        }
+        rows.push(PermRow::AddDir);
+        for pat in &p.allow {
+            rows.push(PermRow::Allow(pat.clone()));
+        }
+        if !p.allow.is_empty() {
+            rows.push(PermRow::RevokeAll);
+        }
+        rows
+    }
+
+    /// Persists a `/permissions <args>` change through the server, which hands it to every running session of the
+    /// project at once (never as a prompt, which would wait behind a turn).
+    fn set_permission(&mut self, args: String) -> Vec<Action> {
+        vec![Action::Call { method: "permissions.set", params: json!({ "cwd": self.work_dir(), "args": args }), then: Then::Permissions }]
+    }
+
+    fn permissions_key(&mut self, key: &KeyEvent, ids: &[&str], mut selected: usize, mut confirm: Option<String>) -> Vec<Action> {
+        let has = |id: &str| ids.contains(&id);
+        let rows = self.permission_rows();
+        let n = rows.len();
+        if has("dialog.close") {
+            self.dialog = None;
+            return Vec::new();
+        }
+        let cycle = |cur: &str, vals: &[&str], back: bool| -> String {
+            let i = vals.iter().position(|v| *v == cur).unwrap_or(0);
+            let next = if back { (i + vals.len() - 1) % vals.len() } else { (i + 1) % vals.len() };
+            vals[next].to_string()
+        };
+        if has("dialog.select.submit") || matches!(key.code, KeyCode::Left | KeyCode::Right) {
+            let back = key.code == KeyCode::Left;
+            if let (Some(row), Some(p)) = (rows.get(selected), self.permissions.clone()) {
+                match row {
+                    PermRow::Mode => {
+                        let next = cycle(&p.mode, &["manual", "accept-edits", "auto"], back);
+                        self.dialog = Some(Dialog::Permissions { selected, confirm: None });
+                        return self.set_permission(format!("mode {next}"));
+                    }
+                    PermRow::OutsideRead => {
+                        let next = cycle(&p.outside_read, &["allow", "ask", "deny"], back);
+                        self.dialog = Some(Dialog::Permissions { selected, confirm: None });
+                        return self.set_permission(format!("outside read {next}"));
+                    }
+                    PermRow::OutsideWrite => {
+                        let next = cycle(&p.outside_write, &["allow", "ask", "deny"], back);
+                        self.dialog = Some(Dialog::Permissions { selected, confirm: None });
+                        return self.set_permission(format!("outside write {next}"));
+                    }
+                    PermRow::AddDir if has("dialog.select.submit") => {
+                        self.dialog = Some(Dialog::Input { title: "Add extra directory".into(), text: String::new(), purpose: Purpose::PermissionDir });
+                        return Vec::new();
+                    }
+                    PermRow::RevokeAll if has("dialog.select.submit") => {
+                        if confirm.as_deref() == Some("all") {
+                            self.dialog = Some(Dialog::Permissions { selected: 0, confirm: None });
+                            return self.set_permission("revoke all".into());
+                        }
+                        self.dialog = Some(Dialog::Permissions { selected, confirm: Some("all".into()) });
+                        return Vec::new();
+                    }
+                    _ => {}
+                }
+            }
+            self.dialog = Some(Dialog::Permissions { selected, confirm });
+            return Vec::new();
+        }
+        if matches!(key.code, KeyCode::Char('d') | KeyCode::Delete) {
+            if let Some(row) = rows.get(selected) {
+                match row {
+                    PermRow::ExtraDir(path) => {
+                        let path = path.clone();
+                        self.dialog = Some(Dialog::Permissions { selected, confirm: None });
+                        return self.set_permission(format!("dir remove {path}"));
+                    }
+                    PermRow::Allow(pat) => {
+                        let pat = pat.clone();
+                        self.dialog = Some(Dialog::Permissions { selected, confirm: None });
+                        return self.set_permission(format!("revoke {pat}"));
+                    }
+                    PermRow::RevokeAll => {
+                        if confirm.as_deref() == Some("all") {
+                            self.dialog = Some(Dialog::Permissions { selected: 0, confirm: None });
+                            return self.set_permission("revoke all".into());
+                        }
+                        confirm = Some("all".into());
+                    }
+                    _ => {}
+                }
+            }
+        } else if has("dialog.select.prev") && n > 0 {
+            selected = (selected + n - 1) % n;
+            confirm = None;
+        } else if has("dialog.select.next") && n > 0 {
+            selected = (selected + 1) % n;
+            confirm = None;
+        } else if has("dialog.select.home") {
+            selected = 0;
+            confirm = None;
+        } else if has("dialog.select.end") {
+            selected = n.saturating_sub(1);
+            confirm = None;
+        }
+        self.dialog = Some(Dialog::Permissions { selected, confirm });
+        Vec::new()
     }
 
     /// OpenCode `component/prompt/index.tsx`: up first moves through the input's rows; on the top row it goes to
@@ -3260,8 +3681,16 @@ impl App {
                 return vec![Action::Prompt { session: id, text }];
             }
         }
-        self.queue.push(text);
+        self.enqueue(text);
         self.flush()
+    }
+
+    /// Queues a prompt for the session shown now (or for the one about to start).
+    fn enqueue(&mut self, text: String) {
+        if self.queue.is_empty() {
+            self.queue_owner = self.session.clone().filter(|_| self.status() != Some(SessionStatus::Closed));
+        }
+        self.queue.push(text);
     }
 
     /// <leader>return: the prompt waits for the turn to end, then goes as the next one.
@@ -3270,7 +3699,7 @@ impl App {
         if let Some(out) = self.slash_here(&text) {
             return out;
         }
-        self.queue.push(text);
+        self.enqueue(text);
         self.flush()
     }
 
@@ -3618,6 +4047,46 @@ mod tests {
         assert_eq!(app.request_ui().selected, 0);
     }
 
+    fn status_of(app: &mut App, id: &str, seq: u64, status: SessionStatus) -> Vec<Action> {
+        let summary = SessionSummary {
+            id: id.into(),
+            cwd: "/w".into(),
+            status,
+            model: "m1".into(),
+            title: None,
+            started_at: "2026-11-23T00:00:00Z".into(),
+            origin: "tui".into(),
+            ledger_session_id: None,
+        };
+        app.on_event(&Event { event: "session.status".into(), session: id.into(), seq, data: EventData::SessionStatus { session: summary } })
+    }
+
+    #[test]
+    fn a_prompt_queued_in_one_tab_goes_to_that_session_after_switching_tabs() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        typed(&mut app, "for s1");
+        press(&mut app, ctrl('x'));
+        press(&mut app, key(KeyCode::Enter));
+        assert_eq!(app.queue, ["for s1"]);
+        app.started("s2".into());
+        assert_eq!(status_of(&mut app, "s2", 1, SessionStatus::Idle), vec![], "the shown tab never takes another's queue");
+        assert_eq!(status_of(&mut app, "s1", 3, SessionStatus::Idle), vec![Action::Prompt { session: "s1".into(), text: "for s1".into() }]);
+        assert!(app.queue.is_empty() && app.queue_owner.is_none());
+    }
+
+    #[test]
+    fn a_prompt_queued_for_a_session_that_closes_comes_back_to_the_prompt() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        typed(&mut app, "lost?");
+        press(&mut app, ctrl('x'));
+        press(&mut app, key(KeyCode::Enter));
+        assert_eq!(status(&mut app, 3, SessionStatus::Closed), vec![]);
+        assert!(app.queue.is_empty() && !app.starting, "no fresh session takes it");
+        assert_eq!(app.editor.text(), "lost?");
+    }
+
     #[test]
     fn enter_steers_and_leader_return_queues_until_the_turn_ends() {
         let mut app = idle();
@@ -3662,7 +4131,9 @@ mod tests {
         press(&mut app, ctrl('p'));
         assert_eq!(app.dialog, Some(Dialog::Palette { query: String::new(), selected: 0 }));
         let all = app.palette("");
-        assert!(all.iter().any(|d| d.id == "input.select.all") && all.iter().all(|d| d.id != "command.palette.show" && (keymap::in_palette(d.group) || d.group == SLASH_GROUP)));
+        assert!(all.iter().any(|d| d.id == "input.select.all") && all.iter().all(|d| d.id != "command.palette.show" && (keymap::in_palette(d.group) || d.group == SLASH_GROUP || d.group == SUGGESTED_GROUP)));
+        let suggested: Vec<&str> = all.iter().take_while(|d| d.group == SUGGESTED_GROUP).map(|d| d.title.as_str()).collect();
+        assert_eq!(suggested[..4], ["Switch session", "New session", "Switch model", "Switch effort"], "suggested actions come first");
         assert!(all.iter().any(|d| d.slash.as_ref().is_some_and(|e| e.label == "/model")), "the slash commands are listed too");
         let groups: Vec<&str> = all.iter().map(|d| d.group).fold(Vec::new(), |mut g, x| {
             if g.last() != Some(&x) {
@@ -3787,12 +4258,25 @@ mod tests {
     }
 
     #[test]
+    fn at_lists_the_shown_sessions_directory_again_after_a_turn_or_a_switch() {
+        let mut app = idle();
+        typed(&mut app, "@");
+        assert_eq!(app.files_dir.as_deref(), Some("/w"));
+        app.on_files("/w".into(), vec!["a.rs".into()]);
+        press(&mut app, key(KeyCode::Esc));
+        app.on_event(&Event { event: "turn.end".into(), session: "s1".into(), seq: 9, data: EventData::TurnEnd });
+        assert!(app.files.is_none(), "a turn may have changed the tree");
+        app.on_files("/elsewhere".into(), vec!["stale".into()]);
+        assert!(app.files.is_none(), "a list for another directory is dropped");
+    }
+
+    #[test]
     fn at_lists_files_once_and_an_image_becomes_an_attachment() {
         let mut app = idle();
         typed(&mut app, "see @");
         assert_eq!(press(&mut app, key(KeyCode::Char('s'))), vec![], "listed once");
         assert_eq!(app.files, Some(vec![]));
-        app.on_files(vec!["src/main.rs".into(), "shot.png".into()]);
+        app.on_files("/w".into(), vec!["src/main.rs".into(), "shot.png".into()]);
         assert_eq!(app.menu.as_ref().unwrap().entries.len(), 2);
         typed(&mut app, "rc");
         press(&mut app, key(KeyCode::Enter));
@@ -4290,6 +4774,11 @@ mod tests {
         let mut app = idle();
         theme::set("sky");
         app.run("theme.switch", Instant::now(), 10);
+        // Right/Left cycle variants of the highlighted family with live preview.
+        press(&mut app, key(KeyCode::Right));
+        assert_eq!(theme::c().name, "sky-high", "right cycles sky to high contrast");
+        press(&mut app, key(KeyCode::Left));
+        assert_eq!(theme::c().name, "sky", "left cycles back to medium contrast");
         press(&mut app, key(KeyCode::Up));
         assert_ne!(theme::c().name, "sky", "the theme under the cursor shows");
         press(&mut app, key(KeyCode::Esc));
@@ -4380,6 +4869,27 @@ mod tests {
     }
 
     #[test]
+    fn a_reopened_session_is_not_sent_the_next_sessions_picks() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.next_effort = Some("high".into());
+        app.next_specialist = Some("debug".into());
+        let out = app.on_reply(Then::Started { replaces: None }, Ok(json!({ "id": "old" })));
+        assert!(!out.iter().any(|a| matches!(a, Action::Prompt { .. })), "nothing is sent to it: {out:?}");
+        assert!(app.queue.is_empty(), "PR 88 finding 58: {:?}", app.queue);
+        assert_eq!(app.next_effort.as_deref(), Some("high"), "the picks wait for the next new session");
+        assert_eq!(app.effort_now(), None, "finding 59: its effort is unknown until it says");
+        assert_eq!(app.specialist_now(), None);
+    }
+
+    #[test]
+    fn a_reopened_tab_names_its_own_model_not_the_next_sessions() {
+        let mut app = two_tabs();
+        app.next_model = Some("other/default".into());
+        assert_eq!(app.model_now().as_deref(), Some("m1"), "PR 88 finding 25");
+    }
+
+    #[test]
     fn a_click_on_a_tab_shows_its_session() {
         let mut app = two_tabs();
         crate::view::draw(&app, &mut lykos_term::Buffer::new(100, 30));
@@ -4432,6 +4942,16 @@ mod tests {
         assert_eq!(app.editor.text(), "do it again\ndraft", "the undone prompt goes ahead of the draft");
         event(&mut app, "s1", 3, EventData::PromptSet { text: String::new() });
         assert_eq!(app.editor.text(), "do it again\ndraft", "a redo's empty text leaves the box alone");
+    }
+
+    #[test]
+    fn an_undone_prompt_from_a_background_tab_waits_for_that_tab() {
+        let mut app = two_tabs();
+        assert_eq!(app.session.as_deref(), Some("s2"));
+        event(&mut app, "s1", 2, EventData::PromptSet { text: "do it again".into() });
+        assert_eq!(app.editor.text(), "", "s2's box is not s1's draft");
+        app.activate("s1".into());
+        assert_eq!(app.editor.text(), "do it again", "the draft arrives with its tab");
     }
 
     #[test]

@@ -34,8 +34,10 @@ import { LoginJobs, type LoginJobsOptions } from "./login-jobs.js";
 import { poolSummary, summaryPoolSizes } from "../credentials/presence.js";
 import { defaultChildCommand, type ChildCommand } from "../delegate/session-process.js";
 import { isWithinRoot } from "../gate/within-root.js";
-import { ensureWorkspaceTrust, WorkspaceTrustError } from "../gate/trust.js";
+import { defaultTrustPath, ensureWorkspaceTrust, recordWorkspaceTrust, WorkspaceTrustError } from "../gate/trust.js";
 import type { InteractionMode } from "../gate/modes.js";
+import { defaultPermissionsPath, loadPermissions } from "../gate/permissions.js";
+import { runPermissionsCommand } from "../gate/permissions-command.js";
 import { workspaceDiff, type DiffMode } from "../git/diff.js";
 import { createNamedWorktree, listNamedWorktrees, removeNamedWorktree } from "../git/worktree.js";
 import { resolveProject } from "../session/identity.js";
@@ -43,7 +45,7 @@ import { type HistoryRow, archiveHistorySession, exportHistorySession, historyRo
 import { engineAddress, ensureEngineDir, readOrCreateKey, type EngineAddress } from "./address.js";
 import type { ChildStartParams, FromChild, ToChild } from "./session-child.js";
 import type { DelegatedWatch } from "./watch.js";
-import { PROTOCOL_VERSION, type AsideResult, type Event, type KeybindsResult, type ProvidersResult, type ProviderModelsResult, type EventData, type SessionOptions, type Method, type Request, type Response, type SessionStatus, type SessionSummary } from "./protocol.js";
+import { PROTOCOL_VERSION, type AsideResult, type Event, type KeybindsResult, type PermissionsResult, type ProvidersResult, type ProviderModelsResult, type EventData, type SessionOptions, type Method, type Request, type Response, type SessionStatus, type SessionSummary } from "./protocol.js";
 import { LineReader, send, serverHandshake } from "./wire.js";
 
 export interface EngineServerOptions {
@@ -554,6 +556,50 @@ export class EngineServer {
       }
       case "session.watch":
         return this.watch(params);
+      case "permissions.get": {
+        const root = resolvePath(needCwd(params, method));
+        const projectId = resolveProject(root).id;
+        const permOpts = { permissionsPath: defaultPermissionsPath(this.opts.globalDir ?? lykosHomeDir()) };
+        const perms = loadPermissions(projectId, permOpts);
+        return {
+          mode: perms.mode ?? "manual",
+          outside: { read: perms.outside.read, write: perms.outside.write },
+          extraDirs: perms.extraDirs,
+          allow: [...perms.allow],
+        } satisfies PermissionsResult;
+      }
+      case "permissions.set": {
+        const root = resolvePath(needCwd(params, method));
+        if (typeof params.args !== "string" || params.args.trim() === "") throw new Error("permissions.set needs args");
+        const projectId = resolveProject(root).id;
+        const permOpts = { permissionsPath: defaultPermissionsPath(this.opts.globalDir ?? lykosHomeDir()) };
+        const res = runPermissionsCommand(params.args, { projectId, opts: permOpts, cwd: root });
+        if (!res.ok) throw new Error(res.report);
+        // Every running session of the project takes the change now, not at its next prompt: a tightened setting
+        // must not wait behind a turn. A session not yet started reads the file when it boots.
+        for (const s of this.sessions.values()) {
+          if (s.child instanceof Shelved || !("pid" in s.child)) continue;
+          if (resolveProject(resolvePath(s.summary.cwd)).id !== projectId) continue;
+          this.toChild(s, { kind: "permissions", ...(res.mode !== undefined ? { mode: res.mode } : {}) });
+        }
+        const perms = loadPermissions(projectId, permOpts);
+        return {
+          mode: perms.mode ?? "manual",
+          outside: { read: perms.outside.read, write: perms.outside.write },
+          extraDirs: perms.extraDirs,
+          allow: [...perms.allow],
+          report: res.report,
+        } satisfies PermissionsResult;
+      }
+      case "workspace.trust": {
+        const root = resolvePath(needCwd(params, method));
+        const trustPath = defaultTrustPath(this.opts.globalDir ?? lykosHomeDir());
+        const decision = recordWorkspaceTrust(root, {
+          trustPath,
+          ...(this.opts.registryPath !== undefined ? { registryPath: this.opts.registryPath } : {}),
+        });
+        return { projectId: decision.projectId, source: decision.source };
+      }
       case "subscribe":
         return this.subscribe(client, params);
       default:
@@ -658,8 +704,22 @@ export class EngineServer {
       this.resuming.delete(resume);
       this.emit(live, { type: "session.status", session: { ...summary } });
       const { emitHistory } = await import("./transcript-events.js");
-      emitHistory(ledgerPath, resume, (data) => this.emit(live, data));
-      this.log(`[${tag}] opened ${resume} in ${cwd} from its transcript`);
+      const shown = emitHistory(ledgerPath, resume, (data) => this.emit(live, data));
+      if (shown !== false) {
+        // PR 88 finding 25: the tab names the model its resume goes on with, the last that answered, not the boot model.
+        if (shown.model !== undefined && typeof params.model !== "string" && shown.model !== summary.model) {
+          summary.model = shown.model;
+          this.emit(live, { type: "session.status", session: { ...summary } });
+        }
+        this.log(`[${tag}] opened ${resume} in ${cwd} from its transcript`);
+      } else {
+        // Nothing to show is not an empty conversation: say so, and start the process now, so its preflight's
+        // refusal (or its own reading of the archive) reaches the client before anything is typed.
+        this.emit(live, { type: "system", text: `error: the transcript of ${resume} could not be read` });
+        this.log(`[${tag}] could not read the transcript of ${resume}; starting it`);
+        this.setStatus(live, "starting");
+        this.spawnChild(live, start, tag, ended);
+      }
       this.checkIdle();
       return summary;
     }
@@ -685,13 +745,33 @@ export class EngineServer {
     child.stderr?.on("data", logLines);
     live.child = child;
     child.on("message", (msg: FromChild) => this.fromChild(live, msg));
+    let over = false;
+    const end = (): void => {
+      if (over) return;
+      over = true;
+      ended();
+    };
     child.once("exit", (code) => {
       this.log(`[${tag}] exited ${String(code)}`);
-      ended();
+      end();
     });
+    // A child that could not start (no executable, no such directory) emits `error` and may never emit `exit`: with
+    // no listener the error would end the whole server. It ends this session alone, saying why.
+    child.on("error", (err) => {
+      this.log(`[${tag}] ${err.message}`);
+      if (child.pid === undefined || child.exitCode !== null) {
+        this.emit(live, { type: "system", text: `error: the session could not start: ${err.message}` });
+        end();
+      }
+    });
+    if (child.pid === undefined) return;
     this.log(`[${tag}] started in ${start.cwd}, pid ${String(child.pid)}`);
     const first: ToChild = { kind: "start", params: start };
-    child.send(first);
+    try {
+      child.send(first);
+    } catch (err) {
+      this.log(`[${tag}] ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   /**

@@ -55,3 +55,25 @@ test("a project in the store reports stored even when the one-run flag is also s
   const decision = await ensureWorkspaceTrust({ workspace, trustPath, trustWorkspace: true, interactive: false });
   assert.equal(decision.source, "stored");
 });
+
+test("PR 88 finding 63: two processes trusting projects at once both keep theirs", async () => {
+  const { spawn } = await import("node:child_process");
+  const { fileURLToPath, pathToFileURL } = await import("node:url");
+  const { mkdirSync } = await import("node:fs");
+  const root = mkdtempSync(join(tmpdir(), "lykos-trust-race-"));
+  const trustPath = join(root, "trust.json");
+  const module = pathToFileURL(fileURLToPath(new URL("./trust.ts", import.meta.url))).href;
+  const run = (tag: string): Promise<number | null> => {
+    const workspaces = Array.from({ length: 12 }, (_, i) => {
+      const w = join(root, `${tag}${i}`);
+      mkdirSync(w);
+      return w;
+    });
+    const registryPath = join(root, `projects-${tag}.json`);
+    const script = `const m = await import(${JSON.stringify(module)}); for (const w of ${JSON.stringify(workspaces)}) m.recordWorkspaceTrust(w, { trustPath: ${JSON.stringify(trustPath)}, registryPath: ${JSON.stringify(registryPath)} });`;
+    return new Promise((done) => spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { stdio: "inherit" }).on("exit", done));
+  };
+  assert.deepEqual(await Promise.all([run("a"), run("b")]), [0, 0]);
+  const stored = JSON.parse(readFileSync(trustPath, "utf8")) as { projects: Record<string, unknown> };
+  assert.equal(Object.keys(stored.projects).length, 24);
+});

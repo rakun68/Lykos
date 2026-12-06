@@ -46,7 +46,14 @@ export async function reloadProviders(runtime: ModelRuntime, cwd: string, global
   const { resolved } = loadConfig({ cwd, ...(globalDir !== undefined ? { globalDir } : {}) });
   const generated = generateProviderConfig({ providers: resolved.providers, builtins: builtinProviderDecls(), targetPath: cacheModelsPath(cwd) });
   if (generated.errors.length > 0) throw new Error(generated.errors.join("; "));
-  await runtime.refresh({ allowNetwork: false });
+  // Engine's registerProvider starts a refresh it does not await, and each refresh loads the file asynchronously: one
+  // started before this write can finish after this refresh and put the old providers back. Refresh again until
+  // every declared provider is there.
+  const declared = Object.keys(resolved.providers ?? {});
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await runtime.refresh({ allowNetwork: false });
+    if (declared.every((id) => runtime.getProvider(id) !== undefined)) return;
+  }
 }
 
 /** Every provider the runtime knows, by how it signs in. */

@@ -29,12 +29,13 @@ pub enum Local {
     Context,
     Usage,
     Mcps,
+    Permissions,
     Debug,
     /// A session action (`keymap::DEFS`), P5 #42.
     Run(&'static str),
 }
 
-pub const LOCAL: [(Local, &str, &str); 23] = [
+pub const LOCAL: [(Local, &str, &str); 25] = [
     (Local::Btw, "/btw", "Ask a side question; the answer stays out of the conversation"),
     (Local::Editor, "/editor", "Open the prompt in your editor"),
     (Local::Images, "/images", "View the images attached to the prompt"),
@@ -45,6 +46,7 @@ pub const LOCAL: [(Local, &str, &str); 23] = [
     (Local::Help, "/help", "Every key, and the config layer that set it"),
     // OpenCode's slash names for its lists (`app.tsx`).
     (Local::Models, "/model", "Switch model"),
+    (Local::Effort, "/effort", "Switch effort"),
     (Local::Agents, "/agents", "Switch specialist"),
     (Local::Themes, "/themes", "Switch theme"),
     (Local::Connect, "/connect", "Connect a provider"),
@@ -52,6 +54,7 @@ pub const LOCAL: [(Local, &str, &str); 23] = [
     (Local::Context, "/context", "What fills the context window"),
     (Local::Usage, "/usage", "Tokens, cache and spend"),
     (Local::Mcps, "/mcps", "MCP servers"),
+    (Local::Permissions, "/permissions", "Manage permissions"),
     (Local::Debug, "/debug", "View debug info"),
     (Local::Run("session.list"), "/sessions", "Switch session"),
     (Local::Run("open.menu"), "/open", "Open session or project"),
@@ -67,6 +70,7 @@ pub fn bare(name: &str) -> Option<Local> {
         "/model" => Some(Local::Models),
         "/effort" => Some(Local::Effort),
         "/specialist" => Some(Local::Agents),
+        "/permissions" => Some(Local::Permissions),
         "/login" => Some(Local::Connect),
         "/resume" => Some(Local::Run("session.list")),
         "/new" => Some(Local::Run("session.new")),
@@ -115,11 +119,11 @@ pub struct Menu {
 
 impl Menu {
     /// The first entry shown: the selection stays in the middle of the window of `LIMIT`, except near either end,
-    /// or where the mouse left it while the selection is in it.
+    /// or smoothly scrolled from where the mouse left it.
     pub fn first(&self) -> usize {
         match self.pinned {
-            Some(p) if (p..p + LIMIT).contains(&self.selected) && p <= self.entries.len().saturating_sub(LIMIT) => p,
-            _ => centered(self.selected, 1, self.entries.len(), LIMIT),
+            Some(p) => keep_in_view(p, self.selected, 1, self.entries.len(), LIMIT),
+            None => centered(self.selected, 1, self.entries.len(), LIMIT),
         }
     }
 
@@ -133,6 +137,18 @@ impl Menu {
 /// near either end: what the completion and every dialog list scroll by.
 pub fn centered(at: usize, span: usize, len: usize, room: usize) -> usize {
     at.saturating_sub(room.saturating_sub(span) / 2).min(len.saturating_sub(room))
+}
+
+/// Adjusts `skip` by the smallest amount needed to keep `[at, at + span)` inside `[skip, skip + room)`.
+pub fn keep_in_view(skip: usize, at: usize, span: usize, len: usize, room: usize) -> usize {
+    let max = len.saturating_sub(room);
+    let mut p = skip.min(max);
+    if at < p {
+        p = at;
+    } else if at + span > p + room {
+        p = (at + span).saturating_sub(room);
+    }
+    p.min(max)
 }
 
 /// Which completion the cursor is in, if any: the trigger, its offset, and the query.
@@ -267,6 +283,8 @@ mod tests {
         assert_eq!(bare_of("/login"), Some(true), "bare, it opens its list");
         assert_eq!(bare_of("/followup"), Some(false));
         assert_eq!(bare_of("/model"), Some(true));
+        assert_eq!(bare_of("/effort"), Some(true));
+        assert_eq!(commands("eff", &[])[0].pick, Pick::Local(Local::Effort));
         assert_eq!(all_commands(&theirs).iter().filter(|e| e.label.starts_with("/model")).count(), 1, "one /model, no /models");
         assert_eq!(bare_of("/btw"), Some(false));
         assert!(is_image("a/B.PNG") && !is_image("a.rs"));

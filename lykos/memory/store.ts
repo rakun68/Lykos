@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { withFileLock, writeFileAtomic } from "../locked-file.js";
 import { createHash } from "node:crypto";
-import { dirname } from "node:path";
 import {
   parseMemoryEntries,
   renderMemoryEntry,
@@ -51,15 +51,17 @@ export function appendMemoryEntry(
     ...(opts.from ? { from: opts.from } : {}),
   };
   const line = renderMemoryEntry(id, text, meta);
-  if (!existsSync(path)) {
-    mkdirSync(dirname(path), { recursive: true });
-    const file: MemoryFile = path.includes("failed-approaches") ? "failed-approaches" : "gotchas";
-    writeFileSync(path, `${DEFAULT_HEADERS[file]}\n${line}\n`, "utf8");
-    return { id, text, lineIndex: -1, meta };
-  }
-  const raw = readFileSync(path, "utf8");
-  const sep = raw.endsWith("\n") ? "" : "\n";
-  writeFileSync(path, `${raw}${sep}${line}\n`, "utf8");
+  // Under the file's lock: two sessions recording at once both keep their entry (PR 88 finding 65).
+  withFileLock(path, () => {
+    if (!existsSync(path)) {
+      const file: MemoryFile = path.includes("failed-approaches") ? "failed-approaches" : "gotchas";
+      writeFileAtomic(path, `${DEFAULT_HEADERS[file]}\n${line}\n`);
+      return;
+    }
+    const raw = readFileSync(path, "utf8");
+    const sep = raw.endsWith("\n") ? "" : "\n";
+    writeFileAtomic(path, `${raw}${sep}${line}\n`);
+  });
   return { id, text, lineIndex: -1, meta };
 }
 
@@ -74,6 +76,10 @@ export type RemoveResult =
  */
 export function removeMemoryEntry(path: string, idOrMatch: string): RemoveResult {
   if (!existsSync(path)) return { status: "not_found" };
+  return withFileLock(path, () => removeLocked(path, idOrMatch));
+}
+
+function removeLocked(path: string, idOrMatch: string): RemoveResult {
   const raw = readFileSync(path, "utf8");
   const lines = raw.split(/\r?\n/);
   const entries = parseMemoryEntries(raw);
@@ -86,7 +92,7 @@ export function removeMemoryEntry(path: string, idOrMatch: string): RemoveResult
 
   const entry = matches[0]!;
   lines.splice(entry.lineIndex, 1);
-  writeFileSync(path, lines.join("\n"), "utf8");
+  writeFileAtomic(path, lines.join("\n"));
   return { status: "removed", entry };
 }
 
@@ -103,6 +109,10 @@ export function invalidateMemoryEntry(
   opts: { reason?: string; by?: string; now?: Date } = {},
 ): InvalidateResult {
   if (!existsSync(path)) return { status: "not_found" };
+  return withFileLock(path, () => invalidateLocked(path, idOrMatch, opts));
+}
+
+function invalidateLocked(path: string, idOrMatch: string, opts: { reason?: string; by?: string; now?: Date }): InvalidateResult {
   const raw = readFileSync(path, "utf8");
   const lines = raw.split(/\r?\n/);
   const entries = parseMemoryEntries(raw);
@@ -123,6 +133,6 @@ export function invalidateMemoryEntry(
     ...(opts.reason ? { reason: opts.reason } : {}),
   };
   lines[entry.lineIndex] = renderMemoryEntry(entry.id, entry.text, meta);
-  writeFileSync(path, lines.join("\n"), "utf8");
+  writeFileAtomic(path, lines.join("\n"));
   return { status: "invalidated", entry: { ...entry, meta } };
 }

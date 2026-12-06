@@ -8,6 +8,7 @@
  * Loaded when first used, so the server starts without the delegation core and the old TUI's renderers.
  */
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { ledgerViews, steerElsewhere, stopElsewhere } from "../delegate/mcp-server.js";
 import type { SessionView } from "../delegate/ownership.js";
 import { defaultLedgerPath } from "../ledger/ledger.js";
@@ -54,6 +55,8 @@ export class DelegatedWatch {
   private readonly path: string;
   private offset = 0;
   private partial = "";
+  /** Holds a character the writer had only half written at the last read. */
+  private readonly decoder = new StringDecoder("utf8");
   private readonly events = new TranscriptEvents((data) => this.emit(data));
   private state: SessionView["state"] | "missing" | undefined;
   private question: string | null = null;
@@ -178,7 +181,7 @@ export class DelegatedWatch {
       closeSync(fd);
     }
     this.offset = size;
-    const lines = (this.partial + chunk.toString("utf8")).split("\n");
+    const lines = (this.partial + this.decoder.write(chunk)).split("\n");
     this.partial = lines.pop() ?? "";
     for (const line of lines) {
       if (line.trim() === "") continue;

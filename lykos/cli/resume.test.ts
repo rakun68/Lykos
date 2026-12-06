@@ -14,8 +14,9 @@ import { describe, it } from "node:test";
 import { Ledger } from "../ledger/ledger.js";
 import { TranscriptWriter, readTranscript, writeSessionMeta } from "../session/transcript.js";
 import { applyInheritedFlags, planFromPreflight, runResume, type LaunchInput } from "./resume.js";
-import { preflightResume } from "../session/resume-preflight.js";
+import { preflightResume, type ResumePreflight } from "../session/resume-preflight.js";
 import { LiveTranscriptRecorder } from "../session/live-capture.js";
+import { holdElsewhere } from "../session/claim.fixture.js";
 
 const OFF_PEAK = new Date("2026-08-29T12:00:00Z");
 
@@ -142,6 +143,62 @@ describe("T57 lykos resume", () => {
       },
     });
     assert.equal(seen?.model, "omniroute/deepseek/deepseek-v4-flash");
+  });
+
+  it("qualifies a gateway model id containing a slash (e.g. omniroute/bpm/deepseek-r1) from calls or meta", async () => {
+    // Case 1: provider recorded in `calls` (even when sessions.model has a slash and model_path is null).
+    const { ledger, ledgerPath, dir } = realLedger();
+    seedOriginal(ledger, ledgerPath, "gw-calls");
+    ledger.db.prepare("UPDATE sessions SET model = ?, model_path = NULL WHERE id = ?").run("bpm/deepseek-r1", "gw-calls");
+    ledger.recordCall({
+      sessionId: "gw-calls",
+      agent: "worker",
+      provider: "omniroute",
+      model: "bpm/deepseek-r1",
+      priceBasis: "unpriced",
+      tokens: { input: 10, output: 5 },
+    });
+    ledger.close();
+    let seen: LaunchInput | undefined;
+    await runResume(dir, ledgerPath, "gw-calls", {
+      yes: true,
+      now: OFF_PEAK,
+      launch: async (input) => {
+        seen = input;
+        return { status: "ok" as const };
+      },
+    });
+    assert.equal(seen?.model, "omniroute/bpm/deepseek-r1", "must prefix omniroute even when model id contains a slash");
+
+    // Case 2: 0 calls recorded, qualified via meta.json (`omniroute/bpm/deepseek-r1`).
+    const { ledger: l2, ledgerPath: lp2, dir: d2 } = realLedger();
+    seedOriginal(l2, lp2, "gw-meta");
+    l2.db.prepare("UPDATE sessions SET model = ?, model_path = NULL WHERE id = ?").run("bpm/deepseek-r1", "gw-meta");
+    writeSessionMeta(lp2, {
+      schemaVersion: 2,
+      sessionId: "gw-meta",
+      taskId: null,
+      projectId: null,
+      parentSessionId: null,
+      resumedFrom: null,
+      agentRole: "worker",
+      model: "omniroute/bpm/deepseek-r1",
+      cwd: "/work",
+      startedUtc: "2026-09-01T00:00:00.000Z",
+      captureMode: "stream",
+      flags: { headContract: true, promptDiet: false, outputDiet: true },
+    });
+    l2.close();
+    let seen2: LaunchInput | undefined;
+    await runResume(d2, lp2, "gw-meta", {
+      yes: true,
+      now: OFF_PEAK,
+      launch: async (input) => {
+        seen2 = input;
+        return { status: "ok" as const };
+      },
+    });
+    assert.equal(seen2?.model, "omniroute/bpm/deepseek-r1", "must qualify from meta.json when no calls exist");
   });
 
   it("hands the launcher the exact bytes the preflight priced, and a non-zero estimate", async () => {
@@ -306,5 +363,96 @@ describe("T57 the resume marker", () => {
     // The override is recorded, not merely accepted.
     assert.equal(marker.inherited_flags.overridden, true);
     ledger.close();
+  });
+});
+
+describe("PR 88 audit: the replay's actual cost (finding 24)", () => {
+  it("reports the first call this resume sent, not the original run's first call", async () => {
+    const { ledger, ledgerPath, dir } = realLedger();
+    seedOriginal(ledger, ledgerPath, "cost-1");
+    ledger.recordCall({
+      sessionId: "cost-1",
+      agent: "worker",
+      provider: "omniroute",
+      model: "m",
+      priceBasis: "unpriced",
+      tokens: { input: 111, output: 5 },
+      ts: new Date(Date.now() - 60_000),
+    });
+    ledger.close();
+    const out: string[] = [];
+    const write = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      out.push(String(chunk));
+      return true;
+    }) as typeof process.stdout.write;
+    try {
+      await runResume(dir, ledgerPath, "cost-1", {
+        yes: true,
+        now: OFF_PEAK,
+        launch: async () => {
+          const l = Ledger.open(ledgerPath);
+          l.recordCall({ sessionId: "cost-1", agent: "worker", provider: "omniroute", model: "m", priceBasis: "unpriced", tokens: { input: 777, output: 5 } });
+          l.close();
+          return { status: "ok" as const, sessionId: "cost-1" };
+        },
+      });
+    } finally {
+      process.stdout.write = write;
+    }
+    const report = out.join("");
+    assert.match(report, /first call actually sent 777 tokens/);
+  });
+});
+
+describe("PR 88 audit: a resume keeps the specialist and effort (finding 12)", () => {
+  const flags = { promptDiet: false, outputDiet: false, overridden: false };
+  const ids = { taskId: null, projectId: null };
+  it("takes the last switch and the last /effort on the branch over what the session booted with", () => {
+    const pre = {
+      sessionId: "s",
+      meta: { effort: "low", specialist: "general" },
+      branch: {
+        records: [
+          { kind: "intervention", action: "effort", detail: "high" },
+          { kind: "intervention", action: "specialist", detail: "debug" },
+          { kind: "intervention", action: "effort", detail: "xhigh" },
+        ],
+      },
+    } as unknown as ResumePreflight;
+    const plan = planFromPreflight(pre, flags, ids);
+    assert.equal(plan.effort, "xhigh");
+    assert.equal(plan.specialist, "debug");
+  });
+
+  it("falls back to what the session booted with", () => {
+    const pre = { sessionId: "s", meta: { effort: "low", specialist: "review" }, branch: { records: [] } } as unknown as ResumePreflight;
+    const plan = planFromPreflight(pre, flags, ids);
+    assert.equal(plan.effort, "low");
+    assert.equal(plan.specialist, "review");
+  });
+});
+
+describe("PR 88 audit: one process continues a session at a time (findings 9 and 60)", () => {
+  it("refuses a resume while another process runs the session, and allows one after it ends", async () => {
+    const { ledger, ledgerPath, dir } = realLedger();
+    seedOriginal(ledger, ledgerPath, "busy");
+    ledger.close();
+    const release = await holdElsewhere(ledgerPath, "busy");
+    assert.ok(release !== null);
+    const refusals: string[] = [];
+    let launched = false;
+    const ok = async (): Promise<{ status: "ok" }> => {
+      launched = true;
+      return { status: "ok" };
+    };
+    const second = await runResume(dir, ledgerPath, "busy", { yes: true, now: OFF_PEAK, onRefusal: (r) => refusals.push(r), launch: ok });
+    assert.equal(second, 1);
+    assert.equal(launched, false);
+    assert.match(refusals.join(" "), /already running in another process/);
+    assert.match(refusals.join(" "), /claim lapses within [0-9]+s; retry then/, "PR 88 finding 61: says when a dead holder's claim lapses");
+    await release();
+    const third = await runResume(dir, ledgerPath, "busy", { yes: true, now: OFF_PEAK, launch: ok });
+    assert.equal(third, 0, "the claim is released when the other process ends");
   });
 });

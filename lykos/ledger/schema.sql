@@ -1013,7 +1013,7 @@ SELECT
   ROUND(AVG(tool_schema_tokens), 1)                    AS avg_schema_tokens,
   ROUND(1.0 * SUM(tool_schema_tokens)
         / NULLIF(SUM(CASE WHEN tool_schema_tokens IS NOT NULL
-                          THEN input_tokens + cache_read_tokens END), 0), 3)
+                          THEN input_tokens + cache_read_tokens + cache_write_tokens END), 0), 3)
                                                        AS share_of_prompt
 FROM calls
 GROUP BY session_id;

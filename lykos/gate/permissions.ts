@@ -24,9 +24,10 @@
 // it is a security-relevant list, so it has to be reviewable and editable by
 // hand without a command.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { withFileLock as withLock, writeFileAtomic } from "../locked-file.js";
 import { parseInteractionMode, type InteractionMode } from "./modes.js";
 import type { PathAccess, PathDecision } from "./path-rules.js";
 
@@ -77,9 +78,9 @@ function read(path: string): PermissionsFile {
   }
 }
 
+/** Replaced whole by a rename, so a reader in another process never sees half a file. */
 function write(path: string, file: PermissionsFile): void {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(file, null, 2)}\n`, "utf8");
+  writeFileAtomic(path, `${JSON.stringify(file, null, 2)}\n`);
 }
 
 function pathFrom(opts: PermissionsOptions | undefined): string {
@@ -119,12 +120,14 @@ export function loadPermissions(projectId: string, opts?: PermissionsOptions): P
 
 function mutate(projectId: string, opts: PermissionsOptions | undefined, fn: (p: StoredProject) => void): void {
   const path = pathFrom(opts);
-  const file = read(path);
-  const project = file.projects[projectId] ?? {};
-  fn(project);
-  project.updatedUtc = new Date().toISOString();
-  file.projects[projectId] = project;
-  write(path, file);
+  withLock(path, () => {
+    const file = read(path);
+    const project = file.projects[projectId] ?? {};
+    fn(project);
+    project.updatedUtc = new Date().toISOString();
+    file.projects[projectId] = project;
+    write(path, file);
+  });
 }
 
 /**

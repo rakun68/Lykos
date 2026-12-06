@@ -39,7 +39,10 @@ export function activeBranch(records: readonly TranscriptRecord[]): TranscriptRe
     if (record.kind === "redo") {
       const back = beforeUndo.length - record.undos;
       if (record.undos > 0 && back >= 0) {
-        branch.splice(0, branch.length, ...beforeUndo[back]!);
+        // Copied one by one: a spread into one call has an argument limit a long branch reaches.
+        const restored = beforeUndo[back]!;
+        branch.length = 0;
+        for (const r of restored) branch.push(r);
         beforeUndo.length = back;
       }
       continue;
@@ -74,6 +77,15 @@ export function pendingUndos(records: readonly TranscriptRecord[]): PendingUndos
 }
 
 /** T264: the turn the next process of a session starts at: one past the highest its transcript has. */
+/** The model of the last reply on the branch that says which model wrote it: the one a resume goes on with. */
+export function lastAnsweredModel(records: readonly TranscriptRecord[]): string | undefined {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const r = records[i]!;
+    if (r.kind === "assistant_message" && typeof r.model === "string" && r.model !== "") return r.model;
+  }
+  return undefined;
+}
+
 export function nextTurn(records: readonly TranscriptRecord[]): number {
   let next = 0;
   for (const r of records) if (r.kind === "turn_start" && r.turn >= next) next = r.turn + 1;
