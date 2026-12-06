@@ -1,8 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import Database from "better-sqlite3";
 
-import { openLedgerSync, type Ledger } from "../ledger/use.js";
+import { openLedgerSync, withLedgerReadOnlySync, type Ledger } from "../ledger/use.js";
 
 import { loadSessions, nestSessions, type LoadSessionsOpts, type SessionListRow } from "./listing.js";
 import { listProjects } from "./identity.js";
@@ -86,15 +85,10 @@ function finishGathered({ all, sourceOf }: Gathered): { rows: SessionListRow[]; 
  * query does not fit (one older than a column it names) gets the full open, which migrates it, and is read again.
  */
 function readSessions(ledgerPath: string, opts: LoadSessionsOpts): SessionListRow[] {
-  let db: Database.Database | undefined;
   try {
-    db = new Database(ledgerPath, { readonly: true, fileMustExist: true });
-    db.pragma("busy_timeout = 5000");
-    return loadSessions({ db }, opts);
+    return withLedgerReadOnlySync(ledgerPath, (ledger) => loadSessions(ledger, opts));
   } catch {
     // Falls through to the full open.
-  } finally {
-    db?.close();
   }
   const ledger: Ledger = openLedgerSync(ledgerPath);
   try {
