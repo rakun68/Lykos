@@ -156,7 +156,7 @@ export interface LoadSessionsOpts {
 }
 
 /** One query, newest first. */
-export function loadSessions(ledger: Ledger, opts: LoadSessionsOpts = {}): SessionListRow[] {
+export function loadSessions(ledger: Pick<Ledger, "db">, opts: LoadSessionsOpts = {}): SessionListRow[] {
   const where = opts.projectId ? ` WHERE s.project_id = ?` : "";
   const limit = opts.limit !== undefined ? ` LIMIT ${Math.max(1, Math.floor(opts.limit))}` : "";
   const sql = `${SELECT}${where} ORDER BY s.started_utc DESC${limit}`;

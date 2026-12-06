@@ -41,7 +41,7 @@ import { runPermissionsCommand } from "../gate/permissions-command.js";
 import { workspaceDiff, type DiffMode } from "../git/diff.js";
 import { createNamedWorktree, listNamedWorktrees, removeNamedWorktree } from "../git/worktree.js";
 import { resolveProject } from "../session/identity.js";
-import { type HistoryRow, archiveHistorySession, exportHistorySession, historyRows, ledgerFor, projectRoot, renameHistorySession } from "./history.js";
+import { type HistoryRow, archiveHistorySession, exportHistorySession, historyRows, historyRowsYielding, ledgerFor, projectRoot, renameHistorySession } from "./history.js";
 import { engineAddress, ensureEngineDir, readOrCreateKey, type EngineAddress } from "./address.js";
 import type { ChildStartParams, FromChild, ToChild } from "./session-child.js";
 import type { DelegatedWatch } from "./watch.js";
@@ -460,7 +460,7 @@ export class EngineServer {
       }
       case "sessions.history": {
         const cwd = needCwd(params, method);
-        const rows = historyRows(cwd, {
+        const rows = await historyRowsYielding(cwd, {
           all: params.all === true,
           archived: params.archived === true,
           ...(this.opts.registryPath !== undefined ? { registryPath: this.opts.registryPath } : {}),
