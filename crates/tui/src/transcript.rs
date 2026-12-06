@@ -61,6 +61,19 @@ pub fn busy_word(turn: usize) -> &'static str {
     BUSY_WORDS[turn.wrapping_mul(2_654_435_761) % BUSY_WORDS.len()]
 }
 
+/// What a running session waits on, from its last item: the busy word says it works, this says on what.
+pub fn phase(items: &[Item]) -> String {
+    match items.last() {
+        Some(Item::Tool { state: ToolState::Running, name, children, .. }) => {
+            let name = children.iter().rev().find(|c| c.state == ToolState::Running).map_or(name, |c| &c.name);
+            format!("running {name}")
+        }
+        Some(Item::Thinking(_, None)) => "thinking".into(),
+        Some(Item::Assistant(_)) => "writing".into(),
+        _ => "waiting for the model".into(),
+    }
+}
+
 /// Which prompt of the session item `i` answers: the user messages up to it.
 pub fn turn_of(items: &[Item], i: usize) -> usize {
     items.iter().take(i + 1).filter(|x| matches!(x, Item::User(_))).count()
@@ -880,6 +893,18 @@ mod tests {
         let low_exp = layout(&cache, &s, Look::default(), 60, 0, Some(&low_opened));
         let low_thought = find_row(&low_exp, "first").expect("low-verbosity expanded thought row");
         assert_eq!(low_thought.bg_inset, 2, "nested thought box stays inset by 2 cols, not 4");
+    }
+
+    /// PR 88 audit finding 45: the footer says what a running turn waits on.
+    #[test]
+    fn the_phase_names_what_a_running_turn_waits_on() {
+        let user = Item::User("go".into());
+        assert_eq!(phase(&[user.clone()]), "waiting for the model");
+        assert_eq!(phase(&[user.clone(), Item::Thinking("hm".into(), None)]), "thinking");
+        assert_eq!(phase(&[user.clone(), Item::Thinking("hm".into(), Some(5))]), "waiting for the model");
+        assert_eq!(phase(&[user.clone(), Item::Assistant("a".into())]), "writing");
+        assert_eq!(phase(&[user.clone(), tool("bash", ToolState::Running)]), "running bash");
+        assert_eq!(phase(&[user, tool("bash", ToolState::Ok)]), "waiting for the model");
     }
 
     /// PR 88 audit findings 38, 39.

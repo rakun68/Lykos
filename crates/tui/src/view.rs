@@ -1454,6 +1454,9 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
             for s in transcript::shimmer(&format!("{}...", crate::transcript::busy_word(turn)), app.tick, accent, c().text, app.prefs.animations) {
                 col = buf.text(col, y, left_w.saturating_sub(col - x - 1), &s.text, s.style);
             }
+            // What it waits on: the model, a thought, its reply or a tool.
+            let phase = app.current().map_or_else(|| "waiting for the model".into(), |s| crate::transcript::phase(&s.items));
+            col = buf.text(col + 1, y, left_w.saturating_sub(col + 1 - x - 1), &phase, theme::muted());
             col = buf.text(col + 1, y, left_w, "esc", if app.armed.is_some() { Style::fg(c().gold) } else { theme::text() });
             let rest = if app.armed.is_some() { " again to interrupt" } else { " interrupt" };
             buf.text(col, y, left_w, rest, if app.armed.is_some() { Style::fg(c().gold) } else { theme::muted() });
@@ -1897,7 +1900,7 @@ mod tests {
         draw(&app, &mut buf);
         let s = screen(&buf);
         let word = format!("{}...", crate::transcript::busy_word(1));
-        assert!(s.contains(&format!("{word} esc interrupt")), "the turn's word beside the spinner: {s}");
+        assert!(s.contains(&format!("{word} running read esc interrupt")), "the turn's word and what it waits on beside the spinner: {s}");
         for want in ["Fix it", "On it.", "read src/main.rs", "claude-opus · high", "12,345 tokens · 6% used", "esc interrupt", "▰▱▱▱▱▱▱▱▱▱ 6%"] {
             assert!(s.contains(want), "missing {want:?} in\n{s}");
         }
