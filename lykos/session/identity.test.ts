@@ -102,6 +102,36 @@ describe("resolveProject", () => {
   });
 });
 
+describe("resolveProject across processes", () => {
+  it("gives one project one id when many processes resolve projects at once", async () => {
+    const { spawn } = await import("node:child_process");
+    const { fileURLToPath, pathToFileURL } = await import("node:url");
+    const registryPath = join(tempDir("lykos-identity-race-"), "projects.json");
+    const workspaces = [0, 1, 2, 3].map((i) => {
+      const w = tempDir(`lykos-identity-race-${i}-`);
+      git(["init", "-q"], w);
+      git(["-c", "user.email=test@example.com", "-c", "user.name=test", "commit", "-q", "--allow-empty", "-m", `project ${i}`], w);
+      git(["remote", "add", "origin", `https://example.com/race/${i}.git`], w);
+      return w;
+    });
+    const module = pathToFileURL(fileURLToPath(new URL("./identity.ts", import.meta.url))).href;
+    const run = (): Promise<string> =>
+      new Promise((done, fail) => {
+        const script = `const m = await import(${JSON.stringify(module)}); const ids = []; for (let i = 0; i < 10; i++) for (const w of ${JSON.stringify(workspaces)}) ids.push(m.resolveProject(w, { registryPath: ${JSON.stringify(registryPath)} }).id); process.stdout.write(JSON.stringify(ids));`;
+        const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+        let out = "";
+        child.stdout.on("data", (c: Buffer) => (out += c.toString()));
+        child.on("error", fail);
+        child.on("exit", (code) => (code === 0 ? done(out) : fail(new Error(`exit ${code}`))));
+      });
+    const outs = await Promise.all([run(), run(), run()]);
+    const ids = new Set(outs.flatMap((o) => JSON.parse(o) as string[]));
+    assert.equal(ids.size, workspaces.length, "one id per project");
+    const written = JSON.parse(readFileSync(registryPath, "utf8")) as { projects: unknown[] };
+    assert.equal(written.projects.length, workspaces.length);
+  });
+});
+
 describe("auditRegistry (T113)", () => {
   // A LOCAL repo helper, not the shared `initRepo`, and the reason is a real
   // property of git rather than test hygiene: two repositories initialised in

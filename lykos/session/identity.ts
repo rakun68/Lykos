@@ -10,11 +10,12 @@
 // local mirror of the one project row it needs as a FK target.
 
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { hostGit } from "../git/host-git.js";
 import { defaultWorktreesRoot } from "../git/worktree.js";
+import { withFileLock, writeFileAtomic } from "../locked-file.js";
 
 export interface ProjectRecord {
   id: string;
@@ -125,9 +126,9 @@ function loadRegistry(path: string): Registry {
   }
 }
 
+/** Written whole by a rename, so a process reading it meanwhile never parses half a file and starts from empty. */
 function saveRegistry(path: string, registry: Registry): void {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(registry, null, 2)}\n`, "utf8");
+  writeFileAtomic(path, `${JSON.stringify(registry, null, 2)}\n`);
 }
 
 /**
@@ -162,8 +163,14 @@ export function resolveProject(
   opts?: { registryPath?: string },
 ): ResolveProjectResult {
   const path = opts?.registryPath ?? defaultRegistryPath();
+  const identity = gitIdentity(workspace);
+  // Read, changed and written under one lock: two processes resolving at once otherwise each write the registry they
+  // read, the second dropping the row the first added, and one project gets two ids.
+  return withFileLock(path, () => resolveLocked(workspace, path, identity));
+}
+
+function resolveLocked(workspace: string, path: string, { gitRemote, firstCommit }: { gitRemote: string | null; firstCommit: string | null }): ResolveProjectResult {
   const registry = loadRegistry(path);
-  const { gitRemote, firstCommit } = gitIdentity(workspace);
   const now = new Date().toISOString();
 
   const match =
