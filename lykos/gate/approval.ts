@@ -39,7 +39,7 @@ import {
   type PowerShellOperations,
   type WriteOperations,
 } from "@lykos/coding-agent";
-import { detectFirstCommit, detectGitRemote, resolveProject } from "../session/identity.js";
+import { resolveProject } from "../session/identity.js";
 import { classifyCommandRisk } from "./command-safety.js";
 import { decideForMode, type GatedAction, type InteractionMode } from "./modes.js";
 import { localExecutor, type ProjectExecutor } from "../tools/executor.js";
@@ -215,9 +215,8 @@ export function projectIdForCwd(cwd: string): string {
   if (cached !== undefined) return cached;
   let id = resolve(cwd);
   try {
-    // A directory with no git identity has no stable project: `resolveProject` would mint a new
-    // registry row on every call, so its path is its key.
-    if (detectGitRemote(cwd) !== undefined || detectFirstCommit(cwd) !== undefined) id = resolveProject(cwd).id;
+    // One key with `/permissions` and the mode: a folder with no git is known by its path in the registry.
+    id = resolveProject(cwd).id;
   } catch {
     // keep the path
   }

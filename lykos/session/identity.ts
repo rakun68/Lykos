@@ -14,7 +14,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { hostGit } from "../git/host-git.js";
-import { defaultWorktreesRoot } from "../git/worktree.js";
+import { defaultWorktreesRoot, samePath } from "../git/worktree.js";
 import { withFileLock, writeFileAtomic } from "../locked-file.js";
 
 export interface ProjectRecord {
@@ -175,7 +175,12 @@ function resolveLocked(workspace: string, path: string, { gitRemote, firstCommit
 
   const match =
     (gitRemote ? registry.projects.find((p) => p.git_remote === gitRemote) : undefined) ??
-    (firstCommit ? registry.projects.find((p) => p.first_commit === firstCommit) : undefined);
+    (firstCommit ? registry.projects.find((p) => p.first_commit === firstCommit) : undefined) ??
+    // A folder with no remote and no commit has only its path to be known by: without this, every resolve made it a
+    // new project, and what was saved for it (its permissions, its mode) was never read back.
+    (!gitRemote && !firstCommit
+      ? registry.projects.find((p) => !p.git_remote && !p.first_commit && samePath(p.root_path, workspace))
+      : undefined);
 
   if (match) {
     const linked = isLykosWorktree(workspace);

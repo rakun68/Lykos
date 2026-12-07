@@ -37,6 +37,21 @@ describe("resolveProject", () => {
     assert.equal(written.projects.length, 1);
   });
 
+  it("a folder with no git is one project across resolves, so what is saved for it is read back", () => {
+    const workspace = tempDir("lykos-identity-nogit-");
+    const other = tempDir("lykos-identity-nogit-other-");
+    const registryPath = join(tempDir("lykos-identity-registry-"), "projects.json");
+
+    const first = resolveProject(workspace, { registryPath });
+    const second = resolveProject(workspace, { registryPath });
+    assert.equal(second.id, first.id);
+    assert.equal(second.created, false);
+    assert.notEqual(resolveProject(other, { registryPath }).id, first.id);
+
+    const written = JSON.parse(readFileSync(registryPath, "utf8")) as { projects: unknown[] };
+    assert.equal(written.projects.length, 2);
+  });
+
   it("matches an existing project by git remote on a second resolve, without creating a duplicate", () => {
     const workspace = tempDir("lykos-identity-match-");
     initRepo(workspace, { remote: "https://example.com/rakun68/lykos.git" });
