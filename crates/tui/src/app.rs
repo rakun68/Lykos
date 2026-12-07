@@ -1021,6 +1021,32 @@ impl App {
     }
 
     pub fn on_event(&mut self, event: &Event) -> Vec<Action> {
+        let out = self.handle_event(event);
+        if matches!(event.data, EventData::SessionStatus { .. }) {
+            self.prune();
+        }
+        out
+    }
+
+    /// Forgets the sessions that ended and have no tab, open or to reopen: their transcripts, drafts and opened
+    /// groups (PR 88 audit finding 51). A session that runs keeps its data, tab or not: it can be shown again.
+    fn prune(&mut self) {
+        let gone: Vec<String> = self
+            .store
+            .sessions
+            .iter()
+            .filter(|(id, s)| s.summary.status == SessionStatus::Closed && !self.tabs.open.contains(id) && !self.tabs.reopenable(id) && self.session.as_ref() != Some(id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in gone {
+            self.store.sessions.remove(&id);
+            self.drafts.remove(&id);
+            self.opened.remove(&id);
+            self.existing.remove(&id);
+        }
+    }
+
+    fn handle_event(&mut self, event: &Event) -> Vec<Action> {
         let was_starting = self.store.sessions.get(&event.session).is_some_and(|s| s.summary.status == SessionStatus::Starting);
         self.store.apply(event);
         // A session that ends before it ever ran leaves no tab behind: why it could not start is a toast.
@@ -1467,8 +1493,9 @@ impl App {
         Vec::new()
     }
 
-    /// `dialog-session-list.tsx`: root sessions, not archived; Pinned, then by day ("Today", else the date), newest
-    /// first. A search ranks the titles. Lykos groups by the UTC day the session started.
+    /// `dialog-session-list.tsx`: root sessions; Pinned, then by day ("Today", else the date), newest first, then
+    /// the archived ones, to reopen. A search ranks the titles, archived ones too. Lykos groups by the UTC day the
+    /// session started.
     pub fn session_rows(&self, query: &str, confirm: Option<&str>) -> Vec<Row> {
         let Some(past) = &self.past else { return Vec::new() };
         let me = self.ledger_id();
@@ -1485,20 +1512,24 @@ impl App {
             if let Some(d) = past.delegated.get(&r.id) {
                 detail = format!("{} {} · {detail}", owner_label(&d.owner).unwrap_or(d.owner.as_str()), d.state);
             }
+            if r.archived {
+                detail = format!("archived · {detail}");
+            }
             Row { value: r.id.clone(), title, detail, group, current: me.as_deref() == Some(r.id.as_str()), favorite: self.prefs.pinned.contains(&r.id) }
         };
-        let roots = past.rows.iter().filter(|r| r.parent_session_id.is_none() && !r.archived);
+        let roots = past.rows.iter().filter(|r| r.parent_session_id.is_none());
         if !query.is_empty() {
             let mut scored: Vec<(u32, Row)> = roots.filter_map(|r| Some((menu::score(query, r.title.as_deref().unwrap_or_default())?, make(r, String::new())))).collect();
             scored.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
             return scored.into_iter().map(|(_, r)| r).collect();
         }
-        let roots: Vec<&HistoryRow> = roots.collect();
+        let (archived, roots): (Vec<&HistoryRow>, Vec<&HistoryRow>) = roots.partition(|r| r.archived);
         let mut out: Vec<Row> = self.prefs.pinned.iter().filter_map(|p| roots.iter().find(|r| &r.id == p)).map(|r| make(r, "Pinned".into())).collect();
         for r in roots.iter().filter(|r| !self.prefs.pinned.contains(&r.id)) {
             let day = r.started_utc.get(..10).unwrap_or_default();
             out.push(make(r, if day == today { "Today".into() } else { day.to_string() }));
         }
+        out.extend(archived.iter().map(|r| make(r, "Archived".into())));
         out
     }
 
@@ -1537,8 +1568,10 @@ impl App {
             .collect()
     }
 
+    /// The session list asks for archived sessions too: they are listed last, to reopen (PR 88 audit finding 46).
     pub(crate) fn history_call(&self, all: bool, then: Then) -> Action {
-        Action::Call { method: "sessions.history", params: json!({ "cwd": self.cwd, "all": all }), then }
+        let params = if matches!(then, Then::History) { json!({ "cwd": self.cwd, "all": all, "archived": true }) } else { json!({ "cwd": self.cwd, "all": all }) };
+        Action::Call { method: "sessions.history", params, then }
     }
 
     fn worktrees_call(&self) -> Action {
@@ -1826,7 +1859,7 @@ impl App {
                 Item::User(t) | Item::Followup(t) => out.push(format!("## User\n\n{t}")),
                 Item::Assistant(t) => out.push(format!("## Assistant\n\n{}", t.trim_end())),
                 Item::Tool { name, summary, .. } => out.push(format!("**Tool: {name}** {summary}")),
-                Item::Thinking(_) | Item::System(_) => {}
+                Item::Thinking(..) | Item::System(_) | Item::ReplyEnd { .. } => {}
             }
         }
         out.join("\n\n") + "\n"
@@ -1870,6 +1903,7 @@ impl App {
                 let Some(id) = current else { return Some(Vec::new()) };
                 let next = self.tabs.close(&id);
                 self.session = None;
+                self.prune();
                 self.show(next)
             }
             "session.tab.reopen" => {
@@ -1990,16 +2024,22 @@ impl App {
         }
         if has("session.delete") {
             let Some(r) = chosen else { return Vec::new() };
+            let already = self.past.as_ref().and_then(|p| p.rows.iter().find(|x| x.id == r.value)).is_some_and(|x| x.archived);
+            if already {
+                self.toast(ToastKind::Info, "Already archived".into());
+                self.dialog = Some(Dialog::Sessions { query, selected, all, confirm: None });
+                return Vec::new();
+            }
             if confirm.as_deref() != Some(r.value.as_str()) {
                 self.dialog = Some(Dialog::Sessions { query, selected, all, confirm: Some(r.value) });
                 return Vec::new();
             }
-            // Nothing is deleted: the session is archived, and stays in `lykos session --all`.
+            // Nothing is deleted: the session is archived, and moves to the list's Archived group.
             let cwd = cwd_of(self, &r.value).unwrap_or_else(|| self.cwd.clone());
-            if let Some(p) = self.past.as_mut() {
-                p.rows.retain(|x| x.id != r.value);
+            if let Some(x) = self.past.as_mut().and_then(|p| p.rows.iter_mut().find(|x| x.id == r.value)) {
+                x.archived = true;
             }
-            self.dialog = Some(Dialog::Sessions { query, selected: selected.min(rows.len().saturating_sub(2)), all, confirm: None });
+            self.dialog = Some(Dialog::Sessions { query, selected: selected.min(rows.len().saturating_sub(1)), all, confirm: None });
             return vec![Action::Call { method: "session.archive", params: json!({ "cwd": cwd, "ledgerSessionId": r.value }), then: Then::Refresh { all } }];
         }
         if has("session.list.rename") {
@@ -3006,7 +3046,8 @@ impl App {
         // `command-palette.tsx` leaves the palette's own action out.
         let mut actions: Vec<PaletteRow> = keymap::DEFS
             .iter()
-            .filter(|d| keymap::in_palette(d.group) && d.id != "command.palette.show")
+            // Lykos connects to no MCP server: `/mcps` still says so when asked, the palette does not list it.
+            .filter(|d| keymap::in_palette(d.group) && d.id != "command.palette.show" && d.id != "mcp.list")
             .map(|d| {
                 let (title, value) = match self.setting(d.id) {
                     Some((name, value)) => (name.to_string(), Some(value)),
@@ -3031,7 +3072,7 @@ impl App {
         };
         // A slash command that does what an action does is that action's row: its name shows there when no key does.
         let mut commands = Vec::new();
-        for e in menu::all_commands(&not_skills) {
+        for e in menu::all_commands(&not_skills).into_iter().filter(|e| e.label != "/mcps") {
             let title = first_line(&e.detail).to_string();
             if let Some(a) = actions.iter_mut().find(|a| a.title == title) {
                 if a.keys.is_empty() {
@@ -3056,6 +3097,8 @@ impl App {
                     })
                 })
                 .collect();
+            // A suggested row is listed once, at the top: not again in its own group.
+            all.retain(|r| !SUGGESTED.iter().any(|&(id, _)| id == r.id));
             all.sort_by_key(|r| PALETTE_GROUPS.iter().position(|g| *g == r.group));
             return suggested.into_iter().chain(all).collect();
         }
@@ -3819,7 +3862,7 @@ mod tests {
             origin: "tui".into(),
             ledger_session_id: None,
         };
-        app.on_event(&Event { event: "session.status".into(), session: "s1".into(), seq, data: EventData::SessionStatus { session: summary } })
+        app.on_event(&Event { event: "session.status".into(), session: "s1".into(), seq, from: None, data: EventData::SessionStatus { session: summary } })
     }
 
     fn typed(app: &mut App, text: &str) {
@@ -3972,7 +4015,7 @@ mod tests {
     fn request(app: &mut App, seq: u64, kind: &str, title: &str, options: &[(&str, &str)]) {
         let options = options.iter().map(|(v, l)| lykos_client::RequestOption { value: (*v).into(), label: (*l).into(), note: None }).collect();
         let request = lykos_client::RequestData { request_id: format!("r{seq}"), kind: kind.into(), title: title.into(), detail: "ls".into(), body: None, patch: None, options, assumption: None, secret: false };
-        app.on_event(&Event { event: "request".into(), session: "s1".into(), seq, data: EventData::Request { request } });
+        app.on_event(&Event { event: "request".into(), session: "s1".into(), seq, from: None, data: EventData::Request { request } });
     }
 
     fn answer(id: &str, a: &str) -> Vec<Action> {
@@ -4058,7 +4101,7 @@ mod tests {
             origin: "tui".into(),
             ledger_session_id: None,
         };
-        app.on_event(&Event { event: "session.status".into(), session: id.into(), seq, data: EventData::SessionStatus { session: summary } })
+        app.on_event(&Event { event: "session.status".into(), session: id.into(), seq, from: None, data: EventData::SessionStatus { session: summary } })
     }
 
     #[test]
@@ -4142,6 +4185,10 @@ mod tests {
             g
         });
         assert_eq!(groups, PALETTE_GROUPS, "each group once, in order");
+        // PR 88 audit finding 44: no row twice, and no static MCP row.
+        let ids: Vec<&str> = all.iter().map(|d| d.id).filter(|id| !id.is_empty()).collect();
+        assert_eq!(ids.len(), ids.iter().collect::<std::collections::BTreeSet<_>>().len(), "a suggested action is not listed again");
+        assert!(all.iter().all(|d| d.id != "mcp.list" && d.slash.as_ref().is_none_or(|e| e.label != "/mcps")));
         typed(&mut app, "selall");
         let Some(Dialog::Palette { query, .. }) = &app.dialog else { panic!("still open") };
         assert_eq!(app.palette(query)[0].id, "input.select.all");
@@ -4235,7 +4282,7 @@ mod tests {
     fn slash_completes_commands_and_runs_the_prompts_own() {
         let mut app = idle();
         let commands = vec![CommandInfo { name: "/skill:tdd".into(), description: "tests first".into(), source: "skill".into() }];
-        app.on_event(&Event { event: "commands".into(), session: "s1".into(), seq: 2, data: EventData::Commands { commands } });
+        app.on_event(&Event { event: "commands".into(), session: "s1".into(), seq: 2, from: None, data: EventData::Commands { commands } });
         typed(&mut app, "/td");
         let m = app.menu.as_ref().expect("the menu opens");
         assert_eq!(m.entries[0].label, "/skill:tdd");
@@ -4264,7 +4311,7 @@ mod tests {
         assert_eq!(app.files_dir.as_deref(), Some("/w"));
         app.on_files("/w".into(), vec!["a.rs".into()]);
         press(&mut app, key(KeyCode::Esc));
-        app.on_event(&Event { event: "turn.end".into(), session: "s1".into(), seq: 9, data: EventData::TurnEnd });
+        app.on_event(&Event { event: "turn.end".into(), session: "s1".into(), seq: 9, from: None, data: EventData::TurnEnd });
         assert!(app.files.is_none(), "a turn may have changed the tree");
         app.on_files("/elsewhere".into(), vec!["stale".into()]);
         assert!(app.files.is_none(), "a list for another directory is dropped");
@@ -4320,7 +4367,7 @@ mod tests {
 
     fn with_options() -> App {
         let mut app = idle();
-        let out = app.on_event(&Event { event: "commands".into(), session: "s1".into(), seq: 2, data: EventData::Commands { commands: Vec::new() } });
+        let out = app.on_event(&Event { event: "commands".into(), session: "s1".into(), seq: 2, from: None, data: EventData::Commands { commands: Vec::new() } });
         assert!(out.contains(&Action::Options { session: "s1".into(), wake: true }), "a booted session's lists are asked for");
         let o: SessionOptions = serde_json::from_value(serde_json::json!({
             "model": "p/a",
@@ -4737,7 +4784,7 @@ mod tests {
     fn the_palette_changes_a_setting_in_place_and_keeps_skills_in_their_own_list() {
         let mut app = idle();
         let commands = vec![CommandInfo { name: "/skill:tdd".into(), description: "tests first".into(), source: "skill".into() }];
-        app.on_event(&Event { event: "commands".into(), session: "s1".into(), seq: 2, data: EventData::Commands { commands } });
+        app.on_event(&Event { event: "commands".into(), session: "s1".into(), seq: 2, from: None, data: EventData::Commands { commands } });
         let rows = app.palette("");
         let at = rows.iter().position(|r| r.id == "session.verbosity.cycle").unwrap();
         assert_eq!(rows[at].value.as_deref(), Some(app.prefs.verbosity.name()));
@@ -4751,9 +4798,9 @@ mod tests {
         press(&mut app, key(KeyCode::Right));
         assert_eq!(app.prefs.verbosity, before.next());
         app.prefs.verbosity = before;
-        // A slash command that does what an action does is one row: /connect shows on "Connect a provider".
+        // A slash command that does what an action does is one row: /connect shows on the provider.connect row.
         let all = app.palette("");
-        assert_eq!(all.iter().filter(|r| r.title == "Connect a provider").count(), 1);
+        assert_eq!(all.iter().filter(|r| r.id == "provider.connect" || r.slash.as_ref().is_some_and(|e| e.label == "/connect")).count(), 1);
         assert!(all.iter().any(|r| r.id == "provider.connect" && r.keys == "/connect"));
         // Skills are one row, and a search finds commands only.
         assert!(app.palette("tdd").iter().all(|r| r.slash.as_ref().is_none_or(|e| e.label != "/skill:tdd")));
@@ -4803,11 +4850,11 @@ mod tests {
             origin: "tui".into(),
             ledger_session_id: Some(ledger.into()),
         };
-        app.on_event(&Event { event: "session.status".into(), session: id.into(), seq, data: EventData::SessionStatus { session: summary } })
+        app.on_event(&Event { event: "session.status".into(), session: id.into(), seq, from: None, data: EventData::SessionStatus { session: summary } })
     }
 
     fn event(app: &mut App, id: &str, seq: u64, data: EventData) -> Vec<Action> {
-        app.on_event(&Event { event: String::new(), session: id.into(), seq, data })
+        app.on_event(&Event { event: String::new(), session: id.into(), seq, from: None, data })
     }
 
     fn summary(id: &str, ledger: Option<&str>, status: SessionStatus) -> EventData {
@@ -4866,6 +4913,22 @@ mod tests {
         app.started("s2".into());
         session_event(&mut app, "s2", 1, SessionStatus::Idle, "L2", "second");
         app
+    }
+
+    /// PR 88 audit finding 51: a session that ended with no tab to show or reopen leaves the store.
+    #[test]
+    fn a_closed_session_with_no_tab_is_forgotten() {
+        let mut app = two_tabs();
+        app.run("session.tab.close", Instant::now(), 10);
+        assert!(app.store.sessions.contains_key("s2"), "a closed tab can be reopened");
+        session_event(&mut app, "s2", 2, SessionStatus::Closed, "L2", "second");
+        assert!(app.store.sessions.contains_key("s2"), "still reopenable after it ended");
+        app.tabs.forget_closed("s2");
+        session_event(&mut app, "s2", 3, SessionStatus::Closed, "L2", "second");
+        assert!(!app.store.sessions.contains_key("s2"), "ended, no tab: forgotten");
+        session_event(&mut app, "s2", 4, SessionStatus::Closed, "L2", "second");
+        assert!(!app.store.sessions.contains_key("s2"), "a later status does not bring an empty one back");
+        assert!(app.store.sessions.contains_key("s1"), "the open tab keeps its session");
     }
 
     #[test]
@@ -4977,7 +5040,7 @@ mod tests {
         let mut app = two_tabs();
         press(&mut app, ctrl('x'));
         let out = press(&mut app, key(KeyCode::Char('l')));
-        assert_eq!(calls(&out), [("sessions.history", json!({ "cwd": "/w", "all": false }))]);
+        assert_eq!(calls(&out), [("sessions.history", json!({ "cwd": "/w", "all": false, "archived": true }))]);
         let today = format!("{}T09:30:00Z", today_utc());
         let history = json!({
             "rows": [
@@ -5018,7 +5081,25 @@ mod tests {
         let out = press(&mut app, ctrl('d'));
         assert_eq!(calls(&out), [("session.archive", json!({ "cwd": "/w", "ledgerSessionId": "L0" }))]);
         let out = app.on_reply(Then::Refresh { all: false }, Err("no ledger".into()));
-        assert_eq!(calls(&out), [("sessions.history", json!({ "cwd": "/w", "all": false }))], "a failed archive reloads the list");
+        assert_eq!(calls(&out), [("sessions.history", json!({ "cwd": "/w", "all": false, "archived": true }))], "a failed archive reloads the list");
+        // PR 88 audit finding 46: an archived session is listed last, marked, and opens like any other.
+        app.on_reply(Then::History, Ok(json!({ "rows": [
+            { "id": "L0", "title": "old", "startedUtc": "2026-01-01T08:00:00Z", "endedUtc": null, "model": null, "parentSessionId": null, "archived": true, "resumable": true, "projectPath": null, "projectName": null },
+            { "id": "L5", "title": "new", "startedUtc": "2026-01-03T08:00:00Z", "endedUtc": null, "model": null, "parentSessionId": null, "archived": false, "resumable": true, "projectPath": null, "projectName": null }
+        ], "live": {} })));
+        let rows = app.session_rows("", None);
+        let groups: Vec<(&str, &str)> = rows.iter().map(|r| (r.value.as_str(), r.group.as_str())).collect();
+        assert_eq!(groups, [("L5", "2026-01-03"), ("L0", "Archived")], "archived last, pinned or not");
+        assert!(rows[1].detail.starts_with("archived"), "{}", rows[1].detail);
+        assert_eq!(app.session_rows("old", None)[0].value, "L0", "a search finds it");
+        press(&mut app, key(KeyCode::Down));
+        // An already-archived session cannot be archived again.
+        assert!(press(&mut app, ctrl('d')).is_empty());
+        assert!(matches!(app.dialog, Some(Dialog::Sessions { confirm: None, .. })));
+        let out = press(&mut app, key(KeyCode::Enter));
+        assert_eq!(calls(&out), [("session.start", json!({ "cwd": "/w", "origin": "tui", "resume": "L0" }))]);
+        press(&mut app, ctrl('x'));
+        press(&mut app, key(KeyCode::Char('l')));
         // Rename from the list.
         app.on_reply(Then::History, Ok(json!({ "rows": [{ "id": "L0", "title": "old", "startedUtc": "2026-01-01T08:00:00Z", "endedUtc": null, "model": null, "parentSessionId": null, "archived": false, "resumable": true, "projectPath": null, "projectName": null }], "live": {} })));
         press(&mut app, ctrl('r'));
@@ -5034,7 +5115,7 @@ mod tests {
         for i in 0..n {
             event(&mut app, "s1", seq, EventData::MessageUser { text: format!("prompt {i}") });
             event(&mut app, "s1", seq + 1, EventData::MessageDelta { text: format!("answer {i}") });
-            event(&mut app, "s1", seq + 2, EventData::MessageEnd);
+            event(&mut app, "s1", seq + 2, EventData::MessageEnd { model: None, duration_ms: None });
             seq += 3;
         }
         draw(&app);
@@ -5398,7 +5479,7 @@ two
             parts: vec![lykos_client::ContextPart { name: "Tools".into(), tokens: 200.0, count: Some(3), items: Vec::new() }],
         };
         let report = EventData::Report { command: "context".into(), text: "context".into(), context: Some(data.clone()) };
-        app.on_event(&Event { event: "report".into(), session: "s1".into(), seq: 90, data: report });
+        app.on_event(&Event { event: "report".into(), session: "s1".into(), seq: 90, from: None, data: report });
         assert_eq!(app.dialog, Some(Dialog::Context { data: Some(data), scroll: 0 }));
         app.dialog = None;
         typed(&mut app, "/usage");
@@ -5411,7 +5492,7 @@ two
     fn a_commands_report_is_a_popup_or_a_toast_and_one_nobody_asked_for_is_left_out() {
         let mut app = idle();
         let report = |app: &mut App, seq, text: &str| {
-            app.on_event(&Event { event: "report".into(), session: "s1".into(), seq, data: EventData::Report { command: "session".into(), text: text.into(), context: None } });
+            app.on_event(&Event { event: "report".into(), session: "s1".into(), seq, from: None, data: EventData::Report { command: "session".into(), text: text.into(), context: None } });
         };
         report(&mut app, 10, "replayed");
         assert!(app.dialog.is_none() && app.toasts.is_empty(), "not asked for here");

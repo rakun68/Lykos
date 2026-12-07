@@ -234,7 +234,7 @@ fn push_row(out: &mut Vec<u8>, rows: &Buffer, y: u16) {
             continue;
         }
         if style != Some(cell.style) {
-            push_style(out, cell.style);
+            push_style(out, style, cell.style);
             style = Some(cell.style);
         }
         push_char(out, cell);
@@ -274,7 +274,7 @@ fn diff(front: &Buffer, back: &Buffer, full: bool, origin: u16, out: &mut Vec<u8
                 push_move(out, x16, y + origin);
             }
             if style != Some(cell.style) {
-                push_style(out, cell.style);
+                push_style(out, style, cell.style);
                 style = Some(cell.style);
             }
             push_char(out, cell);
@@ -336,7 +336,35 @@ fn push_color(out: &mut Vec<u8>, color: Color, base: u32) {
     }
 }
 
-fn push_style(out: &mut Vec<u8>, style: Style) {
+/// The escape that turns the attributes `from` into `style`: only what changed, unless an attribute is turned off,
+/// which takes a reset and the whole style again. A colour change alone was a full reset and both colours, about
+/// three times the bytes on a shimmer or a highlighted line (Neon's TUI gaps, F4).
+fn push_style(out: &mut Vec<u8>, from: Option<Style>, style: Style) {
+    if let Some(from) = from.filter(|f| f.attr.0 & !style.attr.0 == 0) {
+        out.extend_from_slice(b"\x1b[");
+        let start = out.len();
+        let sep = |out: &mut Vec<u8>| {
+            if out.len() > start {
+                out.push(b';');
+            }
+        };
+        for (attr, code) in [(Attr::BOLD, 1), (Attr::DIM, 2), (Attr::ITALIC, 3), (Attr::UNDERLINE, 4), (Attr::REVERSE, 7), (Attr::STRIKE, 9)] {
+            if style.attr.has(attr) && !from.attr.has(attr) {
+                sep(out);
+                push_num(out, code);
+            }
+        }
+        if style.fg != from.fg {
+            sep(out);
+            push_color(out, style.fg, 30);
+        }
+        if style.bg != from.bg {
+            sep(out);
+            push_color(out, style.bg, 40);
+        }
+        out.push(b'm');
+        return;
+    }
     out.extend_from_slice(b"\x1b[0");
     for (attr, code) in [(Attr::BOLD, 1), (Attr::DIM, 2), (Attr::ITALIC, 3), (Attr::UNDERLINE, 4), (Attr::REVERSE, 7), (Attr::STRIKE, 9)] {
         if style.attr.has(attr) {
@@ -437,6 +465,24 @@ mod tests {
             None
         })
         .unwrap()
+    }
+
+    /// Neon's TUI gaps, F4: a colour change sends that colour only; turning an attribute off resets.
+    #[test]
+    fn a_style_change_sends_only_what_changed() {
+        let red = Style { fg: Color::Rgb(255, 0, 0), bg: Color::Rgb(1, 2, 3), attr: Attr::BOLD };
+        let mut out = Vec::new();
+        push_style(&mut out, None, red);
+        assert_eq!(out, b"\x1b[0;1;38;2;255;0;0;48;2;1;2;3m");
+        out.clear();
+        push_style(&mut out, Some(red), Style { fg: Color::Indexed(4), ..red });
+        assert_eq!(out, b"\x1b[38;5;4m", "only the foreground changed");
+        out.clear();
+        push_style(&mut out, Some(red), Style { attr: Attr(Attr::BOLD.0 | Attr::ITALIC.0), bg: Color::Reset, ..red });
+        assert_eq!(out, b"\x1b[3;49m", "an added attribute and a colour back to the default");
+        out.clear();
+        push_style(&mut out, Some(red), Style { attr: Attr::NONE, ..red });
+        assert_eq!(out, b"\x1b[0;38;2;255;0;0;48;2;1;2;3m", "bold turned off takes a reset");
     }
 
     #[test]

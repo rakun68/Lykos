@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Bumped with the server's: a client of another version is refused.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -346,10 +346,22 @@ pub enum EventData {
     MessageFollowup { text: String },
     #[serde(rename = "message.delta")]
     MessageDelta { text: String },
-    #[serde(rename = "message.end")]
-    MessageEnd,
+    /// A reply closed: the model that wrote it and how long its turn took, where the server knew.
+    #[serde(rename = "message.end", rename_all = "camelCase")]
+    MessageEnd {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+    },
     #[serde(rename = "thinking.delta")]
     ThinkingDelta { text: String },
+    /// A thinking block closed, with how long it took where the server saw it start.
+    #[serde(rename = "thinking.end", rename_all = "camelCase")]
+    ThinkingEnd {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+    },
     #[serde(rename = "tool.start", rename_all = "camelCase")]
     ToolStart {
         tool_id: String,
@@ -483,6 +495,9 @@ pub struct Event {
     pub event: String,
     pub session: String,
     pub seq: u64,
+    /// A replayed run of deltas folded into one event stands for the seqs `from` to `seq` (PR 88 finding 50).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<u64>,
     pub data: EventData,
 }
 

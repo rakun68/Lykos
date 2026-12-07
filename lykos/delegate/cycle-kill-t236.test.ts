@@ -169,19 +169,21 @@ describe("T236 ACCEPTANCE (G10): the `lykos cycle` process killed while its fixe
     const ownerPid = owner.pid!;
 
     // The job: the command a guard of the fixer's session holds. Its tree is read from the OS while the fixer waits on it.
+    // Only the fixer's own guard counts: the implementer's gate left a guard row behind, and on Windows its process id is
+    // soon another process's, whose short-lived children would pass for the job (PR 90 re-review).
     const jobPids = await waitFor(() => {
       const l = openLedgerSync(defaultLedgerPath(ws));
       try {
-        for (const r of l.processRecords(implementer).filter((x) => x.kind === "guard" && x.ended_at === null)) {
+        for (const r of l.processRecords(implementer).filter((x) => x.kind === "guard" && x.ended_at === null && x.command.includes("slow-check"))) {
           const tree = findGuardedProcesses({ pid: r.pid, recordedAt: r.recorded_at_ms });
-          if (tree !== undefined && tree.filter((p) => p !== r.pid).length > 0) return tree;
+          if (tree !== undefined && tree.some((p) => p !== r.pid && alive(p))) return tree;
         }
         return undefined;
       } finally {
         l.close();
       }
     }, 300_000, () => `the fixer's job (cycle said: ${ownerErr.slice(-1500)}; the model was asked ${server.seen.length} times)`);
-    assert.ok(jobPids.some(alive), "the fixer's job is running");
+    assert.ok(jobPids.some(alive), `the fixer's job is running (pids ${jobPids.join(", ")})`);
     const cycleId = await waitFor(() => {
       const l = openLedgerSync(defaultLedgerPath(ws));
       try {

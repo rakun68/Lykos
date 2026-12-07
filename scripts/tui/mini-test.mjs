@@ -66,6 +66,9 @@ try {
   assert.ok(all.length > s.rows, "the transcript went into the scrollback");
   assert.ok(s.screen().includes("Ask anything"), "the footer stays under it");
   console.log("ok   every row printed once, in order, the footer under them");
+  // #58 item 5: on an empty prompt the first ctrl+c only asks, and a second within the window quits.
+  s.press("ctrl+c");
+  await step("ctrl+c on an empty prompt asks first", () => s.screen().includes("again to exit"));
   s.press("ctrl+c");
   await step("exit splash", () => s.all().includes("Continue lykos-tui --mini -s ledger-1"), 10000);
   console.log(s.all().split("\n").slice(-4).join("\n"));

@@ -56,6 +56,56 @@ describe("discoverGateCommand", () => {
     }
   });
 
+  it("finds the test command of a Rust, Go or pytest project (PR 88 finding 32)", () => {
+    const cases: Array<[string, string, string]> = [
+      ["Cargo.toml", "[package]\nname = \"x\"\n", "cargo test"],
+      ["go.mod", "module x\n", "go test ./..."],
+      ["pyproject.toml", "[tool.pytest.ini_options]\n", "python3 -m pytest"],
+      ["setup.cfg", "[tool:pytest]\n", "python3 -m pytest"],
+      ["conftest.py", "", "python3 -m pytest"],
+    ];
+    for (const [file, body, command] of cases) {
+      const dir = tempProject(undefined);
+      try {
+        writeFileSync(join(dir, file), body, "utf8");
+        assert.equal(discoverGateCommand(dir, "linux"), command, file);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("runs pytest with the interpreter each platform has: python3 off Windows, python on it (PR 90 re-review)", () => {
+    const dir = tempProject(undefined);
+    try {
+      writeFileSync(join(dir, "pytest.ini"), "[pytest]\n", "utf8");
+      assert.equal(discoverGateCommand(dir, "darwin"), "python3 -m pytest");
+      assert.equal(discoverGateCommand(dir, "win32"), "python -m pytest");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not take a commented-out pytest section for one (PR 90 re-review)", () => {
+    const dir = tempProject(undefined);
+    try {
+      writeFileSync(join(dir, "pyproject.toml"), "[project]\nname = \"x\"\n# [tool.pytest.ini_options]\n", "utf8");
+      assert.equal(discoverGateCommand(dir, "linux"), undefined);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("names no command for a Python project that never says it uses pytest", () => {
+    const dir = tempProject(undefined);
+    try {
+      writeFileSync(join(dir, "pyproject.toml"), "[project]\nname = \"x\"\n", "utf8");
+      assert.equal(discoverGateCommand(dir), undefined);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("returns undefined when the project declares no test script", () => {
     const dir = tempProject({ scripts: { build: "tsc" } });
     try {

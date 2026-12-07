@@ -233,3 +233,23 @@ describe("PR 88 audit: which model wrote a reply (finding 10)", () => {
     assert.equal(reply.model, "anthropic/claude-sonnet-4-5");
   });
 });
+
+describe("PR 88 audit: reply and thinking time on the record (findings 38, 39)", () => {
+  it("records how long a reply's turn and its thinking block took", () => {
+    const ledgerPath = fakeLedgerPath();
+    const rec = new LiveTranscriptRecorder(ledgerPath, "sess-time");
+    const { source, emit } = fakeSource();
+    rec.attach(source);
+    rec.userMessage("q");
+    emit({ type: "turn_start" });
+    emit({ type: "message_update", assistantMessageEvent: { type: "thinking_start" } });
+    emit({ type: "message_update", assistantMessageEvent: { type: "thinking_end", content: "t" } });
+    emit({ type: "message_update", assistantMessageEvent: { type: "text_end", content: "a" } });
+    const { events } = readTranscript(transcriptFilePath(ledgerPath, "sess-time"));
+    const thought = events.find((e) => e.kind === "thinking") as { duration_ms?: number };
+    const reply = events.find((e) => e.kind === "assistant_message") as { duration_ms?: number };
+    assert.equal(typeof thought.duration_ms, "number");
+    assert.equal(typeof reply.duration_ms, "number");
+    assert.ok(reply.duration_ms! >= thought.duration_ms!);
+  });
+});

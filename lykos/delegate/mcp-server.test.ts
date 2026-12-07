@@ -14,7 +14,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ensureWorkspaceTrust } from "../gate/trust.js";
 import { sealCreate } from "../seal/create.js";
 import { sealKeyInit } from "../seal/keys.js";
-import { createMcpServer, TOOL_DEFS } from "./mcp-server.js";
+import { createMcpServer, RETAINED_FINISHED_SESSIONS, TOOL_DEFS } from "./mcp-server.js";
 import type { CommitSummary, SessionOutcome, SessionRequest, SessionRunInput, SessionRunner } from "./session-protocol.js";
 import { defaultLedgerPath, openLedgerSync } from "../ledger/use.js";
 import { TranscriptWriter } from "../session/transcript.js";
@@ -197,6 +197,30 @@ describe("a call reaches the runner and its outcome reaches the client (T181, st
       },
     );
     assert.deepEqual(seen, ["(new)", "sess-1"]);
+  });
+
+  it("forgets finished sessions past the retained count, and still answers for them from the ledger (PR 88 finding 36)", async () => {
+    let n = 0;
+    // As the real runner does: the session runs under the id the server minted.
+    const run: SessionRunner = async ({ request }) => ok({ sessionId: request.sessionId ?? request.newSessionId!, answer: `answer ${++n}` });
+    await withServer({ run }, async (client) => {
+      const ids: string[] = [];
+      for (let i = 0; i < RETAINED_FINISHED_SESSIONS + 2; i++) {
+        ids.push(textOf(await client.callTool({ name: "lykos_implement", arguments: { brief: `task ${i}` } })).sessionId as string);
+      }
+      const oldest = textOf(await client.callTool({ name: "lykos_status", arguments: { session_id: ids[0]! } })) as {
+        sessions: Array<{ session_id: string; state: string; result?: { answer?: string } }>;
+      };
+      assert.equal(oldest.sessions[0]!.session_id, ids[0]);
+      assert.equal(oldest.sessions[0]!.result?.answer, "answer 1", "the ledger holds the forgotten session's result");
+      assert.ok("owner" in oldest.sessions[0]!, "answered from the ledger, so the registry forgot it");
+      const newest = textOf(await client.callTool({ name: "lykos_status", arguments: { session_id: ids.at(-1)! } })) as {
+        sessions: Array<{ state: string; result?: { answer?: string } }>;
+      };
+      assert.equal(newest.sessions[0]!.state, "done");
+      assert.ok(!("owner" in newest.sessions[0]!), "a recent one is still answered from memory");
+      assert.equal(newest.sessions[0]!.result?.answer, `answer ${ids.length}`);
+    });
   });
 
   it("returns blocked and error outcomes as error results, with the session id when there is one", async () => {

@@ -90,6 +90,8 @@ export interface AssistantMessageEvent {
   final: boolean;
   /** `provider/model` that wrote this reply, where the stream said: what a resume continues on. */
   model?: string;
+  /** From the turn's start to this reply's end, in milliseconds, where the stream marked both. */
+  duration_ms?: number;
 }
 
 /** T53: a prompt the human typed at the top level. Stream capture only — the snapshot path never saw one. */
@@ -146,6 +148,8 @@ export interface ResumeEvent {
 export interface ThinkingEvent {
   kind: "thinking";
   text: string;
+  /** From the block's `thinking_start` to its end, in milliseconds. */
+  duration_ms?: number;
 }
 
 /**

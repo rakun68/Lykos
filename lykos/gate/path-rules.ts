@@ -345,12 +345,12 @@ export function matchesRule(rawPattern: string, absPath: string, ctx: PathContex
 
 function getRealpath(p: string): string | undefined {
   try {
-    return realpathSync(p);
+    return realpathSync.native(p);
   } catch {
     let cur = dirname(p);
     while (cur && cur !== dirname(cur)) {
       try {
-        const real = realpathSync(cur);
+        const real = realpathSync.native(cur);
         const rel = relative(cur, p);
         return resolve(real, rel);
       } catch {

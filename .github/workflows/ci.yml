@@ -1,4 +1,4 @@
-# Lykos's checks on every pull request and every push to main, on Linux, and the Lykos suite on macOS too. Each job has its own time limit
+# Lykos's checks on every pull request and every push to main, on Linux, and the Lykos suite on macOS and Windows too. Each job has its own time limit
 # (AGENTS.md, rule 11). The engine tests run here rather than on Windows, where 46 of them fail on symlink
 # permissions, path separators and line endings.
 #
@@ -52,12 +52,29 @@ jobs:
           git add -A packages LICENSE-PI
           git diff --cached --stat --exit-code
 
-  # macOS runs the Lykos suite here and nowhere else: no maintainer has a Mac.
+  # The Rust client and TUI on every pull request, whatever it touches: a TypeScript-only protocol change runs the
+  # Rust side too, and the client's server test runs against this checkout's real server (PR 88 audit finding 55).
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: cargo test --workspace --locked
+      - run: node scripts/tui/client-test.mjs
+
+  # macOS runs the Lykos suite here and nowhere else: no maintainer has a Mac. Windows runs it because it is where
+  # Lykos is developed: named pipes, job cancellation and file identity differ there (PR 88 audit finding 56).
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
@@ -66,6 +83,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # npm 10 ignores better-sqlite3's "gypfile": false and compiles it, which
+      # needs a Visual Studio node-gyp cannot find on the Windows runner.
+      # npm 11 honours the flag and loads the shipped prebuilt binary.
+      - if: runner.os == 'Windows'
+        run: npm install -g npm@11
       - run: npm ci
       - run: npm run build
       - run: npm run setup:test-tools

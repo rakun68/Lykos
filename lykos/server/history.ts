@@ -10,7 +10,8 @@ import { withLedgerSync } from "../ledger/use.js";
 import { hostGit } from "../git/host-git.js";
 import { defaultWorktreesRoot } from "../git/worktree.js";
 import { sessionMarkdown } from "../session/export-markdown.js";
-import { allProjectSources, gatherSessions, type SessionSource } from "../session/sources.js";
+import { allProjectSources, gatherSessions, gatherSessionsYielding, type SessionSource } from "../session/sources.js";
+import type { SessionListRow } from "../session/listing.js";
 
 /** One row of the TUI's session list. */
 export interface HistoryRow {
@@ -53,11 +54,27 @@ export function ledgerFor(cwd: string): string {
 }
 
 /** The project's sessions, newest first and nested; every project's with `all`. Archived ones only with `archived`. */
-export function historyRows(cwd: string, opts: { all?: boolean; archived?: boolean; registryPath?: string } = {}): HistoryRow[] {
+export function historyRows(cwd: string, opts: HistoryOpts = {}): HistoryRow[] {
+  return toHistoryRows(gatherSessions(historySources(cwd, opts)).rows, opts);
+}
+
+/** `historyRows` for the engine server, which must keep answering other tabs while it reads every project (finding 48). */
+export async function historyRowsYielding(cwd: string, opts: HistoryOpts = {}): Promise<HistoryRow[]> {
+  return toHistoryRows((await gatherSessionsYielding(historySources(cwd, opts))).rows, opts);
+}
+
+interface HistoryOpts {
+  all?: boolean;
+  archived?: boolean;
+  registryPath?: string;
+}
+
+function historySources(cwd: string, opts: HistoryOpts): SessionSource[] {
   const root = projectRoot(cwd);
-  const sources: SessionSource[] =
-    opts.all === true ? allProjectSources(opts.registryPath) : [{ ledgerPath: defaultLedgerPath(root), workspace: root, projectName: null }];
-  const { rows } = gatherSessions(sources);
+  return opts.all === true ? allProjectSources(opts.registryPath) : [{ ledgerPath: defaultLedgerPath(root), workspace: root, projectName: null }];
+}
+
+function toHistoryRows(rows: readonly SessionListRow[], opts: HistoryOpts): HistoryRow[] {
   return rows
     .filter((r) => opts.archived === true || r.archivedUtc == null)
     .map((r) => ({

@@ -69,3 +69,90 @@ fn a_gap_is_not_applied() {
     assert!(store.apply(&events[1]));
     assert!(store.apply(&events[2]));
 }
+
+/// What the server replays after `cut` (PR 88 finding 50): each run of one delta type folded into one event that
+/// stands for the seqs `from` to `seq`, a run cut by `cut` starting one past it.
+fn folded_after(events: &[Event], cut: usize) -> Vec<Event> {
+    let mut out: Vec<Event> = Vec::new();
+    for e in &events[cut..] {
+        let delta = e.event == "message.delta" || e.event == "thinking.delta";
+        if let Some(prev) = out.last_mut() {
+            if delta && prev.event == e.event {
+                let text = |ev: &Event| serde_json::to_value(&ev.data).unwrap()["text"].as_str().unwrap().to_owned();
+                let joined = text(prev) + &text(e);
+                let mut data = serde_json::to_value(&e.data).unwrap();
+                data["text"] = joined.into();
+                prev.from = Some(prev.from.unwrap_or(prev.seq));
+                prev.seq = e.seq;
+                prev.data = serde_json::from_value(data).unwrap();
+                continue;
+            }
+        }
+        out.push(e.clone());
+    }
+    out
+}
+
+#[test]
+fn a_folded_replay_after_any_point_gives_the_same_store() {
+    let events = recorded();
+    let whole = fed(&events);
+    assert_eq!(fed(&folded_after(&events, 0)), whole, "a whole replay with its deltas folded");
+    for cut in 1..events.len() {
+        let mut store = fed(&events[..cut]);
+        for e in folded_after(&events, cut) {
+            assert!(store.apply(&e), "after a drop at {cut}, seq {} applies", e.seq);
+        }
+        assert_eq!(store, whole, "after a drop at {cut}");
+    }
+}
+
+#[test]
+fn a_folded_event_that_does_not_start_right_after_the_last_is_not_applied() {
+    let events = recorded();
+    let mut store = fed(&events[..1]);
+    let mut late = events[2].clone();
+    late.from = Some(3);
+    assert!(!store.apply(&late), "seqs 3 to 3 after seq 1 wait for seq 2");
+}
+
+#[test]
+fn a_run_of_deltas_folded_mid_run_completes_the_reply() {
+    let status = recorded()[0].clone();
+    let at = |seq: u64, data: lykos_client::EventData| Event { event: String::new(), session: status.session.clone(), seq, from: None, data };
+    let delta = |seq: u64, text: &str| Event { event: "message.delta".into(), ..at(seq, lykos_client::EventData::MessageDelta { text: text.into() }) };
+    let live = vec![status.clone(), delta(2, "Hel"), delta(3, "lo "), delta(4, "there"), at(5, lykos_client::EventData::MessageEnd { model: None, duration_ms: None })];
+    let whole = fed(&live);
+    let mut store = fed(&live[..2]);
+    // The server's replay after seq 2: the rest of the run as one event, standing for seqs 3 to 4.
+    let rest = Event { from: Some(3), ..delta(4, "lo there") };
+    assert!(store.apply(&rest));
+    assert!(store.apply(&live[4]));
+    assert_eq!(store, whole);
+}
+
+/// PR 88 audit findings 38, 39: a reply keeps its model and time, a thought its duration.
+#[test]
+fn a_reply_keeps_its_model_and_time_and_a_thought_its_duration() {
+    use lykos_client::EventData;
+    let status = recorded()[0].clone();
+    let at = |seq: u64, data: EventData| Event { event: String::new(), session: status.session.clone(), seq, from: None, data };
+    let mut store = fed(std::slice::from_ref(&status));
+    for e in [
+        at(2, EventData::ThinkingDelta { text: "hm".into() }),
+        at(3, EventData::ThinkingEnd { duration_ms: Some(1_500) }),
+        at(4, EventData::MessageDelta { text: "a".into() }),
+        at(5, EventData::MessageEnd { model: Some("p/m".into()), duration_ms: Some(4_200) }),
+        at(6, EventData::MessageEnd { model: Some("p/m".into()), duration_ms: Some(1) }),
+    ] {
+        assert!(store.apply(&e));
+    }
+    let s = store.sessions.values().next().unwrap();
+    assert_eq!(
+        s.items,
+        [Item::Thinking("hm".into(), Some(1_500)), Item::Assistant("a".into()), Item::ReplyEnd { model: Some("p/m".into()), duration_ms: Some(4_200) }],
+        "a second end with no reply open adds nothing"
+    );
+    let wire: Event = serde_json::from_str(r#"{"event":"x","session":"s","seq":1,"data":{"type":"message.end"}}"#).unwrap();
+    assert_eq!(wire.data, EventData::MessageEnd { model: None, duration_ms: None }, "a bare end still parses");
+}

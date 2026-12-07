@@ -25,6 +25,7 @@
 // an extension rather than the eleventh entry in a tool allowlist.
 //
 
+import { createHash } from "node:crypto";
 import type { InlineExtension, ToolResultEvent as EngineToolResultEvent } from "@lykos/coding-agent";
 import { ToolResultDiet, type ToolResultEvent } from "./prompt-diet.js";
 import {
@@ -258,6 +259,31 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
       // ledger has not measured, so it stays off until a measurement decides it (ADR-0065, decision 9).
       engine.on("cache_warming_decision", () => ({ action: "stop" }));
 
+      // PR 88 finding 30: a turn that ran no tool has no result to carry T86's notice, so a context filled by long
+      // replies was never announced. The next prompt carries a band crossed since, as a message beside it.
+      if (noticeOn) {
+        // The size read from the last call is the context before a compaction: unknown until the next call measures it,
+        // so no notice quotes it into the compacted conversation (PR 90 re-review).
+        engine.on("session_compact", () => {
+          obs.contextTokens = 0;
+        });
+        engine.on("before_agent_start", () => {
+          const note = budgetNotice(
+            budget,
+            {
+              contextTokens: obs.contextTokens,
+              contextWindow: obs.contextWindow > 0 ? obs.contextWindow : undefined,
+              compactionThreshold,
+            },
+            undefined,
+            events,
+          );
+          if (note === undefined) return undefined;
+          obs.contextNotices = budget.notices;
+          return { message: { customType: CONTEXT_NOTICE_TYPE, content: [{ type: "text" as const, text: note }], display: true } };
+        });
+      }
+
       // T150: the T109 continuation threshold watch that lived here is now the
       // `lykos-continuation` default extension (`extensions/defaults/`).
 
@@ -389,6 +415,9 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
         // ToolResultDiet reads only `toolName`, `input` and `content`, which
         // every member carries. The cast is to the structural subset this
         // module actually uses, not a widening of the SDK's type.
+        // The repeat brake compares what the tool returned, read before the diet stubs a re-read or clamps the middle
+        // out: the shortened text differs between identical calls and matches between different ones (PR 90 re-review).
+        const returned = resultFingerprint((event as { content?: unknown }).content);
         const applied = diet.apply(event as unknown as ToolResultEvent);
         obs.bytesOffered += applied.originalBytes;
         if (applied.truncated) {
@@ -493,7 +522,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
           const e = event as { toolName: string; input?: unknown; isError?: boolean };
           const verdict = observeToolCall(
             stagnation,
-            { toolName: e.toolName, input: e.input, isError: e.isError },
+            { toolName: e.toolName, input: e.input, isError: e.isError, result: returned },
             errorTextOf(applied.content),
             threshold,
           );
@@ -568,6 +597,9 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
   };
 }
 
+/** The custom message that carries T86's notice on a prompt (PR 88 finding 30). */
+export const CONTEXT_NOTICE_TYPE = "lykos-context";
+
 /** Best-effort error text from whatever shape the tool produced. Never throws. */
 function errorTextOf(content: unknown): string | undefined {
   if (typeof content === "string") return content.slice(0, 400);
@@ -581,6 +613,14 @@ function errorTextOf(content: unknown): string | undefined {
     if (parts.length > 0) return parts.join("").slice(0, 400);
   }
   return undefined;
+}
+
+/** The whole text a call returned, for the brake's repeat check; unlike `errorTextOf`, never cut. */
+/** A digest of a tool's whole result, images included, so two results compare without either being kept. */
+function resultFingerprint(content: unknown): string {
+  return createHash("sha256")
+    .update(typeof content === "string" ? content : (JSON.stringify(content) ?? ""))
+    .digest("base64");
 }
 
 /** Append a note preserving whichever content shape the tool produced. */

@@ -97,7 +97,14 @@ export function aclIsOwnerOnly(path: string): boolean {
   return entries.length === 1 && only !== undefined && only.split(":(")[0]?.split("\\").at(-1) === userInfo().username && !only.includes("(I)");
 }
 
-/** Replaces a Windows file's ACL with one entry: full control for the current user. */
+/**
+ * Replaces a Windows file's ACL with one entry: full control for the current user. A file whose directory passes
+ * nothing down gets the process token's default ACL as explicit entries (SYSTEM, and Administrators when elevated),
+ * which removing inheritance leaves, so those are removed by SID.
+ */
 function ownerOnly(path: string): void {
-  execFileSync("icacls", [path, "/inheritance:r", "/grant:r", `${userInfo().username}:F`], { stdio: "ignore", windowsHide: true });
+  execFileSync("icacls", [path, "/inheritance:r", "/grant:r", `${userInfo().username}:F`, "/remove:g", "*S-1-5-18", "*S-1-5-32-544"], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
 }

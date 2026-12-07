@@ -332,7 +332,8 @@ Where the keybinds differ from OpenCode on purpose:
 - Lykos's defaults are this table's: `app.exit` has no `<leader>q` (that is the queue), and the
   input actions keep the readline keys of section 2.1 (`Ctrl+A` line start, `Ctrl+Z` undo on Windows, where it does not suspend).
 - A value is a string or a list of strings; OpenCode's key stroke objects are not read.
-- The palette opens with a `Suggested` section when the query is empty, and leaves out the palette itself.
+- The palette opens with a `Suggested` section when the query is empty, and leaves out the palette itself. A
+  suggested action is listed once, there, and not again in its own group.
 - OpenCode's help dialog only points at the palette; Lykos's lists every key.
 - The keys inside the images list (`Left`, `Right`), the aside dialog (`j`, `k`, `q`), the history
   search and the answer digits are fixed.
@@ -351,7 +352,7 @@ command, so it takes effect on the next request.
 | `Ctrl+X A`, `Shift+Tab` | `/agents`, `/specialist` | The primary specialists; `Shift+Tab` the next. Sends `/specialist name` |
 | | `/themes` | The themes, previewed under the cursor; `Esc` puts back the one open before |
 | | `/connect`, `/login` | The providers; a browser sign-in and an API key each open a popup of their own, with no session |
-| `Ctrl+X S` | `/status` | Engine server, session, model, effort, specialist, theme, MCP servers |
+| `Ctrl+X S` | `/status` | Engine server, session, model, effort, specialist, theme, context |
 | | `/mcps` | MCP servers |
 | | `/debug` | Version, OS, terminal, session id, model; `c` copies |
 
@@ -389,7 +390,8 @@ Where the lists differ from OpenCode on purpose:
 - The model list shows no usage limits; the usage dialog shows Lykos's own cost and cache figures.
 - No variant list follows a model choice.
 - Eight palettes, no `ansi16` or `mono`, and no `theme.mode.lock`; `ui.theme` in config is not read.
-- A Lykos session connects to no MCP servers, so both dialogs say so.
+- A Lykos session connects to no MCP servers: `/mcps` says so when asked, and neither the palette nor `/status`
+  carries it.
 - An API key is never typed into the TUI.
 - The debug dialog has no date row.
 - `/usage` and `/thinking` stay the session's commands.
@@ -415,11 +417,12 @@ rename, archive, export and worktrees go to the engine server (`sessions.history
 TUI commands: `/sessions` (bare `/resume` too) the list, `/open` every project's, `/timeline`,
 `/worktrees`; bare `/new` and `/rename` run the TUI's, and with an argument go to the session.
 
-The session list shows root sessions that are not archived: Pinned first, then by the UTC day they
-started (`Today`, else the date), newest first, the one shown marked `●` and a pinned one `*`.
+The session list shows root sessions: Pinned first, then by the UTC day they started (`Today`, else the
+date), newest first, then the archived ones under `Archived`, each marked `archived`; the one shown is marked
+`●` and a pinned one `*`.
 Typing filters by title. `Enter` shows the session's tab when it runs here, and resumes it otherwise
-(it asks nothing: the TUI agrees to the resume's preflight). `Ctrl+D` twice archives it: the ledger row and
-transcript stay, `lykos session --all` lists it, and a resume clears the archive. `Ctrl+R` renames it,
+(it asks nothing: the TUI agrees to the resume's preflight), an archived one as well. `Ctrl+D` twice archives
+it: the ledger row and transcript stay, it moves to `Archived`, and a resume clears the archive. `Ctrl+R` renames it,
 `Ctrl+F` pins it (kept in `state.json`), `Ctrl+A` switches between this project and every project.
 
 Manage workspaces (`/worktrees`) lists the
@@ -476,7 +479,8 @@ The transcript (#44) follows OpenCode's `routes/session/grouping/` and `message-
   `\sqrt{x}` → √x, `\mathbb{R}` → ℝ), and a display formula is centred. `$5 and $10` stays as it is.
 - **The turn's word:** while the model works, a word from `BUSY_WORDS` (`transcript.rs`: `Prowling`, `Noodling`,
   `Hornswoggling`…) stands where `Thinking` would, the same one a turn in the transcript and beside the spinner in
-  the footer (`⠋ Prowling… esc interrupt`).
+  the footer. The footer then says what the turn waits on, from the turn's active state: `waiting for the model`,
+  `thinking`, `writing` or `running <tool>` (`⠋ Prowling… running bash esc interrupt`).
 - **Selection:** a drag in the transcript selects rows (shown reversed). `Ctrl+C` copies it; off
   Windows, letting go copies it, as OpenCode does. `/copy` and `<leader>y` copy the last answer.
 - **Scrollbar:** off by default; on, a one-column bar at the transcript's right edge.

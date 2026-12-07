@@ -432,7 +432,7 @@ mod tests {
         let mut app = App::new(r"C:\w".into());
         app.connected();
         app.started("s1".into());
-        let ev = |seq, data| Event { event: "x".into(), session: "s1".into(), seq, data };
+        let ev = |seq, data| Event { event: "x".into(), session: "s1".into(), seq, from: None, data };
         let line = |kind: &str| DiffLine { kind: kind.into(), text: String::new() };
         let summary = lykos_client::SessionSummary {
             id: "s1".into(),

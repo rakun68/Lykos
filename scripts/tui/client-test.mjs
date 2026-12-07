@@ -14,5 +14,6 @@ const env = {
   LYKOS_SERVE_CMD: JSON.stringify([...node("lykos/cli.ts"), "serve", "--idle", "5"]),
   LYKOS_ENGINE_CHILD: JSON.stringify({ command: process.execPath, args: ["--import", tsx, join(root, "lykos/server/scripted-child.fixture.ts")] }),
 };
-const r = spawnSync("cargo", ["test", "-p", "lykos-client", "--", "--nocapture"], { cwd: root, env, stdio: "inherit" });
+// The server test is ignored under plain `cargo test`: here it runs, with the rest.
+const r = spawnSync("cargo", ["test", "-p", "lykos-client", "--", "--include-ignored", "--nocapture"], { cwd: root, env, stdio: "inherit" });
 process.exit(r.status ?? 1);

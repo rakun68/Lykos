@@ -2,6 +2,7 @@
 // Every other caller imports `openLedger` / `openLedgerSync` from here so the
 // dependency scan's ledger rule stays structural.
 
+import Database from "better-sqlite3";
 import {
   Ledger,
   openLedgerWithRetry,
@@ -15,6 +16,20 @@ import {
 
 export type { Ledger, SealEventInput, SealEventKind, SealEventRow } from "./ledger.js";
 export { defaultLedgerPath, SEAL_EVENT_KINDS } from "./ledger.js";
+
+/**
+ * PR 88 finding 48: a read that needs no migration, on a read-only handle: no schema or view rebuild, which
+ * `Ledger.open` runs every time. Throws when the file is missing or the read does not fit it (an older schema).
+ */
+export function withLedgerReadOnlySync<T>(path: string, fn: (ledger: Pick<Ledger, "db">) => T): T {
+  const db = new Database(path, { readonly: true, fileMustExist: true });
+  try {
+    db.pragma("busy_timeout = 5000");
+    return fn({ db });
+  } finally {
+    db.close();
+  }
+}
 
 /** Async open with lock retry — prefer `withLedger` when the handle is short-lived. */
 export async function openLedger(path: string): Promise<Ledger> {

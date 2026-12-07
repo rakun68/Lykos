@@ -27,6 +27,8 @@ export interface StagnationToolCall {
   toolName: string;
   input?: unknown | undefined;
   isError?: boolean | undefined;
+  /** The full text the call returned. A success compares it with the last one to tell a repeat from progress. */
+  result?: string | undefined;
 }
 
 /**
@@ -84,10 +86,17 @@ export interface StagnationState {
   warned: Set<string>;
   trips: number;
   stopped: boolean;
+  /** The last call when it succeeded, and how many times in a row it ran with the same arguments and result. */
+  repeat?: { key: string; result: string; count: number };
 }
 
 export function newStagnationState(): StagnationState {
   return { failures: new Map(), lastError: new Map(), warned: new Set(), trips: 0, stopped: false };
+}
+
+/** A repeat's key: the whole call, so a read of one file with two offsets is two calls. */
+function repeatKey(call: StagnationToolCall): string {
+  return `repeat|${call.toolName}:${call.toolName} ${canonicalJson(call.input ?? {})}`;
 }
 
 /** How much of a call's arguments a note quotes. */
@@ -108,6 +117,18 @@ function brakeKey(call: StagnationToolCall): string | undefined {
 function buildNote(key: string, failures: number, error: string | undefined, stopping: boolean): string {
   const full = key.slice(key.indexOf(":") + 1);
   const what = full.length > NOTE_WHAT_MAX ? `${full.slice(0, NOTE_WHAT_MAX)}…` : full;
+  if (key.startsWith("repeat|")) {
+    if (stopping) {
+      return (
+        `[lykos-stagnation] Second stall this session. \`${what}\` has now returned the same result ${failures} times in a row.\n` +
+        `Stopping and handing back to the human rather than spending more of the budget on the same call.`
+      );
+    }
+    return (
+      `[lykos-stagnation] \`${what}\` has returned the same result ${failures} times in a row.\n` +
+      `Running it again will not change it. Act on the result, try a different approach, or say plainly that you are stuck and why.`
+    );
+  }
   const quoted = error && error.trim().length > 0 ? `\nThe error was: ${error.trim()}` : "";
   if (stopping) {
     return (
@@ -143,8 +164,10 @@ export function observeToolCall(
     state.failures.delete(key);
     state.lastError.delete(key);
     state.warned.delete(key);
-    return { action: "none" };
+    return observeRepeat(state, call, threshold);
   }
+  if (state.repeat !== undefined) state.warned.delete(state.repeat.key);
+  delete state.repeat;
 
   const failures = (state.failures.get(key) ?? 0) + 1;
   state.failures.set(key, failures);
@@ -174,6 +197,31 @@ export function observeToolCall(
     failures,
     note: buildNote(key, failures, state.lastError.get(key), false),
   };
+}
+
+/**
+ * PR 88 finding 29: a call that succeeds with the same arguments and the same result, back to back, is a loop as
+ * surely as one that fails. Any other call in between resets it, so polling interleaved with work never counts.
+ * Escalation matches a failure's: a note at the threshold, a stop at twice it, once a note has not worked.
+ */
+function observeRepeat(state: StagnationState, call: StagnationToolCall, threshold: number): StagnationVerdict {
+  const key = repeatKey(call);
+  const result = call.result ?? "";
+  const prev = state.repeat;
+  const count = prev !== undefined && prev.key === key && prev.result === result ? prev.count + 1 : 1;
+  // A broken run is over: the next run of the same call starts with a note again, not a stop.
+  if (count === 1 && prev !== undefined) state.warned.delete(prev.key);
+  state.repeat = { key, result, count };
+  if (count < threshold) return { action: "none" };
+  if (state.warned.has(key)) {
+    if (state.stopped || count < threshold * 2) return { action: "none" };
+    state.stopped = true;
+    state.trips += 1;
+    return { action: "stop", key, failures: count, note: buildNote(key, count, undefined, true) };
+  }
+  state.warned.add(key);
+  state.trips += 1;
+  return { action: "warn", key, failures: count, note: buildNote(key, count, undefined, false) };
 }
 
 /** Threshold from the environment, so a session can widen it without a rebuild. */

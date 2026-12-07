@@ -10,8 +10,9 @@ import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import { aclIsOwnerOnly, engineAddress, readOrCreateKey } from "./address.js";
 import { connectEngine, type EngineConnection } from "./client.js";
+import { EventLog } from "./event-log.js";
 import { EngineServer } from "./server.js";
-import { PROTOCOL_VERSION, type Event, type KeybindsResult, type ProvidersResult, type SessionOptions, type SessionSummary } from "./protocol.js";
+import { PROTOCOL_VERSION, type Event, type EventData, type KeybindsResult, type ProvidersResult, type SessionOptions, type SessionSummary } from "./protocol.js";
 import { WorkspaceTrustError } from "../gate/trust.js";
 import { Ledger } from "../ledger/ledger.js";
 import { osProcessAlive } from "../tools/process-probe.js";
@@ -54,6 +55,22 @@ function collect(conn: EngineConnection, until: (events: Event[]) => boolean, ti
 }
 
 const idleAfterTurn = (events: Event[]): boolean => events.some((e) => e.event === "turn.end") && events.at(-1)?.event === "session.status" && (events.at(-1)!.data as { session: SessionSummary }).session.status === "idle";
+
+/** Live events as the server keeps them: each run of one delta type as one event, at its last seq (finding 50). */
+function foldDeltas(events: Event[]): Event[] {
+  const out: Event[] = [];
+  for (const e of events) {
+    const prev = out.at(-1);
+    const delta = e.event === "message.delta" || e.event === "thinking.delta";
+    if (delta && prev !== undefined && prev.event === e.event) {
+      const text = (prev.data as { text: string }).text + (e.data as { text: string }).text;
+      out[out.length - 1] = { ...e, from: prev.from ?? prev.seq, data: { ...(e.data as { type: "message.delta" }), text } };
+    } else {
+      out.push(e);
+    }
+  }
+  return out;
+}
 
 describe("engine server", () => {
   it("refuses a client without the key, and one of another protocol naming both versions", async () => {
@@ -116,17 +133,187 @@ describe("engine server", () => {
       await watcher.request("subscribe", { after: { [s.id]: seen } });
       await watcher.request("session.prompt", { session: s.id, text: "while you were away" });
       const all = await done;
+      // PR 88 finding 50: the server keeps a finished run of deltas as one event, at the run's last seq.
+      const folded = foldDeltas(all);
       const again = await connectEngine(server.address, key);
-      const resynced = collect(again, (ev) => ev.length === all.length);
+      const resynced = collect(again, (ev) => ev.length === folded.length);
       await again.request("subscribe", { after: { [s.id]: seen } });
       const replay = await resynced;
-      assert.deepEqual(replay, all, "the replay is exactly what came after the last seq seen");
-      assert.equal(replay[0]?.seq, seen + 1);
+      assert.deepEqual(replay, folded, "the replay is what came after the last seq seen, each run of deltas as one");
+      assert.ok(replay[0]!.seq > seen);
       watcher.close();
       again.close();
     } finally {
       await server.stop("test");
     }
+  });
+
+  it("stops writing to a client whose socket is full, and catches it up from the log when it drains (PR 88 finding 50)", () => {
+    const { server } = setup();
+    // The server's own state, driven directly: a socket that takes three writes before its buffer is full.
+    const written: Event[] = [];
+    let room = 3;
+    const drainers: Array<() => void> = [];
+    const socket = {
+      destroyed: false,
+      write: (line: string) => {
+        written.push(JSON.parse(line) as Event);
+        return --room > 0;
+      },
+      once: (name: string, fn: () => void) => {
+        if (name === "drain") drainers.push(fn);
+      },
+    };
+    const inner = server as unknown as {
+      sessions: Map<string, { summary: { id: string }; events: EventLog }>;
+      clients: Set<{ socket: unknown; name: string; follows: Set<string> | "all" | null }>;
+      emit: (s: unknown, data: EventData) => void;
+    };
+    const live = { summary: { id: "s1" }, events: new EventLog("s1") };
+    inner.sessions.set("s1", live);
+    inner.clients.add({ socket, name: "slow", follows: "all" });
+    for (const text of ["a", "b", "c", "d", "e"]) inner.emit(live, { type: "message.delta", text });
+    inner.emit(live, { type: "message.end" });
+    assert.deepEqual(written.map((e) => e.seq), [1, 2, 3], "nothing is written past a full buffer");
+    assert.equal(drainers.length, 1, "one catch-up waits on the drain");
+    room = 100;
+    drainers.shift()!();
+    assert.deepEqual(
+      written.slice(3).map((e) => [e.from ?? e.seq, e.seq, "text" in e.data ? e.data.text : e.data.type]),
+      [
+        [4, 5, "de"],
+        [6, 6, "message.end"],
+      ],
+      "the drain sends what was missed, from the log, the cut run as its rest",
+    );
+    inner.sessions.clear();
+    inner.clients.clear();
+  });
+
+  it("delivers final events of a session that ended while the client was lagging, and does not stack drain listeners on resubscribe", async () => {
+    const { server } = setup();
+    const written: Event[] = [];
+    let room = 1;
+    const drainers: Array<() => void> = [];
+    const socket = {
+      destroyed: false,
+      write: (line: string) => {
+        written.push(JSON.parse(line) as Event);
+        return --room > 0;
+      },
+      once: (name: string, fn: () => void) => {
+        if (name === "drain") drainers.push(fn);
+      },
+    };
+    const inner = server as unknown as {
+      sessions: Map<string, { summary: SessionSummary; events: EventLog }>;
+      clients: Set<{ socket: unknown; name: string; follows: Set<string> | "all" | null; lagging?: boolean; sent?: Map<string, number> }>;
+      emit: (s: unknown, data: EventData) => void;
+      releaseClosed: (s: unknown) => void;
+      subscribe: (c: unknown, params: Record<string, unknown>) => unknown;
+    };
+    const summary: SessionSummary = { id: "s1", cwd: "/w", status: "running", model: "m", title: null, startedAt: "2026-01-01T00:00:00Z", origin: "tui", ledgerSessionId: null };
+    const live = { summary, events: new EventLog("s1") };
+    const client: { socket: unknown; name: string; follows: Set<string> | "all" | null; lagging?: boolean; sent?: Map<string, number> } = { socket, name: "slow", follows: "all" };
+    inner.sessions.set("s1", live);
+    inner.clients.add(client);
+    inner.emit(live, { type: "message.delta", text: "a" });
+    inner.emit(live, { type: "message.delta", text: "b" });
+    // Session ends while client is still lagging: removed from sessions, closed status emitted, released.
+    inner.sessions.delete("s1");
+    summary.status = "closed";
+    inner.emit(live, { type: "session.status", session: { ...summary } });
+    inner.releaseClosed(live);
+    assert.equal(drainers.length, 1);
+    room = 100;
+    drainers.shift()!();
+    assert.deepEqual(
+      written.map((e) => [e.seq, e.data.type]),
+      [
+        [1, "message.delta"],
+        [2, "message.delta"],
+        [3, "session.status"],
+      ],
+      "the closed session's trailing events reach the lagging client on drain",
+    );
+    assert.equal(client.sent?.has("s1"), false, "closed session's sent entry is dropped after catch-up");
+
+    // Re-subscribing while lagging keeps the ended sessions it still follows, from where their events stopped.
+    const s3 = { summary: { ...summary, id: "s3", status: "running" } as SessionSummary, events: new EventLog("s3") };
+    inner.sessions.set("s3", s3);
+    room = 1;
+    inner.emit(s3, { type: "message.delta", text: "p" });
+    inner.emit(s3, { type: "message.delta", text: "q" });
+    inner.sessions.delete("s3");
+    s3.summary.status = "closed";
+    inner.emit(s3, { type: "session.status", session: { ...s3.summary } });
+    inner.releaseClosed(s3);
+    inner.subscribe(client, {});
+    await new Promise<void>((r) => setImmediate(r));
+    assert.equal(drainers.length, 1);
+    written.length = 0;
+    room = 100;
+    drainers.shift()!();
+    assert.deepEqual(
+      written.map((e) => [e.session, e.seq, e.data.type]),
+      [
+        ["s3", 2, "message.delta"],
+        ["s3", 3, "session.status"],
+      ],
+      "a resubscribe while lagging still delivers an ended session's final events, once each",
+    );
+    assert.equal(client.sent?.has("s3"), false);
+
+    // Re-subscribing while lagging must not write early or stack a second drain listener.
+    const live2 = { summary: { ...summary, id: "s2", status: "running" as const }, events: new EventLog("s2") };
+    inner.sessions.set("s2", live2);
+    room = 1;
+    inner.emit(live2, { type: "message.delta", text: "x" });
+    inner.emit(live2, { type: "message.delta", text: "y" });
+    assert.equal(drainers.length, 1);
+    inner.subscribe(client, { after: { s2: 1 } });
+    await new Promise<void>((r) => setImmediate(r));
+    assert.equal(drainers.length, 1, "still one drain listener after resubscribe while lagging");
+    room = 100;
+    drainers.shift()!();
+    assert.equal(written.at(-1)?.session, "s2");
+    assert.equal(written.at(-1)?.seq, 2);
+    inner.sessions.clear();
+    inner.clients.clear();
+  });
+
+  it("sends a listed session's events though it ends before the subscription takes (PR 90 re-review)", async () => {
+    const { server } = setup();
+    const written: Event[] = [];
+    const socket = { destroyed: false, write: (line: string) => (written.push(JSON.parse(line) as Event), true), once: () => {} };
+    const inner = server as unknown as {
+      sessions: Map<string, { summary: SessionSummary; events: EventLog }>;
+      clients: Set<unknown>;
+      emit: (s: unknown, data: EventData) => void;
+      releaseClosed: (s: unknown) => void;
+      subscribe: (c: unknown, params: Record<string, unknown>) => { sessions: SessionSummary[] };
+    };
+    const summary: SessionSummary = { id: "s1", cwd: "/w", status: "running", model: "m", title: null, startedAt: "2026-01-01T00:00:00Z", origin: "tui", ledgerSessionId: null };
+    const live = { summary, events: new EventLog("s1") };
+    const client = { socket, name: "late", follows: null };
+    inner.sessions.set("s1", live);
+    inner.clients.add(client);
+    inner.emit(live, { type: "message.delta", text: "a" });
+    assert.deepEqual(inner.subscribe(client, {}).sessions.map((s) => s.id), ["s1"]);
+    // The session ends between the response and the replay.
+    inner.sessions.delete("s1");
+    summary.status = "closed";
+    inner.emit(live, { type: "session.status", session: { ...summary } });
+    inner.releaseClosed(live);
+    await new Promise<void>((r) => setImmediate(r));
+    assert.deepEqual(
+      written.map((e) => [e.seq, e.data.type]),
+      [
+        [1, "message.delta"],
+        [2, "session.status"],
+      ],
+    );
+    inner.clients.clear();
   });
 
   it("sends the session's commands once it boots, and answers an aside without an event", async () => {
@@ -642,6 +829,12 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       await closed;
       const reopened = await client.request<SessionSummary>("session.start", { cwd, resume: "s1" });
       assert.equal(reopened.ledgerSessionId, "s1");
+      // Archiving and reopening keeps the session's saved title (PR 88 finding 46).
+      await client.request("session.close", { session: reopened.id });
+      await client.request("session.rename", { cwd, ledgerSessionId: "s1", title: "Saved title" });
+      await client.request("session.archive", { cwd, ledgerSessionId: "s1" });
+      const reopenedArchived = await client.request<SessionSummary>("session.start", { cwd, resume: "s1" });
+      assert.equal(reopenedArchived.title, "Saved title", "an archived session keeps its title when reopened");
       client.close();
     } finally {
       await server.stop("test");

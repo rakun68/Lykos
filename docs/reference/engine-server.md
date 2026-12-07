@@ -83,13 +83,19 @@ on the address cannot pose as the server. Each step has a 5 s deadline.
 
 ### 2.3 Events
 
-`{event, session, seq, data}`. `seq` counts from 1 for each session and has no gaps. The server
-keeps every event of a live session. A `subscribe` replays what came after each `after` seq (all of
-it when absent), then streams. A client applies an event only when its `seq` is one past the last it
-applied, so an overlapping replay changes nothing and a gap waits.
+`{event, session, seq, from?, data}`. `seq` counts from 1 for each session and has no gaps. The server
+keeps every event of a live session, except that a run of `message.delta` or `thinking.delta` events is
+kept as one event once another event follows it: its `text` is the run's, its `seq` the run's last, and
+`from` the run's first (protocol 2, PR 88 finding 50). A `subscribe` replays what came after each `after`
+seq (all of it when absent), then streams; an `after` inside a folded run gets the rest of the run's
+text, with `from` one past that seq. A client applies an event only when its `from` (its `seq` when
+absent) is one past the last seq it applied, so an overlapping replay changes nothing and a gap waits.
+A client whose socket stops taking writes gets nothing more until it drains, then the events it missed
+from what the server kept: the server builds no second queue for it.
 
 `data.type`: `session.status` (with the whole `SessionSummary`), `message.user`, `message.followup`,
-`message.delta`, `thinking.delta`, `message.end`, `tool.start`, `tool.end` (preview capped at 8 KB,
+`message.delta`, `thinking.delta`, `thinking.end` (`{durationMs?}`: the block's time from its start), `message.end`
+(`{model?, durationMs?}`: the `provider/model` that wrote the reply and its turn's time so far), `tool.start`, `tool.end` (preview capped at 8 KB,
 `diff?` for a file change), `request`, `request.resolved`, `usage`, `system` (a notice line, compaction
 among them), `turn.end` and `commands` (the slash commands the session runs, `{name, description, source}`,
 sent once it has booted: what a client completes `/` from) and `prompt.set` (`{text}`: a prompt an undo or a
@@ -158,6 +164,6 @@ no window, elsewhere in its own process group.
 
 - `node --import tsx --test lykos/server/*.test.ts`: the handshake, ordering, replay, trust, idle
   rules and key permissions against a scripted child, and one real session against a fake model.
-- `cargo test -p lykos-client`: the store against the recorded session.
+- `cargo test -p lykos-client`: the store against the recorded session. The real-server test shows as ignored.
 - `node scripts/tui/client-test.mjs`: the Rust client against the real server: start, reuse, a
-  dropped connection replayed, and an old protocol refused.
+  dropped connection replayed, and an old protocol refused. CI's `rust` job runs it on every pull request.

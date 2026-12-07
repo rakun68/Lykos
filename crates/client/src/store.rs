@@ -26,7 +26,8 @@ pub enum Item {
     User(String),
     Followup(String),
     Assistant(String),
-    Thinking(String),
+    /// A thought, and how long it took once its block closed.
+    Thinking(String, Option<u64>),
     Tool {
         id: String,
         name: String,
@@ -38,6 +39,8 @@ pub enum Item {
         children: Vec<NestedTool>,
     },
     System(String),
+    /// Under a reply: the model that wrote it and how long its turn took.
+    ReplyEnd { model: Option<String>, duration_ms: Option<u64> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -50,8 +53,11 @@ pub struct Session {
     /// The slash commands the session runs, once it has said.
     pub commands: Vec<CommandInfo>,
     pub last_seq: u64,
-    /// Tool calls finished: what a view kept from the items reads again when it changes.
+    /// Tool calls finished, and nested ones started: what a view kept from the items reads again when it changes.
     pub tool_ends: u64,
+    /// Which item each of those changed, in order (`changed.len() == tool_ends`): a view lays out again only
+    /// from the earliest item changed since it last looked, not the whole transcript (PR 88 audit finding 47).
+    pub changed: Vec<usize>,
     /// The session's background jobs, and its shell calls holding the turn (P5 #48).
     pub jobs: Vec<JobInfo>,
     pub foreground: Vec<ForegroundInfo>,
@@ -62,12 +68,28 @@ pub struct Session {
 
 impl Session {
     pub fn new(summary: SessionSummary) -> Self {
-        Session { summary, items: Vec::new(), usage: None, requests: Vec::new(), commands: Vec::new(), last_seq: 0, tool_ends: 0, jobs: Vec::new(), foreground: Vec::new(), open_assistant: false, open_thinking: false }
+        Session { summary, items: Vec::new(), usage: None, requests: Vec::new(), commands: Vec::new(), last_seq: 0, tool_ends: 0, changed: Vec::new(), jobs: Vec::new(), foreground: Vec::new(), open_assistant: false, open_thinking: false }
+    }
+
+    /// Item `i` changed in place.
+    fn touched(&mut self, i: usize) {
+        self.tool_ends += 1;
+        self.changed.push(i);
     }
 
     fn close_stream(&mut self) {
         self.open_assistant = false;
         self.open_thinking = false;
+    }
+
+    /// True while an assistant reply is still streaming (before `message.end` or `turn.end`).
+    pub fn is_writing(&self) -> bool {
+        self.open_assistant
+    }
+
+    /// True while a thinking block is still streaming (before `thinking.end` or the next item).
+    pub fn is_thinking(&self) -> bool {
+        self.open_thinking
     }
 
     fn apply(&mut self, data: &EventData) {
@@ -91,18 +113,30 @@ impl Session {
             EventData::ThinkingDelta { text } => {
                 self.open_assistant = false;
                 match self.items.last_mut() {
-                    Some(Item::Thinking(s)) if self.open_thinking => s.push_str(text),
+                    Some(Item::Thinking(s, _)) if self.open_thinking => s.push_str(text),
                     _ => {
-                        self.items.push(Item::Thinking(text.clone()));
+                        self.items.push(Item::Thinking(text.clone(), None));
                         self.open_thinking = true;
                     }
                 }
             }
-            EventData::MessageEnd | EventData::TurnEnd => self.close_stream(),
+            EventData::MessageEnd { model, duration_ms } => {
+                if self.open_assistant && (model.is_some() || duration_ms.is_some()) {
+                    self.items.push(Item::ReplyEnd { model: model.clone(), duration_ms: *duration_ms });
+                }
+                self.close_stream();
+            }
+            EventData::ThinkingEnd { duration_ms } => {
+                if let Some(Item::Thinking(_, ms)) = self.items.last_mut().filter(|_| self.open_thinking) {
+                    *ms = *duration_ms;
+                }
+                self.open_thinking = false;
+            }
+            EventData::TurnEnd => self.close_stream(),
             EventData::ToolStart { tool_id, name, summary, parent_id, .. } => {
                 if let Some(pid) = parent_id {
-                    if let Some(children) = self.items.iter_mut().rev().find_map(|it| match it {
-                        Item::Tool { id, children, .. } if id == pid => Some(children),
+                    if let Some((i, children)) = self.items.iter_mut().enumerate().rev().find_map(|(i, it)| match it {
+                        Item::Tool { id, children, .. } if id == pid => Some((i, children)),
                         _ => None,
                     }) {
                         children.push(NestedTool {
@@ -112,7 +146,7 @@ impl Session {
                             state: ToolState::Running,
                             duration_ms: None,
                         });
-                        self.tool_ends += 1;
+                        self.touched(i);
                         return;
                     }
                 }
@@ -130,31 +164,31 @@ impl Session {
             }
             EventData::ToolEnd { tool_id, ok, preview: p, diff: d, parent_id, duration_ms: dur, .. } => {
                 if let Some(pid) = parent_id {
-                    let child = self.items.iter_mut().rev().find_map(|it| match it {
+                    let child = self.items.iter_mut().enumerate().rev().find_map(|(i, it)| match it {
                         Item::Tool { id, children, .. } if id == pid => {
-                            children.iter_mut().rev().find(|c| c.id == *tool_id)
+                            children.iter_mut().rev().find(|c| c.id == *tool_id).map(|c| (i, c))
                         }
                         _ => None,
                     });
-                    if let Some(c) = child {
+                    if let Some((i, c)) = child {
                         c.state = if *ok { ToolState::Ok } else { ToolState::Error };
                         c.duration_ms = *dur;
-                        self.tool_ends += 1;
+                        self.touched(i);
                         return;
                     }
                 }
-                let found = self.items.iter_mut().rev().find_map(|it| match it {
-                    Item::Tool { id, state, preview, diff, duration_ms, .. } if id == tool_id => Some((state, preview, diff, duration_ms)),
+                let found = self.items.iter_mut().enumerate().rev().find_map(|(i, it)| match it {
+                    Item::Tool { id, state, preview, diff, duration_ms, .. } if id == tool_id => Some((i, state, preview, diff, duration_ms)),
                     _ => None,
                 });
-                if let Some((state, preview, diff, duration_ms)) = found {
+                if let Some((i, state, preview, diff, duration_ms)) = found {
                     *state = if *ok { ToolState::Ok } else { ToolState::Error };
                     *duration_ms = *dur;
-                    self.tool_ends += 1;
                     *preview = p.clone();
                     if d.is_some() {
                         *diff = d.clone();
                     }
+                    self.touched(i);
                 }
             }
             EventData::System { text } => {
@@ -185,12 +219,17 @@ impl Store {
         let session = match self.sessions.get_mut(&event.session) {
             Some(s) => s,
             None => {
-                // A session's first event is always its status; anything else for an unknown session is ignored.
+                // A session's first event is always its status; anything else for an unknown session is ignored, and
+                // so is a later status of one this store forgot.
                 let EventData::SessionStatus { session } = &event.data else { return false };
+                if event.from.unwrap_or(event.seq) != 1 {
+                    return false;
+                }
                 self.sessions.entry(event.session.clone()).or_insert_with(|| Session::new(session.clone()))
             }
         };
-        if event.seq != session.last_seq + 1 {
+        // A folded run of deltas stands for the seqs `from` to `seq`: it applies when it starts right after the last.
+        if event.from.unwrap_or(event.seq) != session.last_seq + 1 || event.seq < session.last_seq + 1 {
             return false;
         }
         session.apply(&event.data);

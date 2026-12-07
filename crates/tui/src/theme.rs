@@ -121,8 +121,11 @@ thread_local! {
     /// Per thread, so tests that switch it run side by side; the TUI draws on one thread.
     static CURRENT: Cell<usize> = const { Cell::new(14) };
     static OVERRIDES: RefCell<Vec<(usize, Color)>> = const { RefCell::new(Vec::new()) };
-    /// Leaked once per theme or colour change (a few a session), so `c()` hands out a reference and copies nothing.
+    /// The palette in effect, leaked so `c()` hands out a reference and copies nothing.
     static RESOLVED: Cell<Option<&'static Palette>> = const { Cell::new(None) };
+    /// Every palette leaked so far, by theme and colours: going back to one reuses it, so moving through `/themes`
+    /// leaks one per theme at most, not one per move (Neon's TUI gaps, L2).
+    static LEAKED: RefCell<Vec<((usize, Vec<(usize, Color)>), &'static Palette)>> = const { RefCell::new(Vec::new()) };
     static VERSION: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -135,7 +138,16 @@ pub fn c() -> &'static Palette {
     if let Some(p) = RESOLVED.with(Cell::get) {
         return p;
     }
-    let p: &'static Palette = Box::leak(Box::new(resolve()));
+    let key = (CURRENT.with(Cell::get), OVERRIDES.with(|o| o.borrow().clone()));
+    let p = LEAKED.with(|l| {
+        let mut l = l.borrow_mut();
+        if let Some((_, p)) = l.iter().find(|(k, _)| *k == key) {
+            return *p;
+        }
+        let p: &'static Palette = Box::leak(Box::new(resolve()));
+        l.push((key, p));
+        p
+    });
     RESOLVED.with(|r| r.set(Some(p)));
     p
 }

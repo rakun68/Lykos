@@ -52,7 +52,7 @@
 // read-only conversation produces a row about the repository rather than
 // about the session.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { createCommandRunner, spawnCommandRunner, type CommandRunner } from "../loop/post-edit.js";
 import type { ProjectExecutor } from "../tools/executor.js";
@@ -110,15 +110,40 @@ export const GATE_DEFAULT_TIMEOUT_SECONDS = 900;
  * Unlike T99's per-edit check, a test suite IS what belongs here: it runs
  * once per session, not once per edit.
  */
-export function discoverGateCommand(cwd: string): string | undefined {
+export function discoverGateCommand(cwd: string, platform: NodeJS.Platform = process.platform): string | undefined {
   try {
     const pkg = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;
     };
-    return pkg.scripts?.test ? "npm test" : undefined;
+    if (pkg.scripts?.test) return "npm test";
   } catch {
-    return undefined;
+    // No package.json, or an unreadable one: the other ecosystems below.
   }
+  // PR 88 finding 32: a Rust, Go or pytest project has a test command of its own without declaring one.
+  if (existsSync(join(cwd, "Cargo.toml"))) return "cargo test";
+  if (existsSync(join(cwd, "go.mod"))) return "go test ./...";
+  // macOS and most Linux distributions ship `python3` and no `python`; on Windows `python3` is often the Store's
+  // stub and `python` is the interpreter (PR 90 re-review).
+  if (usesPytest(cwd)) return platform === "win32" ? "python -m pytest" : "python3 -m pytest";
+  return undefined;
+}
+
+/** A project that says it runs pytest: its own config file, a conftest, or a pytest section in a shared one. */
+function usesPytest(cwd: string): boolean {
+  if (["pytest.ini", "conftest.py", join("tests", "conftest.py")].some((f) => existsSync(join(cwd, f)))) return true;
+  // A section header starts its line: a commented-out one (`# [tool.pytest...]`) says nothing.
+  const sections: Array<[string, RegExp]> = [
+    ["pyproject.toml", /^[ \t]*\[tool\.pytest/m],
+    ["setup.cfg", /^[ \t]*\[tool:pytest\]/m],
+    ["tox.ini", /^[ \t]*\[pytest\]/m],
+  ];
+  return sections.some(([file, header]) => {
+    try {
+      return header.test(readFileSync(join(cwd, file), "utf8"));
+    } catch {
+      return false;
+    }
+  });
 }
 
 export function resolveGatePolicy(cwd: string, config?: GateConfig): GatePolicy {

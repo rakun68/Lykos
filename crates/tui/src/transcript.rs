@@ -61,6 +61,28 @@ pub fn busy_word(turn: usize) -> &'static str {
     BUSY_WORDS[turn.wrapping_mul(2_654_435_761) % BUSY_WORDS.len()]
 }
 
+/// What a running session waits on: any running tool in the current turn (including parallel ones), an open
+/// thought, an open reply, or the model.
+pub fn phase(session: &Session) -> String {
+    for item in session.items.iter().rev() {
+        match item {
+            Item::Tool { state: ToolState::Running, name, children, .. } => {
+                let name = children.iter().rev().find(|c| c.state == ToolState::Running).map_or(name, |c| &c.name);
+                return format!("running {name}");
+            }
+            Item::User(_) => break,
+            _ => {}
+        }
+    }
+    if session.is_thinking() {
+        return "thinking".into();
+    }
+    if session.is_writing() {
+        return "writing".into();
+    }
+    "waiting for the model".into()
+}
+
 /// Which prompt of the session item `i` answers: the user messages up to it.
 pub fn turn_of(items: &[Item], i: usize) -> usize {
     items.iter().take(i + 1).filter(|x| matches!(x, Item::User(_))).count()
@@ -200,7 +222,7 @@ fn exploration(name: &str) -> bool {
 fn path(item: &Item, look: Look) -> Vec<Kind> {
     let mut out = Vec::new();
     let (inner, part) = match item {
-        Item::Thinking(_) => ((!look.show_thinking).then_some(Kind::Reasoning), true),
+        Item::Thinking(..) => ((!look.show_thinking).then_some(Kind::Reasoning), true),
         Item::Tool { name, .. } if name != "ask" => ((look.grouping && exploration(name)).then_some(Kind::Exploration), true),
         _ => (None, false),
     };
@@ -266,6 +288,7 @@ fn category(name: &str) -> &'static str {
 struct Ctx<'a> {
     items: &'a [Item],
     running: bool,
+    open_thinking: bool,
     look: Look,
     width: usize,
     tick: u64,
@@ -281,14 +304,14 @@ impl Ctx<'_> {
         }
     }
 
-    /// A thought is done once anything follows it, or the session stopped.
+    /// A thought is done once anything follows it, its thinking block closed, or the session stopped.
     fn done(&self, i: usize) -> bool {
-        i + 1 < self.items.len() || !self.running
+        i + 1 < self.items.len() || !self.running || !self.open_thinking
     }
 
     fn active(&self, i: usize) -> bool {
         match &self.items[i] {
-            Item::Thinking(_) => !self.done(i),
+            Item::Thinking(..) => !self.done(i),
             Item::Tool { state, .. } => *state == ToolState::Running,
             _ => false,
         }
@@ -324,7 +347,7 @@ fn activity_label(ctx: &Ctx, ids: &[usize]) -> (String, bool) {
             continue;
         }
         match &ctx.items[i] {
-            Item::Thinking(t) if !t.trim().is_empty() => bump("thought"),
+            Item::Thinking(t, _) if !t.trim().is_empty() => bump("thought"),
             Item::Tool { name, .. } => bump(category(name)),
             _ => {}
         }
@@ -402,12 +425,12 @@ fn render(ctx: &Ctx, node: &Node, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                     }
                 }
                 Kind::Reasoning => {
-                    let thoughts: Vec<usize> = ids.iter().copied().filter(|&i| matches!(&ctx.items[i], Item::Thinking(t) if !t.trim().is_empty())).collect();
+                    let thoughts: Vec<usize> = ids.iter().copied().filter(|&i| matches!(&ctx.items[i], Item::Thinking(t, _) if !t.trim().is_empty())).collect();
                     if thoughts.is_empty() {
                         return;
                     }
                     let latest = thoughts.iter().rev().find_map(|&i| match &ctx.items[i] {
-                        Item::Thinking(t) => thought_title(t).0,
+                        Item::Thinking(t, _) => thought_title(t).0,
                         _ => None,
                     });
                     let done = closed || thoughts.iter().all(|&i| ctx.done(i));
@@ -416,6 +439,10 @@ fn render(ctx: &Ctx, node: &Node, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                         format!("{} {}", ctx.spinner(), latest.map_or(format!("{word}…"), |t| format!("{word}: {t}")))
                     } else {
                         let mut h = format!("{} Thought", if open { '-' } else { '+' });
+                        let took: Vec<u64> = thoughts.iter().filter_map(|&i| if let Item::Thinking(_, ms) = &ctx.items[i] { *ms } else { None }).collect();
+                        if !took.is_empty() {
+                            h.push_str(&format!(" for {}", fmt_duration(took.iter().sum())));
+                        }
                         if let Some(t) = latest.filter(|_| !open) {
                             h.push_str(&format!(": {t}"));
                         }
@@ -434,7 +461,7 @@ fn render(ctx: &Ctx, node: &Node, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                         let edge = Row { indent: 0, text: String::new(), style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() };
                         rows.push(edge.clone());
                         for &i in &thoughts {
-                            if let Item::Thinking(t) = &ctx.items[i] {
+                            if let Item::Thinking(t, _) = &ctx.items[i] {
                                 for line in wrap(t.trim(), box_w) {
                                     rows.push(Row { indent: text_indent, text: line, style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() });
                                 }
@@ -498,8 +525,14 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
             }
             rows.push(Row::blank());
         }
+        // Under a reply: which model wrote it and how long its turn took.
+        Item::ReplyEnd { model, duration_ms } => {
+            let line = [model.clone(), duration_ms.map(fmt_duration)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            push_wrapped(rows, indent + 3, &format!("▣ {line}"), w.saturating_sub(3), theme::muted());
+            rows.push(Row::blank());
+        }
         // Thinking shown (`ReasoningPart` outside hide mode): a header, then the thought in an inset surface box.
-        Item::Thinking(text) => {
+        Item::Thinking(text, ms) => {
             if text.trim().is_empty() {
                 return;
             }
@@ -515,7 +548,11 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                 spans.extend(shimmer(&format!("{}...", busy_word(turn_of(ctx.items, i))), ctx.tick, gold, c().text, ctx.look.animations));
                 spans
             };
-            let header = if spans.is_empty() { "Thought".to_string() } else { spans.iter().map(|s| s.text.as_str()).collect() };
+            let header = if !spans.is_empty() {
+                spans.iter().map(|s| s.text.as_str()).collect()
+            } else {
+                ms.map_or("Thought".to_string(), |ms| format!("Thought for {}", fmt_duration(ms)))
+            };
             rows.push(Row { indent: indent + 2, text: header, style: gold, bar: None, bg: None, bg_inset: 0, spans });
             let edge = Row { indent: 0, text: String::new(), style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() };
             rows.push(edge.clone());
@@ -718,17 +755,22 @@ fn opened_sig(ctx: &Ctx, node: &Node) -> u64 {
 pub fn layout(cache: &RefCell<Cache>, session: &Session, look: Look, width: usize, tick: u64, opened: Option<&BTreeMap<GroupId, bool>>) -> Layout {
     let items = &session.items;
     let running = matches!(session.summary.status, SessionStatus::Running | SessionStatus::Waiting | SessionStatus::Starting);
-    let ctx = Ctx { items, running, look, width, tick, opened };
+    let ctx = Ctx { items, running, open_thinking: session.is_thinking(), look, width, tick, opened };
     let mut cache = cache.borrow_mut();
     let opened_hash = opened.map_or(0, |o| o.iter().fold(17u64, |h, ((i, k), on)| h.wrapping_mul(1_000_003) ^ ((*i as u64) << 3 | (*k as u64) << 1 | u64::from(*on))));
     let same = cache.key.session == session.summary.id && cache.key.width == width && cache.key.look == Some(look) && cache.key.theme == theme::version();
     // A session rebuilt shorter (an undo) has new items where the kept ones were.
-    if !same || items.len() < cache.items || session.tool_ends != cache.tool_ends {
+    let rebuilt = !same || items.len() < cache.items || session.tool_ends < cache.tool_ends;
+    if rebuilt {
         cache.key = Key { session: session.summary.id.clone(), width, look: Some(look), theme: theme::version() };
         cache.blocks.clear();
+    } else if session.tool_ends != cache.tool_ends {
+        // A tool that finished changed its own item: only the blocks from it on are laid out again.
+        let from = session.changed.get(cache.tool_ends as usize..).and_then(|c| c.iter().min().copied()).unwrap_or(0);
+        cache.blocks.retain(|_, (last, _, _)| *last < from);
     }
     // A click lays the settled run out again, from the kept blocks.
-    if !same || items.len() < cache.items || cache.opened != opened_hash || session.tool_ends != cache.tool_ends {
+    if rebuilt || cache.opened != opened_hash || session.tool_ends != cache.tool_ends {
         cache.opened = opened_hash;
         cache.tool_ends = session.tool_ends;
         (cache.head, cache.head_items, cache.head_rows) = (Rc::default(), 0, 0);
@@ -806,12 +848,12 @@ mod tests {
     fn work() -> Vec<Item> {
         vec![
             Item::User("go".into()),
-            Item::Thinking("**Reading the code**\n\nfirst".into()),
+            Item::Thinking("**Reading the code**\n\nfirst".into(), None),
             tool("read", ToolState::Ok),
             tool("grep", ToolState::Ok),
             tool("bash", ToolState::Ok),
             tool("edit", ToolState::Ok),
-            Item::Thinking("again".into()),
+            Item::Thinking("again".into(), None),
             Item::Assistant("done".into()),
         ]
     }
@@ -868,6 +910,60 @@ mod tests {
         assert_eq!(low_thought.bg_inset, 2, "nested thought box stays inset by 2 cols, not 4");
     }
 
+    /// PR 88 audit finding 45: the footer says what a running turn waits on, including parallel tools and bare ends.
+    #[test]
+    fn the_phase_names_what_a_running_turn_waits_on() {
+        use lykos_client::{Event, EventData, Store};
+        let mut store = Store::default();
+        let mut seq = 0u64;
+        let mut push = |store: &mut Store, data: EventData| {
+            seq += 1;
+            assert!(store.apply(&Event { event: String::new(), session: "s1".into(), seq, from: None, data }));
+        };
+        let summary = SessionSummary { id: "s1".into(), cwd: "/w".into(), status: SessionStatus::Running, model: "m".into(), title: None, started_at: String::new(), origin: "tui".into(), ledger_session_id: None };
+        push(&mut store, EventData::SessionStatus { session: summary });
+        push(&mut store, EventData::MessageUser { text: "go".into() });
+        assert_eq!(phase(&store.sessions["s1"]), "waiting for the model");
+        push(&mut store, EventData::ThinkingDelta { text: "hm".into() });
+        assert_eq!(phase(&store.sessions["s1"]), "thinking");
+        // Even a bare ThinkingEnd (no duration) closes thinking immediately in both phase and transcript layout.
+        push(&mut store, EventData::ThinkingEnd { duration_ms: None });
+        assert_eq!(phase(&store.sessions["s1"]), "waiting for the model");
+        let cache = RefCell::new(Cache::default());
+        let shown = Look { verbosity: Verbosity::Medium, show_thinking: true, animations: false, ..Look::default() };
+        assert_eq!(text(&layout(&cache, &store.sessions["s1"], shown, 60, 0, None))[1], "Thought");
+        push(&mut store, EventData::MessageDelta { text: "a".into() });
+        assert_eq!(phase(&store.sessions["s1"]), "writing");
+        // Even a bare MessageEnd (no model/duration) closes writing.
+        push(&mut store, EventData::MessageEnd { model: None, duration_ms: None });
+        assert_eq!(phase(&store.sessions["s1"]), "waiting for the model");
+        // Parallel tools: if the second finishes first, the first still reports as running.
+        push(&mut store, EventData::ToolStart { tool_id: "t1".into(), name: "bash".into(), summary: "sleep".into(), args: serde_json::Value::Null, parent_id: None });
+        push(&mut store, EventData::ToolStart { tool_id: "t2".into(), name: "read".into(), summary: "a.rs".into(), args: serde_json::Value::Null, parent_id: None });
+        assert_eq!(phase(&store.sessions["s1"]), "running read");
+        push(&mut store, EventData::ToolEnd { tool_id: "t2".into(), name: "read".into(), ok: true, preview: None, diff: None, parent_id: None, duration_ms: None });
+        assert_eq!(phase(&store.sessions["s1"]), "running bash");
+        push(&mut store, EventData::ToolEnd { tool_id: "t1".into(), name: "bash".into(), ok: true, preview: None, diff: None, parent_id: None, duration_ms: None });
+        assert_eq!(phase(&store.sessions["s1"]), "waiting for the model");
+    }
+
+    /// PR 88 audit findings 38, 39.
+    #[test]
+    fn a_reply_shows_its_model_and_time_and_a_thought_how_long_it_took() {
+        let items = vec![
+            Item::User("go".into()),
+            Item::Thinking("hm".into(), Some(2_500)),
+            Item::Assistant("done".into()),
+            Item::ReplyEnd { model: Some("p/m".into()), duration_ms: Some(4_200) },
+        ];
+        let s = session(items, SessionStatus::Idle);
+        let cache = RefCell::new(Cache::default());
+        let medium = Look { verbosity: Verbosity::Medium, ..Look::default() };
+        assert_eq!(text(&layout(&cache, &s, medium, 60, 0, None)), ["go", "+ Thought for 2.5s", "done", "▣ p/m · 4.2s"]);
+        let shown = Look { verbosity: Verbosity::Medium, show_thinking: true, ..Look::default() };
+        assert_eq!(text(&layout(&cache, &s, shown, 60, 0, None))[1], "Thought for 2.5s");
+    }
+
     #[test]
     fn a_running_run_says_what_runs_and_settled_blocks_are_kept() {
         let mut items = vec![Item::User("go".into()), tool("bash", ToolState::Running)];
@@ -907,6 +1003,32 @@ mod tests {
         assert_eq!(again.row(again.total - 2).map(|r| r.text.as_str()), Some("a9999"));
     }
 
+    /// PR 88 audit finding 47: a late tool end lays out its own block again, not the history before it.
+    #[test]
+    fn a_late_tool_end_keeps_the_blocks_before_it() {
+        let mut items = Vec::new();
+        for i in 0..10_000 {
+            items.push(if i % 2 == 0 { Item::User(format!("q{i}")) } else { Item::Assistant(format!("a{i}")) });
+        }
+        let late = items.len();
+        items.push(tool("bash", ToolState::Running));
+        items.push(Item::Assistant("after".into()));
+        let mut s = session(items, SessionStatus::Idle);
+        let cache = RefCell::new(Cache::default());
+        let look = Look { verbosity: Verbosity::High, animations: false, ..Look::default() };
+        let before = layout(&cache, &s, look, 60, 0, None);
+        s.items[late] = tool("bash", ToolState::Ok);
+        (s.tool_ends, s.changed) = (1, vec![late]);
+        let at = std::time::Instant::now();
+        let after = layout(&cache, &s, look, 60, 0, None);
+        let took = at.elapsed();
+        assert!(Rc::ptr_eq(before.block(0).0, after.block(0).0), "the first block is kept");
+        assert!(Rc::ptr_eq(before.block(late - 1).0, after.block(late - 1).0), "the block right before the tool is kept");
+        assert!(!Rc::ptr_eq(before.block(late).0, after.block(late).0), "the tool's own block is laid out again");
+        assert!(text(&after).contains(&"$ bash x".to_string()));
+        eprintln!("relayout after a late tool end, 10,000 items: {took:?}");
+    }
+
     #[test]
     fn codemode_with_200_nested_calls_renders_collapsed_and_expanded() {
         let mut store = lykos_client::Store::default();
@@ -914,7 +1036,7 @@ mod tests {
         let mut seq = 0u64;
         let mut push = |data: lykos_client::EventData| {
             seq += 1;
-            assert!(store.apply(&lykos_client::Event { event: "e".into(), session: "s1".into(), seq, data }));
+            assert!(store.apply(&lykos_client::Event { event: "e".into(), session: "s1".into(), seq, from: None, data }));
         };
         push(lykos_client::EventData::SessionStatus { session: summary });
         push(lykos_client::EventData::MessageUser { text: "run script".into() });

@@ -75,11 +75,16 @@ export class TranscriptEvents {
         return;
       case "thinking":
         this.emit({ type: "thinking.delta", text: r.text });
+        this.emit({ type: "thinking.end", ...(r.duration_ms !== undefined ? { durationMs: r.duration_ms } : {}) });
         return;
       case "assistant_message":
         this.emit({ type: "message.delta", text: r.text });
-        this.assistantOpen = true;
-        this.endTurn();
+        this.assistantOpen = false;
+        this.emit({
+          type: "message.end",
+          ...(r.model !== undefined ? { model: r.model } : {}),
+          ...(r.duration_ms !== undefined ? { durationMs: r.duration_ms } : {}),
+        });
         return;
       case "tool_call": {
         this.endTurn();

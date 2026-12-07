@@ -174,6 +174,9 @@ export async function runOcr(input: OcrRunInput): Promise<OcrRunOutput> {
       ...process.env,
       HOME: home,
       USERPROFILE: home,
+      // OCR's launcher otherwise starts a detached update check on every run (the home is fresh, so its cooldown
+      // never holds): a registry call, and an update of the version Lykos pins, outliving the review.
+      OCR_NO_UPDATE: "1",
       OCR_LLM_URL: input.endpoint.url,
       OCR_LLM_TOKEN: input.endpoint.token,
       OCR_LLM_MODEL: input.endpoint.model,

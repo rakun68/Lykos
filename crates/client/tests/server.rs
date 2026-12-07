@@ -42,12 +42,12 @@ fn idle_after(store: &Store, n: usize) -> bool {
     turns(store) >= n && store.sessions.values().all(|s| s.summary.status == SessionStatus::Idle)
 }
 
+/// Against the real server: `node scripts/tui/client-test.mjs` sets LYKOS_SERVE_CMD and runs it. Plain `cargo test`
+/// reports it ignored, never passed (PR 88 audit finding 55).
 #[test]
+#[ignore = "needs the engine server: node scripts/tui/client-test.mjs"]
 fn starts_reuses_resyncs_and_refuses_an_old_protocol() {
-    let Ok(serve) = std::env::var("LYKOS_SERVE_CMD") else {
-        eprintln!("skipped: LYKOS_SERVE_CMD is not set");
-        return;
-    };
+    let serve = std::env::var("LYKOS_SERVE_CMD").expect("LYKOS_SERVE_CMD: run it through node scripts/tui/client-test.mjs");
     let root = temp("server");
     let home = root.join("home");
     let workspace = root.join("workspace");

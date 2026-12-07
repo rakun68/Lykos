@@ -105,6 +105,31 @@ describe("observeToolCall", () => {
     assert.equal(third.action, "warn", "the same search failing three times trips");
     assert.match(third.action === "warn" ? third.note : "", /web_search \{"query":"a"\}/);
   });
+
+  it("notes a call that succeeds with the same result three times in a row, and stops at six (PR 88 finding 29)", () => {
+    const s = newStagnationState();
+    const read = { toolName: "read", input: { path: "a.ts" }, isError: false, result: "same text" };
+    assert.equal(observeToolCall(s, read, undefined).action, "none");
+    assert.equal(observeToolCall(s, read, undefined).action, "none");
+    const third = observeToolCall(s, read, undefined);
+    assert.equal(third.action, "warn");
+    assert.match(third.action === "warn" ? third.note : "", /returned the same result 3 times in a row/);
+    observeToolCall(s, read, undefined);
+    observeToolCall(s, read, undefined);
+    assert.equal(observeToolCall(s, read, undefined).action, "stop");
+  });
+
+  it("does not count a repeat whose result changed, or one with another call between", () => {
+    const s = newStagnationState();
+    const status = (result: string) => ({ toolName: "bash", input: { command: "git status" }, isError: false, result });
+    observeToolCall(s, status("a"), undefined);
+    observeToolCall(s, status("b"), undefined);
+    assert.equal(observeToolCall(s, status("c"), undefined).action, "none", "a changing result is progress");
+    observeToolCall(s, status("c"), undefined);
+    observeToolCall(s, { toolName: "edit", input: { path: "x.ts" }, isError: false, result: "ok" }, undefined);
+    assert.equal(observeToolCall(s, status("c"), undefined).action, "none", "work in between resets the run");
+    assert.equal(s.trips, 0);
+  });
 });
 
 describe("env resolution", () => {

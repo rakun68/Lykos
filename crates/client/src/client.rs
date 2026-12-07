@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use crate::address::{engine_dir, engine_path, read_key};
 use crate::conn::{Conn, Error, Result};
-use crate::protocol::{Event, Welcome, PROTOCOL_VERSION};
+use crate::protocol::{Event, EventData, SessionStatus, Welcome, PROTOCOL_VERSION};
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -165,7 +165,15 @@ impl Client {
 
     /// Follows every session's events from `after` on, on a thread of its own.
     pub fn subscribe(&self, after: BTreeMap<String, u64>) -> Events {
-        Events::start(self.opts.clone(), after)
+        let (tx, rx) = mpsc::channel();
+        let stop = follow_in_thread(self.opts.clone(), after, move |u| tx.send(u).is_ok());
+        Events { rx, stop }
+    }
+
+    /// Follows the events as `subscribe` does, handing each to `sink` on the events thread itself; `sink` returns
+    /// false once nobody takes them, which ends the thread. No channel and no thread of the caller's in between.
+    pub fn subscribe_with(&self, after: BTreeMap<String, u64>, sink: impl FnMut(Update) -> bool + Send + 'static) {
+        follow_in_thread(self.opts.clone(), after, sink);
     }
 }
 
@@ -189,26 +197,26 @@ pub struct Events {
     stop: Arc<AtomicBool>,
 }
 
-impl Events {
-    fn start(opts: Options, after: BTreeMap<String, u64>) -> Events {
-        let (tx, rx) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let seen = Arc::new(Mutex::new(after));
-        let flag = stop.clone();
-        thread::Builder::new()
-            .name("lykos-events".into())
-            .spawn(move || follow(opts, seen, tx, flag))
-            .expect("spawn the events thread");
-        Events { rx, stop }
-    }
+/// Starts the events thread; the flag it returns stops it reconnecting.
+fn follow_in_thread(opts: Options, after: BTreeMap<String, u64>, sink: impl FnMut(Update) -> bool + Send + 'static) -> Arc<AtomicBool> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let seen = Arc::new(Mutex::new(after));
+    let flag = stop.clone();
+    thread::Builder::new()
+        .name("lykos-events".into())
+        .spawn(move || follow(opts, seen, sink, flag))
+        .expect("spawn the events thread");
+    stop
+}
 
+impl Events {
     /// Stops reconnecting. The thread ends at its next event or failed connect.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
 }
 
-fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, tx: Sender<Update>, stop: Arc<AtomicBool>) {
+fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, mut sink: impl FnMut(Update) -> bool, stop: Arc<AtomicBool>) {
     let mut first = true;
     let mut backoff = Duration::from_millis(50);
     while !stop.load(Ordering::Relaxed) {
@@ -216,7 +224,7 @@ fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, tx: Sender<Upd
             let (mut conn, _, _) = connect_or_start(&opts)?;
             let after = seen.lock().unwrap().clone();
             conn.send(&json!({ "id": 1, "method": "subscribe", "params": { "after": after } }))?;
-            if !first && tx.send(Update::Reconnected).is_err() {
+            if !first && !sink(Update::Reconnected) {
                 return Ok(());
             }
             first = false;
@@ -227,15 +235,10 @@ fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, tx: Sender<Upd
                     continue;
                 }
                 let event: Event = serde_json::from_value(v).map_err(|e| Error::Malformed(e.to_string()))?;
-                {
-                    let mut s = seen.lock().unwrap();
-                    let last = s.entry(event.session.clone()).or_insert(0);
-                    if event.seq <= *last {
-                        continue;
-                    }
-                    *last = event.seq;
+                if !record_seen(&mut seen.lock().unwrap(), &event) {
+                    continue;
                 }
-                if tx.send(Update::Event(event)).is_err() || stop.load(Ordering::Relaxed) {
+                if !sink(Update::Event(event)) || stop.load(Ordering::Relaxed) {
                     return Ok(());
                 }
             }
@@ -243,16 +246,58 @@ fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, tx: Sender<Upd
         match result {
             Ok(()) => return,
             Err(e @ (Error::Protocol(_) | Error::Auth(_))) => {
-                let _ = tx.send(Update::Disconnected(e.to_string()));
+                sink(Update::Disconnected(e.to_string()));
                 return;
             }
             Err(e) => {
-                if tx.send(Update::Disconnected(e.to_string())).is_err() {
+                if !sink(Update::Disconnected(e.to_string())) {
                     return;
                 }
                 thread::sleep(backoff);
                 backoff = (backoff * 2).min(Duration::from_secs(2));
             }
         }
+    }
+}
+
+/// Advances the last seen seq for `event.session`, returning false for an older duplicate. Drops the entry once
+/// the session closes so a long-lived client's sequence map does not retain closed session IDs (PR 88 finding 51).
+fn record_seen(seen: &mut BTreeMap<String, u64>, event: &Event) -> bool {
+    let last = seen.get(&event.session).copied().unwrap_or(0);
+    if event.seq <= last {
+        return false;
+    }
+    if matches!(&event.data, EventData::SessionStatus { session } if session.status == SessionStatus::Closed) {
+        seen.remove(&event.session);
+    } else {
+        seen.insert(event.session.clone(), event.seq);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::SessionSummary;
+
+    #[test]
+    fn record_seen_skips_duplicates_and_forgets_closed_sessions() {
+        let mut seen = BTreeMap::new();
+        let summary = |status| SessionSummary {
+            id: "s1".into(),
+            cwd: "/w".into(),
+            status,
+            model: "m".into(),
+            title: None,
+            started_at: String::new(),
+            origin: "tui".into(),
+            ledger_session_id: None,
+        };
+        let ev = |seq, data| Event { event: String::new(), session: "s1".into(), seq, from: None, data };
+        assert!(record_seen(&mut seen, &ev(1, EventData::SessionStatus { session: summary(SessionStatus::Running) })));
+        assert_eq!(seen.get("s1"), Some(&1));
+        assert!(!record_seen(&mut seen, &ev(1, EventData::MessageDelta { text: "dup".into() })));
+        assert!(record_seen(&mut seen, &ev(2, EventData::SessionStatus { session: summary(SessionStatus::Closed) })));
+        assert!(!seen.contains_key("s1"), "closed session leaves the sequence map");
     }
 }

@@ -628,16 +628,9 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
             return;
         }
     };
-    let events = client.subscribe(BTreeMap::new());
+    // The events thread hands each event to the UI's own channel: no forwarding thread in between (Neon's TUI gaps, F5).
     let forward = tx.clone();
-    let _ = thread::Builder::new().name("lykos-events-forward".into()).spawn(move || {
-        for u in events.rx.iter() {
-            if forward.send(Msg::Server(u)).is_err() {
-                events.stop();
-                return;
-            }
-        }
-    });
+    client.subscribe_with(BTreeMap::new(), move |u| forward.send(Msg::Server(u)).is_ok());
     let _ = tx.send(Msg::Connected);
     if client.welcome.stale {
         let _ = tx.send(Msg::Stale);
@@ -698,7 +691,7 @@ fn bench(app: &mut App, term: &mut Terminal<io::Stdout>) {
     let mut seq = 0;
     let mut push = |app: &mut App, data: EventData| {
         seq += 1;
-        app.on_event(&Event { event: String::new(), session: "bench".into(), seq, data });
+        app.on_event(&Event { event: String::new(), session: "bench".into(), seq, from: None, data });
     };
     let summary = SessionSummary {
         id: "bench".into(),
@@ -719,7 +712,7 @@ fn bench(app: &mut App, term: &mut Terminal<io::Stdout>) {
         for i in 0..messages / 2 {
             push(app, EventData::MessageUser { text: format!("Question {i}: where does the time go in frame {i}?") });
             push(app, EventData::MessageDelta { text: format!("Answer {i}: the frame is drawn into a buffer of cells, diffed against the last one, and written once.") });
-            push(app, EventData::MessageEnd);
+            push(app, EventData::MessageEnd { model: None, duration_ms: None });
         }
         let mut times = Vec::with_capacity(frames);
         let rows = std::env::var("BENCH_ROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
