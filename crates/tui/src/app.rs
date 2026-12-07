@@ -1049,6 +1049,26 @@ impl App {
     fn handle_event(&mut self, event: &Event) -> Vec<Action> {
         let was_starting = self.store.sessions.get(&event.session).is_some_and(|s| s.summary.status == SessionStatus::Starting);
         self.store.apply(event);
+        // New output on the open session brings the transcript back to its end, scrolled up or not, as Claude Code's
+        // terminal does.
+        if self.session.as_ref() == Some(&event.session)
+            && matches!(
+                event.data,
+                EventData::MessageUser { .. }
+                    | EventData::MessageFollowup { .. }
+                    | EventData::MessageDelta { .. }
+                    | EventData::ThinkingDelta { .. }
+                    | EventData::ToolStart { .. }
+                    | EventData::ToolEnd { .. }
+                    | EventData::System { .. }
+                    | EventData::Report { .. }
+                    | EventData::Request { .. }
+            )
+        {
+            self.scroll = 0;
+            self.jumped.set(None);
+            self.nav = None;
+        }
         // A session that ends before it ever ran leaves no tab behind: why it could not start is a toast.
         if let EventData::System { text } = &event.data {
             if was_starting {
@@ -5126,6 +5146,18 @@ mod tests {
         let mut buf = lykos_term::Buffer::new(80, 20);
         crate::view::draw(app, &mut buf);
         buf
+    }
+
+    #[test]
+    fn new_output_brings_a_scrolled_up_transcript_back_to_its_end() {
+        let mut app = conversation(10);
+        app.scroll_chat(true, 6);
+        assert!(app.scroll > 0);
+        // A number that moves is not output: the view stays where it was read.
+        event(&mut app, "s1", 40, EventData::TurnEnd);
+        assert!(app.scroll > 0);
+        event(&mut app, "s1", 41, EventData::MessageDelta { text: "more".into() });
+        assert_eq!(app.scroll_now(), 0);
     }
 
     #[test]
