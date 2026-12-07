@@ -48,7 +48,9 @@ export function withFileLock<T>(path: string, fn: () => T): T {
       release = lockSync(path, { realpath: false });
       break;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ELOCKED" || Date.now() > deadline) throw err;
+      // EPERM: on Windows the lock directory another process is removing cannot be made until it is gone.
+      const code = (err as NodeJS.ErrnoException).code;
+      if ((code !== "ELOCKED" && code !== "EPERM") || Date.now() > deadline) throw err;
       sleepSync(10);
     }
   }
