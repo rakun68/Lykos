@@ -124,6 +124,8 @@ interface Client {
   sent?: Map<string, number>;
   /** Its socket's buffer is full: events wait in the sessions' logs, not in a second queue, until it drains. */
   lagging?: boolean;
+  /** Sessions that ended while this client was lagging, held until it catches up their final events. */
+  ending?: LiveSession[] | undefined;
 }
 
 const CHILD_EXIT_GRACE_MS = 10_000;
@@ -689,6 +691,7 @@ export class EngineServer {
       this.sessions.delete(id);
       if (live.summary.status !== "closed") this.setStatus(live, "closed");
       else this.checkIdle();
+      this.releaseClosed(live);
       exited();
     };
     if (resume !== undefined) {
@@ -808,6 +811,7 @@ export class EngineServer {
         for (const settle of live.asides.values()) settle({ kind: "aside", id: "", error: "the session ended" });
         live.asides.clear();
         this.sessions.delete(id);
+        this.releaseClosed(live);
         ended();
         this.checkIdle();
       },
@@ -905,8 +909,35 @@ export class EngineServer {
     return false;
   }
 
+  /** Keeps a closed session's log alive for any lagging follower until it drains; drops sent state for caught-up clients. */
+  private releaseClosed(s: LiveSession): void {
+    const id = s.summary.id;
+    for (const c of this.clients) {
+      if (c.lagging === true && (c.follows === "all" || c.follows?.has(id)) && (c.sent?.get(id) ?? 0) < s.events.lastSeq) {
+        (c.ending ??= []).push(s);
+      } else {
+        c.sent?.delete(id);
+      }
+    }
+  }
+
   private catchUp(c: Client): void {
+    if (c.socket.destroyed || !this.clients.has(c)) {
+      c.ending = undefined;
+      return;
+    }
     c.lagging = false;
+    if (c.ending !== undefined) {
+      while (c.ending.length > 0) {
+        const s = c.ending[0]!;
+        if (c.follows === "all" || c.follows?.has(s.summary.id)) {
+          for (const e of s.events.after(c.sent?.get(s.summary.id) ?? 0)) if (!this.write(c, e)) return;
+        }
+        c.ending.shift();
+        c.sent?.delete(s.summary.id);
+      }
+      c.ending = undefined;
+    }
     for (const s of this.sessions.values()) {
       if (c.follows !== "all" && !c.follows?.has(s.summary.id)) continue;
       for (const e of s.events.after(c.sent?.get(s.summary.id) ?? 0)) if (!this.write(c, e)) return;
@@ -924,10 +955,13 @@ export class EngineServer {
     // sent, and only then does the client follow live events: an event emitted in between is in the replay, never
     // ahead of it (a live event before the replay would leave the client with a gap it never fills).
     setImmediate(() => {
+      if (client.socket.destroyed || !this.clients.has(client)) return;
       const sessions = [...this.sessions.values()].filter((s) => wanted === "all" || wanted.has(s.summary.id));
       client.sent = new Map(sessions.map((s) => [s.summary.id, typeof after[s.summary.id] === "number" ? (after[s.summary.id] as number) : 0]));
+      client.ending = undefined;
       client.follows = wanted;
-      client.lagging = false;
+      // If already lagging, the pending drain listener will catch up with the new subscription.
+      if (client.lagging === true) return;
       // A buffer that fills mid-replay leaves the rest to the catch-up on drain, which starts where this stopped.
       this.catchUp(client);
     });
@@ -992,7 +1026,7 @@ export class EngineServer {
 /** The history row of the ledger session `id` resumes, or undefined when its history has none or cannot be read. */
 function resumedRow(cwd: string, id: string): HistoryRow | undefined {
   try {
-    return historyRows(projectRoot(cwd)).find((r) => r.id === id);
+    return historyRows(projectRoot(cwd), { archived: true }).find((r) => r.id === id);
   } catch {
     return undefined;
   }

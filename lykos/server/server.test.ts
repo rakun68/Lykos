@@ -190,6 +190,72 @@ describe("engine server", () => {
     inner.clients.clear();
   });
 
+  it("delivers final events of a session that ended while the client was lagging, and does not stack drain listeners on resubscribe", async () => {
+    const { server } = setup();
+    const written: Event[] = [];
+    let room = 1;
+    const drainers: Array<() => void> = [];
+    const socket = {
+      destroyed: false,
+      write: (line: string) => {
+        written.push(JSON.parse(line) as Event);
+        return --room > 0;
+      },
+      once: (name: string, fn: () => void) => {
+        if (name === "drain") drainers.push(fn);
+      },
+    };
+    const inner = server as unknown as {
+      sessions: Map<string, { summary: SessionSummary; events: EventLog }>;
+      clients: Set<{ socket: unknown; name: string; follows: Set<string> | "all" | null; lagging?: boolean; sent?: Map<string, number> }>;
+      emit: (s: unknown, data: EventData) => void;
+      releaseClosed: (s: unknown) => void;
+      subscribe: (c: unknown, params: Record<string, unknown>) => unknown;
+    };
+    const summary: SessionSummary = { id: "s1", cwd: "/w", status: "running", model: "m", title: null, startedAt: "2026-01-01T00:00:00Z", origin: "tui", ledgerSessionId: null };
+    const live = { summary, events: new EventLog("s1") };
+    const client: { socket: unknown; name: string; follows: Set<string> | "all" | null; lagging?: boolean; sent?: Map<string, number> } = { socket, name: "slow", follows: "all" };
+    inner.sessions.set("s1", live);
+    inner.clients.add(client);
+    inner.emit(live, { type: "message.delta", text: "a" });
+    inner.emit(live, { type: "message.delta", text: "b" });
+    // Session ends while client is still lagging: removed from sessions, closed status emitted, released.
+    inner.sessions.delete("s1");
+    summary.status = "closed";
+    inner.emit(live, { type: "session.status", session: { ...summary } });
+    inner.releaseClosed(live);
+    assert.equal(drainers.length, 1);
+    room = 100;
+    drainers.shift()!();
+    assert.deepEqual(
+      written.map((e) => [e.seq, e.data.type]),
+      [
+        [1, "message.delta"],
+        [2, "message.delta"],
+        [3, "session.status"],
+      ],
+      "the closed session's trailing events reach the lagging client on drain",
+    );
+    assert.equal(client.sent?.has("s1"), false, "closed session's sent entry is dropped after catch-up");
+
+    // Re-subscribing while lagging must not write early or stack a second drain listener.
+    const live2 = { summary: { ...summary, id: "s2", status: "running" as const }, events: new EventLog("s2") };
+    inner.sessions.set("s2", live2);
+    room = 1;
+    inner.emit(live2, { type: "message.delta", text: "x" });
+    inner.emit(live2, { type: "message.delta", text: "y" });
+    assert.equal(drainers.length, 1);
+    inner.subscribe(client, { after: { s2: 1 } });
+    await new Promise<void>((r) => setImmediate(r));
+    assert.equal(drainers.length, 1, "still one drain listener after resubscribe while lagging");
+    room = 100;
+    drainers.shift()!();
+    assert.equal(written.at(-1)?.session, "s2");
+    assert.equal(written.at(-1)?.seq, 2);
+    inner.sessions.clear();
+    inner.clients.clear();
+  });
+
   it("sends the session's commands once it boots, and answers an aside without an event", async () => {
     const { server, key } = setup();
     await server.listen();
@@ -703,6 +769,12 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       await closed;
       const reopened = await client.request<SessionSummary>("session.start", { cwd, resume: "s1" });
       assert.equal(reopened.ledgerSessionId, "s1");
+      // Archiving and reopening keeps the session's saved title (PR 88 finding 46).
+      await client.request("session.close", { session: reopened.id });
+      await client.request("session.rename", { cwd, ledgerSessionId: "s1", title: "Saved title" });
+      await client.request("session.archive", { cwd, ledgerSessionId: "s1" });
+      const reopenedArchived = await client.request<SessionSummary>("session.start", { cwd, resume: "s1" });
+      assert.equal(reopenedArchived.title, "Saved title", "an archived session keeps its title when reopened");
       client.close();
     } finally {
       await server.stop("test");
