@@ -181,7 +181,7 @@ describe("T236 ACCEPTANCE (G10): the `lykos cycle` process killed while its fixe
         l.close();
       }
     }, 300_000, () => `the fixer's job (cycle said: ${ownerErr.slice(-1500)}; the model was asked ${server.seen.length} times)`);
-    assert.ok(jobPids.some(alive), "the fixer's job is running");
+    assert.ok(jobPids.some(alive), `the fixer's job is running (pids ${jobPids.join(", ")})`);
     const cycleId = await waitFor(() => {
       const l = openLedgerSync(defaultLedgerPath(ws));
       try {

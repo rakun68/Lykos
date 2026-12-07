@@ -4,7 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { claimSession } from "./claim.js";
+import { breakDeadClaim, claimSession } from "./claim.js";
 import { holdElsewhere } from "./claim.fixture.js";
 
 /** Whether another process can claim the session now. */
@@ -24,5 +24,20 @@ describe("claimSession", () => {
     assert.equal(await claimableElsewhere(ledgerPath, "s1"), false, "still held by the resume");
     resume();
     assert.equal(await claimableElsewhere(ledgerPath, "s1"), true, "released");
+  });
+
+  it("is free at once when a recover breaks the claim of an owner it confirmed dead", async () => {
+    const ledgerPath = join(mkdtempSync(join(tmpdir(), "lykos-claim-")), "ledger.db");
+    const release = await holdElsewhere(ledgerPath, "s2");
+    assert.ok(release !== null);
+    try {
+      assert.equal(claimSession(ledgerPath, "s2"), null, "held elsewhere");
+      breakDeadClaim(ledgerPath, "s2");
+      const mine = claimSession(ledgerPath, "s2");
+      assert.ok(mine !== null, "claimable without waiting for the claim to go stale");
+      mine();
+    } finally {
+      await release();
+    }
   });
 });

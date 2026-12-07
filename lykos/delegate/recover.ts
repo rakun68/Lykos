@@ -10,6 +10,7 @@
 import { existsSync } from "node:fs";
 import type { TrustSource } from "../gate/trust.js";
 import { defaultLedgerPath, openLedgerSync, withLedgerSync, type Ledger } from "../ledger/use.js";
+import { breakDeadClaim } from "../session/claim.js";
 import { confirmQuiescence, type Quiescence, type QuiescenceDeps } from "../process/quiescence.js";
 import type { Liveness } from "../process/identity.js";
 import { runDelegated } from "./mcp-server.js";
@@ -102,6 +103,8 @@ export async function recoverSession(workspace: string, sessionId: string, opts:
   } finally {
     ledger.close();
   }
+  // The dead owner's claim would otherwise refuse this resume until it lapses.
+  breakDeadClaim(ledgerPath, sessionId);
   opts.onProgress?.(`took session ${sessionId} over from dead pid ${row.owner_pid} (crash ${crashes})`);
   const brief = opts.message !== undefined && opts.message.trim() !== "" ? `${INTERRUPTED_TURN}\n\n${opts.message}` : INTERRUPTED_TURN;
   const result = await runDelegated(

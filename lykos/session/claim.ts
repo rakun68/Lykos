@@ -4,7 +4,7 @@
  * leaves it to go stale. Within one process it is counted, so a resume that claims before it boots and the boot's
  * own claim are one claim.
  */
-import { mkdirSync, statSync } from "node:fs";
+import { mkdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { lockSync } from "proper-lockfile";
 import { transcriptDir } from "./transcript.js";
@@ -68,4 +68,13 @@ export function claimRefusal(ledgerPath: string, sessionId: string): string {
   }
   const leftS = Math.min(CLAIM_STALE_MS / 1000, Math.max(1, Math.ceil((CLAIM_STALE_MS - ageMs) / 1000)));
   return `${base}. If that process has exited, its claim lapses within ${leftS}s; retry then`;
+}
+
+/**
+ * Drops the claim a dead process left, so a recover that has confirmed the owner dead and taken the session over does
+ * not wait out `CLAIM_STALE_MS` for it to lapse. Only a caller that took the session over may call it.
+ */
+export function breakDeadClaim(ledgerPath: string, sessionId: string): void {
+  if (claimedInThisProcess(ledgerPath, sessionId)) return;
+  rmSync(join(transcriptDir(ledgerPath, sessionId), "resume.lock"), { recursive: true, force: true });
 }
