@@ -197,10 +197,16 @@ export function cliRuntime(name: RuntimeName): ContainerRuntimeDriver {
     async probe() {
       try {
         // The server's version, not `--version`: asking the daemon (or Podman's machine) proves it answers, where the flag only proves a binary exists.
-        const r = await run(bin, ["version", "--format", "{{.Server.Version}}"]);
+        // The server's OS too: a Docker engine in Windows-containers mode answers, but cannot run the Linux toolchain image.
+        const os = name === "podman" ? "{{.Server.OsArch}}" : "{{.Server.Os}}";
+        const r = await run(bin, ["version", "--format", `{{.Server.Version}}|${os}`]);
         if (r.code !== 0) return { available: false, reason: (r.stderr || r.stdout).trim().split("\n")[0] ?? "version failed" };
-        const version = r.stdout.trim();
-        return version === "" ? { available: false, reason: "no server version reported" } : { available: true, version };
+        const [version = "", serverOs = ""] = r.stdout.trim().split("|");
+        if (version === "") return { available: false, reason: "no server version reported" };
+        if (serverOs !== "" && !serverOs.startsWith("linux")) {
+          return { available: false, reason: `the ${name} server runs ${serverOs} containers, and Lykos needs Linux ones` };
+        }
+        return { available: true, version };
       } catch (err) {
         return { available: false, reason: err instanceof Error ? err.message : String(err) };
       }
