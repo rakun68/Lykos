@@ -1463,12 +1463,13 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
             // The turn's word, as the transcript shows it.
             let turn = app.current().map_or(0, |s| crate::transcript::turn_of(&s.items, s.items.len().saturating_sub(1)));
             col += 1;
-            for s in transcript::shimmer(&format!("{}...", crate::transcript::busy_word(turn)), app.tick, accent, c().text, app.prefs.animations) {
-                col = buf.text(col, y, left_end.saturating_sub(col), &s.text, s.style);
-            }
-            // Reserve room for `esc interrupt` so the phase never pushes the interrupt hint into the usage line.
+            // Reserve room for `esc interrupt` so neither the word nor the phase pushes it into the usage line.
             let rest = if app.armed.is_some() { " again to interrupt" } else { " interrupt" };
             let hint_w = 1 + 3 + rest.len() as u16;
+            let word_end = left_end.saturating_sub(hint_w);
+            for s in transcript::shimmer(&format!("{}...", crate::transcript::busy_word(turn)), app.tick, accent, c().text, app.prefs.animations) {
+                col = buf.text(col, y, word_end.saturating_sub(col), &s.text, s.style);
+            }
             let phase = app.current().map_or_else(|| "waiting for the model".into(), crate::transcript::phase);
             let phase_room = left_end.saturating_sub(col + 1 + hint_w);
             if phase_room > 0 {

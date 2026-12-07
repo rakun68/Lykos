@@ -477,10 +477,10 @@ The transcript (#44) follows OpenCode's `routes/session/grouping/` and `message-
   too. LaTeX (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`) loses its delimiters and takes a background of its own;
   what has a character is drawn as it (`\pi` → π, `\leq` → ≤, `x^2` → x², `x_1` → x₁, `\frac{a}{b}` → a/b,
   `\sqrt{x}` → √x, `\mathbb{R}` → ℝ), and a display formula is centred. `$5 and $10` stays as it is.
-- **The turn's word:** while the model works, a word from `BUSY_WORDS` (`transcript.rs`: `Prowling`, `Noodling`,
-  `Hornswoggling`…) stands where `Thinking` would, the same one a turn in the transcript and beside the spinner in
+- **The turn's word:** while the model works, a famous city as a verb from `BUSY_WORDS` (`transcript.rs`: `Parising`, `Ha Noiing`,
+  `Tokyoing`…, at most four a country) stands where `Thinking` would, the same one a turn in the transcript and beside the spinner in
   the footer. The footer then says what the turn waits on, from the turn's active state: `waiting for the model`,
-  `thinking`, `writing` or `running <tool>` (`⠋ Prowling… running bash esc interrupt`).
+  `thinking`, `writing` or `running <tool>` (`⠋ Parising… running bash esc interrupt`).
 - **Selection:** a drag in the transcript selects rows (shown reversed). `Ctrl+C` copies it; off
   Windows, letting go copies it, as OpenCode does. `/copy` and `<leader>y` copy the last answer.
 - **Scrollbar:** off by default; on, a one-column bar at the transcript's right edge.
