@@ -65,12 +65,18 @@ describe("gatherSessions (PR 88 finding 48)", () => {
         ledger.startSession({ harnessCommit: "t" });
         ledger.close();
       }
-      let ranBetween = false;
-      setImmediate(() => {
-        ranBetween = true;
-      });
+      // Other work that keeps asking for a turn gets one after each ledger, not one for the whole read.
+      let turns = 0;
+      let reading = true;
+      const other = (): void => {
+        if (!reading) return;
+        turns += 1;
+        setImmediate(other);
+      };
+      setImmediate(other);
       const yielded = await gatherSessionsYielding(sources);
-      assert.ok(ranBetween, "work queued before the read ran before it finished");
+      reading = false;
+      assert.ok(turns >= sources.length, `other work ran ${turns} times while ${sources.length} ledgers were read`);
       assert.deepEqual(
         yielded.rows.map((r) => r.id),
         gatherSessions(sources).rows.map((r) => r.id),

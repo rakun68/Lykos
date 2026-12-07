@@ -282,6 +282,40 @@ describe("engine server", () => {
     inner.clients.clear();
   });
 
+  it("sends a listed session's events though it ends before the subscription takes (PR 90 re-review)", async () => {
+    const { server } = setup();
+    const written: Event[] = [];
+    const socket = { destroyed: false, write: (line: string) => (written.push(JSON.parse(line) as Event), true), once: () => {} };
+    const inner = server as unknown as {
+      sessions: Map<string, { summary: SessionSummary; events: EventLog }>;
+      clients: Set<unknown>;
+      emit: (s: unknown, data: EventData) => void;
+      releaseClosed: (s: unknown) => void;
+      subscribe: (c: unknown, params: Record<string, unknown>) => { sessions: SessionSummary[] };
+    };
+    const summary: SessionSummary = { id: "s1", cwd: "/w", status: "running", model: "m", title: null, startedAt: "2026-01-01T00:00:00Z", origin: "tui", ledgerSessionId: null };
+    const live = { summary, events: new EventLog("s1") };
+    const client = { socket, name: "late", follows: null };
+    inner.sessions.set("s1", live);
+    inner.clients.add(client);
+    inner.emit(live, { type: "message.delta", text: "a" });
+    assert.deepEqual(inner.subscribe(client, {}).sessions.map((s) => s.id), ["s1"]);
+    // The session ends between the response and the replay.
+    inner.sessions.delete("s1");
+    summary.status = "closed";
+    inner.emit(live, { type: "session.status", session: { ...summary } });
+    inner.releaseClosed(live);
+    await new Promise<void>((r) => setImmediate(r));
+    assert.deepEqual(
+      written.map((e) => [e.seq, e.data.type]),
+      [
+        [1, "message.delta"],
+        [2, "session.status"],
+      ],
+    );
+    inner.clients.clear();
+  });
+
   it("sends the session's commands once it boots, and answers an aside without an event", async () => {
     const { server, key } = setup();
     await server.listen();

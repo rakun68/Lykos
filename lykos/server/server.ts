@@ -951,6 +951,7 @@ export class EngineServer {
   private subscribe(client: Client, params: Record<string, unknown>): { sessions: SessionSummary[] } {
     const wanted = Array.isArray(params.sessions) ? new Set(params.sessions.filter((v): v is string => typeof v === "string")) : "all";
     const after = typeof params.after === "object" && params.after !== null ? (params.after as Record<string, unknown>) : {};
+    const listed = [...this.sessions.values()].filter((s) => wanted === "all" || wanted.has(s.summary.id));
     // The response goes first so the client knows the subscription took. The replay follows it, read when it is
     // sent, and only then does the client follow live events: an event emitted in between is in the replay, never
     // ahead of it (a live event before the replay would leave the client with a gap it never fills).
@@ -959,18 +960,24 @@ export class EngineServer {
       const sessions = [...this.sessions.values()].filter((s) => wanted === "all" || wanted.has(s.summary.id));
       const from = (id: string, sent: number | undefined): number => (typeof after[id] === "number" ? (after[id] as number) : (sent ?? 0));
       // An ended session this subscription still follows keeps its final events owed, from where they stopped.
-      const ending = client.ending?.filter((s) => wanted === "all" || wanted.has(s.summary.id));
+      const ending = client.ending?.filter((s) => wanted === "all" || wanted.has(s.summary.id)) ?? [];
+      // A session the response listed that ended before this ran, and that the client did not follow then (so no
+      // final event of it was owed or sent): the client was told of it, so it gets its events, the closed one last.
+      const followed = client.follows;
+      for (const s of listed) {
+        if (!this.sessions.has(s.summary.id) && !(followed === "all" || followed?.has(s.summary.id)) && !ending.includes(s)) ending.push(s);
+      }
       const sent = new Map(sessions.map((s) => [s.summary.id, from(s.summary.id, undefined)]));
-      for (const s of ending ?? []) sent.set(s.summary.id, from(s.summary.id, client.sent?.get(s.summary.id)));
+      for (const s of ending) sent.set(s.summary.id, from(s.summary.id, client.sent?.get(s.summary.id)));
       client.sent = sent;
-      client.ending = ending !== undefined && ending.length > 0 ? ending : undefined;
+      client.ending = ending.length > 0 ? ending : undefined;
       client.follows = wanted;
       // If already lagging, the pending drain listener will catch up with the new subscription.
       if (client.lagging === true) return;
       // A buffer that fills mid-replay leaves the rest to the catch-up on drain, which starts where this stopped.
       this.catchUp(client);
     });
-    return { sessions: [...this.sessions.values()].filter((s) => wanted === "all" || wanted.has(s.summary.id)).map((s) => s.summary) };
+    return { sessions: listed.map((s) => s.summary) };
   }
 
   private busy(): boolean {
