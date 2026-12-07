@@ -628,16 +628,9 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
             return;
         }
     };
-    let events = client.subscribe(BTreeMap::new());
+    // The events thread hands each event to the UI's own channel: no forwarding thread in between (Neon's TUI gaps, F5).
     let forward = tx.clone();
-    let _ = thread::Builder::new().name("lykos-events-forward".into()).spawn(move || {
-        for u in events.rx.iter() {
-            if forward.send(Msg::Server(u)).is_err() {
-                events.stop();
-                return;
-            }
-        }
-    });
+    client.subscribe_with(BTreeMap::new(), move |u| forward.send(Msg::Server(u)).is_ok());
     let _ = tx.send(Msg::Connected);
     if client.welcome.stale {
         let _ = tx.send(Msg::Stale);
