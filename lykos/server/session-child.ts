@@ -9,7 +9,7 @@
  */
 import { readFileSync } from "node:fs";
 import { createTwoFilesPatch } from "diff";
-import { folderOfPath, TerminalApprovalGate, type ApprovalRequest } from "../gate/approval.js";
+import { folderOfPath, projectIdForCwd, TerminalApprovalGate, type ApprovalRequest } from "../gate/approval.js";
 import { holdGitAnswers, resolveProject } from "../session/identity.js";
 import type { InteractionMode } from "../gate/modes.js";
 import { resolveApprovalGate } from "../session/session.js";
@@ -318,7 +318,7 @@ export async function runSessionChild(
           ...approvalBody(req),
           options: approvalOptions(req),
         }),
-      { projectId: resolveProject(params.cwd).id, cwd: params.cwd },
+      { projectId: projectIdForCwd(params.cwd), cwd: params.cwd },
     ),
   });
   const ask = new TerminalAsk(answer, silent, (req: AskRequest) =>

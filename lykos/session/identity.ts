@@ -14,7 +14,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { hostGit } from "../git/host-git.js";
-import { defaultWorktreesRoot, samePath } from "../git/worktree.js";
+import { defaultWorktreesRoot } from "../git/worktree.js";
 import { withFileLock, writeFileAtomic } from "../locked-file.js";
 
 export interface ProjectRecord {
@@ -146,6 +146,11 @@ export function listProjects(opts?: { registryPath?: string }): ProjectRecord[] 
     .sort((a, b) => (b.last_seen_utc ?? b.created_utc).localeCompare(a.last_seen_utc ?? a.created_utc));
 }
 
+/** A path as one key: resolved, and without case on Windows. */
+function pathKey(p: string): string {
+  return process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p);
+}
+
 /** Lykos's own worktrees (T184) are places a session works, never where the project lives. */
 function isLykosWorktree(workspace: string): boolean {
   const rel = relative(resolve(defaultWorktreesRoot()), resolve(workspace));
@@ -154,15 +159,18 @@ function isLykosWorktree(workspace: string): boolean {
 
 /**
  * Find-or-create the project identity for `workspace`. Matches by git
- * remote first, then by first-commit SHA — never by root_path alone, since
- * a path match proves nothing about identity and a remote/commit match is
- * exactly what lets a moved or renamed checkout repair itself.
+ * remote first, then by first-commit SHA, which is what lets a moved or
+ * renamed checkout repair itself. Only a row written with neither is matched
+ * by its root_path: a folder without git has nothing else to be known by, and
+ * the row takes the folder's git identity once it has one.
  */
 export function resolveProject(
   workspace: string,
   opts?: { registryPath?: string },
 ): ResolveProjectResult {
   const path = opts?.registryPath ?? defaultRegistryPath();
+  // A relative path stored as given would later resolve against whichever process reads it.
+  workspace = resolve(workspace);
   const identity = gitIdentity(workspace);
   // Read, changed and written under one lock: two processes resolving at once otherwise each write the registry they
   // read, the second dropping the row the first added, and one project gets two ids.
@@ -176,13 +184,16 @@ function resolveLocked(workspace: string, path: string, { gitRemote, firstCommit
   const match =
     (gitRemote ? registry.projects.find((p) => p.git_remote === gitRemote) : undefined) ??
     (firstCommit ? registry.projects.find((p) => p.first_commit === firstCommit) : undefined) ??
-    // A folder with no remote and no commit has only its path to be known by: without this, every resolve made it a
-    // new project, and what was saved for it (its permissions, its mode) was never read back.
-    (!gitRemote && !firstCommit
-      ? registry.projects.find((p) => !p.git_remote && !p.first_commit && samePath(p.root_path, workspace))
-      : undefined);
+    // A row written with no remote and no commit is known by its path: without this, every resolve of a folder without
+    // git made it a new project, and what was saved for it (its permissions, its mode) was never read back. The folder
+    // keeps that id when it gains a first commit or a remote.
+    ((key) => registry.projects.find((p) => !p.git_remote && !p.first_commit && pathKey(p.root_path) === key))(pathKey(workspace));
 
   if (match) {
+    if (!match.git_remote && !match.first_commit) {
+      match.git_remote = gitRemote;
+      match.first_commit = firstCommit;
+    }
     const linked = isLykosWorktree(workspace);
     const repaired = match.root_path !== workspace && !linked;
     if (!linked) match.root_path = workspace;
@@ -252,8 +263,8 @@ export function auditRegistry(opts?: { registryPath?: string }): RegistryAudit {
     // Match on the same two keys resolveProject() matches on, in the same
     // order, so a duplicate reported here is exactly a duplicate that would
     // have been prevented had both rows been written by today's code.
-    const key = p.git_remote ? `remote:${p.git_remote}` : p.first_commit ? `commit:${p.first_commit}` : null;
-    if (key === null) continue;
+    // A row with neither is matched by its path, as resolveProject() matches it.
+    const key = p.git_remote ? `remote:${p.git_remote}` : p.first_commit ? `commit:${p.first_commit}` : `path:${pathKey(p.root_path)}`;
     const bucket = byKey.get(key);
     if (bucket) bucket.push(p);
     else byKey.set(key, [p]);

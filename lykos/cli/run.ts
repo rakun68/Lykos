@@ -271,8 +271,8 @@ async function runInteractive(cwd: string, opts: RunCliOptions, trustSource: "st
   if (process.stdin.isTTY && process.stdout.isTTY && tuiCarries) {
     if (opts.mode !== undefined) {
       const { rememberMode } = await import("../gate/permissions.js");
-      const { resolveProject } = await import("../session/identity.js");
-      rememberMode(resolveProject(cwd).id, opts.mode);
+      const { projectIdForCwd } = await import("../gate/approval.js");
+      rememberMode(projectIdForCwd(cwd), opts.mode);
     }
     const { runTui } = await import("./tui.js");
     return runTui(cwd, { trust: trustSource, args: opts.model !== undefined ? ["--model", opts.model] : [] });

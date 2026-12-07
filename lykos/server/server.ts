@@ -36,6 +36,7 @@ import { defaultChildCommand, type ChildCommand } from "../delegate/session-proc
 import { isWithinRoot } from "../gate/within-root.js";
 import { defaultTrustPath, ensureWorkspaceTrust, recordWorkspaceTrust, WorkspaceTrustError } from "../gate/trust.js";
 import type { InteractionMode } from "../gate/modes.js";
+import { projectIdForCwd } from "../gate/approval.js";
 import { defaultPermissionsPath, loadPermissions } from "../gate/permissions.js";
 import { runPermissionsCommand } from "../gate/permissions-command.js";
 import { workspaceDiff, type DiffMode } from "../git/diff.js";
@@ -565,8 +566,8 @@ export class EngineServer {
         return this.watch(params);
       case "permissions.get": {
         const root = resolvePath(needCwd(params, method));
-        const projectId = resolveProject(root).id;
         const permOpts = { permissionsPath: defaultPermissionsPath(this.opts.globalDir ?? lykosHomeDir()) };
+        const projectId = projectIdForCwd(root, permOpts);
         const perms = loadPermissions(projectId, permOpts);
         return {
           mode: perms.mode ?? "manual",
@@ -578,15 +579,15 @@ export class EngineServer {
       case "permissions.set": {
         const root = resolvePath(needCwd(params, method));
         if (typeof params.args !== "string" || params.args.trim() === "") throw new Error("permissions.set needs args");
-        const projectId = resolveProject(root).id;
         const permOpts = { permissionsPath: defaultPermissionsPath(this.opts.globalDir ?? lykosHomeDir()) };
+        const projectId = projectIdForCwd(root, permOpts);
         const res = runPermissionsCommand(params.args, { projectId, opts: permOpts, cwd: root });
         if (!res.ok) throw new Error(res.report);
         // Every running session of the project takes the change now, not at its next prompt: a tightened setting
         // must not wait behind a turn. A session not yet started reads the file when it boots.
         for (const s of this.sessions.values()) {
           if (s.child instanceof Shelved || !("pid" in s.child)) continue;
-          if (resolveProject(resolvePath(s.summary.cwd)).id !== projectId) continue;
+          if (projectIdForCwd(resolvePath(s.summary.cwd), permOpts) !== projectId) continue;
           this.toChild(s, { kind: "permissions", ...(res.mode !== undefined ? { mode: res.mode } : {}) });
         }
         const perms = loadPermissions(projectId, permOpts);

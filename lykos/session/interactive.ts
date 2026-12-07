@@ -124,7 +124,7 @@ import {
   TerminalAsk,
   type AskHuman,
 } from "../tools.js";
-import { PostureGate, TerminalApprovalGate, type ApprovalGate, type ReadOnlyPosture } from "../gate/approval.js";
+import { PostureGate, projectIdForCwd, TerminalApprovalGate, type ApprovalGate, type ReadOnlyPosture } from "../gate/approval.js";
 import { ApprovalMetrics } from "../gate/approval-metrics.js";
 import { setStderrSink, stdoutWrite, stderrWrite } from "../io-mode.js";
 import { extensionFailureNotice } from "../extensions/api.js";
@@ -1225,7 +1225,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         return "ok";
       }
       case "permissions": {
-        const projectId = opts.projectId ?? resolveProject(process.cwd()).id;
+        const projectId = opts.projectId ?? projectIdForCwd(process.cwd(), opts.permissionsOpts);
         const liveMode = opts.currentMode?.();
         const contained = typeof opts.contained === "function" ? opts.contained() : (opts.contained ?? false);
         const res = runPermissionsCommand(parsed.args, {

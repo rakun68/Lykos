@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadPermissions, rememberAllow, rememberMode, forgetAllow, clearAllow, rememberExtraDir, rememberOutside } from "./permissions.js";
+import { adoptPathKeyed, loadPermissions, rememberAllow, rememberMode, forgetAllow, clearAllow, rememberExtraDir, rememberOutside } from "./permissions.js";
 
 function tempStore(): string {
   return join(mkdtempSync(join(tmpdir(), "lykos-perm-")), "permissions.json");
@@ -165,5 +165,27 @@ describe("PR 88 audit: the store across processes (finding 53)", () => {
     assert.deepEqual(codes, [0, 0]);
     const allow = loadPermissions("p", { permissionsPath: path }).allow;
     assert.equal(allow.size, 80);
+  });
+});
+
+describe("adoptPathKeyed", () => {
+  it("moves what a folder saved under its path onto its project id, keeping what the id holds", () => {
+    const permissionsPath = join(mkdtempSync(join(tmpdir(), "lykos-perm-adopt-")), "permissions.json");
+    const opts = { permissionsPath };
+    rememberAllow("C:\work\folder", ["npm test"], opts);
+    rememberExtraDir("C:\work\folder", "C:\shared", opts);
+    rememberOutside("C:\work\folder", "read", "allow", opts);
+    rememberMode("id-1", "auto", opts);
+    rememberAllow("id-1", ["git status"], opts);
+
+    adoptPathKeyed("C:\work\folder", "id-1", opts);
+    const moved = loadPermissions("id-1", opts);
+    assert.deepEqual([...moved.allow].sort(), ["git status", "npm test"]);
+    assert.deepEqual(moved.extraDirs, ["C:\shared"]);
+    assert.equal(moved.outside.read, "allow");
+    assert.equal(moved.mode, "auto");
+    assert.equal(loadPermissions("C:\work\folder", opts).allow.size, 0, "the path key is gone");
+    const file = JSON.parse(readFileSync(permissionsPath, "utf8")) as { projects: Record<string, unknown> };
+    assert.deepEqual(Object.keys(file.projects), ["id-1"]);
   });
 });

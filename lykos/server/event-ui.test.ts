@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -9,12 +9,14 @@ import { createEventUi } from "./event-ui.js";
 import type { EventData } from "./protocol.js";
 
 describe("the status line during a run", () => {
-  it("draws the context again at each turn's end, not only when the run ends", () => {
+  it("draws the context again at each turn's end, not only when the run ends", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-event-ui-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
     let tokens = 1000;
     const session = { getContextUsage: () => ({ tokens, contextWindow: 100_000, percent: tokens / 1000 }), systemPrompt: "", sessionId: "s1" } as unknown as InteractiveSession;
     const opts = {
       header: { model: "p/m" },
-      ledgerPath: join(mkdtempSync(join(tmpdir(), "lykos-event-ui-")), "ledger.db"),
+      ledgerPath: join(dir, "ledger.db"),
       config: { budget: {} },
       startedUtc: new Date().toISOString(),
     } as unknown as AgentUiOptions;

@@ -321,7 +321,7 @@ export function removeNamedWorktree(input: { workspace: string; projectId: strin
 
 /** Windows paths compare without case; git prints them with forward slashes. */
 /** One place under two spellings is one place: git lists a worktree resolved (macOS's /var is /private/var). */
-export function samePath(a: string, b: string): boolean {
+function samePath(a: string, b: string): boolean {
   const [x, y] = [realpathOfNearest(resolve(a)), realpathOfNearest(resolve(b))];
   return process.platform === "win32" ? x.toLowerCase() === y.toLowerCase() : x === y;
 }

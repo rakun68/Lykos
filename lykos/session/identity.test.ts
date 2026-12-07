@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { auditRegistry, detectFirstCommit, detectGitRemote, resolveProject } from "./identity.js";
 
@@ -50,6 +50,24 @@ describe("resolveProject", () => {
 
     const written = JSON.parse(readFileSync(registryPath, "utf8")) as { projects: unknown[] };
     assert.equal(written.projects.length, 2);
+  });
+
+  it("a folder without git keeps its id when it gains a first commit and a remote", () => {
+    const workspace = tempDir("lykos-identity-later-git-");
+    const registryPath = join(tempDir("lykos-identity-registry-"), "projects.json");
+
+    const before = resolveProject(workspace, { registryPath });
+    initRepo(workspace, { remote: "https://example.com/rakun68/later.git" });
+    const after = resolveProject(workspace, { registryPath });
+    assert.equal(after.id, before.id);
+    assert.equal(after.record.git_remote, "https://example.com/rakun68/later.git");
+    const written = JSON.parse(readFileSync(registryPath, "utf8")) as { projects: unknown[] };
+    assert.equal(written.projects.length, 1);
+  });
+
+  it("stores a relative workspace as the absolute folder it names", () => {
+    const registryPath = join(tempDir("lykos-identity-registry-"), "projects.json");
+    assert.equal(resolveProject(".", { registryPath }).record.root_path, resolve("."));
   });
 
   it("matches an existing project by git remote on a second resolve, without creating a duplicate", () => {
@@ -213,6 +231,19 @@ describe("auditRegistry (T113)", () => {
     const registry = JSON.parse(readFileSync(registryPath, "utf8")) as { projects: Record<string, unknown>[] };
     const clone = { ...registry.projects[0], id: "00000000-0000-4000-8000-000000000000" };
     registry.projects.push(clone);
+    writeFileSync(registryPath, JSON.stringify(registry, null, 2), "utf8");
+
+    const audit = auditRegistry({ registryPath });
+    assert.equal(audit.duplicateIdentities.length, 1);
+    assert.equal(audit.duplicateIdentities[0]?.length, 2);
+  });
+
+  it("finds two rows for one folder without git, which an older resolve wrote", () => {
+    const registryPath = join(tempDir("lykos-audit-registry5-"), "projects.json");
+    const ws = tempDir("lykos-audit-nogit-");
+    resolveProject(ws, { registryPath });
+    const registry = JSON.parse(readFileSync(registryPath, "utf8")) as { projects: Record<string, unknown>[] };
+    registry.projects.push({ ...registry.projects[0], id: "00000000-0000-4000-8000-000000000001" });
     writeFileSync(registryPath, JSON.stringify(registry, null, 2), "utf8");
 
     const audit = auditRegistry({ registryPath });
