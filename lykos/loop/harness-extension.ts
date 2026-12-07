@@ -25,6 +25,7 @@
 // an extension rather than the eleventh entry in a tool allowlist.
 //
 
+import { createHash } from "node:crypto";
 import type { InlineExtension, ToolResultEvent as EngineToolResultEvent } from "@lykos/coding-agent";
 import { ToolResultDiet, type ToolResultEvent } from "./prompt-diet.js";
 import {
@@ -261,6 +262,11 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
       // PR 88 finding 30: a turn that ran no tool has no result to carry T86's notice, so a context filled by long
       // replies was never announced. The next prompt carries a band crossed since, as a message beside it.
       if (noticeOn) {
+        // The size read from the last call is the context before a compaction: unknown until the next call measures it,
+        // so no notice quotes it into the compacted conversation (PR 90 re-review).
+        engine.on("session_compact", () => {
+          obs.contextTokens = 0;
+        });
         engine.on("before_agent_start", () => {
           const note = budgetNotice(
             budget,
@@ -409,6 +415,9 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
         // ToolResultDiet reads only `toolName`, `input` and `content`, which
         // every member carries. The cast is to the structural subset this
         // module actually uses, not a widening of the SDK's type.
+        // The repeat brake compares what the tool returned, read before the diet stubs a re-read or clamps the middle
+        // out: the shortened text differs between identical calls and matches between different ones (PR 90 re-review).
+        const returned = resultFingerprint((event as { content?: unknown }).content);
         const applied = diet.apply(event as unknown as ToolResultEvent);
         obs.bytesOffered += applied.originalBytes;
         if (applied.truncated) {
@@ -513,7 +522,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
           const e = event as { toolName: string; input?: unknown; isError?: boolean };
           const verdict = observeToolCall(
             stagnation,
-            { toolName: e.toolName, input: e.input, isError: e.isError, result: resultTextOf(applied.content) },
+            { toolName: e.toolName, input: e.input, isError: e.isError, result: returned },
             errorTextOf(applied.content),
             threshold,
           );
@@ -607,14 +616,11 @@ function errorTextOf(content: unknown): string | undefined {
 }
 
 /** The whole text a call returned, for the brake's repeat check; unlike `errorTextOf`, never cut. */
-function resultTextOf(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((block: unknown) =>
-      block && typeof block === "object" && typeof (block as { text?: unknown }).text === "string" ? (block as { text: string }).text : "",
-    )
-    .join("");
+/** A digest of a tool's whole result, images included, so two results compare without either being kept. */
+function resultFingerprint(content: unknown): string {
+  return createHash("sha256")
+    .update(typeof content === "string" ? content : (JSON.stringify(content) ?? ""))
+    .digest("base64");
 }
 
 /** Append a note preserving whichever content shape the tool produced. */

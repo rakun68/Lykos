@@ -156,6 +156,32 @@ describe("T85 stagnation brake inside the harness extension", () => {
     assert.equal(observation.stagnationKey, "edit:a.ts");
   });
 
+  // PR 90 re-review: the repeat brake compares what the tool returned, not the shortened text the model is shown.
+  it("counts identical re-reads as repeats though the diet stubs the second one", async () => {
+    const { observation, fire } = driveBrake("3");
+    const read = { toolName: "read", input: { path: "/repo/a.ts" }, isError: false, content: "export const a = 1;\n" };
+    await fire(read);
+    await fire(read);
+    const third = await fire(read);
+    assert.equal(observation.stagnationTrips, 1, "the third identical read is the threshold");
+    assert.ok(textOf(third).includes("3 times in a row"), textOf(third));
+  });
+
+  it("tells apart results that differ only in the middle a clamp cuts, or only in an image", async () => {
+    const observation = newHarnessObservation();
+    const ext = createHarnessExtension({ maxBytes: 64, observation, env: { LYKOS_STAGNATION_THRESHOLD: "2" } as NodeJS.ProcessEnv }) as { factory: (engine: unknown) => void };
+    let fire: ((event: unknown) => unknown) | undefined;
+    ext.factory({ on: (e: string, h: (x: unknown) => unknown) => (e === "tool_result" ? (fire = h) : undefined) });
+    const big = (mid: string) => ({ toolName: "bash", input: { command: "make" }, isError: false, content: `${"a".repeat(200)}${mid}${"z".repeat(200)}` });
+    await fire!(big("one"));
+    await fire!(big("two"));
+    assert.equal(observation.stagnationTrips, 0, "a different middle is a different result");
+    const image = (data: string) => ({ toolName: "screenshot", input: {}, isError: false, content: [{ type: "image", data, mimeType: "image/png" }] });
+    await fire!(image("AAAA"));
+    await fire!(image("BBBB"));
+    assert.equal(observation.stagnationTrips, 0, "a different image is a different result");
+  });
+
   it("is off when the environment turns it off", async () => {
     const observation = newHarnessObservation();
     const ext = createHarnessExtension({
@@ -237,6 +263,21 @@ describe("T86 context budget notice inside the harness extension", () => {
     assert.equal(start!(), undefined, "the same band is said once");
   });
 
+  it("says nothing on the first prompt after a compaction, whose size is not known yet (PR 90 re-review)", async () => {
+    const observation = newHarnessObservation();
+    observation.contextWindow = 100_000;
+    const ext = createHarnessExtension({ maxBytes: 1_000_000, observation, compactionThreshold: 0.8, env: {} as NodeJS.ProcessEnv }) as { factory: (engine: unknown) => void };
+    const handlers = new Map<string, (e?: unknown) => unknown>();
+    ext.factory({ on: (e: string, h: (e?: unknown) => unknown) => void handlers.set(e, h) });
+    observation.contextTokens = 86_000;
+    handlers.get("session_compact")!({ type: "session_compact" });
+    assert.equal(handlers.get("before_agent_start")!(), undefined, "the pre-compaction size is not said into the compacted context");
+    assert.equal(observation.contextNotices, 0);
+    // The next call's measured size counts again.
+    observation.contextTokens = 86_000;
+    assert.notEqual(handlers.get("before_agent_start")!(), undefined);
+  });
+
   it("says nothing at all when the window is unknown", async () => {
     const { observation, fire } = driveBudget(0);
     observation.contextTokens = 900_000;
@@ -291,9 +332,11 @@ describe("T98.4 the task-list reminder in the tail", () => {
     const state = newTaskListState();
     applyTaskListUpdate(state, { add: [{ text: "finish the parser" }] });
     const { observation, fire } = driveWithList(state, 3);
-    assert.equal(textOf(await fire(read)).includes("finish the parser"), false);
-    assert.equal(textOf(await fire(read)).includes("finish the parser"), false);
-    const third = textOf(await fire(read));
+    // Three different reads: the same read three times in a row is a repeat, and the brake's note would take the tail.
+    const readOf = (path: string) => ({ ...read, input: { path } });
+    assert.equal(textOf(await fire(readOf("a.ts"))).includes("finish the parser"), false);
+    assert.equal(textOf(await fire(readOf("b.ts"))).includes("finish the parser"), false);
+    const third = textOf(await fire(readOf("c.ts")));
     assert.match(third, /task list \(1 open of 1\)/);
     assert.match(third, /finish the parser/);
     assert.equal(observation.taskListReminders, 1);
