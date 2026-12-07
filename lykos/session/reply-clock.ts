@@ -12,6 +12,7 @@ export class ReplyClock {
   observe(type: string | undefined, inner: string | undefined): number | undefined {
     if (type === "turn_start") {
       this.turnAt = this.now();
+      this.thinkingAt = undefined;
       return undefined;
     }
     if (type !== "message_update") return undefined;

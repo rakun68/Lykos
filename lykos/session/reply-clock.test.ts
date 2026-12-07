@@ -15,10 +15,18 @@ describe("PR 88 audit: reply and thinking time (findings 38, 39)", () => {
     assert.equal(clock.observe("message_update", "text_end"), 4_000);
   });
 
-  it("says nothing it did not see start", () => {
-    const clock = new ReplyClock(() => 10);
+  it("says nothing it did not see start, and drops an unfinished thinking start at the next turn", () => {
+    let t = 10;
+    const clock = new ReplyClock(() => t);
     assert.equal(clock.observe("message_update", "thinking_end"), undefined);
     assert.equal(clock.observe("message_update", "text_end"), undefined);
+    clock.observe("turn_start", undefined);
+    t = 20;
+    clock.observe("message_update", "thinking_start");
+    t = 500;
+    clock.observe("turn_start", undefined);
+    t = 600;
+    assert.equal(clock.observe("message_update", "thinking_end"), undefined, "previous turn's aborted thinking does not leak");
   });
 
   it("names a model only when the message gives provider and model", () => {
