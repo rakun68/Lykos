@@ -238,6 +238,32 @@ describe("engine server", () => {
     );
     assert.equal(client.sent?.has("s1"), false, "closed session's sent entry is dropped after catch-up");
 
+    // Re-subscribing while lagging keeps the ended sessions it still follows, from where their events stopped.
+    const s3 = { summary: { ...summary, id: "s3", status: "running" } as SessionSummary, events: new EventLog("s3") };
+    inner.sessions.set("s3", s3);
+    room = 1;
+    inner.emit(s3, { type: "message.delta", text: "p" });
+    inner.emit(s3, { type: "message.delta", text: "q" });
+    inner.sessions.delete("s3");
+    s3.summary.status = "closed";
+    inner.emit(s3, { type: "session.status", session: { ...s3.summary } });
+    inner.releaseClosed(s3);
+    inner.subscribe(client, {});
+    await new Promise<void>((r) => setImmediate(r));
+    assert.equal(drainers.length, 1);
+    written.length = 0;
+    room = 100;
+    drainers.shift()!();
+    assert.deepEqual(
+      written.map((e) => [e.session, e.seq, e.data.type]),
+      [
+        ["s3", 2, "message.delta"],
+        ["s3", 3, "session.status"],
+      ],
+      "a resubscribe while lagging still delivers an ended session's final events, once each",
+    );
+    assert.equal(client.sent?.has("s3"), false);
+
     // Re-subscribing while lagging must not write early or stack a second drain listener.
     const live2 = { summary: { ...summary, id: "s2", status: "running" as const }, events: new EventLog("s2") };
     inner.sessions.set("s2", live2);

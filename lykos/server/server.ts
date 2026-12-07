@@ -957,8 +957,13 @@ export class EngineServer {
     setImmediate(() => {
       if (client.socket.destroyed || !this.clients.has(client)) return;
       const sessions = [...this.sessions.values()].filter((s) => wanted === "all" || wanted.has(s.summary.id));
-      client.sent = new Map(sessions.map((s) => [s.summary.id, typeof after[s.summary.id] === "number" ? (after[s.summary.id] as number) : 0]));
-      client.ending = undefined;
+      const from = (id: string, sent: number | undefined): number => (typeof after[id] === "number" ? (after[id] as number) : (sent ?? 0));
+      // An ended session this subscription still follows keeps its final events owed, from where they stopped.
+      const ending = client.ending?.filter((s) => wanted === "all" || wanted.has(s.summary.id));
+      const sent = new Map(sessions.map((s) => [s.summary.id, from(s.summary.id, undefined)]));
+      for (const s of ending ?? []) sent.set(s.summary.id, from(s.summary.id, client.sent?.get(s.summary.id)));
+      client.sent = sent;
+      client.ending = ending !== undefined && ending.length > 0 ? ending : undefined;
       client.follows = wanted;
       // If already lagging, the pending drain listener will catch up with the new subscription.
       if (client.lagging === true) return;
