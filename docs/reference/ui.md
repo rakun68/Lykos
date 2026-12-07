@@ -479,7 +479,7 @@ The transcript (#44) follows OpenCode's `routes/session/grouping/` and `message-
   `\sqrt{x}` → √x, `\mathbb{R}` → ℝ), and a display formula is centred. `$5 and $10` stays as it is.
 - **The turn's word:** while the model works, a word from `BUSY_WORDS` (`transcript.rs`: `Prowling`, `Noodling`,
   `Hornswoggling`…) stands where `Thinking` would, the same one a turn in the transcript and beside the spinner in
-  the footer. The footer then says what the turn waits on, from its last item: `waiting for the model`,
+  the footer. The footer then says what the turn waits on, from the turn's active state: `waiting for the model`,
   `thinking`, `writing` or `running <tool>` (`⠋ Prowling… running bash esc interrupt`).
 - **Selection:** a drag in the transcript selects rows (shown reversed). `Ctrl+C` copies it; off
   Windows, letting go copies it, as OpenCode does. `/copy` and `<leader>y` copy the last answer.

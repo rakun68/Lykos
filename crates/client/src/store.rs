@@ -82,6 +82,16 @@ impl Session {
         self.open_thinking = false;
     }
 
+    /// True while an assistant reply is still streaming (before `message.end` or `turn.end`).
+    pub fn is_writing(&self) -> bool {
+        self.open_assistant
+    }
+
+    /// True while a thinking block is still streaming (before `thinking.end` or the next item).
+    pub fn is_thinking(&self) -> bool {
+        self.open_thinking
+    }
+
     fn apply(&mut self, data: &EventData) {
         match data {
             EventData::SessionStatus { session } => self.summary = session.clone(),

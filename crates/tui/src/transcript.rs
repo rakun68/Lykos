@@ -61,17 +61,26 @@ pub fn busy_word(turn: usize) -> &'static str {
     BUSY_WORDS[turn.wrapping_mul(2_654_435_761) % BUSY_WORDS.len()]
 }
 
-/// What a running session waits on, from its last item: the busy word says it works, this says on what.
-pub fn phase(items: &[Item]) -> String {
-    match items.last() {
-        Some(Item::Tool { state: ToolState::Running, name, children, .. }) => {
-            let name = children.iter().rev().find(|c| c.state == ToolState::Running).map_or(name, |c| &c.name);
-            format!("running {name}")
+/// What a running session waits on: any running tool in the current turn (including parallel ones), an open
+/// thought, an open reply, or the model.
+pub fn phase(session: &Session) -> String {
+    for item in session.items.iter().rev() {
+        match item {
+            Item::Tool { state: ToolState::Running, name, children, .. } => {
+                let name = children.iter().rev().find(|c| c.state == ToolState::Running).map_or(name, |c| &c.name);
+                return format!("running {name}");
+            }
+            Item::User(_) => break,
+            _ => {}
         }
-        Some(Item::Thinking(_, None)) => "thinking".into(),
-        Some(Item::Assistant(_)) => "writing".into(),
-        _ => "waiting for the model".into(),
     }
+    if session.is_thinking() {
+        return "thinking".into();
+    }
+    if session.is_writing() {
+        return "writing".into();
+    }
+    "waiting for the model".into()
 }
 
 /// Which prompt of the session item `i` answers: the user messages up to it.
@@ -279,6 +288,7 @@ fn category(name: &str) -> &'static str {
 struct Ctx<'a> {
     items: &'a [Item],
     running: bool,
+    open_thinking: bool,
     look: Look,
     width: usize,
     tick: u64,
@@ -294,9 +304,9 @@ impl Ctx<'_> {
         }
     }
 
-    /// A thought is done once anything follows it, or the session stopped.
+    /// A thought is done once anything follows it, its thinking block closed, or the session stopped.
     fn done(&self, i: usize) -> bool {
-        i + 1 < self.items.len() || !self.running
+        i + 1 < self.items.len() || !self.running || !self.open_thinking
     }
 
     fn active(&self, i: usize) -> bool {
@@ -745,7 +755,7 @@ fn opened_sig(ctx: &Ctx, node: &Node) -> u64 {
 pub fn layout(cache: &RefCell<Cache>, session: &Session, look: Look, width: usize, tick: u64, opened: Option<&BTreeMap<GroupId, bool>>) -> Layout {
     let items = &session.items;
     let running = matches!(session.summary.status, SessionStatus::Running | SessionStatus::Waiting | SessionStatus::Starting);
-    let ctx = Ctx { items, running, look, width, tick, opened };
+    let ctx = Ctx { items, running, open_thinking: session.is_thinking(), look, width, tick, opened };
     let mut cache = cache.borrow_mut();
     let opened_hash = opened.map_or(0, |o| o.iter().fold(17u64, |h, ((i, k), on)| h.wrapping_mul(1_000_003) ^ ((*i as u64) << 3 | (*k as u64) << 1 | u64::from(*on))));
     let same = cache.key.session == session.summary.id && cache.key.width == width && cache.key.look == Some(look) && cache.key.theme == theme::version();
@@ -900,16 +910,41 @@ mod tests {
         assert_eq!(low_thought.bg_inset, 2, "nested thought box stays inset by 2 cols, not 4");
     }
 
-    /// PR 88 audit finding 45: the footer says what a running turn waits on.
+    /// PR 88 audit finding 45: the footer says what a running turn waits on, including parallel tools and bare ends.
     #[test]
     fn the_phase_names_what_a_running_turn_waits_on() {
-        let user = Item::User("go".into());
-        assert_eq!(phase(std::slice::from_ref(&user)), "waiting for the model");
-        assert_eq!(phase(&[user.clone(), Item::Thinking("hm".into(), None)]), "thinking");
-        assert_eq!(phase(&[user.clone(), Item::Thinking("hm".into(), Some(5))]), "waiting for the model");
-        assert_eq!(phase(&[user.clone(), Item::Assistant("a".into())]), "writing");
-        assert_eq!(phase(&[user.clone(), tool("bash", ToolState::Running)]), "running bash");
-        assert_eq!(phase(&[user, tool("bash", ToolState::Ok)]), "waiting for the model");
+        use lykos_client::{Event, EventData, Store};
+        let mut store = Store::default();
+        let mut seq = 0u64;
+        let mut push = |store: &mut Store, data: EventData| {
+            seq += 1;
+            assert!(store.apply(&Event { event: String::new(), session: "s1".into(), seq, from: None, data }));
+        };
+        let summary = SessionSummary { id: "s1".into(), cwd: "/w".into(), status: SessionStatus::Running, model: "m".into(), title: None, started_at: String::new(), origin: "tui".into(), ledger_session_id: None };
+        push(&mut store, EventData::SessionStatus { session: summary });
+        push(&mut store, EventData::MessageUser { text: "go".into() });
+        assert_eq!(phase(&store.sessions["s1"]), "waiting for the model");
+        push(&mut store, EventData::ThinkingDelta { text: "hm".into() });
+        assert_eq!(phase(&store.sessions["s1"]), "thinking");
+        // Even a bare ThinkingEnd (no duration) closes thinking immediately in both phase and transcript layout.
+        push(&mut store, EventData::ThinkingEnd { duration_ms: None });
+        assert_eq!(phase(&store.sessions["s1"]), "waiting for the model");
+        let cache = RefCell::new(Cache::default());
+        let shown = Look { verbosity: Verbosity::Medium, show_thinking: true, animations: false, ..Look::default() };
+        assert_eq!(text(&layout(&cache, &store.sessions["s1"], shown, 60, 0, None))[1], "Thought");
+        push(&mut store, EventData::MessageDelta { text: "a".into() });
+        assert_eq!(phase(&store.sessions["s1"]), "writing");
+        // Even a bare MessageEnd (no model/duration) closes writing.
+        push(&mut store, EventData::MessageEnd { model: None, duration_ms: None });
+        assert_eq!(phase(&store.sessions["s1"]), "waiting for the model");
+        // Parallel tools: if the second finishes first, the first still reports as running.
+        push(&mut store, EventData::ToolStart { tool_id: "t1".into(), name: "bash".into(), summary: "sleep".into(), args: serde_json::Value::Null, parent_id: None });
+        push(&mut store, EventData::ToolStart { tool_id: "t2".into(), name: "read".into(), summary: "a.rs".into(), args: serde_json::Value::Null, parent_id: None });
+        assert_eq!(phase(&store.sessions["s1"]), "running read");
+        push(&mut store, EventData::ToolEnd { tool_id: "t2".into(), name: "read".into(), ok: true, preview: None, diff: None, parent_id: None, duration_ms: None });
+        assert_eq!(phase(&store.sessions["s1"]), "running bash");
+        push(&mut store, EventData::ToolEnd { tool_id: "t1".into(), name: "bash".into(), ok: true, preview: None, diff: None, parent_id: None, duration_ms: None });
+        assert_eq!(phase(&store.sessions["s1"]), "waiting for the model");
     }
 
     /// PR 88 audit findings 38, 39.

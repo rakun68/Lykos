@@ -1447,19 +1447,24 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
         }
         Link::Ready if app.running() => {
             let accent = Style::fg(c().accent);
+            let left_end = x + 1 + left_w;
             let mut col = buf.text(x + 1, y, left_w, &spinner(app).to_string(), accent);
             // The turn's word, as the transcript shows it.
             let turn = app.current().map_or(0, |s| crate::transcript::turn_of(&s.items, s.items.len().saturating_sub(1)));
             col += 1;
             for s in transcript::shimmer(&format!("{}...", crate::transcript::busy_word(turn)), app.tick, accent, c().text, app.prefs.animations) {
-                col = buf.text(col, y, left_w.saturating_sub(col - x - 1), &s.text, s.style);
+                col = buf.text(col, y, left_end.saturating_sub(col), &s.text, s.style);
             }
-            // What it waits on: the model, a thought, its reply or a tool.
-            let phase = app.current().map_or_else(|| "waiting for the model".into(), |s| crate::transcript::phase(&s.items));
-            col = buf.text(col + 1, y, left_w.saturating_sub(col + 1 - x - 1), &phase, theme::muted());
-            col = buf.text(col + 1, y, left_w, "esc", if app.armed.is_some() { Style::fg(c().gold) } else { theme::text() });
+            // Reserve room for `esc interrupt` so the phase never pushes the interrupt hint into the usage line.
             let rest = if app.armed.is_some() { " again to interrupt" } else { " interrupt" };
-            buf.text(col, y, left_w, rest, if app.armed.is_some() { Style::fg(c().gold) } else { theme::muted() });
+            let hint_w = 1 + 3 + rest.len() as u16;
+            let phase = app.current().map_or_else(|| "waiting for the model".into(), crate::transcript::phase);
+            let phase_room = left_end.saturating_sub(col + 1 + hint_w);
+            if phase_room > 0 {
+                col = buf.text(col + 1, y, phase_room, &phase, theme::muted());
+            }
+            col = buf.text(col + 1, y, left_end.saturating_sub(col + 1), "esc", if app.armed.is_some() { Style::fg(c().gold) } else { theme::text() });
+            buf.text(col, y, left_end.saturating_sub(col), rest, if app.armed.is_some() { Style::fg(c().gold) } else { theme::muted() });
         }
         Link::Ready => {
             let (text, style) = if app.leader.is_some() {
@@ -1901,6 +1906,12 @@ mod tests {
         let s = screen(&buf);
         let word = format!("{}...", crate::transcript::busy_word(1));
         assert!(s.contains(&format!("{word} running read esc interrupt")), "the turn's word and what it waits on beside the spinner: {s}");
+        // On an 80-col terminal the phase yields to `esc interrupt` and neither overwrites the usage line.
+        let mut narrow = Buffer::new(80, 24);
+        draw(&app, &mut narrow);
+        let footer = screen(&narrow).lines().last().unwrap().to_string();
+        assert!(footer.contains("esc interrupt"), "esc interrupt stays visible on an 80-col screen: {footer:?}");
+        assert!(footer.contains("6%"), "usage line is not overwritten on an 80-col screen: {footer:?}");
         for want in ["Fix it", "On it.", "read src/main.rs", "claude-opus · high", "12,345 tokens · 6% used", "esc interrupt", "▰▱▱▱▱▱▱▱▱▱ 6%"] {
             assert!(s.contains(want), "missing {want:?} in\n{s}");
         }
