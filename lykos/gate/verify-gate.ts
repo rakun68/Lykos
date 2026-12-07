@@ -110,7 +110,7 @@ export const GATE_DEFAULT_TIMEOUT_SECONDS = 900;
  * Unlike T99's per-edit check, a test suite IS what belongs here: it runs
  * once per session, not once per edit.
  */
-export function discoverGateCommand(cwd: string): string | undefined {
+export function discoverGateCommand(cwd: string, platform: NodeJS.Platform = process.platform): string | undefined {
   try {
     const pkg = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;
@@ -122,21 +122,24 @@ export function discoverGateCommand(cwd: string): string | undefined {
   // PR 88 finding 32: a Rust, Go or pytest project has a test command of its own without declaring one.
   if (existsSync(join(cwd, "Cargo.toml"))) return "cargo test";
   if (existsSync(join(cwd, "go.mod"))) return "go test ./...";
-  if (usesPytest(cwd)) return "python -m pytest";
+  // macOS and most Linux distributions ship `python3` and no `python`; on Windows `python3` is often the Store's
+  // stub and `python` is the interpreter (PR 90 re-review).
+  if (usesPytest(cwd)) return platform === "win32" ? "python -m pytest" : "python3 -m pytest";
   return undefined;
 }
 
 /** A project that says it runs pytest: its own config file, a conftest, or a pytest section in a shared one. */
 function usesPytest(cwd: string): boolean {
   if (["pytest.ini", "conftest.py", join("tests", "conftest.py")].some((f) => existsSync(join(cwd, f)))) return true;
-  const sections: Array<[string, string]> = [
-    ["pyproject.toml", "[tool.pytest"],
-    ["setup.cfg", "[tool:pytest]"],
-    ["tox.ini", "[pytest]"],
+  // A section header starts its line: a commented-out one (`# [tool.pytest...]`) says nothing.
+  const sections: Array<[string, RegExp]> = [
+    ["pyproject.toml", /^[ \t]*\[tool\.pytest/m],
+    ["setup.cfg", /^[ \t]*\[tool:pytest\]/m],
+    ["tox.ini", /^[ \t]*\[pytest\]/m],
   ];
   return sections.some(([file, header]) => {
     try {
-      return readFileSync(join(cwd, file), "utf8").includes(header);
+      return header.test(readFileSync(join(cwd, file), "utf8"));
     } catch {
       return false;
     }
