@@ -25,6 +25,11 @@ pub fn draw(app: &App, buf: &mut Buffer) -> Option<(u16, u16)> {
     cursor
 }
 
+thread_local! {
+    /// The session's buffer while it draws beside the sidebar or the docked viewer, reused while the size holds.
+    static SCRATCH: std::cell::RefCell<Buffer> = std::cell::RefCell::new(Buffer::new(0, 0));
+}
+
 /// The widest a toast grows; a longer message wraps.
 const TOAST_WIDTH: u16 = 48;
 
@@ -106,19 +111,25 @@ fn draw_screen(app: &App, buf: &mut Buffer) -> Option<(u16, u16)> {
     let cursor = if full {
         None
     } else if sw < w {
-        // Beside the docked viewer or the sidebar, the session draws at the width it leaves.
-        let mut left = Buffer::new(sw, h);
+        // Beside the docked viewer or the sidebar, the session draws at the width it leaves, into a buffer kept from
+        // frame to frame: a new one each frame was an allocation the size of the screen (Neon's TUI gaps, F2).
+        let mut left = SCRATCH.with(|s| std::mem::replace(&mut *s.borrow_mut(), Buffer::new(0, 0)));
+        if (left.width, left.height) == (sw, h) {
+            left.clear();
+        } else {
+            left = Buffer::new(sw, h);
+        }
         let cursor = match app.current() {
             None => home(app, &mut left, crate::view::pad(sw)),
             Some(session) => session_screen(app, session, &mut left, crate::view::pad(sw)),
         };
-        for y in 0..h {
-            for x in 0..sw {
-                buf.set(x, y, *left.get(x, y));
-            }
+        let (bw, lw) = (buf.width as usize, sw as usize);
+        for y in 0..h.min(buf.height) as usize {
+            buf.cells[y * bw..y * bw + lw].copy_from_slice(&left.cells[y * lw..(y + 1) * lw]);
         }
         // The terminal scrolls whole rows: what then differs on the right is written again, so the hint holds.
         buf.scroll = left.scroll;
+        SCRATCH.with(|s| *s.borrow_mut() = left);
         // The viewer has the keys; a request's typed answer keeps its cursor.
         cursor.filter(|_| !docked || app.request().is_some())
     } else {

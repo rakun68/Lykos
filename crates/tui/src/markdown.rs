@@ -84,7 +84,8 @@ fn with(s: Style, attr: Attr) -> Style {
 pub fn render(text: &str, width: usize) -> Vec<Vec<Span>> {
     let width = width.max(8);
     let l = look();
-    let text = text.replace("\r\n", "\n").replace('\t', "    ");
+    // A reply streams in and is laid out again each frame: copy it only when there is something to replace.
+    let text: std::borrow::Cow<str> = if text.contains(['\r', '\t']) { text.replace("\r\n", "\n").replace('\t', "    ").into() } else { text.into() };
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out: Vec<Vec<Span>> = Vec::new();
     let mut i = 0;
