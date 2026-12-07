@@ -33,8 +33,7 @@ after(() => {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
-  // A child the review started may still be closing its files under home on Windows.
-  rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  rmSync(home, { recursive: true, force: true });
 });
 
 const GIT_ENV = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
@@ -75,7 +74,7 @@ function fakeOcr(result: unknown, code = 0): { argv: string[]; seen: () => { arg
     `import { writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const out = args[args.indexOf("--output") + 1];
-writeFileSync(${JSON.stringify(seenPath)}, JSON.stringify({ args, env: { HOME: process.env.HOME, OCR_LLM_URL: process.env.OCR_LLM_URL, OCR_LLM_TOKEN: process.env.OCR_LLM_TOKEN, OCR_LLM_MODEL: process.env.OCR_LLM_MODEL, OCR_LLM_PROTOCOL: process.env.OCR_LLM_PROTOCOL } }));
+writeFileSync(${JSON.stringify(seenPath)}, JSON.stringify({ args, env: { HOME: process.env.HOME, OCR_LLM_URL: process.env.OCR_LLM_URL, OCR_LLM_TOKEN: process.env.OCR_LLM_TOKEN, OCR_LLM_MODEL: process.env.OCR_LLM_MODEL, OCR_LLM_PROTOCOL: process.env.OCR_LLM_PROTOCOL, OCR_NO_UPDATE: process.env.OCR_NO_UPDATE } }));
 const result = ${JSON.stringify(result)};
 if (result !== null) writeFileSync(out, JSON.stringify(result));
 else process.stderr.write("every group failed: 401 from the provider\\n");
@@ -124,6 +123,7 @@ describe("ADR-0062: lykos review with delegation.review_engine: ocr", () => {
     assert.equal(env["OCR_LLM_URL"], ENDPOINT.url);
     assert.equal(env["OCR_LLM_MODEL"], "deepseek-flash");
     assert.equal(env["OCR_LLM_PROTOCOL"], "openai");
+    assert.equal(env["OCR_NO_UPDATE"], "1", "no detached update check outlives the review");
     assert.ok(env["HOME"]?.startsWith(join(ws, ".lykos", "reviews")), `OCR's HOME is the run's own folder: ${env["HOME"]}`);
     assert.ok(!git(ws, "worktree", "list").includes("worktree"), "the detached worktree is removed");
 
@@ -192,7 +192,8 @@ describe("ADR-0062: the installed OCR still takes every flag Lykos passes", () =
   it("ocr review --help names --repo, --from, --to, --format, --audience, --output, --timeout and --background-file", () => {
     const found = ocrCommand();
     assert.ok(found.ok, "open-code-review is installed with Lykos (optionalDependencies)");
-    const help = execFileSync(found.argv[0], [found.argv[1], "review", "--help"], { encoding: "utf8", windowsHide: true });
+    // As Lykos runs it: without the launcher's detached update check, which would still be writing under home.
+    const help = execFileSync(found.argv[0], [found.argv[1], "review", "--help"], { encoding: "utf8", windowsHide: true, env: { ...process.env, OCR_NO_UPDATE: "1" } });
     for (const flag of ["--repo", "--from", "--to", "--format", "--audience", "--output", "--timeout", "--background-file"]) assert.ok(help.includes(flag), `${flag} in:\n${help}`);
   });
 });
