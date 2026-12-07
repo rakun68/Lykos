@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use crate::address::{engine_dir, engine_path, read_key};
 use crate::conn::{Conn, Error, Result};
-use crate::protocol::{Event, Welcome, PROTOCOL_VERSION};
+use crate::protocol::{Event, EventData, SessionStatus, Welcome, PROTOCOL_VERSION};
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -227,13 +227,8 @@ fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, tx: Sender<Upd
                     continue;
                 }
                 let event: Event = serde_json::from_value(v).map_err(|e| Error::Malformed(e.to_string()))?;
-                {
-                    let mut s = seen.lock().unwrap();
-                    let last = s.entry(event.session.clone()).or_insert(0);
-                    if event.seq <= *last {
-                        continue;
-                    }
-                    *last = event.seq;
+                if !record_seen(&mut seen.lock().unwrap(), &event) {
+                    continue;
                 }
                 if tx.send(Update::Event(event)).is_err() || stop.load(Ordering::Relaxed) {
                     return Ok(());
@@ -254,5 +249,47 @@ fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, tx: Sender<Upd
                 backoff = (backoff * 2).min(Duration::from_secs(2));
             }
         }
+    }
+}
+
+/// Advances the last seen seq for `event.session`, returning false for an older duplicate. Drops the entry once
+/// the session closes so a long-lived client's sequence map does not retain closed session IDs (PR 88 finding 51).
+fn record_seen(seen: &mut BTreeMap<String, u64>, event: &Event) -> bool {
+    let last = seen.get(&event.session).copied().unwrap_or(0);
+    if event.seq <= last {
+        return false;
+    }
+    if matches!(&event.data, EventData::SessionStatus { session } if session.status == SessionStatus::Closed) {
+        seen.remove(&event.session);
+    } else {
+        seen.insert(event.session.clone(), event.seq);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::SessionSummary;
+
+    #[test]
+    fn record_seen_skips_duplicates_and_forgets_closed_sessions() {
+        let mut seen = BTreeMap::new();
+        let summary = |status| SessionSummary {
+            id: "s1".into(),
+            cwd: "/w".into(),
+            status,
+            model: "m".into(),
+            title: None,
+            started_at: String::new(),
+            origin: "tui".into(),
+            ledger_session_id: None,
+        };
+        let ev = |seq, data| Event { event: String::new(), session: "s1".into(), seq, from: None, data };
+        assert!(record_seen(&mut seen, &ev(1, EventData::SessionStatus { session: summary(SessionStatus::Running) })));
+        assert_eq!(seen.get("s1"), Some(&1));
+        assert!(!record_seen(&mut seen, &ev(1, EventData::MessageDelta { text: "dup".into() })));
+        assert!(record_seen(&mut seen, &ev(2, EventData::SessionStatus { session: summary(SessionStatus::Closed) })));
+        assert!(!seen.contains_key("s1"), "closed session leaves the sequence map");
     }
 }

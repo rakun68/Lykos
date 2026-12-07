@@ -1042,6 +1042,7 @@ impl App {
             self.store.sessions.remove(&id);
             self.drafts.remove(&id);
             self.opened.remove(&id);
+            self.existing.remove(&id);
         }
     }
 
@@ -2023,6 +2024,12 @@ impl App {
         }
         if has("session.delete") {
             let Some(r) = chosen else { return Vec::new() };
+            let already = self.past.as_ref().and_then(|p| p.rows.iter().find(|x| x.id == r.value)).is_some_and(|x| x.archived);
+            if already {
+                self.toast(ToastKind::Info, "Already archived".into());
+                self.dialog = Some(Dialog::Sessions { query, selected, all, confirm: None });
+                return Vec::new();
+            }
             if confirm.as_deref() != Some(r.value.as_str()) {
                 self.dialog = Some(Dialog::Sessions { query, selected, all, confirm: Some(r.value) });
                 return Vec::new();
@@ -2032,7 +2039,7 @@ impl App {
             if let Some(x) = self.past.as_mut().and_then(|p| p.rows.iter_mut().find(|x| x.id == r.value)) {
                 x.archived = true;
             }
-            self.dialog = Some(Dialog::Sessions { query, selected: selected.min(rows.len().saturating_sub(2)), all, confirm: None });
+            self.dialog = Some(Dialog::Sessions { query, selected: selected.min(rows.len().saturating_sub(1)), all, confirm: None });
             return vec![Action::Call { method: "session.archive", params: json!({ "cwd": cwd, "ledgerSessionId": r.value }), then: Then::Refresh { all } }];
         }
         if has("session.list.rename") {
@@ -5086,6 +5093,9 @@ mod tests {
         assert!(rows[1].detail.starts_with("archived"), "{}", rows[1].detail);
         assert_eq!(app.session_rows("old", None)[0].value, "L0", "a search finds it");
         press(&mut app, key(KeyCode::Down));
+        // An already-archived session cannot be archived again.
+        assert!(press(&mut app, ctrl('d')).is_empty());
+        assert!(matches!(app.dialog, Some(Dialog::Sessions { confirm: None, .. })));
         let out = press(&mut app, key(KeyCode::Enter));
         assert_eq!(calls(&out), [("session.start", json!({ "cwd": "/w", "origin": "tui", "resume": "L0" }))]);
         press(&mut app, ctrl('x'));
