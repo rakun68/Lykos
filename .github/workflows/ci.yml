@@ -83,6 +83,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # npm 10 ignores better-sqlite3's "gypfile": false and compiles it, which
+      # needs a Visual Studio node-gyp cannot find on the Windows runner.
+      # npm 11 honours the flag and loads the shipped prebuilt binary.
+      - if: runner.os == 'Windows'
+        run: npm install -g npm@11
       - run: npm ci
       - run: npm run build
       - run: npm run setup:test-tools
