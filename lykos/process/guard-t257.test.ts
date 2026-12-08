@@ -10,7 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { openLedgerSync } from "../ledger/use.js";
 import { killProcessTree } from "../tools/job-runner.js";
 import { findGuardedProcesses, spawnGuarded } from "./guard.js";
-import { liveness, pidExists, processCreatedAt } from "./identity.js";
+import { CLOCK_SLACK_MS, liveness, pidExists, processCreatedAt } from "./identity.js";
 
 const node = process.execPath;
 
@@ -78,6 +78,11 @@ describe("T257: process identity", () => {
     assert.equal(liveness({ pid: 1234, recordedAt: Date.now() }, { signalZero: () => { throw eperm; } }), "unknown");
     const denied = Object.assign(new Error("denied"), { code: "EPERM" });
     assert.equal(liveness({ pid: 1234, recordedAt: 10 }, { signalZero: () => { throw denied; }, createdAt: () => 5 }), "alive");
+    // A record clock that reads behind the OS's (V8 on a Windows VM) never makes a live process look reused.
+    const live = { signalZero: () => {} };
+    assert.equal(liveness({ pid: 1234, recordedAt: 10_000 }, { ...live, createdAt: () => 10_000 + 15 }), "alive");
+    assert.equal(liveness({ pid: 1234, recordedAt: 10_000 }, { ...live, createdAt: () => 10_000 + CLOCK_SLACK_MS }), "alive");
+    assert.equal(liveness({ pid: 1234, recordedAt: 10_000 }, { ...live, createdAt: () => 10_000 + CLOCK_SLACK_MS + 1 }), "dead", "a pid created later than that is reused");
   });
 });
 
