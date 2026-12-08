@@ -12,7 +12,11 @@
 //
 // Clock resolution never makes a live process look reused. Linux's boot time is whole seconds and macOS's
 // `lstart` is whole seconds, both truncated, so the computed creation time is never later than the real one,
-// and the real one is before the record.
+// and the real one is before the record. The record's own time is not as exact: V8's `Date.now()` on Windows
+// runs on a counter it resyncs with the system clock only now and then, so on a VM whose clock is being
+// adjusted it can read behind the kernel's creation time of a process spawned a moment earlier. A creation
+// time up to CLOCK_SLACK_MS after the record is the same process. The slack errs toward `alive`, the safe side:
+// a pid reused that soon reads as alive until it exits.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -133,6 +137,9 @@ export function processCreatedAt(pid: number, platform: NodeJS.Platform = proces
   return undefined;
 }
 
+/** How far after the record a creation time may read and still be the recorded process. */
+export const CLOCK_SLACK_MS = 2_000;
+
 /** Whether the recorded process is still alive. Fail-closed: `dead` only when it is decided. */
 export function liveness(identity: ProcessIdentity, deps: IdentityDeps = {}): Liveness {
   const exists = pidExists(identity.pid, deps.signalZero);
@@ -141,5 +148,5 @@ export function liveness(identity: ProcessIdentity, deps: IdentityDeps = {}): Li
   const created = (deps.createdAt ?? ((pid: number) => processCreatedAt(pid, deps.platform)))(identity.pid);
   if (created === null) return "dead";
   if (created === undefined) return "unknown";
-  return created <= identity.recordedAt ? "alive" : "dead";
+  return created <= identity.recordedAt + CLOCK_SLACK_MS ? "alive" : "dead";
 }

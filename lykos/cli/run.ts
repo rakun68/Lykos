@@ -271,8 +271,8 @@ async function runInteractive(cwd: string, opts: RunCliOptions, trustSource: "st
   if (process.stdin.isTTY && process.stdout.isTTY && tuiCarries) {
     if (opts.mode !== undefined) {
       const { rememberMode } = await import("../gate/permissions.js");
-      const { resolveProject } = await import("../session/identity.js");
-      rememberMode(resolveProject(cwd).id, opts.mode);
+      const { projectIdForCwd } = await import("../gate/approval.js");
+      rememberMode(projectIdForCwd(cwd), opts.mode);
     }
     const { runTui } = await import("./tui.js");
     return runTui(cwd, { trust: trustSource, args: opts.model !== undefined ? ["--model", opts.model] : [] });
@@ -331,7 +331,8 @@ async function runInteractive(cwd: string, opts: RunCliOptions, trustSource: "st
           read: () => lineSource.next(),
         }));
       if (!picked) return 0;
-      return await runResume(cwd, ledgerPath, picked, { lineSource });
+      // Picked inside a session, there is no `--force` to pass: a missing file is asked about instead.
+      return await runResume(cwd, ledgerPath, picked, { lineSource, askMissingFiles: true });
     } finally {
       lineSource.close();
     }
@@ -343,7 +344,7 @@ async function runInteractive(cwd: string, opts: RunCliOptions, trustSource: "st
     const lineSource = createReadlineLineSource();
     try {
       const at = result.forkAt !== undefined ? { forkAt: result.forkAt.turn, inputText: result.forkAt.inputText } : {};
-      return await runResume(cwd, ledgerPath, result.sessionId, { lineSource, fork: true, ...at });
+      return await runResume(cwd, ledgerPath, result.sessionId, { lineSource, fork: true, askMissingFiles: true, ...at });
     } finally {
       lineSource.close();
     }

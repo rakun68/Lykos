@@ -204,3 +204,27 @@ export function rememberOutside(
     };
   });
 }
+
+/**
+ * Moves what a folder without git saved under its path, as `projectIdForCwd` once keyed it, onto the project id it has
+ * now. What the id already holds wins; approvals and extra directories are joined. Nothing happens when the path holds
+ * nothing.
+ */
+export function adoptPathKeyed(pathKey: string, projectId: string, opts?: PermissionsOptions): void {
+  if (pathKey === projectId) return;
+  const path = pathFrom(opts);
+  if (!existsSync(path) || read(path).projects[pathKey] === undefined) return;
+  withLock(path, () => {
+    const file = read(path);
+    const old = file.projects[pathKey];
+    if (old === undefined) return;
+    const now = file.projects[projectId] ?? {};
+    const join = (a: string[] | undefined, b: string[] | undefined): string[] => [...new Set([...(a ?? []), ...(b ?? [])])].sort();
+    const merged: StoredProject = { ...old, ...now, allow: join(now.allow, old.allow), extraDirs: join(now.extraDirs, old.extraDirs) };
+    if (now.outside === undefined && old.outside !== undefined) merged.outside = old.outside;
+    merged.updatedUtc = new Date().toISOString();
+    file.projects[projectId] = merged;
+    delete file.projects[pathKey];
+    write(path, file);
+  });
+}

@@ -1048,7 +1048,20 @@ impl App {
 
     fn handle_event(&mut self, event: &Event) -> Vec<Action> {
         let was_starting = self.store.sessions.get(&event.session).is_some_and(|s| s.summary.status == SessionStatus::Starting);
+        let mine = self.session.as_ref() == Some(&event.session);
+        let blocks = |app: &Self| if mine { app.current().map_or(0, |s| s.items.len()) } else { 0 };
+        let before = blocks(self);
         self.store.apply(event);
+        // Something new on the open session (a message, a tool call, a line, a question) brings a scrolled-up transcript
+        // back to its end, as Claude Code's terminal does. More text for the block already open does not, so the
+        // transcript can still be read further up while a reply streams.
+        if mine && (blocks(self) > before || matches!(event.data, EventData::Request { .. })) && self.scroll_now() > 0 {
+            self.scroll = 0;
+            self.jumped.set(None);
+            self.jump.set(None);
+            self.nav = None;
+            self.selection = None;
+        }
         // A session that ends before it ever ran leaves no tab behind: why it could not start is a toast.
         if let EventData::System { text } = &event.data {
             if was_starting {
@@ -5126,6 +5139,28 @@ mod tests {
         let mut buf = lykos_term::Buffer::new(80, 20);
         crate::view::draw(app, &mut buf);
         buf
+    }
+
+    #[test]
+    fn new_output_brings_a_scrolled_up_transcript_back_to_its_end() {
+        let mut app = conversation(10);
+        app.scroll_chat(true, 6);
+        assert!(app.scroll > 0);
+        // A number that moves is not output: the view stays where it was read.
+        event(&mut app, "s1", 32, EventData::TurnEnd);
+        assert!(app.scroll > 0);
+        // A new prompt is a new block: it brings the end back.
+        event(&mut app, "s1", 33, EventData::MessageUser { text: "next".into() });
+        assert_eq!(app.scroll_now(), 0);
+        event(&mut app, "s1", 34, EventData::MessageDelta { text: "an answer".into() });
+        // More text for the reply already open keeps the place being read.
+        draw(&app);
+        app.scroll_chat(true, 6);
+        assert!(app.scroll > 0);
+        event(&mut app, "s1", 35, EventData::MessageDelta { text: " and more".into() });
+        assert!(app.scroll > 0);
+        event(&mut app, "s1", 36, EventData::ToolStart { tool_id: "t1".into(), name: "read".into(), summary: "a.rs".into(), args: serde_json::Value::Null, parent_id: None });
+        assert_eq!(app.scroll_now(), 0);
     }
 
     #[test]

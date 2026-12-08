@@ -22,14 +22,23 @@ use crate::wrap::wrap;
 
 pub const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
-/// What shows in place of "Thinking" while the model works: one word a turn, the same wherever it shows.
-pub const BUSY_WORDS: [&str; 48] = [
-    "Prowling", "Howling", "Sniffing around", "Circling", "Stalking the bug", "Padding about", "Tracking", "Den-building",
-    "Noodling", "Percolating", "Marinating", "Simmering", "Stewing", "Brewing", "Kneading", "Fermenting",
-    "Cogitating", "Ruminating", "Mulling", "Musing", "Woolgathering", "Daydreaming", "Philosophizing", "Chin-stroking",
-    "Tinkering", "Fiddling", "Puttering", "Whittling", "Wrangling", "Untangling", "Juggling", "Rummaging",
-    "Sleuthing", "Spelunking", "Scheming", "Conjuring", "Hatching", "Doodling", "Moseying", "Gallivanting",
-    "Dithering", "Lollygagging", "Bamboozling", "Hornswoggling", "Galumphing", "Discombobulating", "Kerfuffling", "Skedaddling",
+/// What shows in place of "Thinking" while the model works: a famous city as a verb, at most four a country, one a
+/// turn, the same wherever it shows.
+pub const BUSY_WORDS: [&str; 102] = [
+    "New Yorking", "Los Angelesing", "Chicagoing", "San Franciscoing", "Torontoing", "Vancouvering", "Montrealing",
+    "Mexico Citying", "Guadalajaraing", "Rio de Janeiroing", "Sao Pauloing", "Buenos Airesing", "Limaing",
+    "Santiagoing", "Bogotaing", "Havanaing", "Londoning", "Edinburghing", "Manchestering", "Liverpooling",
+    "Dublining", "Parising", "Marseilleing", "Lyoning", "Niceing", "Madriding", "Barcelonaing", "Sevilleing",
+    "Valenciaing", "Lisboning", "Portoing", "Romeing", "Milaning", "Veniceing", "Florenceing", "Berlining",
+    "Muniching", "Hamburging", "Frankfurting", "Amsterdaming", "Brusselsing", "Zuriching", "Genevaing", "Viennaing",
+    "Salzburging", "Pragueing", "Budapesting", "Warsawing", "Krakowing", "Athensing", "Istanbuling", "Moscowing",
+    "Saint Petersburging", "Stockholming", "Osloing", "Copenhagening", "Helsinkiing", "Reykjaviking", "Cairoing",
+    "Alexandriaing", "Marrakeshing", "Casablancaing", "Cape Towning", "Johannesburging", "Nairobiing", "Lagosing",
+    "Dubaiing", "Abu Dhabiing", "Dohaing", "Tel Aviving", "Mumbaiing", "Delhiing", "Bangaloreing", "Kolkataing",
+    "Bangkoking", "Chiang Maiing", "Ha Noiing", "Saigoning", "Da Nanging", "Hoi Aning", "Singaporeing",
+    "Kuala Lumpuring", "Jakartaing", "Manilaing", "Beijinging", "Shanghaiing", "Hong Konging", "Guangzhouing",
+    "Taipeiing", "Seouling", "Busaning", "Tokyoing", "Kyotoing", "Osakaing", "Sapporoing", "Sydneying",
+    "Melbourneing", "Brisbaneing", "Perthing", "Aucklanding", "Wellingtoning", "Kathmanduing",
 ];
 
 /// `text` with a band of light sweeping across it, one column a tick: the letters it passes brighten from `base` toward

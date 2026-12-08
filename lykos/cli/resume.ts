@@ -73,6 +73,8 @@ export interface ResumeOptions {
   yes?: boolean;
   /** Proceed past the "a file this session edited is gone" refusal. */
   force?: boolean;
+  /** Ask through `confirm` about a file this session edited that is gone, instead of refusing. */
+  askMissingFiles?: boolean;
   /** Explicit mechanism-flag overrides. Absent means inherit the original's. */
   promptDiet?: boolean;
   outputDiet?: boolean;
@@ -332,6 +334,7 @@ async function resumeOnce(
       ...(opts?.model !== undefined ? { model: opts.model } : {}),
       ...(recordedModel !== null ? { recordedModel } : {}),
       ...(opts?.force ? { allowMissingFiles: true } : {}),
+      ...(opts?.askMissingFiles === true ? { askMissingFiles: true } : {}),
       ...(opts?.now !== undefined ? { now: opts.now } : {}),
       ...(opts?.fork === true ? { fork: true } : {}),
       ...(opts?.fork === true && opts.forkAt !== undefined ? { forkAt: opts.forkAt } : {}),

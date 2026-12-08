@@ -383,8 +383,15 @@ describe.each(PATHS)("$name tool-call argument streaming", (path) => {
 				if (call?.type === "toolCall") references.push(new WeakRef(call.arguments));
 			});
 		})();
+		// Under CI load one collection has left a target alive that a later one frees. Collect until they clear or the
+		// rounds run out: a real leak never clears.
+		const alive = () => references.filter((reference) => reference.deref() !== undefined);
 		await collectGarbage();
-		expect(references.filter((reference) => reference.deref() !== undefined)).toHaveLength(0);
+		for (let round = 0; round < 10 && alive().length > 0; round++) {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			await collectGarbage();
+		}
+		expect(alive()).toHaveLength(0);
 	});
 });
 

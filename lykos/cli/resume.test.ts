@@ -223,6 +223,29 @@ describe("T57 lykos resume", () => {
     assert.equal(seen!.resume.priceVersion !== null, true);
   });
 
+  it("asks about a file the session edited that is gone when it can ask, and refuses it otherwise", async () => {
+    const { ledger, ledgerPath, dir } = realLedger();
+    const writer = new TranscriptWriter(ledgerPath, "gone");
+    writer.append({ kind: "user_message", text: "edit it" });
+    writer.append({ kind: "tool_call", name: "edit", state: "running", args: { path: "src/vanished.ts" } });
+    const fin = writer.finalize();
+    ledger.startSession({ id: "gone", captureMode: "stream", model: "deepseek/deepseek-v4-flash" });
+    ledger.endSession({ id: "gone", transcriptPath: fin.path, transcriptSha256: fin.sha256, transcriptBytes: fin.bytes });
+    ledger.close();
+    let launched = 0;
+    const launch = async (): Promise<{ status: "ok" }> => {
+      launched += 1;
+      return { status: "ok" as const };
+    };
+    const answering = (answer: string) => ({ next: async () => answer, close: () => {} });
+    assert.equal(await runResume(dir, ledgerPath, "gone", { now: OFF_PEAK, lineSource: answering("y"), launch }), 1, "no --force: refused");
+    assert.equal(launched, 0);
+    assert.equal(await runResume(dir, ledgerPath, "gone", { now: OFF_PEAK, askMissingFiles: true, lineSource: answering("n"), launch }), 1, "declined");
+    assert.equal(launched, 0);
+    assert.equal(await runResume(dir, ledgerPath, "gone", { now: OFF_PEAK, askMissingFiles: true, lineSource: answering("y"), launch }), 0, "agreed");
+    assert.equal(launched, 1);
+  });
+
   it("cancels rather than spending when the confirmation is declined", async () => {
     const { ledger, ledgerPath, dir } = realLedger();
     seedOriginal(ledger, ledgerPath, "ask");

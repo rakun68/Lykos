@@ -120,6 +120,8 @@ export interface PreflightInput {
   modelAvailable?: (spec: string) => boolean;
   /** `--force`: proceed past a refusal that names a file the session edited which no longer exists. */
   allowMissingFiles?: boolean;
+  /** A client that can ask: a file the session edited that no longer exists is a question, not a refusal. */
+  askMissingFiles?: boolean;
   /** Priced at this instant, because DeepSeek's peak window doubles the base rate. */
   now?: Date;
   /** T266: the preflight is a fork's, which it says. Both replay, and price, only the active branch (T264). */
@@ -383,10 +385,10 @@ export function preflightResume(input: PreflightInput): ResumePreflight {
   if (missing.length > 0) {
     checks.push({
       id: "working_tree",
-      verdict: input.allowMissingFiles ? "warn" : "refuse",
+      verdict: input.allowMissingFiles ? "warn" : input.askMissingFiles ? "confirm" : "refuse",
       message:
         `${missing.length} file(s) this session edited no longer exist: ${missing.slice(0, 5).join(", ")}` +
-        (input.allowMissingFiles ? " (overridden)" : " — pass --force to resume anyway"),
+        (input.allowMissingFiles ? " (overridden)" : input.askMissingFiles ? "" : " — pass --force to resume anyway"),
     });
   }
 

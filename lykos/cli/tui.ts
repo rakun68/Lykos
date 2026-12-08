@@ -98,8 +98,7 @@ export async function runTui(cwd: string, opts: RunTuiOptions = {}): Promise<num
   // server checks it anyway when the first session starts.
   if (opts.trust === undefined && !trustedAtPath(cwd)) {
     try {
-      // Trust not read from the store holds for this run: the flag, or a yes in a workspace with no git identity,
-      // which `resolveProject` cannot find again in the server's process.
+      // Trust not read from the store (the flag, or the yes just given) is passed on for this run too.
       trustOnce = (await ensureWorkspaceTrust({ workspace: cwd, interactive: Boolean(process.stdin.isTTY) })).source !== "stored";
     } catch (err) {
       stderrWrite(`lykos: refused — ${err instanceof WorkspaceTrustError ? err.message : String(err)}

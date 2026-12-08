@@ -39,14 +39,14 @@ import {
   type PowerShellOperations,
   type WriteOperations,
 } from "@lykos/coding-agent";
-import { detectFirstCommit, detectGitRemote, resolveProject } from "../session/identity.js";
+import { resolveProject } from "../session/identity.js";
 import { classifyCommandRisk } from "./command-safety.js";
 import { decideForMode, type GatedAction, type InteractionMode } from "./modes.js";
 import { localExecutor, type ProjectExecutor } from "../tools/executor.js";
 import type { AdoptedJob, JobRegistry } from "../tools/job-runner.js";
 import { decideCommandPaths } from "./bash-paths.js";
 import { collectPathRules, decidePath, type PathAccess, type PathContext, type PathRule } from "./path-rules.js";
-import { loadPermissions, rememberExtraDir } from "./permissions.js";
+import { adoptPathKeyed, loadPermissions, rememberExtraDir, type PermissionsOptions } from "./permissions.js";
 import { isWorkspaceTrusted } from "./trust.js";
 import { isWithinRoot } from "./within-root.js";
 
@@ -209,15 +209,19 @@ import {
   timeoutNotice,
 } from "../loop/bash-timeout.js";
 
-/** The id the per-project permission store is keyed by; the directory itself when it has no project identity. */
-export function projectIdForCwd(cwd: string): string {
+/**
+ * The id the per-project permission store is keyed by: the registry's, which `/permissions` and the mode use too. A
+ * folder without git once kept its approvals under its own path; they move to the id the first time it is asked for.
+ * The directory itself when the registry cannot be read.
+ */
+export function projectIdForCwd(cwd: string, opts?: PermissionsOptions): string {
   const cached = projectIds.get(cwd);
   if (cached !== undefined) return cached;
-  let id = resolve(cwd);
+  const dir = resolve(cwd);
+  let id = dir;
   try {
-    // A directory with no git identity has no stable project: `resolveProject` would mint a new
-    // registry row on every call, so its path is its key.
-    if (detectGitRemote(cwd) !== undefined || detectFirstCommit(cwd) !== undefined) id = resolveProject(cwd).id;
+    id = resolveProject(dir).id;
+    adoptPathKeyed(dir, id, opts);
   } catch {
     // keep the path
   }

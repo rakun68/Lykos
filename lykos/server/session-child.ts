@@ -9,7 +9,7 @@
  */
 import { readFileSync } from "node:fs";
 import { createTwoFilesPatch } from "diff";
-import { folderOfPath, TerminalApprovalGate, type ApprovalRequest } from "../gate/approval.js";
+import { folderOfPath, projectIdForCwd, TerminalApprovalGate, type ApprovalRequest } from "../gate/approval.js";
 import { holdGitAnswers, resolveProject } from "../session/identity.js";
 import type { InteractionMode } from "../gate/modes.js";
 import { resolveApprovalGate } from "../session/session.js";
@@ -318,7 +318,7 @@ export async function runSessionChild(
           ...approvalBody(req),
           options: approvalOptions(req),
         }),
-      { projectId: resolveProject(params.cwd).id, cwd: params.cwd },
+      { projectId: projectIdForCwd(params.cwd), cwd: params.cwd },
     ),
   });
   const ask = new TerminalAsk(answer, silent, (req: AskRequest) =>
@@ -375,6 +375,8 @@ export async function runSessionChild(
   const resume = async (id: string, opts: { fork?: boolean; forkAt?: ForkAt; inputText?: string; show?: boolean }): Promise<number> => {
     let refusal: string | undefined;
     const code = await runResume(params.cwd, ledgerPath ?? defaultLedgerPath(params.cwd), id, {
+      // The client asks before resuming a session whose edited files are gone; `--force` is the CLI's way.
+      askMissingFiles: true,
       ...(opts.fork === true ? { fork: true } : {}),
       ...(opts.forkAt !== undefined ? { forkAt: opts.forkAt.turn, inputText: opts.forkAt.inputText } : {}),
       // A session opened from the list shows its conversation so far; a fork or a rewind in this process already has.

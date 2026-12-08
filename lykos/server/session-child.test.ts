@@ -2,7 +2,7 @@
 // model server, its events over the protocol, an approval asked and answered over it, and its ledger row.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -100,7 +100,8 @@ describe("a real session on the engine server", () => {
       const turn = await until((e) => e.data.type === "turn.end", "turn.end");
       const reply = events.filter((e) => e.seq < turn.seq && e.data.type === "message.delta").map((e) => (e.data as { text: string }).text).join("");
       assert.match(reply, /pong/);
-      const usage = await until((e) => e.data.type === "usage", "usage");
+      // Each model call draws the status line; the run's end draws it last, after the turn ends.
+      const usage = await until((e) => e.data.type === "usage" && e.seq > turn.seq, "usage");
       // P5 #53: the old footer's numbers ride the usage event, as the ledger's HUD read them.
       assert.ok(usage.data.type === "usage");
       assert.equal(typeof usage.data.usage.tokens.fresh, "number");
@@ -132,7 +133,10 @@ describe("a real session on the engine server", () => {
       await until((e) => e.data.type === "tool.end" && e.data.ok, "the write finishing");
       assert.ok(model.bodies.at(-1)!.includes("Write note.txt.") && !model.bodies.at(-1)!.includes("What did you just say?"), "the aside is not in the conversation");
       // The turn ends before the close: a close while it runs interrupts it, and an interrupted session is not gated.
-      await until((e) => e.seq > req.seq && e.data.type === "turn.end", "the second turn.end");
+      const second = await until((e) => e.seq > req.seq && e.data.type === "turn.end", "the second turn.end");
+      // The status line moved after the tool call's model call, before the run ended.
+      const wrote = events.find((e) => e.seq > req.seq && e.data.type === "tool.end")!;
+      assert.ok(events.some((e) => e.seq > wrote.seq && e.seq < second.seq && e.data.type === "usage"), "a usage event inside the run");
 
       await c.request("session.close", { session: s.id });
       const closed = await until(status("closed"), "closed");
@@ -273,6 +277,59 @@ describe("a real session on the engine server", () => {
       const said = events.filter((e) => mine(again.id)(e) && e.data.type === "message.user").map((e) => (e.data.type === "message.user" ? e.data.text : ""));
       assert.deepEqual(said, ["Say it again."]);
       assert.ok(events.some((e) => mine(again.id)(e) && e.data.type === "message.delta" && e.data.text === "again"), "the answer shows too");
+      await c.request("session.close", { session: again.id });
+      await until((e) => mine(again.id)(e) && e.data.type === "session.status" && e.data.session.status === "closed", "closed again");
+      c.close();
+    } finally {
+      await server.stop("test");
+    }
+  });
+
+  it("asks before resuming a session whose edited file is gone, where the CLI refuses without --force", async () => {
+    const w = world();
+    model.script.set("pooled-key", [
+      { kind: "tool", name: "write", input: { path: "note.txt", content: "hi\n" } },
+      { kind: "ok", text: "written" },
+    ]);
+    const address = engineAddress(w.dir);
+    const logs: string[] = [];
+    const server = new EngineServer({ address, idleSeconds: 60, env: w.env, log: (l) => logs.push(l), trust: async () => "flag" });
+    await server.listen();
+    try {
+      const c = await connectEngine(address, readOrCreateKey(address));
+      const events: Event[] = [];
+      c.onEvent((e) => events.push(e));
+      const until = async (pred: (e: Event) => boolean, what: string): Promise<Event> => {
+        const deadline = Date.now() + 60_000;
+        for (;;) {
+          const hit = events.find(pred);
+          if (hit) return hit;
+          if (Date.now() > deadline) throw new Error(`no ${what} in ${JSON.stringify(events.map((e) => e.data), null, 1)}\n${logs.slice(-40).join("\n")}`);
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      };
+      await c.request("subscribe");
+      const first = await c.request<SessionSummary>("session.start", { cwd: w.workspace, model: `${PROVIDER}/m1` });
+      const mine = (id: string) => (e: Event) => e.session === id;
+      await until((e) => mine(first.id)(e) && e.data.type === "session.status" && e.data.session.status === "idle", "boot");
+      await c.request("session.prompt", { session: first.id, text: "/mode auto" });
+      await c.request("session.prompt", { session: first.id, text: "Write note.txt." });
+      await until((e) => mine(first.id)(e) && e.data.type === "turn.end", "the write's turn");
+      await c.request("session.close", { session: first.id });
+      const closed = await until((e) => mine(first.id)(e) && e.data.type === "session.status" && e.data.session.status === "closed", "closed");
+      const ledgerId = closed.data.type === "session.status" ? closed.data.session.ledgerSessionId! : "";
+      rmSync(join(w.workspace, "note.txt"));
+
+      // Opened from the list, the session starts on the first thing typed: here /context, as the user reported.
+      const again = await c.request<SessionSummary>("session.start", { cwd: w.workspace, resume: ledgerId });
+      await c.request("session.prompt", { session: again.id, text: "/context" });
+      const ask = await until((e) => mine(again.id)(e) && e.data.type === "request", "the resume question");
+      assert.ok(ask.data.type === "request");
+      assert.match(ask.data.request.detail, /no longer exist/);
+      assert.doesNotMatch(ask.data.request.detail, /--force/);
+      assert.ok(!events.some((e) => mine(again.id)(e) && e.data.type === "system" && /could not start/.test(e.data.text)), "no refusal");
+      await c.request("session.answer", { session: again.id, requestId: ask.data.request.requestId, answer: "1" });
+      await until((e) => mine(again.id)(e) && e.data.type === "report" && e.data.command === "context", "the context report");
       await c.request("session.close", { session: again.id });
       await until((e) => mine(again.id)(e) && e.data.type === "session.status" && e.data.session.status === "closed", "closed again");
       c.close();

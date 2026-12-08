@@ -134,7 +134,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
     renderApproval(req: ApprovalRequest) {
       return `${req.kind}: ${req.summary}`;
     },
-    attach(source) {
+    attach(source, getState) {
       return source.subscribe((ev: StreamEvent) => {
         const took = clock.observe(ev.type, ev.assistantMessageEvent?.type);
         switch (ev.type) {
@@ -199,6 +199,14 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
             );
             break;
           }
+          case "turn_end":
+            // The context and cost move with every model call, not only when the run ends.
+            try {
+              usage(getState(), session.sessionId);
+            } catch {
+              // The run's own end draws it again.
+            }
+            break;
           case "compaction_start":
             hooks.emit({ type: "system", text: "compacting…" });
             break;

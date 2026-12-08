@@ -34,7 +34,7 @@ import {
 } from "../session/interactive.js";
 import type { ReadOnlyPosture } from "../gate/approval.js";
 import { ApprovalMetrics } from "../gate/approval-metrics.js";
-import { AutoApproveGate, TerminalApprovalGate } from "../gate/approval.js";
+import { AutoApproveGate, projectIdForCwd, TerminalApprovalGate } from "../gate/approval.js";
 import { ModeGate } from "../gate/mode-gate.js";
 import {
   canSealAllowanceEverAllow,
@@ -238,10 +238,10 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
         (req) => {
           ui?.renderApproval(req);
         },
-        { projectId: resolveProject(cwd).id, cwd },
+        { projectId: projectIdForCwd(cwd, input.permissionsOpts), cwd },
       ),
     });
-  const projectId = resolveProject(cwd).id;
+  const projectId = projectIdForCwd(cwd, input.permissionsOpts);
   const permissionsOpts = input.permissionsOpts;
   // T131 / P5 #55: the interaction modes, in front of the gate that asks. Never in front of `--yes`: a gate
   // that allows everything has no mode to apply.
