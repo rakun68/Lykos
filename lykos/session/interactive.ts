@@ -1700,6 +1700,8 @@ export type ResumeRunner = (
   opts: {
     fork?: boolean;
     inputText?: string;
+    /** Ask through `confirm` about a file the session edited that is gone, instead of refusing. */
+    askMissingFiles?: boolean;
     confirm?: (preflight: string) => Promise<boolean>;
     onRefusal?: (reason: string) => void;
     launch?: (input: LaunchInput) => Promise<LaunchResult>;

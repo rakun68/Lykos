@@ -207,6 +207,12 @@ describe("T56 resume preflight", () => {
 
     const forced = preflightResume({ ledger, sessionId: "gone", workspace: dir, allowMissingFiles: true });
     assert.ok(!forced.checks.some((c) => c.id === "working_tree" && c.verdict === "refuse"));
+
+    const asked = preflightResume({ ledger, sessionId: "gone", workspace: dir, askMissingFiles: true });
+    const missing = asked.checks.find((c) => c.id === "working_tree" && c.message.includes("no longer exist"));
+    assert.equal(missing?.verdict, "confirm");
+    assert.ok(!missing.message.includes("--force"), "a client that asks never tells the user to pass a flag");
+    assert.equal(asked.overall, "confirm");
     ledger.close();
   });
 
