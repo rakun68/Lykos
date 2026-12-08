@@ -8,7 +8,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { withFileLock, writeFileAtomic } from "../locked-file.js";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { listProjects, resolveProject } from "../session/identity.js";
+import { listProjects, pathOnlyProject, resolveProject } from "../session/identity.js";
 
 export type TrustSource = "stored" | "flag" | "prompt";
 
@@ -99,15 +99,25 @@ function findGitEntry(workspace: string): string | undefined {
 }
 
 /**
- * Whether a project registered at exactly this path is in the trust store and still has a git identity on disk
- * that `resolveProject()` can match, read without spawning git (P5 #52). A row with no git identity (or whose
- * `.git` was removed/replaced) will always fail `resolveProject()` in the server, so this returns `false` so
- * `lykos` asks the trust prompt instead of launching the TUI into an untrusted deadlock.
+ * Whether a project registered at exactly this path is in the trust store and `resolveProject()` will find that
+ * row again, read without spawning git (P5 #52): a row with a git identity the folder's `.git` still carries, or a
+ * row with none for a folder without `.git`, which `resolveProject()` matches by its path. Anything else (a `.git`
+ * removed, replaced, or added since) is `false`, so `lykos` resolves it the slow way and asks if it must.
  */
 export function trustedAtPath(workspace: string, opts?: { trustPath?: string; registryPath?: string }): boolean {
   try {
+    const key = (p: string): string => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
+    const trust = readTrust(opts?.trustPath ?? defaultTrustPath());
+    const rows = listProjects(opts?.registryPath !== undefined ? { registryPath: opts.registryPath } : {}).filter(
+      (p) => key(p.root_path) === key(workspace) && Boolean(trust.projects[p.id]),
+    );
     const gitEntry = findGitEntry(workspace);
-    if (gitEntry === undefined) return false;
+    if (gitEntry === undefined) {
+      // The very row `resolveProject` will match: a trusted duplicate behind an untrusted one would start a TUI the
+      // server then refuses.
+      const row = pathOnlyProject(workspace, opts?.registryPath !== undefined ? { registryPath: opts.registryPath } : {});
+      return row !== undefined && Boolean(trust.projects[row.id]);
+    }
     let gitConfig: string | undefined;
     try {
       const cfgPath = statSync(gitEntry).isDirectory() ? join(gitEntry, "config") : undefined;
@@ -115,11 +125,7 @@ export function trustedAtPath(workspace: string, opts?: { trustPath?: string; re
     } catch {
       gitConfig = undefined;
     }
-    const key = (p: string): string => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
-    const trust = readTrust(opts?.trustPath ?? defaultTrustPath());
-    return listProjects(opts?.registryPath !== undefined ? { registryPath: opts.registryPath } : {}).some((p) => {
-      if (key(p.root_path) !== key(workspace)) return false;
-      if (!trust.projects[p.id]) return false;
+    return rows.some((p) => {
       if (p.git_remote === null && p.first_commit === null) return false;
       if (p.git_remote !== null && gitConfig !== undefined && !gitConfig.includes(p.git_remote)) return false;
       return true;

@@ -151,6 +151,17 @@ function pathKey(p: string): string {
   return process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p);
 }
 
+/** The row with no remote and no commit that `resolveProject` matches `workspace` by: the first at its path. */
+function pathOnlyRow(projects: ProjectRecord[], workspace: string): ProjectRecord | undefined {
+  const key = pathKey(workspace);
+  return projects.find((p) => !p.git_remote && !p.first_commit && pathKey(p.root_path) === key);
+}
+
+/** The row `resolveProject` gives a folder without git, read without spawning git; `undefined` when it would mint one. */
+export function pathOnlyProject(workspace: string, opts?: { registryPath?: string }): ProjectRecord | undefined {
+  return pathOnlyRow(loadRegistry(opts?.registryPath ?? defaultRegistryPath()).projects, workspace);
+}
+
 /** Lykos's own worktrees (T184) are places a session works, never where the project lives. */
 function isLykosWorktree(workspace: string): boolean {
   const rel = relative(resolve(defaultWorktreesRoot()), resolve(workspace));
@@ -187,7 +198,7 @@ function resolveLocked(workspace: string, path: string, { gitRemote, firstCommit
     // A row written with no remote and no commit is known by its path: without this, every resolve of a folder without
     // git made it a new project, and what was saved for it (its permissions, its mode) was never read back. The folder
     // keeps that id when it gains a first commit or a remote.
-    ((key) => registry.projects.find((p) => !p.git_remote && !p.first_commit && pathKey(p.root_path) === key))(pathKey(workspace));
+    pathOnlyRow(registry.projects, workspace);
 
   if (match) {
     if (!match.git_remote && !match.first_commit) {

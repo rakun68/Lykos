@@ -103,9 +103,22 @@ describe("P5 #52: lykos opens lykos-tui", () => {
     );
     assert.equal(trustedAtPath(trustedDir, { registryPath, trustPath }), true);
     assert.equal(trustedAtPath(otherDir, { registryPath, trustPath }), false, "registered, not trusted");
-    assert.equal(trustedAtPath(noGitDir, { registryPath, trustPath }), false, "trusted row without git identity cannot match resolveProject");
+    assert.equal(trustedAtPath(noGitDir, { registryPath, trustPath }), false, "a .git the trusted row without git identity does not name");
     assert.equal(trustedAtPath(deletedGitDir, { registryPath, trustPath }), false, "trusted row whose .git was removed must re-prompt");
     assert.equal(trustedAtPath(join(dir, "elsewhere"), { registryPath, trustPath }), false, "not registered");
+
+    // A folder without git is matched by its path, as resolveProject() matches it: by the first row there.
+    const plainDir = join(dir, "plain");
+    const twiceDir = join(dir, "twice");
+    mkdirSync(plainDir);
+    mkdirSync(twiceDir);
+    writeFileSync(
+      registryPath,
+      JSON.stringify({ version: 1, projects: [row("e", plainDir, null), row("f", twiceDir, null), row("g", twiceDir, null)] }),
+    );
+    writeFileSync(trustPath, JSON.stringify({ version: 1, projects: { e: { trustedUtc: "2026-01-01T00:00:00Z" }, g: { trustedUtc: "2026-01-01T00:00:00Z" } } }));
+    assert.equal(trustedAtPath(plainDir, { registryPath, trustPath }), true, "a trusted folder without git starts at once");
+    assert.equal(trustedAtPath(twiceDir, { registryPath, trustPath }), false, "the row resolveProject() matches is untrusted");
   });
 
   it("starts the TUI in the cwd, with this Node as its server command unless one is set", () => {
