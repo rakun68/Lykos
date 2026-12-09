@@ -8,9 +8,9 @@ const NONE = new Set<string>();
 const bash = (command: string) => ({ kind: "bash" as const, command });
 
 describe("T208: the three permission modes", () => {
-  it("are exactly manual, accept-edits and auto", () => {
-    assert.deepEqual([...INTERACTION_MODES].sort(), ["accept-edits", "auto", "manual"]);
-    for (const m of ["manual", "accept-edits", "auto"]) assert.equal(isInteractionMode(m), true, m);
+  it("are exactly manual, accept-edits, auto and full-access", () => {
+    assert.deepEqual([...INTERACTION_MODES].sort(), ["accept-edits", "auto", "full-access", "manual"]);
+    for (const m of ["manual", "accept-edits", "auto", "full-access"]) assert.equal(isInteractionMode(m), true, m);
   });
 
   it("reject plan and ask, naming the read_only replacement", () => {

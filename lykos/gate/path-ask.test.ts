@@ -67,6 +67,32 @@ function auto(answers: string[]): { gate: ModeGate; asked: () => number } {
   return { gate, asked: () => asked };
 }
 
+describe("Full Access asks nothing, and a deny rule still stops it", () => {
+  function full(): { gate: ModeGate; asked: () => number } {
+    const { gate, asked } = auto([]);
+    gate.setMode("full-access");
+    return { gate, asked };
+  }
+
+  it("writes outside the directory and runs a destructive command without asking", async () => {
+    const { gate, asked } = full();
+    const target = join(outside, "a.txt");
+    await buildWriteOperations(root, gate).writeFile(target, "x");
+    assert.equal(readFileSync(target, "utf8"), "x");
+    assert.equal(await gate.request({ kind: "bash", summary: "rm", detail: "rm -rf node_modules" }), "allow");
+    assert.equal(asked(), 0);
+  });
+
+  it("a shipped deny rule on a secret file still refuses, without asking", async () => {
+    const { gate, asked } = full();
+    const ran: string[] = [];
+    const tool = confineToWorkspaceForTest("read", root, gate, ran);
+    await assert.rejects(tool({ path: join(root, ".env") }), ApprovalDeniedError);
+    assert.equal(ran.length, 0);
+    assert.equal(asked(), 0);
+  });
+});
+
 describe("T210: a path ask reaches a human in Auto", () => {
   it("Auto + a write outside the directory asks, and 'n' writes nothing", async () => {
     const { gate, asked } = auto(["n"]);

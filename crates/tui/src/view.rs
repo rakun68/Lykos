@@ -1021,7 +1021,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
                         with_prev: false,
                         runs: Vec::new(),
                     };
-                    push_item(&mut lines, setting("Mode", &p.mode, "manual · accept-edits · auto"));
+                    push_item(&mut lines, setting("Mode", &p.mode, "manual · accept-edits · auto · full-access"));
                     push_item(&mut lines, setting("Outside read", &p.outside_read, "allow · ask · deny"));
                     push_item(&mut lines, setting("Outside write", &p.outside_write, "allow · ask · deny"));
                     lines.push(heading("Extra directories"));
@@ -2154,6 +2154,9 @@ mod tests {
         // Enter on Mode cycles manual -> accept-edits.
         let out = app.on_key(key(KeyCode::Enter), now, 10);
         assert!(matches!(&out[..], [crate::app::Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode accept-edits"));
+        // Left on Mode goes back past manual to full-access, the mode above auto.
+        let out = app.on_key(key(KeyCode::Left), now, 10);
+        assert!(matches!(&out[..], [crate::app::Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode full-access"));
         // Down to Outside read, Right cycles ask -> deny.
         app.on_key(key(KeyCode::Down), now, 10);
         let out = app.on_key(key(KeyCode::Right), now, 10);

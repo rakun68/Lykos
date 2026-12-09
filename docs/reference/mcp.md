@@ -179,7 +179,7 @@ A session whose model call failed after its ledger row was written (a provider o
 The permission mode and posture decide: `lykos_implement`, `lykos_refactor` and `lykos_debug`
 run in `auto`, which writes and approves its own writes because nobody is there to ask; `lykos_review`
 runs as a read-only session (`readOnly: true`, specialist `review`), which does not write. `lykos run` takes permission
-modes through `--mode` (`manual`, `accept-edits`, `auto`; ADR-0041) and defaults to `auto`.
+modes through `--mode` (`manual`, `accept-edits`, `auto`, `full-access`; ADR-0041) and defaults to `auto`.
 
 - **A writing mode** works on its own worktree and a `lykos/<session id>` branch, never in the caller's
   tree. The worktree is at `~/.lykos/worktrees/<project id>/<session id>`, made under a lock through the

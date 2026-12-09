@@ -3584,7 +3584,7 @@ impl App {
             if let (Some(row), Some(p)) = (rows.get(selected), self.permissions.clone()) {
                 match row {
                     PermRow::Mode => {
-                        let next = cycle(&p.mode, &["manual", "accept-edits", "auto"], back);
+                        let next = cycle(&p.mode, &["manual", "accept-edits", "auto", "full-access"], back);
                         self.dialog = Some(Dialog::Permissions { selected, confirm: None });
                         return self.set_permission(format!("mode {next}"));
                     }

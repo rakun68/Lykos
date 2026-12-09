@@ -50,9 +50,10 @@ export class ModeGate implements ApprovalGate {
 
   async request(req: ApprovalRequest): Promise<ApprovalDecision> {
     let decision: ModeDecision = decideForMode(this.current, actionOf(req), this.allowlist, { verifyCommand: this.verifyCommand });
-    // T210/T211: a path rule's ask reaches the person in every mode. A mode's allow (Auto's, or a remembered
-    // command approval) becomes a prompt that offers no "always". A protected path asks in every mode.
-    if (req.pathAsk !== undefined && (decision.verdict === "allow" || req.pathAsk.protected)) {
+    // T210/T211: a path rule's ask reaches the person in every mode but Full Access, which asks nothing. A mode's
+    // allow (Auto's, or a remembered command approval) becomes a prompt that offers no "always". A protected path
+    // asks in every other mode. A path deny rule never gets here: `requestApproval` refused it already.
+    if (this.current !== "full-access" && req.pathAsk !== undefined && (decision.verdict === "allow" || req.pathAsk.protected)) {
       decision = { ...decision, verdict: "ask", offerAlways: false, patterns: [] };
     }
     this.opts.metrics?.record(this.current, decision.tier, decision.verdict);

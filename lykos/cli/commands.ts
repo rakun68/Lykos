@@ -710,7 +710,7 @@ export const COMMANDS: readonly Command[] = [
       '  run       run one task through the delegate: `lykos run "<brief>"` [--model] [--tools a,b,c] [--budget <usd>]',
       "            [--yes] [--trust-workspace] [--subagents] [--interactive] [--task <id>]",
       "            [--containment off|auto|required] [--network open|none] where commands run (off unless asked)",
-      "            [--mode manual|accept-edits|auto] [--in-place] a delegated session writes on a worktree and branch of its own (mode auto, the default);",
+      "            [--mode manual|accept-edits|auto|full-access] [--in-place] a delegated session writes on a worktree and branch of its own (mode auto, the default);",
       "            --in-place writes in this tree instead, and is needed outside a git repository",
       "            [--specialist name] selects a specialist; switch mid-session with /specialist",
       "            [--ask-outcome] re-arms the end-of-session \"did that work?\" question (off by default)",

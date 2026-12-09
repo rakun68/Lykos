@@ -1,4 +1,4 @@
-// T131 / T208 (ADR-0041) — the three permission modes (manual, accept-edits, auto),
+// T131 / T208 (ADR-0041) — the permission modes (manual, accept-edits, auto, full-access),
 // and the one function that decides what each of them permits.
 //
 // Read-only-ness is no longer a permission mode (ADR-0041): it is a specialist's
@@ -14,12 +14,12 @@ import { classifyCommandRisk, isAllowlisted, patternsFor, segmentHead, type Comm
 import { splitShellSegments } from "../loop/exploration.js";
 import { RISK_TIER_LABEL, tierForCommandRisk, tierForTool, type RiskTier } from "../tools/tool-risk.js";
 
-export type InteractionMode = "manual" | "accept-edits" | "auto";
+export type InteractionMode = "manual" | "accept-edits" | "auto" | "full-access";
 
 /**
- * Cycle order for `Shift+Tab`: manual -> accept-edits -> auto.
+ * Cycle order for `Shift+Tab`: manual -> accept-edits -> auto -> full-access.
  */
-export const INTERACTION_MODES = ["manual", "accept-edits", "auto"] as const;
+export const INTERACTION_MODES = ["manual", "accept-edits", "auto", "full-access"] as const;
 
 export const DEFAULT_INTERACTION_MODE: InteractionMode = "manual";
 
@@ -43,6 +43,12 @@ export const MODE_INFO: Record<InteractionMode, ModeInfo> = {
     label: "Auto",
     description: "approves safe work on its own; asks once before anything risky, and remembers the answer",
   },
+  // Claude Code's bypassPermissions, Codex's full access: nothing is asked. A deny rule and a read-only specialist
+  // still stop it: the one is the person's own "never", the other a posture, not a permission.
+  "full-access": {
+    label: "Full Access",
+    description: "approves everything without asking, outside the project and protected paths included; only deny rules (yours, and the shipped ones on secret files) still stop it",
+  },
 };
 
 export function isInteractionMode(value: string): value is InteractionMode {
@@ -65,7 +71,7 @@ export function parseInteractionMode(value: string): ParseInteractionModeResult 
   }
   return {
     ok: false,
-    error: `unknown interaction mode "${value}" — valid modes are manual, accept-edits, auto`,
+    error: `unknown interaction mode "${value}" — valid modes are ${INTERACTION_MODES.join(", ")}`,
   };
 }
 
@@ -270,6 +276,9 @@ export function decideForMode(
         return { verdict: "allow", tier, ...risk };
       }
       return ask;
+
+    case "full-access":
+      return { verdict: "allow", tier, ...risk };
   }
 }
 

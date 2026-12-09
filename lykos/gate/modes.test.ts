@@ -5,11 +5,12 @@ import { INTERACTION_MODES, MODE_INFO, decideForMode, isInteractionMode, nextMod
 const NO_ALLOWLIST = new Set<string>();
 
 describe("the mode roster", () => {
-  it("cycles Manual -> Accept Edits -> Auto -> Manual", () => {
-    assert.deepEqual([...INTERACTION_MODES], ["manual", "accept-edits", "auto"]);
+  it("cycles Manual -> Accept Edits -> Auto -> Full Access -> Manual", () => {
+    assert.deepEqual([...INTERACTION_MODES], ["manual", "accept-edits", "auto", "full-access"]);
     assert.equal(nextMode("manual"), "accept-edits");
     assert.equal(nextMode("accept-edits"), "auto");
-    assert.equal(nextMode("auto"), "manual");
+    assert.equal(nextMode("auto"), "full-access");
+    assert.equal(nextMode("full-access"), "manual");
   });
 
   it("gives every mode a label and a one-line description", () => {
