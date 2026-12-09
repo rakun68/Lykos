@@ -462,6 +462,7 @@ The transcript (#44) follows OpenCode's `routes/session/grouping/` and `message-
   the session cut before it, the prompt in its box). The session finds the prompt by its text
   (`/__rewind`, `/__fork`). The transcript keeps what was reverted, as it does after `/undo`.
 - **Thinking:** hidden by default; shown, each thought is muted italic text under a `Thought` line.
+- **Compaction:** a thought's line under its own name, in the thought's colour moved part way to the error colour: `Compacting…` while it runs, then `+ Compaction`, which a click opens on the summary the model is sent in place of what it cut, in the thought's box. A cancelled or failed one says so and does not open. OpenCode shows the summary as a whole message instead.
 - **Markdown:** an answer is drawn, not shown as source (`markdown.rs`, no dependency). Headings lose their `#`
   and take a colour a level (the first underlined); `**bold**` is bold in a warmer colour; `*italic*`,
   `~~struck~~` (SGR 9), `<u>underline</u>` and `++underline++` take their attribute; `==marked==` and `` `code` ``

@@ -34,4 +34,28 @@ describe("the status line during a run", () => {
     const drawn = events.filter((e): e is Extract<EventData, { type: "usage" }> => e.type === "usage").map((e) => e.usage.contextTokens);
     assert.deepEqual(drawn, [1000, 5000]);
   });
+
+  it("sends a compaction's start and its end with the summary, a cancel and an error", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-event-ui-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const session = { getContextUsage: () => undefined, systemPrompt: "", sessionId: "s1" } as unknown as InteractiveSession;
+    const opts = { header: { model: "p/m" }, ledgerPath: join(dir, "ledger.db"), config: { budget: {} }, startedUtc: new Date().toISOString() } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    const ui = createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+    let listener: ((ev: StreamEvent) => void) | undefined;
+    ui.attach({ subscribe: (l) => ((listener = l), () => {}) }, () => ({}) as unknown as Parameters<AgentUi["writeHud"]>[0]);
+    listener?.({ type: "compaction_start", reason: "manual" } as unknown as StreamEvent);
+    listener?.({ type: "compaction_end", reason: "manual", aborted: false, result: { summary: "## Goal" } } as unknown as StreamEvent);
+    listener?.({ type: "compaction_end", reason: "manual", aborted: true, result: undefined } as unknown as StreamEvent);
+    listener?.({ type: "compaction_end", reason: "manual", aborted: false, result: undefined, errorMessage: "Compaction failed: x" } as unknown as StreamEvent);
+    assert.deepEqual(
+      events.filter((e) => e.type === "compaction"),
+      [
+        { type: "compaction", phase: "start" },
+        { type: "compaction", phase: "end", summary: "## Goal" },
+        { type: "compaction", phase: "end", aborted: true },
+        { type: "compaction", phase: "end", error: "Compaction failed: x" },
+      ],
+    );
+  });
 });

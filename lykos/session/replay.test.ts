@@ -346,6 +346,7 @@ describe("PR 88 audit: replay and archive view", () => {
       rec(1, { kind: "tool_call", name: "read", state: "running", tool_call_id: "c", parent_tool_call_id: "p" }),
       rec(3, { kind: "tool_result", name: "read", state: "ok", tool_call_id: "c", parent_tool_call_id: "p", result: "x" }),
       rec(4, { kind: "compaction", phase: "end", aborted: true }),
+      rec(4, { kind: "compaction", phase: "end", summary: "## Goal" }),
       rec(5, { kind: "rewind", restore: "summarize", prompt: "p", summary: "the gist" }),
     ];
     for (const r of records) ev.record(r);
@@ -355,7 +356,8 @@ describe("PR 88 audit: replay and archive view", () => {
     assert.ok(start?.type === "tool.start" && start.parentId === "p");
     const end = seen.find((d) => d.type === "tool.end" && d.toolId === "c");
     assert.ok(end?.type === "tool.end" && end.parentId === "p" && end.durationMs === 2000);
-    assert.ok(seen.some((d) => d.type === "system" && d.text === "compaction cancelled"));
+    assert.ok(seen.some((d) => d.type === "compaction" && d.phase === "end" && d.aborted === true));
+    assert.ok(seen.some((d) => d.type === "compaction" && d.phase === "end" && d.summary === "## Goal"));
     assert.ok(seen.some((d) => d.type === "system" && d.text.includes("the gist")));
     const cut = seen.find((d) => d.type === "tool.end" && d.toolId === "p");
     assert.ok(cut?.type === "tool.end" && cut.ok === false && cut.preview === "interrupted: outcome unknown");

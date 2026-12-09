@@ -155,6 +155,7 @@ pub enum Kind {
     Exploration,
     Reasoning,
     Codemode,
+    Compaction,
 }
 
 /// A group, by its first item and kind: what a click opens and closes.
@@ -480,7 +481,7 @@ fn render(ctx: &Ctx, node: &Node, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                         rows.push(Row::blank());
                     }
                 }
-                Kind::Codemode => {}
+                Kind::Codemode | Kind::Compaction => {}
             }
         }
     }
@@ -545,10 +546,6 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
             if text.trim().is_empty() {
                 return;
             }
-            let bg = Some(thought_bg());
-            let bg_inset = 2;
-            let text_indent = 3;
-            let box_w = ctx.width.saturating_sub(text_indent as usize + 1);
             let gold = Style::fg(c().gold);
             let spans = if ctx.done(i) {
                 Vec::new()
@@ -563,13 +560,7 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                 ms.map_or("Thought".to_string(), |ms| format!("Thought for {}", fmt_duration(ms)))
             };
             rows.push(Row { indent: indent + 2, text: header, style: gold, bar: None, bg: None, bg_inset: 0, spans });
-            let edge = Row { indent: 0, text: String::new(), style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() };
-            rows.push(edge.clone());
-            for line in wrap(text.trim(), box_w) {
-                rows.push(Row { indent: text_indent, text: line, style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() });
-            }
-            rows.push(edge);
-            rows.push(Row::blank());
+            thought_box(ctx, text, rows);
         }
         Item::Tool { name, summary, state, duration_ms, children, .. } => {
             if name == "codemode" || !children.is_empty() {
@@ -612,7 +603,50 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
             }
         }
         Item::System(text) => push_wrapped(rows, indent + 3, text, w.saturating_sub(3), theme::muted()),
+        // A compaction is a thought's line under its own name: `+ Compaction` opens the summary the model is sent in
+        // place of what it cut, in the thought's box (OpenCode shows it as a whole message instead).
+        Item::Compaction { running, summary, failed } => {
+            let style = compaction_style();
+            let header = match (running, failed, summary) {
+                (true, ..) if ctx.running => format!("{} Compacting…", ctx.spinner()),
+                (true, ..) => "Compaction did not finish".to_string(),
+                (false, Some(why), _) if why == "cancelled" => "Compaction cancelled".to_string(),
+                (false, Some(why), _) => why.clone(),
+                (false, None, None) => "Compaction".to_string(),
+                (false, None, Some(_)) => {
+                    let id = (i, Kind::Compaction);
+                    let open = ctx.expanded(id);
+                    heads.push((rows.len(), id));
+                    push_wrapped(rows, indent, &format!("{} Compaction", if open { '-' } else { '+' }), w, style);
+                    if open {
+                        thought_box(ctx, summary.as_deref().unwrap_or_default(), rows);
+                    }
+                    return;
+                }
+            };
+            push_wrapped(rows, indent, &header, w, style);
+        }
     }
+}
+
+/// The thought's colour moved part way toward the error colour, so a compaction reads as a thought's kin, not one.
+pub fn compaction_style() -> Style {
+    Style::fg(theme::mix(c().gold, c().love, 0.4))
+}
+
+/// An open thought's inset box, holding `text`.
+fn thought_box(ctx: &Ctx, text: &str, rows: &mut Vec<Row>) {
+    let bg = Some(thought_bg());
+    let bg_inset = 2;
+    let text_indent = 3;
+    let box_w = ctx.width.saturating_sub(text_indent as usize + 1);
+    let edge = Row { indent: 0, text: String::new(), style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() };
+    rows.push(edge.clone());
+    for line in wrap(text.trim(), box_w) {
+        rows.push(Row { indent: text_indent, text: line, style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() });
+    }
+    rows.push(edge);
+    rows.push(Row::blank());
 }
 
 /// `routes/session/index.tsx`'s inline tool icons: `→` reads, `←` writes, `✱` searches, `%` the web, `$` a shell.
@@ -751,6 +785,7 @@ fn opened_sig(ctx: &Ctx, node: &Node) -> u64 {
             Item::Tool { name, children, .. } if name == "codemode" || !children.is_empty() => {
                 (u64::from(ctx.expanded((*i, Kind::Codemode))) << 4) ^ (children.len() as u64)
             }
+            Item::Compaction { .. } => u64::from(ctx.expanded((*i, Kind::Compaction))) << 5,
             _ => 0,
         },
         Node::Group { kind, first, children, .. } => {
@@ -1121,5 +1156,56 @@ mod tests {
         assert_eq!(expanded_rows.len(), 203, "user + codemode header + 200 nested rows + assistant");
         assert!(expanded_rows.iter().any(|r| r.contains("read ok 5ms")), "ok nested row");
         assert!(expanded_rows.iter().any(|r| r.contains("read error 5ms")), "failed nested row");
+    }
+
+    #[test]
+    fn a_compaction_is_a_thought_line_that_opens_its_summary() {
+        use lykos_client::EventData;
+        let find_row = |l: &Layout, needle: &str| (0..l.total).filter_map(|i| l.row(i)).find(|r| r.text == needle).cloned();
+        let mut store = lykos_client::Store::default();
+        let summary = SessionSummary { id: "s1".into(), cwd: "/w".into(), status: SessionStatus::Running, model: "m".into(), title: None, started_at: String::new(), origin: "tui".into(), ledger_session_id: None };
+        let mut seq = 0u64;
+        let mut push = |store: &mut lykos_client::Store, data: EventData| {
+            seq += 1;
+            assert!(store.apply(&lykos_client::Event { event: "e".into(), session: "s1".into(), seq, from: None, data }));
+        };
+        push(&mut store, EventData::SessionStatus { session: summary });
+        push(&mut store, EventData::MessageUser { text: "go".into() });
+        push(&mut store, EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None });
+        let cache = RefCell::new(Cache::default());
+        let running = text(&layout(&cache, &store.sessions["s1"], Look::default(), 60, 0, None));
+        assert!(running.iter().any(|r| r.ends_with("Compacting…")), "{running:?}");
+
+        push(&mut store, EventData::Compaction { phase: "end".into(), aborted: false, error: None, summary: Some("## Goal
+fix the wrap".into()) });
+        push(&mut store, EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None });
+        push(&mut store, EventData::Compaction { phase: "end".into(), aborted: true, error: None, summary: None });
+        let s = &store.sessions["s1"];
+        let shut = layout(&cache, s, Look::default(), 60, 0, None);
+        assert_eq!(text(&shut), ["go", "+ Compaction", "Compaction cancelled"]);
+        let head = (0..shut.total).find_map(|r| shut.head_at(r)).expect("the compaction opens");
+        assert_eq!(head, (1, Kind::Compaction));
+        assert!((0..shut.total).filter_map(|r| shut.head_at(r)).count() == 1, "a cancelled one does not open");
+        let row = find_row(&shut, "+ Compaction").expect("header");
+        assert_eq!(row.style, compaction_style(), "its own colour");
+        assert_ne!(row.style, Style::fg(c().gold), "not the thought's");
+
+        let open = layout(&cache, s, Look::default(), 60, 0, Some(&BTreeMap::from([(head, true)])));
+        let t = text(&open);
+        assert_eq!(&t[1..4], ["- Compaction", "## Goal", "fix the wrap"], "{t:?}");
+        assert!(t.contains(&"fix the wrap".to_string()));
+        assert_eq!(find_row(&open, "fix the wrap").unwrap().bg, Some(Style::default().on(c().thought)), "the thought's box");
+    }
+
+    #[test]
+    fn the_compaction_colour_reads_at_aa_on_every_light_background() {
+        for p in theme::PALETTES.iter().filter(|p| p.light()) {
+            theme::set(p.name);
+            let fg = compaction_style().fg;
+            for back in [c().base.unwrap(), c().surface, c().overlay] {
+                assert!(theme::contrast(fg, back) >= 4.5, "{}: {:.2}", p.name, theme::contrast(fg, back));
+            }
+        }
+        theme::set("sky");
     }
 }

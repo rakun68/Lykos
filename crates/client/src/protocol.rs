@@ -390,6 +390,18 @@ pub enum EventData {
     TurnEnd,
     #[serde(rename = "system")]
     System { text: String },
+    /// A compaction began (`phase` "start") or ended; an end carries the summary the model is sent in place of what
+    /// it cut, or why it has none.
+    #[serde(rename = "compaction")]
+    Compaction {
+        phase: String,
+        #[serde(default)]
+        aborted: bool,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default)]
+        summary: Option<String>,
+    },
     /// A slash command's answer, shown out of the conversation (#58 follow-up).
     #[serde(rename = "report")]
     Report {

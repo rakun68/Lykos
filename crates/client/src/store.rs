@@ -39,6 +39,9 @@ pub enum Item {
         children: Vec<NestedTool>,
     },
     System(String),
+    /// A compaction: running until it ends, then the summary the model is sent in place of what it cut, or
+    /// `failed` (cancelled, or the engine's error).
+    Compaction { running: bool, summary: Option<String>, failed: Option<String> },
     /// Under a reply: the model that wrote it and how long its turn took.
     ReplyEnd { model: Option<String>, duration_ms: Option<u64> },
 }
@@ -194,6 +197,30 @@ impl Session {
             EventData::System { text } => {
                 self.close_stream();
                 self.items.push(Item::System(text.clone()));
+            }
+            EventData::Compaction { phase, aborted, error, summary: s } => {
+                let failed = if *aborted { Some("cancelled".to_string()) } else { error.clone() };
+                if phase == "start" {
+                    self.close_stream();
+                    self.items.push(Item::Compaction { running: true, summary: None, failed: None });
+                    return;
+                }
+                let open = self.items.iter_mut().enumerate().rev().find_map(|(i, it)| match it {
+                    Item::Compaction { running: running @ true, summary, failed: f } => Some((i, running, summary, f)),
+                    _ => None,
+                });
+                match open {
+                    Some((i, running, summary, f)) => {
+                        *running = false;
+                        *summary = s.clone();
+                        *f = failed;
+                        self.touched(i);
+                    }
+                    None => {
+                        self.close_stream();
+                        self.items.push(Item::Compaction { running: false, summary: s.clone(), failed });
+                    }
+                }
             }
             EventData::Usage { usage } => self.usage = Some(usage.clone()),
             EventData::Request { request } => self.requests.push(request.clone()),

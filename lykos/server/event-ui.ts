@@ -11,6 +11,7 @@ import { extractDiff, type ConversationView } from "../surface/renderers/convers
 import { renderJson } from "../surface/renderers/json.js";
 import type { EventData, SessionStatus, UsageData } from "./protocol.js";
 import { headTokens } from "../session/context-breakdown.js";
+import { compactionSummary } from "../session/live-capture.js";
 import { ReplyClock, replyModel } from "../session/reply-clock.js";
 
 /** A tool's output is shown, not stored, here: the transcript keeps all of it. */
@@ -208,11 +209,20 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
             }
             break;
           case "compaction_start":
-            hooks.emit({ type: "system", text: "compacting…" });
+            hooks.emit({ type: "compaction", phase: "start" });
             break;
-          case "compaction_end":
-            hooks.emit({ type: "system", text: (ev as { aborted?: boolean }).aborted === true ? "compaction cancelled" : "compacted" });
+          case "compaction_end": {
+            const end = ev as { aborted?: boolean; result?: unknown; errorMessage?: string };
+            const summary = end.aborted === true ? undefined : compactionSummary(end.result);
+            hooks.emit({
+              type: "compaction",
+              phase: "end",
+              ...(end.aborted === true ? { aborted: true } : {}),
+              ...(end.errorMessage !== undefined ? { error: end.errorMessage } : {}),
+              ...(summary !== undefined ? { summary } : {}),
+            });
             break;
+          }
           default:
             break;
         }
