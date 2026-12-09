@@ -389,10 +389,9 @@ Where the lists differ from OpenCode on purpose:
   model list is the picker's choice, so it shows with no session.
 - The model list shows no usage limits; the usage dialog shows Lykos's own cost and cache figures.
 - No variant list follows a model choice.
-- Eight palettes, no `ansi16` or `mono`, and no `theme.mode.lock`; `ui.theme` in config is not read.
+- Sixteen palettes in four families, no `ansi16` or `mono`, and no `theme.mode.lock`; `ui.theme` in config is not read.
 - A Lykos session connects to no MCP servers: `/mcps` says so when asked, and neither the palette nor `/status`
   carries it.
-- An API key is never typed into the TUI.
 - The debug dialog has no date row.
 - `/usage` and `/thinking` stay the session's commands.
 

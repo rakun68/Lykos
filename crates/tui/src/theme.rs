@@ -154,12 +154,20 @@ pub fn c() -> &'static Palette {
 
 fn resolve() -> Palette {
     let mut p = PALETTES[CURRENT.with(Cell::get).min(PALETTES.len() - 1)];
+    // The derived roles follow the colours they come from, a configured one included: overrides first, then
+    // derivation, then the derived roles' own overrides again so a configured `selection` still wins.
+    apply_overrides(&mut p);
     p.selection = mix(p.surface, p.accent, 0.45);
     p.keybind = p.gold;
     p.thought = match p.base {
         Some(base) => mix(p.surface, base, 0.45),
         None => mix(p.surface, Color::Rgb(0, 0, 0), 0.35),
     };
+    apply_overrides(&mut p);
+    p
+}
+
+fn apply_overrides(p: &mut Palette) {
     OVERRIDES.with(|o| {
         for (role, color) in o.borrow().iter() {
             let c = *color;
@@ -180,7 +188,6 @@ fn resolve() -> Palette {
             }
         }
     });
-    p
 }
 
 fn changed() {
@@ -311,5 +318,15 @@ mod tests {
         set_colors(&serde_json::Value::Null);
         set("sky");
         assert_eq!(c().accent, hex(0x9ccfd8));
+    }
+
+    #[test]
+    fn derived_roles_follow_a_configured_colour_unless_set_themselves() {
+        set_colors(&serde_json::json!({ "accent": "#ff8800", "warning": "#00ff00" }));
+        assert_eq!(c().selection, mix(c().surface, hex(0xff8800), 0.45), "selection follows the configured accent");
+        assert_eq!(c().keybind, hex(0x00ff00), "keybind follows the configured warning");
+        set_colors(&serde_json::json!({ "accent": "#ff8800", "selection": "#123456" }));
+        assert_eq!(c().selection, hex(0x123456), "a configured selection wins");
+        set_colors(&serde_json::Value::Null);
     }
 }
