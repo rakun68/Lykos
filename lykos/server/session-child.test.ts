@@ -285,7 +285,7 @@ describe("a real session on the engine server", () => {
     }
   });
 
-  it("asks before resuming a session whose edited file is gone, where the CLI refuses without --force", async () => {
+  it("resumes on the first thing typed without a question, even with an edited file gone, where the CLI refuses without --force", async () => {
     const w = world();
     model.script.set("pooled-key", [
       { kind: "tool", name: "write", input: { path: "note.txt", content: "hi\n" } },
@@ -323,13 +323,9 @@ describe("a real session on the engine server", () => {
       // Opened from the list, the session starts on the first thing typed: here /context, as the user reported.
       const again = await c.request<SessionSummary>("session.start", { cwd: w.workspace, resume: ledgerId });
       await c.request("session.prompt", { session: again.id, text: "/context" });
-      const ask = await until((e) => mine(again.id)(e) && e.data.type === "request", "the resume question");
-      assert.ok(ask.data.type === "request");
-      assert.match(ask.data.request.detail, /no longer exist/);
-      assert.doesNotMatch(ask.data.request.detail, /--force/);
-      assert.ok(!events.some((e) => mine(again.id)(e) && e.data.type === "system" && /could not start/.test(e.data.text)), "no refusal");
-      await c.request("session.answer", { session: again.id, requestId: ask.data.request.requestId, answer: "1" });
       await until((e) => mine(again.id)(e) && e.data.type === "report" && e.data.command === "context", "the context report");
+      assert.ok(!events.some((e) => mine(again.id)(e) && e.data.type === "request"), "no resume question");
+      assert.ok(!events.some((e) => mine(again.id)(e) && e.data.type === "system" && /could not start/.test(e.data.text)), "no refusal");
       await c.request("session.close", { session: again.id });
       await until((e) => mine(again.id)(e) && e.data.type === "session.status" && e.data.session.status === "closed", "closed again");
       c.close();
