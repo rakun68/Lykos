@@ -267,7 +267,7 @@ tui:
 
 The roles: `background` (painted under every cell, as a light theme does), `surface`, `overlay`, `muted`, `subtle`,
 `text`, `error`, `warning`, `success`, `accent`, `selection`, `keybind`, `thought`. The palette in effect is resolved once per
-theme or colour change; a frame reads it through a reference.
+theme or colour change; a frame reads it through a reference. On a light theme every text role a config layer does not set is darkened until it reads at 4.5:1 (WCAG AA) on the background, surface and overlay, and on every theme the selection backs off from the accent until the text on it reads at 4.5:1.
 
 **No hardcoded colours.** Every colour drawn in the TUI must come from a semantic role on the active theme palette
 (`theme::c()`, or derived from those roles via `theme::mix`). Never hardcode RGB/ANSI colour literals in views,
