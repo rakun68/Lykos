@@ -205,6 +205,7 @@ describe("T107.2 every tier against every interaction mode", () => {
     manual: { read: "allow", "soft-write": "ask", "hard-write": "ask", destructive: "ask" },
     "accept-edits": { read: "allow", "soft-write": "allow", "hard-write": "ask", destructive: "ask" },
     auto: { read: "allow", "soft-write": "allow", "hard-write": "ask", destructive: "ask" },
+    "full-access": { read: "allow", "soft-write": "allow", "hard-write": "allow", destructive: "allow" },
   };
 
   for (const mode of INTERACTION_MODES) {

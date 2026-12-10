@@ -128,6 +128,7 @@ const MODE_STRICTNESS: Record<InteractionMode, number> = {
   manual: 0,
   "accept-edits": 1,
   auto: 2,
+  "full-access": 3,
 };
 
 function stricterMode(parent: InteractionMode, child?: InteractionMode): InteractionMode {

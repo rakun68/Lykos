@@ -99,7 +99,7 @@ export const S0_HELP = [
   "  /effort [level]    reasoning effort: off minimal low medium high xhigh max",
   "  /usage             tokens, cache and spend for this session (free)",
   "  /context           what is occupying the context window (free)",
-  "  /mode [name]       interaction mode: manual accept-edits auto (free)",
+  "  /mode [name]       interaction mode: manual accept-edits auto full-access (free)",
   "  /permissions [cmd] view or adjust permissions: mode, outside rules, extra dirs, approvals",
   "  /resume            continue an earlier session — it becomes this session again (free)",
   "  /fork              continue in a copy of this session, a new one; this one is kept as it is (free)",

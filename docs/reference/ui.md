@@ -55,9 +55,9 @@ not handle itself to the session as typed (§5). Its keys are in §5.
 Commands are dispatched locally without incurring LLM turns:
 
 - `/help`: Show available slash commands.
-- `/mode [name]`: Show current permission mode (bare) or switch active permission mode (`<manual|accept-edits|auto>`).
+- `/mode [name]`: Show current permission mode (bare) or switch active permission mode (`<manual|accept-edits|auto|full-access>`). `full-access` asks nothing, outside the project and protected paths included; a deny rule and a read-only specialist still stop it.
 - `/permissions [subcommand]`: Inspect or adjust remembered project permissions. Bare shows active mode, outside rules, extra allowed directories, remembered approvals, and path rules command enforcement status (`path rules: enforced for file tools; commands <enforced|best effort>`).
-  - `/permissions mode <manual|accept-edits|auto>`: Switch and persist the project's permission mode.
+  - `/permissions mode <manual|accept-edits|auto|full-access>`: Switch and persist the project's permission mode.
   - `/permissions outside <read|write> <ask|allow|deny>`: Set rule for access outside project directory.
   - `/permissions dir <add|remove> <path>`: Add or remove an extra allowed directory.
   - `/permissions revoke <pattern|all>`: Revoke remembered command approvals.

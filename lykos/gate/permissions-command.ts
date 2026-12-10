@@ -34,7 +34,7 @@ export interface PermissionsCommandResult {
 }
 
 const USAGE =
-  "usage: /permissions [mode <manual|accept-edits|auto> | outside <read|write> <allow|ask|deny> | dir <add|remove> <path> | revoke <pattern>]";
+  "usage: /permissions [mode <manual|accept-edits|auto|full-access> | outside <read|write> <allow|ask|deny> | dir <add|remove> <path> | revoke <pattern>]";
 
 export function runPermissionsCommand(
   args: string,

@@ -135,10 +135,11 @@ describe("P10.9 D4 an extension cannot register a tool that bypasses the gate", 
     assert.equal(EXTENSION_GATE_TIER, DEFAULT_RISK_TIER);
   });
 
-  it("no interaction mode approves an extension tool outright", () => {
+  it("no interaction mode but Full Access approves an extension tool outright", () => {
     for (const mode of INTERACTION_MODES) {
       const decision = decideForMode(mode, { kind: "extension" }, new Set());
-      assert.equal(decision.verdict, "ask", mode);
+      // Full Access asks nothing, as Claude Code's bypassPermissions runs an MCP tool unasked.
+      assert.equal(decision.verdict, mode === "full-access" ? "allow" : "ask", mode);
       assert.equal(decision.tier, DEFAULT_RISK_TIER);
     }
   });
