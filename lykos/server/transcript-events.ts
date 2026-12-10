@@ -120,7 +120,12 @@ export class TranscriptEvents {
         return;
       }
       case "compaction":
-        this.emit({ type: "system", text: r.phase === "start" ? "compacting…" : r.aborted === true ? "compaction cancelled" : "compacted" });
+        this.emit({
+          type: "compaction",
+          phase: r.phase,
+          ...(r.aborted === true ? { aborted: true } : {}),
+          ...(r.summary !== undefined ? { summary: r.summary } : {}),
+        });
         return;
       case "rewind":
         // A summarize stays on the active branch in place of the turns it cut: show what the model is sent there.

@@ -1872,7 +1872,7 @@ impl App {
                 Item::User(t) | Item::Followup(t) => out.push(format!("## User\n\n{t}")),
                 Item::Assistant(t) => out.push(format!("## Assistant\n\n{}", t.trim_end())),
                 Item::Tool { name, summary, .. } => out.push(format!("**Tool: {name}** {summary}")),
-                Item::Thinking(..) | Item::System(_) | Item::ReplyEnd { .. } => {}
+                Item::Thinking(..) | Item::System(_) | Item::ReplyEnd { .. } | Item::Compaction { .. } => {}
             }
         }
         out.join("\n\n") + "\n"

@@ -267,7 +267,7 @@ tui:
 
 The roles: `background` (painted under every cell, as a light theme does), `surface`, `overlay`, `muted`, `subtle`,
 `text`, `error`, `warning`, `success`, `accent`, `selection`, `keybind`, `thought`. The palette in effect is resolved once per
-theme or colour change; a frame reads it through a reference.
+theme or colour change; a frame reads it through a reference. On a light theme every text role a config layer does not set is darkened until it reads at 4.5:1 (WCAG AA) on the background, surface and overlay, and on every theme the selection backs off from the accent until the text on it reads at 4.5:1.
 
 **No hardcoded colours.** Every colour drawn in the TUI must come from a semantic role on the active theme palette
 (`theme::c()`, or derived from those roles via `theme::mix`). Never hardcode RGB/ANSI colour literals in views,
@@ -389,10 +389,9 @@ Where the lists differ from OpenCode on purpose:
   model list is the picker's choice, so it shows with no session.
 - The model list shows no usage limits; the usage dialog shows Lykos's own cost and cache figures.
 - No variant list follows a model choice.
-- Eight palettes, no `ansi16` or `mono`, and no `theme.mode.lock`; `ui.theme` in config is not read.
+- Sixteen palettes in four families, no `ansi16` or `mono`, and no `theme.mode.lock`; `ui.theme` in config is not read.
 - A Lykos session connects to no MCP servers: `/mcps` says so when asked, and neither the palette nor `/status`
   carries it.
-- An API key is never typed into the TUI.
 - The debug dialog has no date row.
 - `/usage` and `/thinking` stay the session's commands.
 
@@ -463,6 +462,7 @@ The transcript (#44) follows OpenCode's `routes/session/grouping/` and `message-
   the session cut before it, the prompt in its box). The session finds the prompt by its text
   (`/__rewind`, `/__fork`). The transcript keeps what was reverted, as it does after `/undo`.
 - **Thinking:** hidden by default; shown, each thought is muted italic text under a `Thought` line.
+- **Compaction:** a thought's line under its own name, in the thought's colour moved part way to the error colour: `Compacting…` while it runs, then `+ Compaction`, which a click opens on the summary the model is sent in place of what it cut, in the thought's box. A cancelled or failed one says so and does not open. OpenCode shows the summary as a whole message instead.
 - **Markdown:** an answer is drawn, not shown as source (`markdown.rs`, no dependency). Headings lose their `#`
   and take a colour a level (the first underlined); `**bold**` is bold in a warmer colour; `*italic*`,
   `~~struck~~` (SGR 9), `<u>underline</u>` and `++underline++` take their attribute; `==marked==` and `` `code` ``

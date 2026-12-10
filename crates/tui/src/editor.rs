@@ -610,7 +610,9 @@ impl Editor {
         at
     }
 
-    // --- Visual rows: wrapping at `width` columns, a chip never split.
+    // --- Visual rows: wrapping at `width` columns after a space where a row has one, mid-word where it has not
+    // (`wrap::wrap`'s rule), a chip never split. One space may hang past the edge, so a row never starts with the
+    // space a word ended on.
 
     pub fn layout(&self, width: usize) -> Rc<Vec<Row>> {
         let width = width.max(1);
@@ -628,20 +630,42 @@ impl Editor {
         let mut rows = Vec::new();
         let mut start = 0;
         let mut col = 0;
+        // The byte offset after the row's last space: where a word that overflows moves down from.
+        let mut brk: Option<usize> = None;
         for (i, c) in self.text.char_indices() {
             if c == '\n' {
                 rows.push(Row { start, end: i });
                 start = i + 1;
                 col = 0;
+                brk = None;
                 continue;
             }
             let w = self.width_of(c);
-            if col + w > width && col > 0 {
-                rows.push(Row { start, end: i });
-                start = i;
-                col = 0;
+            let room = if c == ' ' { width + 1 } else { width };
+            if col + w > room && col > 0 {
+                match brk.filter(|&b| b > start) {
+                    Some(b) => {
+                        rows.push(Row { start, end: b });
+                        col = self.cols(b, i);
+                        start = b;
+                    }
+                    None => {
+                        rows.push(Row { start, end: i });
+                        start = i;
+                        col = 0;
+                    }
+                }
+                if col + w > room && col > 0 {
+                    rows.push(Row { start, end: i });
+                    start = i;
+                    col = 0;
+                }
+                brk = None;
             }
             col += w;
+            if c == ' ' {
+                brk = Some(i + 1);
+            }
         }
         rows.push(Row { start, end: self.text.len() });
         rows
@@ -870,5 +894,24 @@ mod tests {
         let rows = e.layout(10);
         let last = rows.last().unwrap();
         assert_eq!(e.text()[last.start..last.end].chars().count(), 1, "the chip is on a row of its own");
+    }
+
+    fn rows_of(e: &Editor, width: usize) -> Vec<String> {
+        e.layout(width).iter().map(|r| e.text()[r.start..r.end].to_string()).collect()
+    }
+
+    #[test]
+    fn wraps_at_spaces_and_breaks_only_a_word_wider_than_the_row() {
+        let e = typed("hello world");
+        assert_eq!(rows_of(&e, 8), ["hello ", "world"], "a word moves down whole");
+        assert_eq!(rows_of(&e, 5), ["hello ", "world"], "the space hangs, the next row starts on the word");
+        assert_eq!(rows_of(&typed("abcdefghij"), 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(rows_of(&typed("a bcdefghij"), 4), ["a ", "bcde", "fghi", "j"]);
+        assert_eq!(rows_of(&typed("hello   world"), 5), ["hello ", "  ", "world"], "one space hangs, the rest wrap");
+        assert_eq!(rows_of(&typed("ab cd\nef gh"), 4), ["ab ", "cd", "ef ", "gh"]);
+        assert_eq!(rows_of(&typed("漢字 漢字漢"), 6), ["漢字 ", "漢字漢"]);
+        let rows = e.layout(8);
+        assert_eq!(e.locate(&rows, 6), (1, 0), "the offset after the space starts the next row");
+        assert_eq!(e.locate(&rows, 5), (0, 5));
     }
 }

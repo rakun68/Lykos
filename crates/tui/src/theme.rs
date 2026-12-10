@@ -154,12 +154,38 @@ pub fn c() -> &'static Palette {
 
 fn resolve() -> Palette {
     let mut p = PALETTES[CURRENT.with(Cell::get).min(PALETTES.len() - 1)];
-    p.selection = mix(p.surface, p.accent, 0.45);
+    // The derived roles follow the colours they come from, a configured one included: overrides first, then
+    // derivation, then the derived roles' own overrides again so a configured `selection` still wins.
+    apply_overrides(&mut p);
+    if p.light() {
+        // The upstream light palettes keep their greys and accents pale; on the darkest background they are drawn
+        // on (the overlay) several fall to 1.7:1. Each text role the user did not set is darkened, once per
+        // resolve, to WCAG AA (4.5:1) against every light background: a terminal's `minimum-contrast`, done ahead.
+        let configured: Vec<usize> = OVERRIDES.with(|o| o.borrow().iter().map(|(r, _)| *r).collect());
+        let backs = [p.base.unwrap_or(p.surface), p.surface, p.overlay];
+        for (role, color) in [(3, &mut p.muted), (4, &mut p.subtle), (5, &mut p.text), (6, &mut p.love), (7, &mut p.gold), (8, &mut p.pine), (9, &mut p.accent)] {
+            if !configured.contains(&role) {
+                *color = legible(*color, &backs);
+            }
+        }
+    }
+    // Selected text's background: the accent 45% into the surface, less where the text on it would read under 4.5:1.
+    let mut t = 0.45;
+    p.selection = mix(p.surface, p.accent, t);
+    while contrast(p.text, p.selection) < 4.5 && t > 0.0 {
+        t -= 0.05;
+        p.selection = mix(p.surface, p.accent, t);
+    }
     p.keybind = p.gold;
     p.thought = match p.base {
         Some(base) => mix(p.surface, base, 0.45),
         None => mix(p.surface, Color::Rgb(0, 0, 0), 0.35),
     };
+    apply_overrides(&mut p);
+    p
+}
+
+fn apply_overrides(p: &mut Palette) {
     OVERRIDES.with(|o| {
         for (role, color) in o.borrow().iter() {
             let c = *color;
@@ -180,7 +206,6 @@ fn resolve() -> Palette {
             }
         }
     });
-    p
 }
 
 fn changed() {
@@ -262,6 +287,36 @@ pub fn dim(buf: &mut Buffer) {
     }
 }
 
+/// WCAG 2 contrast ratio between two colours, 1 to 21; a colour that is not RGB counts as 21 (nothing to adjust).
+pub fn contrast(a: Color, b: Color) -> f32 {
+    let lum = |c: Color| match c {
+        Color::Rgb(r, g, b) => {
+            let ch = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.039_28 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            Some(0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b))
+        }
+        _ => None,
+    };
+    match (lum(a), lum(b)) {
+        (Some(x), Some(y)) => (x.max(y) + 0.05) / (x.min(y) + 0.05),
+        _ => 21.0,
+    }
+}
+
+/// `fg` darkened toward black, in small steps, until it reads at 4.5:1 on every one of the light `backs`.
+fn legible(fg: Color, backs: &[Color]) -> Color {
+    let reads = |c: Color| backs.iter().all(|&b| contrast(c, b) >= 4.5);
+    let mut t = 0.0;
+    let mut c = fg;
+    while !reads(c) && t < 1.0 {
+        t += 0.02;
+        c = mix(fg, Color::Rgb(0, 0, 0), t);
+    }
+    c
+}
+
 /// `a` moved toward `b` by `t` (0 to 1); a colour that is not RGB gives `b`.
 pub fn mix(a: Color, b: Color, t: f32) -> Color {
     match (a, b) {
@@ -311,5 +366,43 @@ mod tests {
         set_colors(&serde_json::Value::Null);
         set("sky");
         assert_eq!(c().accent, hex(0x9ccfd8));
+    }
+
+    #[test]
+    fn derived_roles_follow_a_configured_colour_unless_set_themselves() {
+        set_colors(&serde_json::json!({ "accent": "#ff8800", "warning": "#00ff00" }));
+        assert_ne!(c().selection, PALETTES[index("sky").unwrap()].surface, "selection is tinted");
+        assert!(contrast(c().text, c().selection) >= 4.5);
+        assert_eq!(c().keybind, hex(0x00ff00), "keybind follows the configured warning");
+        set_colors(&serde_json::json!({ "accent": "#ffffff" }));
+        let white = c().selection;
+        set_colors(&serde_json::json!({ "accent": "#ff0000" }));
+        assert_ne!(c().selection, white, "selection follows the configured accent");
+        set_colors(&serde_json::json!({ "accent": "#ff8800", "selection": "#123456" }));
+        assert_eq!(c().selection, hex(0x123456), "a configured selection wins");
+        set_colors(&serde_json::Value::Null);
+    }
+
+    #[test]
+    fn every_text_role_reads_at_aa_on_every_light_background_and_selected_text_everywhere() {
+        for p in &PALETTES {
+            set(p.name);
+            let r = c();
+            assert!(contrast(r.text, r.selection) >= 4.5, "{}: selected text {:.2}", p.name, contrast(r.text, r.selection));
+            if !r.light() {
+                continue;
+            }
+            for back in [r.base.unwrap(), r.surface, r.overlay] {
+                for (role, fg) in [("muted", r.muted), ("subtle", r.subtle), ("text", r.text), ("error", r.love), ("warning", r.gold), ("success", r.pine), ("accent", r.accent), ("keybind", r.keybind)] {
+                    assert!(contrast(fg, back) >= 4.5, "{}: {role} {:.2}", p.name, contrast(fg, back));
+                }
+            }
+        }
+        set_colors(&serde_json::json!({ "muted": "#eeeeee" }));
+        set("catppuccin-latte");
+        assert_eq!(c().muted, hex(0xeeeeee), "a configured colour is never adjusted");
+        set_colors(&serde_json::Value::Null);
+        set("sky");
+        assert_eq!(c().muted, hex(0x6e6a86), "a dark palette is left as it ships");
     }
 }

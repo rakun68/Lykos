@@ -230,6 +230,8 @@ export type EventData =
   | { type: "tool.end"; toolId: string; name: string; ok: boolean; preview?: string; diff?: DiffData; parentId?: string; durationMs?: number }
   | { type: "turn.end" }
   | { type: "system"; text: string }
+  /** A compaction began or ended. An end carries the summary the model is sent in place of what it cut, or why it has none. */
+  | { type: "compaction"; phase: "start" | "end"; aborted?: boolean; error?: string; summary?: string }
   /** A slash command's answer: the TUI shows it in a popup (one line: a toast), out of the conversation. `/context` carries its parts. */
   | { type: "report"; command: string; text: string; context?: ContextBreakdown }
   | { type: "usage"; usage: UsageData }

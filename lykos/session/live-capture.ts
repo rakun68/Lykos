@@ -405,7 +405,7 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
 }
 
 /** The summary a successful compaction's result carries, when it carries one. */
-function compactionSummary(result: unknown): string | undefined {
+export function compactionSummary(result: unknown): string | undefined {
   if (result === null || typeof result !== "object") return undefined;
   const summary = (result as { summary?: unknown }).summary;
   return typeof summary === "string" && summary.length > 0 ? summary : undefined;
