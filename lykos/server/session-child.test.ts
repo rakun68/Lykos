@@ -285,6 +285,51 @@ describe("a real session on the engine server", () => {
     }
   });
 
+  it("/fork continues in the same tab: the fork's own history replaces the shown one, and what is typed next goes to it", async () => {
+    const w = world();
+    model.script.set("pooled-key", [
+      { kind: "ok", text: "apple" },
+      { kind: "ok", text: "after the fork" },
+    ]);
+    const address = engineAddress(w.dir);
+    const logs: string[] = [];
+    const server = new EngineServer({ address, idleSeconds: 60, env: w.env, log: (l) => logs.push(l), trust: async () => "flag" });
+    await server.listen();
+    try {
+      const c = await connectEngine(address, readOrCreateKey(address));
+      const events: Event[] = [];
+      c.onEvent((e) => events.push(e));
+      const until = async (pred: (e: Event) => boolean, what: string): Promise<Event> => {
+        const deadline = Date.now() + 60_000;
+        for (;;) {
+          const hit = events.find(pred);
+          if (hit) return hit;
+          if (Date.now() > deadline) throw new Error(`no ${what} in ${JSON.stringify(events.map((e) => e.data), null, 1)}\n${logs.slice(-40).join("\n")}`);
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      };
+      await c.request("subscribe");
+      const s = await c.request<SessionSummary>("session.start", { cwd: w.workspace, model: `${PROVIDER}/m1` });
+      const mine = (e: Event) => e.session === s.id;
+      await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "idle", "boot");
+      await c.request("session.prompt", { session: s.id, text: "Say apple." });
+      await until((e) => mine(e) && e.data.type === "turn.end", "turn.end");
+      await c.request("session.prompt", { session: s.id, text: "/fork" });
+      const reset = await until((e) => mine(e) && e.data.type === "transcript.reset", "transcript.reset");
+      // The fork's history follows the reset: the turn it was copied with.
+      await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "message.user" && e.data.text === "Say apple.", "the fork's history");
+      await new Promise((r) => setTimeout(r, 500));
+      assert.ok(!events.some((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed"), `the fork ended at once:\n${logs.slice(-40).join("\n")}`);
+      await c.request("session.prompt", { session: s.id, text: "What did you say?" });
+      await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "message.delta" && e.data.text === "after the fork", "the fork's answer");
+      await c.request("session.close", { session: s.id });
+      await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed", "closed");
+      c.close();
+    } finally {
+      await server.stop("test");
+    }
+  });
+
   it("resumes on the first thing typed without a question, even with an edited file gone, where the CLI refuses without --force", async () => {
     const w = world();
     model.script.set("pooled-key", [
