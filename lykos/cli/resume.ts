@@ -63,7 +63,7 @@ import { sessionModelPath } from "../delegate/session-base.js";
 import { preflightResume, formatPreflight, type ResumePreflight } from "../session/resume-preflight.js";
 import type { LaunchInput, LaunchResult, ResumePlan } from "../session/interactive.js";
 import { earlierPrompts } from "../session/rewind.js";
-import { lastInterventionDetail, lastNoticeStateFromRecords } from "../session/replay.js";
+import { lastNoticeStateFromRecords, resumedSettings } from "../session/replay.js";
 import { readSessionMeta } from "../session/transcript.js";
 import type { LineSource } from "../session/interactive.js";
 import { stdoutWrite } from "../io-mode.js";
@@ -184,10 +184,7 @@ export function planFromPreflight(
 ): ResumePlan {
   const tools = inheritedTools(pre.meta?.tools?.active, taskIdentity.isChild === true);
   const noticeState = pre.branch !== undefined ? lastNoticeStateFromRecords(pre.branch.records) : undefined;
-  // PR 88 finding 12: the specialist and effort the session last ran with, else the ones it booted with.
-  const records = pre.branch?.records ?? [];
-  const specialist = lastInterventionDetail(records, "specialist") ?? noticeState?.specialist ?? pre.meta?.specialist;
-  const effort = lastInterventionDetail(records, "effort") ?? pre.meta?.effort;
+  const { specialist, effort } = resumedSettings(pre.branch?.records ?? [], pre.meta);
   return {
     ...(tools !== undefined ? { tools } : {}),
     fromSessionId: pre.sessionId,

@@ -71,6 +71,8 @@ mod tests {
             started_at: String::new(),
             origin: "tui".into(),
             ledger_session_id: None,
+            specialist: None,
+            effort: None,
         };
         EventData::SessionStatus { session }
     }

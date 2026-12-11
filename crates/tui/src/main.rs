@@ -702,6 +702,8 @@ fn bench(app: &mut App, term: &mut Terminal<io::Stdout>) {
         started_at: String::new(),
         origin: "tui".into(),
         ledger_session_id: None,
+        specialist: None,
+        effort: None,
     };
     // `BENCH_SCROLL=<messages>`: a finished transcript that long, then each frame scrolls it `BENCH_ROWS` rows (three,
     // a wheel step), up for a hundred frames and down for a hundred (P5 #44, `scripts/tui/scroll-measure.mjs`).

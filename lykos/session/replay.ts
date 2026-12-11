@@ -405,6 +405,19 @@ export function lastNoticeStateFromRecords(records: readonly TranscriptRecord[])
   };
 }
 
+/**
+ * The specialist and effort a resume goes on with (PR 88 finding 12): the last a switch or `/effort` chose on the
+ * branch, else the specialist its notices last announced, else what the session booted with (`meta.json`).
+ */
+export function resumedSettings(
+  records: readonly TranscriptRecord[],
+  meta?: { specialist?: string; effort?: string } | null,
+): { specialist?: string; effort?: string } {
+  const specialist = lastInterventionDetail(records, "specialist") ?? lastNoticeStateFromRecords(records).specialist ?? meta?.specialist;
+  const effort = lastInterventionDetail(records, "effort") ?? meta?.effort;
+  return { ...(specialist !== undefined ? { specialist } : {}), ...(effort !== undefined ? { effort } : {}) };
+}
+
 /** The detail of the last intervention of `action` on the branch: the effort `/effort` set, the specialist a switch chose. */
 export function lastInterventionDetail(records: readonly TranscriptRecord[], action: string): string | undefined {
   for (let i = records.length - 1; i >= 0; i--) {

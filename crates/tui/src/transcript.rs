@@ -879,7 +879,7 @@ mod tests {
     }
 
     fn session(items: Vec<Item>, status: SessionStatus) -> Session {
-        let summary = SessionSummary { id: "s1".into(), cwd: "/w".into(), status, model: "m".into(), title: None, started_at: String::new(), origin: "tui".into(), ledger_session_id: None };
+        let summary = SessionSummary { id: "s1".into(), cwd: "/w".into(), status, model: "m".into(), title: None, started_at: String::new(), origin: "tui".into(), ledger_session_id: None, specialist: None, effort: None };
         let mut s = Session::new(summary);
         s.items = items;
         s
@@ -964,7 +964,7 @@ mod tests {
             seq += 1;
             assert!(store.apply(&Event { event: String::new(), session: "s1".into(), seq, from: None, data }));
         };
-        let summary = SessionSummary { id: "s1".into(), cwd: "/w".into(), status: SessionStatus::Running, model: "m".into(), title: None, started_at: String::new(), origin: "tui".into(), ledger_session_id: None };
+        let summary = SessionSummary { id: "s1".into(), cwd: "/w".into(), status: SessionStatus::Running, model: "m".into(), title: None, started_at: String::new(), origin: "tui".into(), ledger_session_id: None, specialist: None, effort: None };
         push(&mut store, EventData::SessionStatus { session: summary });
         push(&mut store, EventData::MessageUser { text: "go".into() });
         assert_eq!(phase(&store.sessions["s1"]), "waiting for the model");
@@ -1076,7 +1076,7 @@ mod tests {
     #[test]
     fn codemode_with_200_nested_calls_renders_collapsed_and_expanded() {
         let mut store = lykos_client::Store::default();
-        let summary = SessionSummary { id: "s1".into(), cwd: "/w".into(), status: SessionStatus::Idle, model: "m".into(), title: None, started_at: String::new(), origin: "tui".into(), ledger_session_id: None };
+        let summary = SessionSummary { id: "s1".into(), cwd: "/w".into(), status: SessionStatus::Idle, model: "m".into(), title: None, started_at: String::new(), origin: "tui".into(), ledger_session_id: None, specialist: None, effort: None };
         let mut seq = 0u64;
         let mut push = |data: lykos_client::EventData| {
             seq += 1;
@@ -1163,7 +1163,7 @@ mod tests {
         use lykos_client::EventData;
         let find_row = |l: &Layout, needle: &str| (0..l.total).filter_map(|i| l.row(i)).find(|r| r.text == needle).cloned();
         let mut store = lykos_client::Store::default();
-        let summary = SessionSummary { id: "s1".into(), cwd: "/w".into(), status: SessionStatus::Running, model: "m".into(), title: None, started_at: String::new(), origin: "tui".into(), ledger_session_id: None };
+        let summary = SessionSummary { id: "s1".into(), cwd: "/w".into(), status: SessionStatus::Running, model: "m".into(), title: None, started_at: String::new(), origin: "tui".into(), ledger_session_id: None, specialist: None, effort: None };
         let mut seq = 0u64;
         let mut push = |store: &mut lykos_client::Store, data: EventData| {
             seq += 1;

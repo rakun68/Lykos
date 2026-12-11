@@ -716,8 +716,12 @@ export class EngineServer {
       const shown = emitHistory(ledgerPath, resume, (data) => this.emit(live, data));
       if (shown !== false) {
         // PR 88 finding 25: the tab names the model its resume goes on with, the last that answered, not the boot model.
-        if (shown.model !== undefined && typeof params.model !== "string" && shown.model !== summary.model) {
-          summary.model = shown.model;
+        const model = shown.model !== undefined && typeof params.model !== "string" ? shown.model : summary.model;
+        // And the specialist and effort, so the footer reads "Build · model · high" before anything is typed.
+        if (model !== summary.model || shown.specialist !== undefined || shown.effort !== undefined) {
+          summary.model = model;
+          if (shown.specialist !== undefined) summary.specialist = shown.specialist;
+          if (shown.effort !== undefined) summary.effort = shown.effort;
           this.emit(live, { type: "session.status", session: { ...summary } });
         }
         this.log(`[${tag}] opened ${resume} in ${cwd} from its transcript`);
