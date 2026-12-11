@@ -215,6 +215,16 @@ export interface LineSource {
    * waits for the turn before it to finish.
    */
   readonly live?: boolean;
+  /**
+   * Each line is a whole prompt, as a client with its own input box sends it (the engine server's): a trailing `\`
+   * is part of it, not the terminal's line continuation. Absent on a terminal or piped source.
+   */
+  readonly whole?: boolean;
+  /**
+   * Opens the source again after a session's loop closed it, for a successor that reads the same lines (a context
+   * continuation). Absent on a source that is closed for good once closed (a terminal's readline).
+   */
+  reopen?(): void;
   /** Wakes any pending `next()` with null — used by the idle-Ctrl-C handler. */
   close(): void;
   /**
@@ -1014,6 +1024,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           return "ok";
         }
         const report = await opts.rewind.rewind(session, choice.index, choice.restore, opts.recorder, choice.note);
+        if (report.ok && report.rebuild !== true && choice.restore !== "code") ui?.conversationReplaced?.();
         say(report.lines.join("\n"));
         // T264: the conversation is the transcript's now; the session that continues it puts the prompt back.
         if (report.rebuild === true && report.inputText !== undefined) {
@@ -1038,6 +1049,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           return "ok";
         }
         const report = await opts.rewind.rewind(session, index, "both", opts.recorder);
+        if (report.ok && report.rebuild !== true) ui?.conversationReplaced?.();
         say(report.lines.join("\n"));
         if (report.rebuild === true && report.inputText !== undefined) {
           rewindRebuild = { inputText: report.inputText };
@@ -1059,6 +1071,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         }
         const report =
           parsed.kind === "undo" ? await opts.rewind.undo(session, opts.recorder) : await opts.rewind.redo(session, opts.recorder);
+        if (report.ok && report.rebuild !== true) ui?.conversationReplaced?.();
         say(report.lines.join("\n"));
         if (report.rebuild === true) {
           rewindRebuild = { inputText: report.inputText ?? "" };
@@ -1498,12 +1511,13 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         break;
       }
       const physical = pending + line;
-      if (line.endsWith("\\") && !line.trim().startsWith("!")) {
+      const whole = lineSource.whole === true;
+      if (!whole && line.endsWith("\\") && !line.trim().startsWith("!")) {
         pending = physical.slice(0, -1);
         continue;
       }
       pending = "";
-      const parsed = parseInteractiveInput(physical);
+      const parsed = parseInteractiveInput(physical, { continuation: !whole });
       if (parsed.kind === "empty") continue;
       if (parsed.kind === "continue") {
         pending = parsed.prefix;
@@ -2134,9 +2148,15 @@ export async function runInteractiveStandaloneSession(
     await containment.dispose();
   }
   if (result.status === "ok" && result.continuation !== undefined) {
-    const { lineSource: _lineSource, approvalGate: _approvalGate, ...freshInput } = input;
+    // A terminal's source was closed with the surface and the successor opens its own. A source that can be read
+    // again (the engine server's) is the only way lines reach the successor, and its gate the only one with someone
+    // to ask: both are kept.
+    const { lineSource, approvalGate, ...freshInput } = input;
+    const kept = lineSource?.reopen !== undefined ? lineSource : undefined;
+    kept?.reopen?.();
     return runInteractiveStandaloneSession({
       ...freshInput,
+      ...(kept !== undefined ? { lineSource: kept, ...(approvalGate !== undefined ? { approvalGate } : {}) } : {}),
       continuation: result.continuation,
       ...(result.continuation.taskId !== undefined ? { taskId: result.continuation.taskId } : {}),
       ...(result.continuation.projectId !== undefined ? { projectId: result.continuation.projectId } : {}),
@@ -2400,7 +2420,11 @@ export async function finishInteractiveSession(opts: {
   let gateAnswered = false;
   let gateGreen = false;
   let gateOutcome: GateOutcome | undefined;
-  if (loopResult.runState === "done") {
+  // A fork or a rewind's rebuild is not the end of the work: it goes on in the successor, at once, and the
+  // successor's own end is gated and reviewed. Gating here would run the verification command (and the reviewer)
+  // on work that is still going on, and hold the successor up while it ran.
+  const handedOn = loopResult.forkRequested === true || loopResult.rewindRebuild !== undefined;
+  if (loopResult.runState === "done" && !handedOn) {
     const gatePolicy = resolveGatePolicy(cwd, config.gate);
     const changedPaths = sessionChangedPaths(cwd, booted.bootArtifacts.gitHeadAtBoot);
     const gate = await runSessionGate({
@@ -2448,6 +2472,7 @@ export async function finishInteractiveSession(opts: {
     edited: sessionEditedFiles(state.toolCalls),
     ...(gateOutcome !== undefined ? { gateOutcome } : {}),
     report: opts.outcomeWrite,
+    ...(handedOn ? { handedOn: true } : {}),
   });
 
   if (loopResult.runState === "done" && booted.contextStrategy.active === "continue") {
@@ -2521,7 +2546,7 @@ export async function finishInteractiveSession(opts: {
   // `ingest.ts` wrote from what actually happened, and asking "did that
   // work?" about a run the user interrupted invites a wrong answer over a
   // right one the ledger already holds.
-  if (loopResult.runState === "done" && opts.askOutcome === true && !gateAnswered) {
+  if (loopResult.runState === "done" && opts.askOutcome === true && !gateAnswered && !handedOn) {
     await askSessionOutcome({
       sessionId,
       workspace: cwd,

@@ -862,6 +862,9 @@ export class EngineServer {
         return;
       case "status":
         if (msg.ledgerSessionId !== undefined) {
+          // A fork is a new ledger session, named by the first prompt typed into it (its row's brief), not by the
+          // parent's first prompt the tab was named after: it is named afresh. A rewind's rebuild keeps its id and name.
+          if (s.summary.ledgerSessionId !== null && s.summary.ledgerSessionId !== msg.ledgerSessionId) s.summary.title = null;
           s.summary.ledgerSessionId = msg.ledgerSessionId;
           this.resuming.delete(msg.ledgerSessionId);
         }

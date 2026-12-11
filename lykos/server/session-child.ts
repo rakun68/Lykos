@@ -20,7 +20,7 @@ import { slashCandidates } from "../surface/commands.js";
 import type { AsideAnswer } from "../session/aside.js";
 import type { SessionOptions } from "../session/session-options.js";
 import { createEventUi } from "./event-ui.js";
-import { TranscriptEvents } from "./transcript-events.js";
+import { emitHistory, TranscriptEvents } from "./transcript-events.js";
 import type { ProviderAddQuestion } from "../config/provider-add.js";
 import type { ResumePreflight } from "../session/resume-preflight.js";
 import type { EventData, JobLogResult, RequestData, SessionStatus } from "./protocol.js";
@@ -68,6 +68,8 @@ export interface ChildStartParams {
 class QueuedLines implements LineSource {
   /** The client sends what a person typed, when they typed it: a prompt during a run steers it. */
   readonly live = true;
+  /** The client's input box sends whole prompts: a prompt ending in `\` (a Windows path) is sent, not held. */
+  readonly whole = true;
   private readonly lines: string[] = [];
   private readonly waiting: Array<(line: string | null) => void> = [];
   private closed = false;
@@ -102,6 +104,8 @@ class QueuedLines implements LineSource {
   }
 
   next(): Promise<string | null> {
+    // Once the client closed the session, what it typed before is not run: not by this session, not by a successor.
+    if (this.ended) return Promise.resolve(null);
     if (this.lines.length > 0) return Promise.resolve(this.lines.shift()!);
     if (this.closed) return Promise.resolve(null);
     return new Promise((resolve) => this.waiting.push(resolve));
@@ -120,10 +124,16 @@ class QueuedLines implements LineSource {
     if (!this.ended) this.closed = false;
   }
 
-  /** The client closed the session: every read from now on, a successor's too, ends. */
+  /** The client closed the session: every read from now on, a successor's too, ends, and nothing typed waits. */
   end(): void {
     this.ended = true;
+    this.lines.length = 0;
     this.close();
+  }
+
+  /** Whether the client closed the session: a fork or a rewind that has not booted yet does not boot. */
+  get isEnded(): boolean {
+    return this.ended;
   }
 }
 
@@ -220,7 +230,13 @@ export async function runSessionChild(
   let current: string | undefined;
   let aside: ((question: string) => Promise<AsideAnswer>) | undefined;
   let options: (() => SessionOptions) | undefined;
+  /** The ledger session running now: a fork's own once it booted, not the one it was forked from. */
+  let ledgerSessionId: string | undefined;
+  /** Only the first process applies the mode the client started with; a fork or a rewind keeps the project's, which `/mode` may have changed since. */
+  let launched = false;
   const emit = (data: EventData): void => send({ kind: "event", data });
+  /** One turn of the event loop: the client's messages already sent are received before it resolves. */
+  const messagesIn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
   const status = (s: SessionStatus): void => send({ kind: "status", status: s });
 
   receive((msg) => {
@@ -351,13 +367,19 @@ export async function runSessionChild(
   const ledgerPath = params.ledgerPath;
   /** One process of the session on the server's seams: a new session, or the plan a resume made. */
   const launch = async (input: { model?: string | undefined; resume?: ResumePlan }): Promise<LaunchResult> => {
+    // The client closed the session while a fork or a rewind was on its way: the successor never boots. The ended
+    // session's last steps ran without a turn of the event loop, so a close that came meanwhile is read first.
+    await messagesIn();
+    if (lines.isEnded) return { status: "ok" };
     // A fork or a rewind's successor reads what is typed next: the loop before it closed the source when it ended.
     lines.reopen();
+    const first = !launched;
+    launched = true;
     const result = await runInteractiveStandaloneSession({
       workspace: params.cwd,
       ...(ledgerPath !== undefined ? { ledgerPath } : {}),
       ...(input.model !== undefined ? { model: input.model } : {}),
-      ...(params.mode !== undefined ? { mode: params.mode } : {}),
+      ...(first && params.mode !== undefined ? { mode: params.mode } : {}),
       interactionModes: true,
       ...(input.resume?.tools !== undefined ? { tools: input.resume.tools } : {}),
       ...(input.resume !== undefined ? { resume: input.resume } : {}),
@@ -368,17 +390,31 @@ export async function runSessionChild(
       createUi: (opts, session, askAside, listOptions) => {
         aside = askAside;
         options = listOptions;
+        ledgerSessionId = session.sessionId;
         releaseGit();
         send({ kind: "status", status: "idle", ledgerSessionId: session.sessionId, model: opts.header.model });
         // The surface registered this session's skills and extension commands before it made the UI.
         emit({ type: "commands", commands: slashCandidates("/skill:").map((c) => ({ name: c.name, description: c.description, source: c.source })) });
-        return createEventUi(opts, session, { emit, status });
+        const ui = createEventUi(opts, session, { emit, status });
+        // A rewind in place shows the conversation as it now is, as a rebuild's does: what was undone leaves the tab.
+        ui.conversationReplaced = () => {
+          emit({ type: "transcript.reset" });
+          emitHistory(opts.ledgerPath, session.sessionId, emit);
+        };
+        return ui;
       },
       onReady: (h) => {
         handle = h;
         if (h.jobs !== undefined) watchJobs(h.jobs, emit);
       },
     });
+    // The session has ended: an interrupt, an aside or a list until the next one boots is not the ended one's. A
+    // double interrupt reaching its handle would close the source the successor reads.
+    handle = undefined;
+    aside = undefined;
+    options = undefined;
+    // A fork or a rewind continues in a successor: until it is idle, the session is starting, not idle.
+    if (result.status === "ok" && (result.forkRequested === true || result.rewindRebuild !== undefined) && !lines.isEnded) status("starting");
     return result.status === "ok"
       ? {
           status: "ok",
@@ -394,6 +430,9 @@ export async function runSessionChild(
     id: string,
     opts: { fork?: boolean; forkAt?: ForkAt; inputText?: string; show?: boolean; continuation?: boolean },
   ): Promise<number> => {
+    // The client closed the session before a fork or a rewind's successor was asked for: nothing is opened for it.
+    await messagesIn();
+    if (lines.isEnded) return 0;
     let refusal: string | undefined;
     let preflights = 0;
     const code = await runResume(params.cwd, ledgerPath ?? defaultLedgerPath(params.cwd), id, {
@@ -444,7 +483,7 @@ export async function runSessionChild(
   async function run(): Promise<number> {
     if (params.resume !== undefined) {
       const code = await resume(params.resume, { ...(params.fork === true ? { fork: true } : {}), show: params.history !== false });
-      if (code === 0) send({ kind: "exit", ok: true });
+      if (code === 0) send({ kind: "exit", ok: true, ...(ledgerSessionId !== undefined ? { ledgerSessionId } : {}) });
       return code;
     }
     const result = await launch(params.model !== undefined ? { model: params.model } : {});
@@ -459,7 +498,9 @@ export async function runSessionChild(
     } else if (result.rewindRebuild !== undefined && result.sessionId !== undefined) {
       code = await resume(result.sessionId, { inputText: result.rewindRebuild.inputText, continuation: true });
     }
-    if (code === 0) send({ kind: "exit", ok: true, ...(result.sessionId !== undefined ? { ledgerSessionId: result.sessionId } : {}) });
+    // The session the tab ends on: a fork or a rewind's rebuild is a later one than the session this process began.
+    const last = ledgerSessionId ?? result.sessionId;
+    if (code === 0) send({ kind: "exit", ok: true, ...(last !== undefined ? { ledgerSessionId: last } : {}) });
     return code;
   }
 }

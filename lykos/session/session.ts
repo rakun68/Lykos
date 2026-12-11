@@ -1231,10 +1231,15 @@ export async function endExtensionSession(
      * gate's verdict just used, so they print right after it.
      */
     report?: (text: string) => void;
+    /**
+     * The work goes on in a successor (a fork, a rewind's rebuild): the session's end is the successor's, so
+     * `session_end` (the reviewer) is not emitted here. What the session recorded is still written.
+     */
+    handedOn?: boolean;
   },
 ): Promise<void> {
   const host = booted.extensionHost;
-  if (!opts.isChild && host.listenerCount("session_end") > 0) {
+  if (!opts.isChild && opts.handedOn !== true && host.listenerCount("session_end") > 0) {
     const payload: SessionEndEvent = {
       sessionId: opts.sessionId,
       model: opts.model,

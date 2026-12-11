@@ -254,6 +254,11 @@ describe("a real session on the engine server", () => {
       await c.request("session.prompt", { session: first.id, text: "/undo" });
       const set = await until((e) => mine(first.id)(e) && e.data.type === "prompt.set", "prompt.set");
       assert.ok(set.data.type === "prompt.set" && set.data.text === "Reply with the word pong.");
+      // The undone turn leaves the tab, as a rebuild's does: the conversation is shown again as it now is.
+      const undone = events.find((e) => mine(first.id)(e) && e.data.type === "transcript.reset");
+      assert.ok(undone !== undefined, "the undo replaced the shown conversation");
+      assert.ok(!events.some((e) => mine(first.id)(e) && e.seq > undone.seq && e.data.type === "message.user"), "without the undone prompt");
+      assert.ok(events.some((e) => mine(first.id)(e) && e.seq > undone.seq && e.data.type === "report" && /rewound the conversation/.test(e.data.text)), "and says what it did");
       await c.request("session.prompt", { session: first.id, text: "Say it again." });
       await until((e) => mine(first.id)(e) && e.data.type === "turn.end" && events.filter((x) => mine(first.id)(x) && x.data.type === "turn.end").length === 2, "second turn.end");
       await c.request("session.close", { session: first.id });
@@ -314,14 +319,159 @@ describe("a real session on the engine server", () => {
       await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "idle", "boot");
       await c.request("session.prompt", { session: s.id, text: "Say apple." });
       await until((e) => mine(e) && e.data.type === "turn.end", "turn.end");
+      const forkAt = events.length;
       await c.request("session.prompt", { session: s.id, text: "/fork" });
       const reset = await until((e) => mine(e) && e.data.type === "transcript.reset", "transcript.reset");
+      // Between the parent's end and the fork's boot the session is starting, never idle.
+      const changeover = events.slice(forkAt).filter((e) => mine(e) && e.data.type === "session.status").map((e) => (e.data.type === "session.status" ? e.data.session.status : ""));
+      await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "session.status" && e.data.session.status === "idle", "the fork's boot");
+      const booted = events.slice(forkAt).filter((e) => mine(e) && e.data.type === "session.status").map((e) => (e.data.type === "session.status" ? e.data.session.status : ""));
+      assert.ok(changeover.includes("starting"), `starting during the changeover: ${JSON.stringify(booted)}`);
+      const since = booted.slice(booted.indexOf("starting"));
+      assert.deepEqual(since.filter((x) => x === "idle"), ["idle"], `idle only once the fork booted: ${JSON.stringify(booted)}`);
       // The fork's history follows the reset: the turn it was copied with.
       await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "message.user" && e.data.text === "Say apple.", "the fork's history");
       await new Promise((r) => setTimeout(r, 500));
       assert.ok(!events.some((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed"), `the fork ended at once:\n${logs.slice(-40).join("\n")}`);
       await c.request("session.prompt", { session: s.id, text: "What did you say?" });
       await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "message.delta" && e.data.text === "after the fork", "the fork's answer");
+      // The fork is named by its own first prompt, as its row in the history is, not by its parent's.
+      const titled = [...events].reverse().find((e) => mine(e) && e.data.type === "session.status");
+      assert.ok(titled?.data.type === "session.status" && titled.data.session.title === "What did you say?", JSON.stringify(titled?.data));
+      await c.request("session.close", { session: s.id });
+      await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed", "closed");
+      c.close();
+    } finally {
+      await server.stop("test");
+    }
+  });
+
+  it("a prompt ending in a backslash is sent as typed, not held as a line continuation", async () => {
+    const w = world();
+    model.script.set("pooled-key", [{ kind: "ok", text: "looked" }]);
+    const address = engineAddress(w.dir);
+    const logs: string[] = [];
+    const server = new EngineServer({ address, idleSeconds: 60, env: w.env, log: (l) => logs.push(l), trust: async () => "flag" });
+    await server.listen();
+    try {
+      const c = await connectEngine(address, readOrCreateKey(address));
+      const events: Event[] = [];
+      c.onEvent((e) => events.push(e));
+      const until = async (pred: (e: Event) => boolean, what: string): Promise<Event> => {
+        const deadline = Date.now() + 60_000;
+        for (;;) {
+          const hit = events.find(pred);
+          if (hit) return hit;
+          if (Date.now() > deadline) throw new Error(`no ${what} in ${JSON.stringify(events.map((e) => e.data), null, 1)}\n${logs.slice(-40).join("\n")}`);
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      };
+      await c.request("subscribe");
+      const s = await c.request<SessionSummary>("session.start", { cwd: w.workspace, model: `${PROVIDER}/m1` });
+      const mine = (e: Event) => e.session === s.id;
+      await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "idle", "boot");
+      const typed = "Look in C:\\temp\\";
+      await c.request("session.prompt", { session: s.id, text: typed });
+      await until((e) => mine(e) && e.data.type === "turn.end", "the turn");
+      const said = events.filter((e) => mine(e) && e.data.type === "message.user").map((e) => (e.data.type === "message.user" ? e.data.text : ""));
+      assert.deepEqual(said, [typed]);
+      assert.ok(model.bodies.some((b) => b.includes("Look in C:\\\\temp\\\\")), "the model is sent the backslash");
+      await c.request("session.close", { session: s.id });
+      await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed", "closed");
+      c.close();
+    } finally {
+      await server.stop("test");
+    }
+  });
+
+  it("a session closed while its fork is on the way runs nothing typed before the close", async () => {
+    const w = world();
+    model.script.set("pooled-key", [
+      { kind: "ok", text: "apple" },
+      { kind: "ok", text: "should never be asked" },
+    ]);
+    const address = engineAddress(w.dir);
+    const logs: string[] = [];
+    const server = new EngineServer({ address, idleSeconds: 60, env: w.env, log: (l) => logs.push(l), trust: async () => "flag" });
+    await server.listen();
+    try {
+      const c = await connectEngine(address, readOrCreateKey(address));
+      const events: Event[] = [];
+      c.onEvent((e) => events.push(e));
+      const until = async (pred: (e: Event) => boolean, what: string): Promise<Event> => {
+        const deadline = Date.now() + 60_000;
+        for (;;) {
+          const hit = events.find(pred);
+          if (hit) return hit;
+          if (Date.now() > deadline) throw new Error(`no ${what} in ${JSON.stringify(events.map((e) => e.data), null, 1)}\n${logs.slice(-40).join("\n")}`);
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      };
+      await c.request("subscribe");
+      const s = await c.request<SessionSummary>("session.start", { cwd: w.workspace, model: `${PROVIDER}/m1` });
+      const mine = (e: Event) => e.session === s.id;
+      await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "idle", "boot");
+      await c.request("session.prompt", { session: s.id, text: "Say apple." });
+      await until((e) => mine(e) && e.data.type === "turn.end", "turn.end");
+      const asked = model.bodies.length;
+      // Sent together, as a person typing on and closing the tab at once: all three reach the child before it is done.
+      await Promise.all([
+        c.request("session.prompt", { session: s.id, text: "/fork" }),
+        c.request("session.prompt", { session: s.id, text: "Are you there?" }),
+        c.request("session.close", { session: s.id }),
+      ]);
+      await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed", "closed");
+      assert.equal(model.bodies.length, asked, "the line typed before the close reached no model");
+      const ledger = await openLedger(defaultLedgerPath(w.workspace));
+      try {
+        // A close that reaches the child after the fork began to boot ends it at once: it ran nothing.
+        const n = (ledger.db.prepare("SELECT COUNT(*) AS n FROM calls").get() as { n: number }).n;
+        assert.equal(n, 1, "the parent's one call, and no other");
+      } finally {
+        ledger.close();
+      }
+      c.close();
+    } finally {
+      await server.stop("test");
+    }
+  });
+
+  it("a fork keeps the mode /mode switched to, not the one the tab started with", async () => {
+    const w = world();
+    model.script.set("pooled-key", [{ kind: "ok", text: "apple" }]);
+    const address = engineAddress(w.dir);
+    const logs: string[] = [];
+    const server = new EngineServer({ address, idleSeconds: 60, env: w.env, log: (l) => logs.push(l), trust: async () => "flag" });
+    await server.listen();
+    try {
+      const c = await connectEngine(address, readOrCreateKey(address));
+      const events: Event[] = [];
+      c.onEvent((e) => events.push(e));
+      const until = async (pred: (e: Event) => boolean, what: string): Promise<Event> => {
+        const deadline = Date.now() + 60_000;
+        for (;;) {
+          const hit = events.find(pred);
+          if (hit) return hit;
+          if (Date.now() > deadline) throw new Error(`no ${what} in ${JSON.stringify(events.map((e) => e.data), null, 1)}\n${logs.slice(-40).join("\n")}`);
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      };
+      await c.request("subscribe");
+      const s = await c.request<SessionSummary>("session.start", { cwd: w.workspace, model: `${PROVIDER}/m1`, mode: "manual" });
+      const mine = (e: Event) => e.session === s.id;
+      await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "idle", "boot");
+      await c.request("session.prompt", { session: s.id, text: "/mode auto" });
+      await c.request("session.prompt", { session: s.id, text: "Say apple." });
+      await until((e) => mine(e) && e.data.type === "turn.end", "turn.end");
+      await c.request("session.prompt", { session: s.id, text: "/fork" });
+      const reset = await until((e) => mine(e) && e.data.type === "transcript.reset", "transcript.reset");
+      await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "session.status" && e.data.session.status === "idle", "the fork's boot");
+      await c.request("session.prompt", { session: s.id, text: "/mode" });
+      const said = await until(
+        (e) => mine(e) && e.seq > reset.seq && (e.data.type === "system" || e.data.type === "report") && /interaction mode is/.test(e.data.text),
+        "the fork's mode",
+      );
+      assert.ok((said.data.type === "system" || said.data.type === "report") && /interaction mode is Auto/.test(said.data.text), JSON.stringify(said.data));
       await c.request("session.close", { session: s.id });
       await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed", "closed");
       c.close();
