@@ -5,7 +5,9 @@
 // disk, the ledger rows, `lykos sessions`, `lykos show` and the task's sum.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { AutoApproveGate } from "../gate/approval.js";
 import { openLedgerSync } from "../ledger/use.js";
@@ -15,7 +17,7 @@ import { runResume } from "./resume.js";
 import { runSessions } from "./sessions.js";
 import { runShow } from "./show.js";
 import { listTasks } from "./task.js";
-import { captureStdout, reply, say, SCRIPTED_MODEL, scriptedWorld, type ModelContext, type ScriptStep } from "./scripted-session.js";
+import { call, captureStdout, reply, say, SCRIPTED_MODEL, scriptedWorld, type ModelContext, type ScriptStep } from "./scripted-session.js";
 
 class Lines implements LineSource {
   constructor(private readonly lines: string[]) {}
@@ -48,7 +50,7 @@ async function teed<T>(fn: () => Promise<T>): Promise<{ value: T; out: string }>
   }
 }
 
-async function forkScenario(parentLines: string[], parentScript: ScriptStep[]) {
+async function forkScenario(parentLines: string[], parentScript: ScriptStep[], forkLines = ["third: in the fork", "/exit"]) {
   let forkFirst: ModelContext | undefined;
   const world = await scriptedWorld({
     script: [
@@ -86,7 +88,7 @@ async function forkScenario(parentLines: string[], parentScript: ScriptStep[]) {
         : {}),
       yes: true,
       launch: async (input) => {
-        const result = await session(["third: in the fork", "/exit"], input.resume);
+        const result = await session([...forkLines], input.resume);
         if (result.status !== "ok") return { status: "error", message: result.message };
         forkId = result.sessionId;
         return { status: "ok", sessionId: result.sessionId };
@@ -113,6 +115,7 @@ async function forkScenario(parentLines: string[], parentScript: ScriptStep[]) {
     forkFirst: forkFirst!,
     parentTranscriptBefore: parentTranscript,
     parentTranscriptAfter: () => readFileSync(transcriptFilePath(world.ledgerPath, parentId)),
+    forkOut: forked.out,
     row,
     sessions: () => {
       let text = "";
@@ -187,6 +190,19 @@ describe("fork a session (T266)", () => {
     assert.doesNotMatch(sent, /undo me/, "the reverted turn is not carried");
   });
 
+  it("a fork after an undo has nothing to redo: the undone turn stayed in the parent", async () => {
+    const f = await forkScenario(
+      ["first: keep", "second: undo me", "/undo", "/fork"],
+      [reply(say("one")), reply(say("undone"))],
+      ["/redo", "third: in the fork", "/exit"],
+    );
+    assert.match(f.forkOut, /nothing to redo/);
+    assert.doesNotMatch(f.forkOut, /redid/);
+    const sent = JSON.stringify(f.forkFirst.messages);
+    assert.match(sent, /first: keep/);
+    assert.doesNotMatch(sent, /undo me/, "the undone turn is not carried, and no redo put it back");
+  });
+
   it("lykos resume --fork on an ended session carries only the active branch, not the turns a rewind undid", async () => {
     const f = await forkScenario(
       ["first: keep", "second: undo me", "/rewind", "2", "2", "second: instead", "/exit"],
@@ -201,5 +217,101 @@ describe("fork a session (T266)", () => {
     assert.doesNotMatch(sent, /undo me/, "the undone turn is not carried");
     assert.ok(f.parentTranscriptAfter().equals(f.parentTranscriptBefore));
     assert.equal(f.row(f.forkId).forked_from_turn, 2, "the last turn on the active branch");
+  });
+});
+
+describe("a session that makes no call records none (AGENTS.md rule 4)", () => {
+  it("a fork left before anything is typed has its row and no calls row, not a zero-token one", async () => {
+    const world = await scriptedWorld({ script: [reply(say("one"))] });
+    const run = (lines: string[], resume?: Parameters<typeof runInteractiveStandaloneSession>[0]["resume"]) =>
+      runInteractiveStandaloneSession({
+        workspace: world.workspace,
+        ledgerPath: world.ledgerPath,
+        model: SCRIPTED_MODEL,
+        nativeProviders: [world.provider],
+        lineSource: new Lines(lines),
+        approvalGate: new AutoApproveGate(),
+        askOutcome: false,
+        ...(resume !== undefined ? { resume } : {}),
+      });
+    const parent = await teed(() => run(["first: hello", "/fork"]));
+    const parentId = parent.value.status === "ok" ? parent.value.sessionId : "";
+    let forkId = "";
+    const forked = await teed(() =>
+      runResume(world.workspace, world.ledgerPath, parentId, {
+        fork: true,
+        yes: true,
+        launch: async (input) => {
+          const result = await run(["/exit"], input.resume);
+          if (result.status !== "ok") return { status: "error", message: result.message };
+          forkId = result.sessionId;
+          return { status: "ok", sessionId: result.sessionId };
+        },
+      }),
+    );
+    world.check();
+    assert.equal(forked.value, 0, forked.out);
+    const ledger = openLedgerSync(world.ledgerPath);
+    try {
+      const row = ledger.db.prepare("SELECT ended_utc FROM sessions WHERE id = ?").get(forkId) as { ended_utc: string | null } | undefined;
+      assert.ok(row?.ended_utc, "the fork has its own ended row");
+      const calls = ledger.db.prepare("SELECT COUNT(*) AS n FROM calls WHERE session_id = ?").get(forkId) as { n: number };
+      assert.equal(calls.n, 0, "no call, no row");
+      const parentCalls = ledger.db.prepare("SELECT COUNT(*) AS n FROM calls WHERE session_id = ?").get(parentId) as { n: number };
+      assert.equal(parentCalls.n, 1, "the parent's one call is its one row");
+    } finally {
+      ledger.close();
+    }
+    assert.match(forked.out, /no call was made, so what it sends is unmeasured/);
+    assert.doesNotMatch(forked.out, /actually sent 0 tokens/);
+  });
+});
+
+/** A YAML single-quoted scalar: quotes inside are doubled. */
+function yamlQuoted(text: string): string {
+  return `'${text.replace(/'/g, "''")}'`;
+}
+
+describe("a fork hands the work on: the parent's end is not gated", () => {
+  it("the verification command runs once, at the fork's end, not at the parent's /fork too", async () => {
+    // The command counts its runs in a file outside the tree, which the gate itself would otherwise see change.
+    const runs = join(mkdtempSync(join(tmpdir(), "lykos-fork-gate-")), "runs.txt");
+    const world = await scriptedWorld({
+      config: `gate:\n  command: ${yamlQuoted(`node -e "require('fs').appendFileSync('${runs.replace(/\\/g, "/")}', 'x')"`)}\n`,
+      script: [
+        reply(call("write", { path: "a.txt", content: "a\n" })),
+        reply(say("written")),
+        reply(call("write", { path: "b.txt", content: "b\n" })),
+        reply(say("written in the fork")),
+      ],
+    });
+    const run = (lines: string[], resume?: Parameters<typeof runInteractiveStandaloneSession>[0]["resume"]) =>
+      runInteractiveStandaloneSession({
+        workspace: world.workspace,
+        ledgerPath: world.ledgerPath,
+        model: SCRIPTED_MODEL,
+        nativeProviders: [world.provider],
+        lineSource: new Lines(lines),
+        approvalGate: new AutoApproveGate(),
+        askOutcome: false,
+        ...(resume !== undefined ? { resume } : {}),
+      });
+    const parent = await teed(() => run(["first: write a.txt", "/fork"]));
+    assert.equal(parent.value.status, "ok", parent.out);
+    const parentId = parent.value.status === "ok" ? parent.value.sessionId : "";
+    assert.equal(existsSync(runs) ? readFileSync(runs, "utf8") : "", "", `the parent's /fork ran no gate:\n${parent.out}`);
+    const forked = await teed(() =>
+      runResume(world.workspace, world.ledgerPath, parentId, {
+        fork: true,
+        yes: true,
+        launch: async (input) => {
+          const result = await run(["second: write b.txt", "/exit"], input.resume);
+          return result.status === "ok" ? { status: "ok", sessionId: result.sessionId } : { status: "error", message: result.message };
+        },
+      }),
+    );
+    world.check();
+    assert.equal(forked.value, 0, forked.out);
+    assert.equal(readFileSync(runs, "utf8"), "x", `the fork's end is gated, once:\n${forked.out}`);
   });
 });

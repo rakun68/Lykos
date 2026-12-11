@@ -99,8 +99,8 @@ pub enum Then {
     LoginStatus(String),
     /// `session.preview`: what a new session would offer, for the lists before one runs.
     Preview,
-    /// `permissions.get` / `permissions.set`: persisted project permissions.
-    Permissions,
+    /// `permissions.get` / `permissions.set`: persisted project permissions, of this directory.
+    Permissions(String),
     /// `permissions.get` for the footer's mode badge only: a failure shows no toast, the badge just stays as it was.
     Mode(String),
     /// `workspace.trust`: the user confirmed trusting the workspace from the TUI.
@@ -347,6 +347,9 @@ pub struct App {
     drafts: BTreeMap<String, String>,
     /// Tabs opened on an existing session (reopened, watched, moved): the next session's picks are not theirs.
     existing: BTreeSet<String>,
+    /// Sessions that have run (been idle, running or waiting): one that ends while it starts again, as a fork or a
+    /// rewind's successor does, keeps its tab and the reason it shows. Only one that never ran closes into a toast.
+    ran: BTreeSet<String>,
     pub link: Link,
     /// The last thing that went wrong, shown until the next prompt.
     pub notice: Option<String>,
@@ -446,6 +449,8 @@ pub struct App {
     pub permissions_error: Option<String>,
     /// The permission mode of a project, `(directory, mode)`: the badge at the right of the prompt's last line.
     pub mode: Option<(String, String)>,
+    /// The directory whose mode is being asked, so a change of tab or session asks it once.
+    mode_asked: Option<String>,
     /// The session tabs as last drawn: each one's columns on the top row, and its session.
     pub tab_hits: RefCell<Vec<(u16, u16, String)>>,
     /// Where the last frame drew the popups, the completion and a request, for the mouse (`mouse.rs`).
@@ -550,6 +555,7 @@ impl App {
             queue_owner: None,
             drafts: BTreeMap::new(),
             existing: BTreeSet::new(),
+            ran: BTreeSet::new(),
             link: Link::Connecting,
             notice: None,
             scroll: 0,
@@ -605,6 +611,7 @@ impl App {
             permissions: None,
             permissions_error: None,
             mode: None,
+            mode_asked: None,
             tab_hits: RefCell::new(Vec::new()),
             hits: RefCell::new(crate::mouse::Hits::default()),
             mouse_skip: None,
@@ -919,7 +926,9 @@ impl App {
                 self.queue.insert(0, format!("/specialist {name}"));
             }
         }
-        self.flush()
+        let mut out = self.flush();
+        out.extend(self.mode_refresh());
+        out
     }
 
     /// Shows another open session: its tab, its transcript from the newest row, and its lists.
@@ -938,22 +947,33 @@ impl App {
         }
         let mut out: Vec<Action> = self.live().map(|session| vec![Action::Options { session, wake: false }]).unwrap_or_default();
         // A tab on another project shows that project's mode.
-        if self.mode.as_ref().is_some_and(|(dir, _)| *dir != self.work_dir()) {
-            out.push(self.mode_call());
-        }
+        out.extend(self.mode_refresh());
         out
     }
 
     /// Asks the shown project's permission mode, for the badge.
-    fn mode_call(&self) -> Action {
+    fn mode_call(&mut self) -> Action {
         let dir = self.work_dir();
+        self.mode_asked = Some(dir.clone());
         Action::Call { method: "permissions.get", params: json!({ "cwd": dir }), then: Then::Mode(dir) }
+    }
+
+    /// Asks the shown project's mode when the badge does not know it and has not asked: after the shown session,
+    /// its directory, or the tab changed. Comparing two short strings, so it runs on every such change.
+    fn mode_refresh(&mut self) -> Vec<Action> {
+        let here = self.current().map_or(self.cwd.as_str(), |s| s.summary.cwd.as_str());
+        let known = self.mode.as_ref().is_some_and(|(dir, _)| same_dir(dir, here));
+        let asked = self.mode_asked.as_deref().is_some_and(|dir| same_dir(dir, here));
+        if known || asked || self.link != Link::Ready {
+            return Vec::new();
+        }
+        vec![self.mode_call()]
     }
 
     /// The permission mode of the project shown, once read: what the badge names.
     pub fn mode_now(&self) -> Option<&str> {
         let here = self.current().map_or(self.cwd.as_str(), |s| s.summary.cwd.as_str());
-        self.mode.as_ref().filter(|(dir, _)| dir == here).map(|(_, m)| m.as_str())
+        self.mode.as_ref().filter(|(dir, _)| same_dir(dir, here)).map(|(_, m)| m.as_str())
     }
 
     /// An undone prompt comes back ahead of anything typed since.
@@ -1071,6 +1091,10 @@ impl App {
 
     fn handle_event(&mut self, event: &Event) -> Vec<Action> {
         let mut out = self.apply_event(event);
+        // The shown session said where it works (the server's spelling of it, a worktree): the badge is that project's.
+        if matches!(event.data, EventData::SessionStatus { .. }) && self.session.as_ref() == Some(&event.session) {
+            out.extend(self.mode_refresh());
+        }
         // `/mode`, `/permissions mode` or a plan's exit switched the mode, and saved it for the project: the badge reads it.
         if let EventData::System { text } = &event.data {
             if text.starts_with("mode: ") || text.starts_with("permission mode is now ") {
@@ -1097,8 +1121,9 @@ impl App {
             self.selection = None;
         }
         // A session that ends before it ever ran leaves no tab behind: why it could not start is a toast.
+        let never_ran = was_starting && !self.ran.contains(&event.session);
         if let EventData::System { text } = &event.data {
-            if was_starting {
+            if never_ran {
                 self.start_error = Some(text.clone());
             }
         }
@@ -1107,12 +1132,26 @@ impl App {
             self.opened.remove(&event.session);
             if mine {
                 self.scroll = 0;
+                self.jumped.set(None);
+                self.jump.set(None);
                 self.selection = None;
                 self.nav = None;
             }
         }
         if let EventData::SessionStatus { session } = &event.data {
-            if was_starting && session.status == SessionStatus::Closed {
+            // Idle after starting is a booted process; idle at first is a session opened from the list, not yet run.
+            match session.status {
+                SessionStatus::Running | SessionStatus::Waiting | SessionStatus::Idle if was_starting || session.status != SessionStatus::Idle => {
+                    if !self.ran.contains(&event.session) {
+                        self.ran.insert(event.session.clone());
+                    }
+                }
+                SessionStatus::Closed => {
+                    self.ran.remove(&event.session);
+                }
+                _ => {}
+            }
+            if never_ran && session.status == SessionStatus::Closed {
                 let why = self.start_error.take().unwrap_or_else(|| "The session could not start".into());
                 self.toast(ToastKind::Error, why);
                 let next = self.tabs.close(&event.session);
@@ -1825,11 +1864,15 @@ impl App {
             Then::Quiet => {}
             Then::JobLog(id) => self.on_job_log(&id, Ok(v)),
             Then::Mode(dir) => {
-                if let Some(mode) = v["mode"].as_str() {
+                if self.mode_asked.as_deref() == Some(dir.as_str()) {
+                    self.mode_asked = None;
+                }
+                // A late answer for a project no longer shown is not this one's badge: that one is asked when shown again.
+                if let Some(mode) = v["mode"].as_str().filter(|_| same_dir(&dir, &self.work_dir())) {
                     self.mode = Some((dir, mode.to_string()));
                 }
             }
-            Then::Permissions => {
+            Then::Permissions(dir) => {
                 let state = PermissionsState {
                     mode: v["mode"].as_str().unwrap_or("manual").to_string(),
                     outside_read: v["outside"]["read"].as_str().unwrap_or("ask").to_string(),
@@ -1837,7 +1880,11 @@ impl App {
                     extra_dirs: serde_json::from_value(v["extraDirs"].clone()).unwrap_or_default(),
                     allow: serde_json::from_value(v["allow"].clone()).unwrap_or_default(),
                 };
-                self.mode = Some((self.work_dir(), state.mode.clone()));
+                // Another project's settings, for a tab no longer shown: the badge and the popup are this one's.
+                if !same_dir(&dir, &self.work_dir()) {
+                    return Vec::new();
+                }
+                self.mode = Some((dir, state.mode.clone()));
                 self.permissions = Some(state);
                 self.permissions_error = None;
                 let n = self.permission_rows().len();
@@ -1870,9 +1917,14 @@ impl App {
             Then::Skills => {
                 self.skill_list.get_or_insert_with(Vec::new);
             }
-            Then::Mode(_) => {}
+            Then::Mode(dir) => {
+                // Asked again the next time that project is shown.
+                if self.mode_asked.as_deref() == Some(dir.as_str()) {
+                    self.mode_asked = None;
+                }
+            }
             // Never a made-up Manual with empty lists: the popup says the settings could not be read or saved.
-            Then::Permissions => {
+            Then::Permissions(_) => {
                 self.permissions_error = Some(e.to_string());
                 self.toast(ToastKind::Error, format!("Permissions: {e}"));
             }
@@ -1954,7 +2006,7 @@ impl App {
             "session.new" => {
                 self.session = None;
                 self.scroll = 0;
-                Vec::new()
+                self.mode_refresh()
             }
             "session.list" => self.open_sessions(false),
             "open.menu" => self.open_sessions(true),
@@ -1975,7 +2027,10 @@ impl App {
                 let next = self.tabs.close(&id);
                 self.session = None;
                 self.prune();
-                self.show(next)
+                let mut out = self.show(next);
+                // The last tab closed shows the launch directory's mode.
+                out.extend(self.mode_refresh());
+                out
             }
             "session.tab.reopen" => {
                 let next = self.tabs.reopen();
@@ -1992,7 +2047,7 @@ impl App {
             "session.rename" => match self.ledger_id() {
                 Some(id) => {
                     let text = self.current().and_then(|s| s.summary.title.clone()).unwrap_or_default();
-                    self.dialog = Some(Dialog::Input { title: "Rename session".into(), text, purpose: Purpose::Rename { id, cwd: self.cwd.clone(), all: None } });
+                    self.dialog = Some(Dialog::Input { title: "Rename session".into(), text, purpose: Purpose::Rename { id, cwd: self.work_dir(), all: None } });
                     Vec::new()
                 }
                 None => self.need_session(),
@@ -2019,7 +2074,7 @@ impl App {
             "session.export" => match self.ledger_id() {
                 Some(id) => {
                     let file = format!("session-{id}.md");
-                    vec![Action::Call { method: "session.export", params: json!({ "cwd": self.cwd, "ledgerSessionId": id, "file": file }), then: Then::Exported }]
+                    vec![Action::Call { method: "session.export", params: json!({ "cwd": self.work_dir(), "ledgerSessionId": id, "file": file }), then: Then::Exported }]
                 }
                 None => self.need_session(),
             },
@@ -3598,7 +3653,8 @@ impl App {
         // What another project's popup read is not this one's.
         self.permissions = None;
         self.permissions_error = None;
-        vec![Action::Call { method: "permissions.get", params: json!({ "cwd": self.work_dir() }), then: Then::Permissions }]
+        let dir = self.work_dir();
+        vec![Action::Call { method: "permissions.get", params: json!({ "cwd": dir }), then: Then::Permissions(dir) }]
     }
 
     /// The interactive rows of `Dialog::Permissions`, in display order.
@@ -3621,7 +3677,8 @@ impl App {
     /// Persists a `/permissions <args>` change through the server, which hands it to every running session of the
     /// project at once (never as a prompt, which would wait behind a turn).
     fn set_permission(&mut self, args: String) -> Vec<Action> {
-        vec![Action::Call { method: "permissions.set", params: json!({ "cwd": self.work_dir(), "args": args }), then: Then::Permissions }]
+        let dir = self.work_dir();
+        vec![Action::Call { method: "permissions.set", params: json!({ "cwd": dir, "args": args }), then: Then::Permissions(dir) }]
     }
 
     fn permissions_key(&mut self, key: &KeyEvent, ids: &[&str], mut selected: usize, mut confirm: Option<String>) -> Vec<Action> {
@@ -3880,6 +3937,18 @@ pub(crate) fn owner_label(origin: &str) -> Option<&'static str> {
         "run" => Some("lykos run"),
         _ => None,
     }
+}
+
+/// Two spellings of one directory: `\\` and `/` alike, a trailing separator or none, and on Windows any case. The
+/// server resolves a session's directory, so it may not be spelled as the TUI was given it. Allocates nothing.
+pub fn same_dir(a: &str, b: &str) -> bool {
+    let trim = |s: &str| s.trim_end_matches(['/', '\\']).len();
+    let (a, b) = (&a[..trim(a)], &b[..trim(b)]);
+    let norm = |c: char| {
+        let c = if c == '\\' { '/' } else { c };
+        if cfg!(windows) { c.to_ascii_lowercase() } else { c }
+    };
+    a.chars().map(norm).eq(b.chars().map(norm))
 }
 
 fn today_utc() -> String {
@@ -4980,6 +5049,118 @@ mod tests {
         assert!(app.tabs.open.is_empty());
         assert_eq!(app.session, None);
         assert!(app.toasts.iter().any(|t| t.text.contains("unknown model")));
+    }
+
+    /// A session's status as the server sends it: in `cwd`, as the server spelled it.
+    fn status_in(app: &mut App, id: &str, seq: u64, status: SessionStatus, cwd: &str) -> Vec<Action> {
+        let mut data = summary(id, Some("L1"), status);
+        if let EventData::SessionStatus { session } = &mut data {
+            session.cwd = cwd.into();
+        }
+        event(app, id, seq, data)
+    }
+
+    #[test]
+    fn a_fork_that_cannot_start_keeps_its_tab_and_says_why_in_it() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        status(&mut app, 3, SessionStatus::Idle);
+        // The parent ended into its fork, and the fork was refused.
+        status(&mut app, 4, SessionStatus::Starting);
+        event(&mut app, "s1", 5, EventData::System { text: "the session could not start: snapshot-captured".into() });
+        status(&mut app, 6, SessionStatus::Closed);
+        assert_eq!(app.tabs.open, ["s1"]);
+        assert_eq!(app.session.as_deref(), Some("s1"));
+        assert!(app.current().unwrap().items.iter().any(|i| matches!(i, Item::System(t) if t.contains("snapshot-captured"))));
+        assert!(!app.toasts.iter().any(|t| t.text.contains("snapshot-captured")), "no toast for a tab that stays");
+    }
+
+    #[test]
+    fn a_reset_drops_where_the_timeline_jumped() {
+        let mut app = idle();
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "first prompt".into() });
+        event(&mut app, "s1", 3, EventData::MessageDelta { text: "answer".into() });
+        app.jumped.set(Some(7));
+        app.jump.set(Some(0));
+        event(&mut app, "s1", 4, EventData::TranscriptReset);
+        assert_eq!(app.jumped.get(), None);
+        assert_eq!(app.jump.get(), None);
+        assert_eq!(app.scroll_now(), 0);
+    }
+
+    #[test]
+    fn the_mode_badge_follows_the_shown_project_whatever_its_spelling() {
+        let mut app = App::new("C:/w/".into());
+        let asked = calls(&app.connected());
+        assert_eq!(asked, [("permissions.get", json!({ "cwd": "C:/w/" }))]);
+        app.on_reply(Then::Mode("C:/w/".into()), Ok(json!({ "mode": "auto" })));
+        app.started("s1".into());
+        // The server resolved the directory: another spelling of the same one asks nothing and keeps the badge.
+        let out = status_in(&mut app, "s1", 1, SessionStatus::Idle, if cfg!(windows) { "c:\\w" } else { "C:/w" });
+        assert!(calls(&out).is_empty(), "{out:?}");
+        assert_eq!(app.mode_now(), Some("auto"));
+        // A session in another directory asks for that one's, once.
+        app.started("s2".into());
+        let out = status_in(&mut app, "s2", 1, SessionStatus::Idle, "/t/one");
+        assert_eq!(calls(&out), [("permissions.get", json!({ "cwd": "/t/one" }))]);
+        assert_eq!(app.mode_now(), None, "not known yet");
+        assert!(calls(&status_in(&mut app, "s2", 2, SessionStatus::Running, "/t/one")).is_empty(), "asked already");
+        app.on_reply(Then::Mode("/t/one".into()), Ok(json!({ "mode": "manual" })));
+        assert_eq!(app.mode_now(), Some("manual"));
+        // Back on the first tab, the badge reads its project again.
+        let out = app.run("session.tab.previous", Instant::now(), 10).unwrap();
+        assert_eq!(calls(&out).iter().filter(|(m, _)| *m == "permissions.get").count(), 1, "{out:?}");
+        app.on_reply(Then::Mode(app.work_dir()), Ok(json!({ "mode": "auto" })));
+        assert_eq!(app.mode_now(), Some("auto"));
+        // A new session shows the launch directory's mode: asked again when it is not the one known.
+        app.run("session.tab.next", Instant::now(), 10).unwrap();
+        app.on_reply(Then::Mode("/t/one".into()), Ok(json!({ "mode": "manual" })));
+        let out = app.run("session.new", Instant::now(), 10).unwrap();
+        assert_eq!(calls(&out), [("permissions.get", json!({ "cwd": "C:/w/" }))]);
+    }
+
+    #[test]
+    fn a_late_mode_answer_for_a_project_no_longer_shown_leaves_the_badge() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.started("s2".into());
+        status_in(&mut app, "s2", 1, SessionStatus::Idle, "/t/one");
+        app.on_reply(Then::Mode("/t/one".into()), Ok(json!({ "mode": "auto" })));
+        assert_eq!(app.mode_now(), Some("auto"));
+        // The launch directory's answer, asked before the tab moved, arrives last.
+        app.on_reply(Then::Mode("/w".into()), Ok(json!({ "mode": "manual" })));
+        assert_eq!(app.mode_now(), Some("auto"));
+    }
+
+    #[test]
+    fn a_failed_mode_read_is_asked_again_when_the_project_is_shown_again() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.on_reply(Then::Mode("/w".into()), Err("no server".into()));
+        assert_eq!(app.mode_now(), None);
+        let out = app.run("session.new", Instant::now(), 10).unwrap();
+        assert_eq!(calls(&out), [("permissions.get", json!({ "cwd": "/w" }))]);
+    }
+
+    #[test]
+    fn a_permissions_reply_is_filed_under_the_project_it_was_asked_for() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.on_reply(Then::Mode("/w".into()), Ok(json!({ "mode": "manual" })));
+        app.on_reply(Then::Permissions("/elsewhere".into()), Ok(json!({ "mode": "auto", "outside": { "read": "ask", "write": "ask" }, "extraDirs": [], "allow": [] })));
+        assert_eq!(app.mode_now(), Some("manual"), "the other project's mode is not this one's");
+    }
+
+    #[test]
+    fn rename_and_export_name_the_shown_sessions_directory() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.started("s1".into());
+        status_in(&mut app, "s1", 1, SessionStatus::Idle, "/t/one");
+        let out = app.run("session.export", Instant::now(), 10).unwrap();
+        assert_eq!(calls(&out), [("session.export", json!({ "cwd": "/t/one", "ledgerSessionId": "L1", "file": "session-L1.md" }))]);
+        app.run("session.rename", Instant::now(), 10).unwrap();
+        assert!(matches!(&app.dialog, Some(Dialog::Input { purpose: Purpose::Rename { cwd, .. }, .. }) if cwd == "/t/one"));
     }
 
     fn calls(out: &[Action]) -> Vec<(&'static str, Value)> {

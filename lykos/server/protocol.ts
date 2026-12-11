@@ -234,6 +234,8 @@ export type EventData =
   | { type: "turn.end" }
   /** A fork or a rewind continued in a successor: what the tab shows is replaced by the history that follows. */
   | { type: "transcript.reset" }
+  /** The history a `transcript.reset` announced has all been sent: what follows is new. */
+  | { type: "transcript.replayed" }
   | { type: "system"; text: string }
   /** A compaction began or ended. An end carries the summary the model is sent in place of what it cut, or why it has none. */
   | { type: "compaction"; phase: "start" | "end"; aborted?: boolean; error?: string; summary?: string }

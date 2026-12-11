@@ -10,7 +10,11 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { call, reply, runScriptedSession, say, type ScriptedSession, type ScriptedSessionOptions } from "./scripted-session.js";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { AutoApproveGate, type ApprovalDecision, type ApprovalRequest } from "../gate/approval.js";
+import { runInteractiveStandaloneSession, type LineSource } from "../session/interactive.js";
+import { call, reply, runScriptedSession, say, SCRIPTED_MODEL, scriptedWorld, type ScriptedSession, type ScriptedSessionOptions } from "./scripted-session.js";
 
 /** One turn that opens a two-item list and changes a file — continuation's preconditions — then a finish. */
 const TURN_ONE = reply(
@@ -110,5 +114,62 @@ describe("context strategy (T150)", () => {
     assert.match(stderr, /needs the lykos-continuation extension, which is not declared/);
     assert.equal(run.unusedSteps, 0);
     assert.equal(sessions(run).length, 1);
+  });
+});
+
+/** A source the engine server's shape: lines as typed, closed when a loop ends, and open again for a successor. */
+class ReopenableLines implements LineSource {
+  private closed = false;
+  reopened = 0;
+  constructor(private readonly lines: string[]) {}
+  async next(): Promise<string | null> {
+    if (this.closed) return null;
+    return this.lines.shift() ?? null;
+  }
+  close(): void {
+    this.closed = true;
+  }
+  reopen(): void {
+    this.closed = false;
+    this.reopened += 1;
+  }
+}
+
+describe("an interactive continuation keeps a source that can be read again (the engine server's)", () => {
+  it("the successor reads what is typed next from the same source, and asks the same gate", { timeout: 90_000 }, async () => {
+    const world = await scriptedWorld({
+      files: { "package.json": "{}\n" },
+      config: config("continue"),
+      script: [
+        TURN_ONE,
+        reply(call("write", { path: "b.txt", content: "b\n" }), call("todo", { done: [1, 2] })),
+        reply(say("done")),
+        reply(say("answered after the continuation")),
+      ],
+    });
+    const lines = new ReopenableLines(["write a.txt and b.txt", "and now?", "/exit"]);
+    let asked = 0;
+    class CountingGate extends AutoApproveGate {
+      override request(req: ApprovalRequest): Promise<ApprovalDecision> {
+        asked += 1;
+        return super.request(req);
+      }
+    }
+    const counting = new CountingGate();
+    const result = await runInteractiveStandaloneSession({
+      workspace: world.workspace,
+      ledgerPath: world.ledgerPath,
+      model: SCRIPTED_MODEL,
+      nativeProviders: [world.provider],
+      lineSource: lines,
+      approvalGate: counting,
+      askOutcome: false,
+    });
+    world.check();
+    assert.equal(result.status, "ok", JSON.stringify(result));
+    assert.equal(world.unusedSteps(), 0, "the successor read the next line from the same source");
+    assert.ok(lines.reopened >= 1);
+    assert.ok(asked >= 2, `the successor's write asked the same gate (${asked} checks)`);
+    assert.equal(readFileSync(join(world.workspace, "b.txt"), "utf8").replace(/\r\n/g, "\n"), "b\n");
   });
 });
