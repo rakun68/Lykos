@@ -101,6 +101,8 @@ pub enum Then {
     Preview,
     /// `permissions.get` / `permissions.set`: persisted project permissions.
     Permissions,
+    /// `permissions.get` for the footer's mode badge only: a failure shows no toast, the badge just stays as it was.
+    Mode(String),
     /// `workspace.trust`: the user confirmed trusting the workspace from the TUI.
     Trusted,
 }
@@ -442,6 +444,8 @@ pub struct App {
     /// Why the last `permissions.get`/`permissions.set` failed: shown in the popup over what it last read, which then
     /// may no longer be what the project has.
     pub permissions_error: Option<String>,
+    /// The permission mode of a project, `(directory, mode)`: the badge at the right of the prompt's last line.
+    pub mode: Option<(String, String)>,
     /// The session tabs as last drawn: each one's columns on the top row, and its session.
     pub tab_hits: RefCell<Vec<(u16, u16, String)>>,
     /// Where the last frame drew the popups, the completion and a request, for the mouse (`mouse.rs`).
@@ -600,6 +604,7 @@ impl App {
             picker: None,
             permissions: None,
             permissions_error: None,
+            mode: None,
             tab_hits: RefCell::new(Vec::new()),
             hits: RefCell::new(crate::mouse::Hits::default()),
             mouse_skip: None,
@@ -878,6 +883,7 @@ impl App {
     pub fn connected(&mut self) -> Vec<Action> {
         self.link = Link::Ready;
         let mut out = self.flush();
+        out.push(self.mode_call());
         if let Some(id) = self.resume.take() {
             out.extend(self.open_session(&id, None));
         }
@@ -930,7 +936,24 @@ impl App {
         if let Some(text) = held {
             self.put_back(&text);
         }
-        self.live().map(|session| vec![Action::Options { session, wake: false }]).unwrap_or_default()
+        let mut out: Vec<Action> = self.live().map(|session| vec![Action::Options { session, wake: false }]).unwrap_or_default();
+        // A tab on another project shows that project's mode.
+        if self.mode.as_ref().is_some_and(|(dir, _)| *dir != self.work_dir()) {
+            out.push(self.mode_call());
+        }
+        out
+    }
+
+    /// Asks the shown project's permission mode, for the badge.
+    fn mode_call(&self) -> Action {
+        let dir = self.work_dir();
+        Action::Call { method: "permissions.get", params: json!({ "cwd": dir }), then: Then::Mode(dir) }
+    }
+
+    /// The permission mode of the project shown, once read: what the badge names.
+    pub fn mode_now(&self) -> Option<&str> {
+        let here = self.current().map_or(self.cwd.as_str(), |s| s.summary.cwd.as_str());
+        self.mode.as_ref().filter(|(dir, _)| dir == here).map(|(_, m)| m.as_str())
     }
 
     /// An undone prompt comes back ahead of anything typed since.
@@ -1047,6 +1070,17 @@ impl App {
     }
 
     fn handle_event(&mut self, event: &Event) -> Vec<Action> {
+        let mut out = self.apply_event(event);
+        // `/mode`, `/permissions mode` or a plan's exit switched the mode, and saved it for the project: the badge reads it.
+        if let EventData::System { text } = &event.data {
+            if text.starts_with("mode: ") || text.starts_with("permission mode is now ") {
+                out.push(self.mode_call());
+            }
+        }
+        out
+    }
+
+    fn apply_event(&mut self, event: &Event) -> Vec<Action> {
         let was_starting = self.store.sessions.get(&event.session).is_some_and(|s| s.summary.status == SessionStatus::Starting);
         let mine = self.session.as_ref() == Some(&event.session);
         let blocks = |app: &Self| if mine { app.current().map_or(0, |s| s.items.len()) } else { 0 };
@@ -1066,6 +1100,15 @@ impl App {
         if let EventData::System { text } = &event.data {
             if was_starting {
                 self.start_error = Some(text.clone());
+            }
+        }
+        // A fork replaced the transcript: what was opened in the old one is not in the new one.
+        if matches!(event.data, EventData::TranscriptReset) {
+            self.opened.remove(&event.session);
+            if mine {
+                self.scroll = 0;
+                self.selection = None;
+                self.nav = None;
             }
         }
         if let EventData::SessionStatus { session } = &event.data {
@@ -1781,6 +1824,11 @@ impl App {
             Then::Diff => self.on_diff(Ok(v)),
             Then::Quiet => {}
             Then::JobLog(id) => self.on_job_log(&id, Ok(v)),
+            Then::Mode(dir) => {
+                if let Some(mode) = v["mode"].as_str() {
+                    self.mode = Some((dir, mode.to_string()));
+                }
+            }
             Then::Permissions => {
                 let state = PermissionsState {
                     mode: v["mode"].as_str().unwrap_or("manual").to_string(),
@@ -1789,6 +1837,7 @@ impl App {
                     extra_dirs: serde_json::from_value(v["extraDirs"].clone()).unwrap_or_default(),
                     allow: serde_json::from_value(v["allow"].clone()).unwrap_or_default(),
                 };
+                self.mode = Some((self.work_dir(), state.mode.clone()));
                 self.permissions = Some(state);
                 self.permissions_error = None;
                 let n = self.permission_rows().len();
@@ -1821,6 +1870,7 @@ impl App {
             Then::Skills => {
                 self.skill_list.get_or_insert_with(Vec::new);
             }
+            Then::Mode(_) => {}
             // Never a made-up Manual with empty lists: the popup says the settings could not be read or saved.
             Then::Permissions => {
                 self.permissions_error = Some(e.to_string());
@@ -3907,7 +3957,9 @@ mod tests {
         let mut app = App::new("/w".into());
         typed(&mut app, "hello");
         assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![], "not connected yet: queued");
-        assert_eq!(app.connected(), vec![Action::Start { model: None }]);
+        // The project's permission mode is read for the badge.
+        let mode = Action::Call { method: "permissions.get", params: json!({ "cwd": "/w" }), then: Then::Mode("/w".into()) };
+        assert_eq!(app.connected(), vec![Action::Start { model: None }, mode]);
         assert_eq!(app.started("s1".into()), vec![], "starting: still queued");
         assert_eq!(status(&mut app, 1, SessionStatus::Starting), vec![]);
         // OpenCode: the prompt shows as sent at once, not a word that the session is starting.

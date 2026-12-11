@@ -97,7 +97,8 @@ from what the server kept: the server builds no second queue for it.
 `message.delta`, `thinking.delta`, `thinking.end` (`{durationMs?}`: the block's time from its start), `message.end`
 (`{model?, durationMs?}`: the `provider/model` that wrote the reply and its turn's time so far), `tool.start`, `tool.end` (preview capped at 8 KB,
 `diff?` for a file change), `request`, `request.resolved`, `usage`, `system` (a notice line), `compaction` (`{phase, aborted?, error?, summary?}`: an end carries
-the summary the model is sent in place of what it cut), `turn.end` and `commands` (the slash commands the session runs, `{name, description, source}`,
+the summary the model is sent in place of what it cut), `turn.end`, `transcript.reset` (a fork or a rewind continued in
+a successor: drop what the tab shows, the successor's history follows) and `commands` (the slash commands the session runs, `{name, description, source}`,
 sent once it has booted: what a client completes `/` from) and `prompt.set` (`{text}`: a prompt an undo or a
 rewind put back, for the client's prompt) and `jobs` (`{jobs: [{id, command, status, startedAt, exitCode?}], foreground: [{id, command}]}`, whole, whenever a job or a running shell call starts or ends). The types
 are `lykos/server/protocol.ts`; `crates/client/src/protocol.rs` mirrors them, and reads a type it

@@ -81,6 +81,7 @@ export const PLAN_STAY = "no — keep planning";
 import { transcriptDir, type RecoveryEvent } from "./transcript.js";
 import { appendCallJournal, removeCallJournal, sweepCallJournals } from "./call-journal.js";
 import { injectReplayIntoSession, type TranscriptRecord } from "./replay.js";
+import type { ResumePreflight } from "./resume-preflight.js";
 import { sessionMarkdown } from "./export-markdown.js";
 import { builtinProviderDecls, cacheModelsPath, generateProviderConfig, specialistModelSpec, resolveBootModel } from "../config/providers.js";
 import { assertHostProviderUsable, assertSpecialistProviderUsable } from "../config/specialist-credentials.js";
@@ -1699,7 +1700,11 @@ export type ResumeRunner = (
   idOrPrefix: string,
   opts: {
     fork?: boolean;
+    /** With `fork`: the copy is cut before the prompt that started this turn. */
+    forkAt?: number;
     inputText?: string;
+    /** Given each preflight once it is read: the engine server shows the conversation from it. */
+    onPreflight?: (preflight: ResumePreflight) => void;
     /** Ask through `confirm` about a file the session edited that is gone, instead of refusing. */
     askMissingFiles?: boolean;
     confirm?: (preflight: string) => Promise<boolean>;

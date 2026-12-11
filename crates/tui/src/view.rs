@@ -1266,11 +1266,31 @@ fn layer_name(source: &str) -> &str {
     source.split(" (").next().unwrap_or(source)
 }
 
+/// The permission mode's label and colour for the badge: Full Access in the error colour, since it asks nothing.
+fn mode_badge(mode: &str) -> (&'static str, Style) {
+    match mode {
+        "full-access" => ("Full Access", Style::fg(c().love).bold()),
+        "auto" => ("Auto", Style::fg(c().gold)),
+        "accept-edits" => ("Accept Edits", Style::fg(c().accent)),
+        _ => ("Manual", theme::muted()),
+    }
+}
+
 /// `component/prompt/metadata.tsx`: the specialist, the model's name, then the thinking effort in bold warning
-/// colour; before a session answers, what a new one starts with. On the right, the context window's use as a bar.
+/// colour; before a session answers, what a new one starts with. On the right, the context window's use as a bar,
+/// then the permission mode.
 fn metadata(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u16) {
     let on = |st: Style| st.on(c().surface);
-    let end = x + width;
+    let mut end = x + width;
+    if let Some((label, style)) = app.mode_now().map(mode_badge) {
+        let w = label.chars().count() as u16;
+        if w + 12 <= width {
+            end -= w;
+            buf.text(end, y, w, label, on(style));
+            end -= 2;
+        }
+    }
+    let width = end - x;
     let bar = context_bar(app);
     let bw = bar.as_ref().map_or(0, |(b, p, _)| (b.chars().count() + 1 + p.width()) as u16);
     let room = if bw + 4 <= width { end - bw - 2 } else { end };
@@ -1629,6 +1649,71 @@ mod tests {
         app.on_event(&Event { event: "session.status".into(), session: "old".into(), seq: 2, from: None, data: EventData::SessionStatus { session: summary } });
         assert_eq!(app.specialist_now(), None);
         assert_eq!(app.effort_now(), None);
+    }
+
+    #[test]
+    fn the_prompt_names_the_permission_mode_at_its_right_and_full_access_in_red() {
+        let mut app = crate::app::App::new("/w".into());
+        app.connected();
+        let mut buf = Buffer::new(100, 24);
+        draw(&app, &mut buf);
+        assert!(!screen(&buf).contains("Manual"), "nothing is named before the mode is read");
+        app.on_reply(crate::app::Then::Mode("/w".into()), Ok(serde_json::json!({ "mode": "full-access" })));
+        let mut buf = Buffer::new(100, 24);
+        draw(&app, &mut buf);
+        let s = screen(&buf);
+        let row = s.lines().find(|l| l.contains("Full Access")).unwrap_or_else(|| panic!("no badge in {s}"));
+        assert!(row.trim_end().ends_with("Full Access"), "at the right: {row:?}");
+        let y = s.lines().position(|l| l.contains("Full Access")).unwrap() as u16;
+        let x = (0..buf.width).find(|&x| buf.get(x, y).ch == 'F').unwrap();
+        assert_eq!(buf.get(x, y).style.fg, crate::theme::c().love, "red: it asks nothing");
+        // Another project's mode is not this one's.
+        app.on_reply(crate::app::Then::Mode("/other".into()), Ok(serde_json::json!({ "mode": "auto" })));
+        assert_eq!(app.mode_now(), None);
+    }
+
+    #[test]
+    fn a_fork_replaces_the_transcript_the_tab_shows_with_its_own() {
+        let mut app = crate::app::App::new("/w".into());
+        app.connected();
+        app.on_reply(crate::app::Then::Started { replaces: None }, Ok(serde_json::json!({ "id": "s" })));
+        let summary = SessionSummary {
+            id: "s".into(),
+            cwd: "/w".into(),
+            status: lykos_client::SessionStatus::Idle,
+            model: "p/m".into(),
+            title: None,
+            started_at: String::new(),
+            origin: "tui".into(),
+            ledger_session_id: Some("L".into()),
+            specialist: None,
+            effort: None,
+        };
+        let mut seq = 0;
+        let mut send = |app: &mut crate::app::App, data: EventData| {
+            seq += 1;
+            app.on_event(&Event { event: String::new(), session: "s".into(), seq, from: None, data });
+        };
+        send(&mut app, EventData::SessionStatus { session: summary });
+        for t in ["first question", "second question"] {
+            send(&mut app, EventData::MessageUser { text: t.into() });
+            send(&mut app, EventData::MessageDelta { text: format!("answer to {t}") });
+            send(&mut app, EventData::TurnEnd);
+        }
+        let mut buf = Buffer::new(100, 30);
+        draw(&app, &mut buf);
+        assert!(screen(&buf).contains("second question"));
+        // The fork was cut before the second prompt: its history is the first turn, as long a list as before.
+        send(&mut app, EventData::TranscriptReset);
+        send(&mut app, EventData::MessageUser { text: "first question".into() });
+        send(&mut app, EventData::MessageDelta { text: "answer to first question".into() });
+        send(&mut app, EventData::TurnEnd);
+        send(&mut app, EventData::MessageUser { text: "forked question".into() });
+        let mut buf = Buffer::new(100, 30);
+        draw(&app, &mut buf);
+        let s = screen(&buf);
+        assert!(!s.contains("second question"), "the old conversation is gone: {s}");
+        assert!(s.contains("first question") && s.contains("forked question"), "{s}");
     }
 
     fn screen(buf: &Buffer) -> String {

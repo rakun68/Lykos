@@ -71,6 +71,8 @@ class QueuedLines implements LineSource {
   private readonly lines: string[] = [];
   private readonly waiting: Array<(line: string | null) => void> = [];
   private closed = false;
+  /** The client closed the session: no successor reads from this source again. */
+  private ended = false;
 
   /** P5 #42: a prompt put back in the input box (a rewind or an undo) goes to the client's prompt. */
   constructor(private readonly onPrefill: (text: string) => void) {}
@@ -105,9 +107,23 @@ class QueuedLines implements LineSource {
     return new Promise((resolve) => this.waiting.push(resolve));
   }
 
+  /**
+   * A session's loop closes its source when it ends, to release a pending read. `/fork` and a rewind past the process
+   * continue in a successor that reads this same source: it is open again for that one, unless the client ended it.
+   */
   close(): void {
     this.closed = true;
     while (this.waiting.length > 0) this.waiting.shift()!(null);
+  }
+
+  reopen(): void {
+    if (!this.ended) this.closed = false;
+  }
+
+  /** The client closed the session: every read from now on, a successor's too, ends. */
+  end(): void {
+    this.ended = true;
+    this.close();
   }
 }
 
@@ -255,7 +271,7 @@ export async function runSessionChild(
         handle?.reloadPermissions?.(msg.mode);
         break;
       case "close":
-        lines.close();
+        lines.end();
         for (const resolve of answers.values()) resolve(null);
         answers.clear();
         handle?.interrupt();
@@ -335,6 +351,8 @@ export async function runSessionChild(
   const ledgerPath = params.ledgerPath;
   /** One process of the session on the server's seams: a new session, or the plan a resume made. */
   const launch = async (input: { model?: string | undefined; resume?: ResumePlan }): Promise<LaunchResult> => {
+    // A fork or a rewind's successor reads what is typed next: the loop before it closed the source when it ended.
+    lines.reopen();
     const result = await runInteractiveStandaloneSession({
       workspace: params.cwd,
       ...(ledgerPath !== undefined ? { ledgerPath } : {}),
@@ -372,8 +390,12 @@ export async function runSessionChild(
       : { status: "error", message: result.message };
   };
   /** P5 #42: `lykos resume` on these seams: the preflight's agreement is a question to the client. */
-  const resume = async (id: string, opts: { fork?: boolean; forkAt?: ForkAt; inputText?: string; show?: boolean }): Promise<number> => {
+  const resume = async (
+    id: string,
+    opts: { fork?: boolean; forkAt?: ForkAt; inputText?: string; show?: boolean; continuation?: boolean },
+  ): Promise<number> => {
     let refusal: string | undefined;
+    let preflights = 0;
     const code = await runResume(params.cwd, ledgerPath ?? defaultLedgerPath(params.cwd), id, {
       // Typing into a session opened from the list, or forking it, is the agreement: what the preflight would ask
       // (its rebuild cost, a moved tree, an edited file that is gone) is agreed to, as engine-server.md says and
@@ -382,17 +404,19 @@ export async function runSessionChild(
       confirm: async () => true,
       ...(opts.fork === true ? { fork: true } : {}),
       ...(opts.forkAt !== undefined ? { forkAt: opts.forkAt.turn, inputText: opts.forkAt.inputText } : {}),
-      // A session opened from the list shows its conversation so far; a fork or a rewind in this process already has.
-      ...(opts.show === true
-        ? {
-            onPreflight: (pre: ResumePreflight) => {
-              const events = new TranscriptEvents(emit);
-              for (const r of pre.branch?.records ?? []) events.record(r);
-              events.endTurn();
-              events.endInterrupted(pre.branch?.records ?? []);
-            },
-          }
-        : {}),
+      // A session opened from the list shows its conversation so far, unless the server showed it already. A fork or a
+      // rewind (this process's, or one `runResume` continues into) replaces what the tab shows with its own branch:
+      // the copy cut where it was forked, not the conversation it was forked from.
+      onPreflight: (pre: ResumePreflight) => {
+        const first = preflights++ === 0;
+        const continued = !first || opts.continuation === true;
+        if (!continued && opts.show !== true) return;
+        if (continued) emit({ type: "transcript.reset" });
+        const events = new TranscriptEvents(emit);
+        for (const r of pre.branch?.records ?? []) events.record(r);
+        events.endTurn();
+        events.endInterrupted(pre.branch?.records ?? []);
+      },
       ...(opts.inputText !== undefined ? { inputText: opts.inputText } : {}),
       onRefusal: (reason) => {
         refusal = reason;
@@ -430,9 +454,10 @@ export async function runSessionChild(
     }
     // `/fork` and a rewind past this process continue as `lykos run` continues them, through a resume.
     let code = 0;
-    if (result.forkRequested === true && result.sessionId !== undefined) code = await resume(result.sessionId, { fork: true, ...(result.forkAt !== undefined ? { forkAt: result.forkAt } : {}) });
-    else if (result.rewindRebuild !== undefined && result.sessionId !== undefined) {
-      code = await resume(result.sessionId, { inputText: result.rewindRebuild.inputText });
+    if (result.forkRequested === true && result.sessionId !== undefined) {
+      code = await resume(result.sessionId, { fork: true, continuation: true, ...(result.forkAt !== undefined ? { forkAt: result.forkAt } : {}) });
+    } else if (result.rewindRebuild !== undefined && result.sessionId !== undefined) {
+      code = await resume(result.sessionId, { inputText: result.rewindRebuild.inputText, continuation: true });
     }
     if (code === 0) send({ kind: "exit", ok: true, ...(result.sessionId !== undefined ? { ledgerSessionId: result.sessionId } : {}) });
     return code;

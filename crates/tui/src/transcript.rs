@@ -772,6 +772,7 @@ pub struct Cache {
     opened: u64,
     items: usize,
     tool_ends: u64,
+    resets: u64,
     blocks: HashMap<usize, (usize, u64, Rc<Block>)>,
     head: Rc<Part>,
     head_items: usize,
@@ -804,8 +805,10 @@ pub fn layout(cache: &RefCell<Cache>, session: &Session, look: Look, width: usiz
     let opened_hash = opened.map_or(0, |o| o.iter().fold(17u64, |h, ((i, k), on)| h.wrapping_mul(1_000_003) ^ ((*i as u64) << 3 | (*k as u64) << 1 | u64::from(*on))));
     let same = cache.key.session == session.summary.id && cache.key.width == width && cache.key.look == Some(look) && cache.key.theme == theme::version();
     // A session rebuilt shorter (an undo) has new items where the kept ones were.
-    let rebuilt = !same || items.len() < cache.items || session.tool_ends < cache.tool_ends;
+    // A transcript replaced (a fork) may come back as long as it was: its count says so.
+    let rebuilt = !same || items.len() < cache.items || session.tool_ends < cache.tool_ends || session.resets != cache.resets;
     if rebuilt {
+        cache.resets = session.resets;
         cache.key = Key { session: session.summary.id.clone(), width, look: Some(look), theme: theme::version() };
         cache.blocks.clear();
     } else if session.tool_ends != cache.tool_ends {
