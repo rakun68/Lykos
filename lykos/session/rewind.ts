@@ -167,6 +167,12 @@ interface PromptRecord extends RewindPoint {
   checkpoint: string | undefined;
 }
 
+/**
+ * What a rewind's report calls the turns it took back. Never numbered: the report names the prompt 1-based, and the
+ * transcript numbers turns from 0 (`lykos show`, `lykos rewind`), so a number beside it read as the wrong turn.
+ */
+const FROM_IT = "what followed it";
+
 export class LiveRewind {
   private readonly prompts: PromptRecord[] = [];
   private earlier: EarlierPrompt[] = [];
@@ -272,7 +278,6 @@ export class LiveRewind {
       prompt.turn !== undefined && this.lastTurn !== undefined && this.lastTurn >= prompt.turn
         ? ([prompt.turn, this.lastTurn] as [number, number])
         : undefined;
-    const turns = range === undefined ? "its turns" : range[0] === range[1] ? `turn ${range[0]}` : `turns ${range[0]}-${range[1]}`;
     let inputText: string | undefined;
     let summary: string | undefined;
     if (conversation) {
@@ -307,11 +312,11 @@ export class LiveRewind {
         summary = moved.summaryEntry?.summary;
         lines.push(
           summary !== undefined
-            ? `summarized the conversation from prompt ${index + 1}: ${turns} are one summary in context and stay in the transcript; the files are as they were`
-            : `rewound the conversation to before prompt ${index + 1} with no summary (nothing to summarize); ${turns} stay in the transcript`,
+            ? `summarized the conversation from prompt ${index + 1}: ${FROM_IT} is one summary in context and stays in the transcript; the files are as they were`
+            : `rewound the conversation to before prompt ${index + 1} with no summary (nothing to summarize); ${FROM_IT} stays in the transcript`,
         );
       } else {
-        lines.push(`rewound the conversation to before prompt ${index + 1}; ${turns} stay in the transcript as an undone branch`);
+        lines.push(`rewound the conversation to before prompt ${index + 1}; ${FROM_IT} stays in the transcript as an undone branch`);
       }
       this.prompts.length = live;
       inputText = prompt.text;
@@ -465,9 +470,8 @@ export class LiveRewind {
     const last = this.lastTurn ?? this.turnBefore;
     const range = last !== undefined && last >= prompt.turn ? ([prompt.turn, last] as [number, number]) : undefined;
     if (conversation) {
-      const turns = range === undefined ? "its turns" : range[0] === range[1] ? `turn ${range[0]}` : `turns ${range[0]}-${range[1]}`;
       lines.push(
-        `rewound the conversation to before prompt ${index + 1}, from before this session was resumed; ${turns} stay in the transcript as an undone branch`,
+        `rewound the conversation to before prompt ${index + 1}, from before this session was resumed; ${FROM_IT} stays in the transcript as an undone branch`,
       );
       lines.push("  rebuilding the session from its transcript there, as `lykos resume` does");
     }
