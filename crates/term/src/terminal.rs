@@ -270,17 +270,23 @@ fn diff(front: &Buffer, back: &Buffer, full: bool, origin: u16, out: &mut Vec<u8
             }
             changed = true;
             let x16 = x as u16;
-            if at != Some((x16, y)) {
-                push_move(out, x16, y + origin);
+            // A terminal may draw a symbol or an emoji (⚡, ⚠) one column wide where the buffer gave it two. The column
+            // after it is cleared first, so one drawn narrow leaves no cell of the frame before; one drawn wide writes
+            // over the space. The cell after it is placed with a move, never where the terminal's cursor happens to be.
+            let unsure = wide && !sure_wide(cell.ch);
+            if unsure || at != Some((x16, y)) {
+                push_move(out, x16 + u16::from(unsure), y + origin);
             }
             if style != Some(cell.style) {
                 push_style(out, style, cell.style);
                 style = Some(cell.style);
             }
+            if unsure {
+                out.push(b' ');
+                push_move(out, x16, y + origin);
+            }
             push_char(out, cell);
-            // A terminal may draw a symbol or an emoji (⚡, ⚠) one column wide where the buffer gave it two: the cell
-            // after one is placed with a move, never left where the terminal's cursor happens to be.
-            at = if wide && !sure_wide(cell.ch) { None } else { Some((x16 + if wide { 2 } else { 1 }, y)) };
+            at = if unsure { None } else { Some((x16 + if wide { 2 } else { 1 }, y)) };
             x += 1;
         }
     }
@@ -557,12 +563,49 @@ mod tests {
         assert!(s.contains("\x1b[1T") && s.contains("\x1b[1;1H\x1b[0ma") && !s.contains('b'), "{s:?}");
     }
 
+    /// A terminal that draws every character one column wide: what row 0 shows after `bytes`.
+    fn narrow_screen(bytes: &str, row: &mut Vec<char>) {
+        let mut chars = bytes.chars();
+        let (mut line, mut col) = (0usize, 0usize);
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                let mut seq = String::new();
+                for d in chars.by_ref() {
+                    seq.push(d);
+                    if d.is_ascii_alphabetic() && d != '[' {
+                        break;
+                    }
+                }
+                if let Some(pos) = seq.strip_prefix('[').and_then(|p| p.strip_suffix('H')) {
+                    let mut at = pos.split(';').map(|x| x.parse::<usize>().unwrap_or(1) - 1);
+                    (line, col) = (at.next().unwrap_or(0), at.next().unwrap_or(0));
+                }
+                continue;
+            }
+            if line == 0 {
+                row[col] = c;
+            }
+            col += 1;
+        }
+    }
+
+    #[test]
+    fn a_symbol_drawn_one_column_wide_over_an_older_frame_leaves_none_of_it_beside_it() {
+        let mut t = Terminal::new(Vec::new(), 10, 2);
+        let mut row = vec![' '; 10];
+        hello(&mut t, "hello");
+        narrow_screen(&String::from_utf8(std::mem::take(t.writer())).unwrap(), &mut row);
+        hello(&mut t, "⚡ok");
+        narrow_screen(&String::from_utf8(std::mem::take(t.writer())).unwrap(), &mut row);
+        assert_eq!(row.iter().collect::<String>(), "⚡ ok      ", "the e of hello is not left beside ⚡");
+    }
+
     #[test]
     fn the_cell_after_a_symbol_drawn_wide_is_placed_with_a_move_and_after_cjk_is_not() {
         let mut t = Terminal::new(Vec::new(), 10, 2);
         hello(&mut t, "⚡ok");
         let s = String::from_utf8(std::mem::take(t.writer())).unwrap();
-        assert!(s.contains("⚡\x1b[1;3Hok"), "a terminal that drew ⚡ one column wide still puts o in column 3: {s:?}");
+        assert!(s.contains("\x1b[1;2H\x1b[0m \x1b[1;1H⚡\x1b[1;3Hok"), "a terminal that drew ⚡ one column wide still puts o in column 3: {s:?}");
         let mut t = Terminal::new(Vec::new(), 10, 2);
         hello(&mut t, "中ok");
         let s = String::from_utf8(std::mem::take(t.writer())).unwrap();
