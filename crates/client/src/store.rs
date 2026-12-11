@@ -104,10 +104,11 @@ impl Session {
                 self.close_stream();
                 self.items.push(Item::User(text.clone()));
             }
+            // A follow-up typed while a reply or a thought streams waits below it: the block goes on growing above it.
             EventData::MessageFollowup { text } => self.items.push(Item::Followup(text.clone())),
             EventData::MessageDelta { text } => {
                 self.open_thinking = false;
-                match self.items.last_mut() {
+                match streaming(&mut self.items) {
                     Some(Item::Assistant(s)) if self.open_assistant => s.push_str(text),
                     _ => {
                         self.items.push(Item::Assistant(text.clone()));
@@ -117,7 +118,7 @@ impl Session {
             }
             EventData::ThinkingDelta { text } => {
                 self.open_assistant = false;
-                match self.items.last_mut() {
+                match streaming(&mut self.items) {
                     Some(Item::Thinking(s, _)) if self.open_thinking => s.push_str(text),
                     _ => {
                         self.items.push(Item::Thinking(text.clone(), None));
@@ -132,7 +133,7 @@ impl Session {
                 self.close_stream();
             }
             EventData::ThinkingEnd { duration_ms } => {
-                if let Some(Item::Thinking(_, ms)) = self.items.last_mut().filter(|_| self.open_thinking) {
+                if let Some(Item::Thinking(_, ms)) = streaming(&mut self.items).filter(|_| self.open_thinking) {
                     *ms = *duration_ms;
                 }
                 self.open_thinking = false;
@@ -145,6 +146,10 @@ impl Session {
                 self.tool_ends = 0;
                 self.resets += 1;
                 self.close_stream();
+                // What the footer and the jobs list showed was the ended session's: the successor says its own.
+                self.usage = None;
+                self.jobs.clear();
+                self.foreground.clear();
             }
             EventData::ToolStart { tool_id, name, summary, parent_id, .. } => {
                 if let Some(pid) = parent_id {
@@ -245,6 +250,11 @@ impl Session {
     }
 }
 
+/// The block a delta goes on: the last item, above the follow-ups typed while it streamed.
+fn streaming(items: &mut [Item]) -> Option<&mut Item> {
+    items.iter_mut().rev().find(|i| !matches!(i, Item::Followup(_)))
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Store {
     pub sessions: BTreeMap<String, Session>,
@@ -277,5 +287,66 @@ impl Store {
     /// The last seq applied per session: what a resubscribe asks to continue after.
     pub fn after(&self) -> BTreeMap<String, u64> {
         self.sessions.iter().map(|(id, s)| (id.clone(), s.last_seq)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feed(store: &mut Store, lines: &[serde_json::Value]) {
+        for (i, data) in lines.iter().enumerate() {
+            let seq = i as u64 + 1;
+            let event: Event = serde_json::from_value(serde_json::json!({ "event": "", "session": "s1", "seq": seq, "data": data })).unwrap();
+            assert!(store.apply(&event), "event {seq} applies");
+        }
+    }
+
+    fn status() -> serde_json::Value {
+        serde_json::json!({ "type": "session.status", "session": {
+            "id": "s1", "cwd": "/w", "status": "idle", "model": "m1", "title": null,
+            "startedAt": "2026-12-01T00:00:00Z", "origin": "tui", "ledgerSessionId": null
+        } })
+    }
+
+    #[test]
+    fn a_reset_forgets_the_ended_sessions_usage_and_jobs() {
+        let mut store = Store::default();
+        feed(&mut store, &[
+            status(),
+            serde_json::json!({ "type": "usage", "usage": { "model": "m1", "contextTokens": 13946, "runUsd": 0.5, "calls": 3 } }),
+            serde_json::json!({ "type": "jobs", "jobs": [{ "id": "j1", "command": "sleep 99", "status": "running", "startedAt": "2026-12-01T00:00:00Z" }],
+                                "foreground": [{ "id": "f1", "command": "npm test" }] }),
+            serde_json::json!({ "type": "transcript.reset" }),
+        ]);
+        let s = &store.sessions["s1"];
+        assert_eq!(s.usage, None);
+        assert!(s.jobs.is_empty());
+        assert!(s.foreground.is_empty());
+    }
+
+    #[test]
+    fn a_follow_up_typed_mid_thought_leaves_the_thought_whole_and_timed() {
+        let mut store = Store::default();
+        feed(&mut store, &[
+            status(),
+            serde_json::json!({ "type": "thinking.delta", "text": "hmm" }),
+            serde_json::json!({ "type": "message.followup", "text": "and also this" }),
+            serde_json::json!({ "type": "thinking.delta", "text": " more" }),
+            serde_json::json!({ "type": "thinking.end", "durationMs": 1200 }),
+            serde_json::json!({ "type": "message.delta", "text": "answer" }),
+            serde_json::json!({ "type": "message.followup", "text": "one more" }),
+            serde_json::json!({ "type": "message.delta", "text": " goes on" }),
+        ]);
+        let s = &store.sessions["s1"];
+        assert_eq!(
+            s.items,
+            vec![
+                Item::Thinking("hmm more".into(), Some(1200)),
+                Item::Followup("and also this".into()),
+                Item::Assistant("answer goes on".into()),
+                Item::Followup("one more".into()),
+            ]
+        );
     }
 }

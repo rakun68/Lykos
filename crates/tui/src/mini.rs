@@ -1,7 +1,7 @@
 //! `lykos-tui --mini` (P5 #44), as OpenCode's `opencode mini` (`mini/runtime.lifecycle.ts`, `mini/scrollback.writer.tsx`):
 //! no alternate screen. The transcript goes into the terminal's own scrollback a row at a time, once the row is done
 //! changing, and a footer under it holds what still changes and the prompt.
-use lykos_client::Item;
+use lykos_client::{Item, SessionStatus};
 
 use crate::app::App;
 use crate::transcript::{self, Row};
@@ -12,6 +12,11 @@ pub struct Mini {
     session: Option<String>,
     items: usize,
     partial: usize,
+    /// The session's `transcript.reset` count when last seen.
+    resets: u64,
+    /// A fork or a rewind replaced the transcript and its successor is starting: what it replays is the conversation
+    /// the scrollback already holds, up to where it was cut, so none of it is printed again.
+    replaying: bool,
 }
 
 impl Mini {
@@ -22,6 +27,14 @@ impl Mini {
         if self.session.as_deref() != Some(s.summary.id.as_str()) {
             self.session = Some(s.summary.id.clone());
             (self.items, self.partial) = (0, 0);
+            (self.resets, self.replaying) = (s.resets, false);
+        }
+        if s.resets != self.resets {
+            (self.resets, self.replaying) = (s.resets, true);
+        }
+        if self.replaying {
+            (self.items, self.partial) = (s.items.len(), 0);
+            self.replaying = s.summary.status == SessionStatus::Starting;
         }
         if s.items.len() < self.items {
             (self.items, self.partial) = (s.items.len(), 0);
@@ -111,5 +124,35 @@ mod tests {
         let (print, live) = m.take(&app, 40);
         assert_eq!((texts(&print), texts(&live), app.current().unwrap().summary.status), (vec!["+ 1 command".to_string()], vec![], SessionStatus::Idle), "the turn ended: everything is printed");
         assert_eq!(m.take(&app, 40).0.len(), 0);
+    }
+
+    #[test]
+    fn a_fork_replays_its_history_without_printing_it_twice() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.started("s1".into());
+        let mut seq = 1;
+        let mut ev = |app: &mut App, data| {
+            app.on_event(&Event { event: String::new(), session: "s1".into(), seq, from: None, data });
+            seq += 1;
+        };
+        let mut m = Mini::default();
+        ev(&mut app, status(SessionStatus::Running));
+        ev(&mut app, EventData::MessageUser { text: "go".into() });
+        ev(&mut app, EventData::MessageDelta { text: "went".into() });
+        ev(&mut app, EventData::TurnEnd);
+        ev(&mut app, status(SessionStatus::Idle));
+        assert_eq!(texts(&m.take(&app, 40).0), ["go", "went"]);
+        // /fork: the parent ends, and the fork's history replaces the transcript while it starts.
+        ev(&mut app, status(SessionStatus::Starting));
+        ev(&mut app, EventData::TranscriptReset);
+        ev(&mut app, EventData::MessageUser { text: "go".into() });
+        assert_eq!(texts(&m.take(&app, 40).0), Vec::<String>::new());
+        ev(&mut app, EventData::MessageDelta { text: "went".into() });
+        ev(&mut app, EventData::TurnEnd);
+        ev(&mut app, status(SessionStatus::Idle));
+        assert_eq!(texts(&m.take(&app, 40).0), Vec::<String>::new(), "the history is in the scrollback already");
+        ev(&mut app, EventData::MessageUser { text: "in the fork".into() });
+        assert_eq!(texts(&m.take(&app, 40).0), ["in the fork"]);
     }
 }

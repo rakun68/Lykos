@@ -1320,13 +1320,21 @@ fn metadata(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u16) {
     }
 }
 
-/// A model's display name from the session's list, else its id without the provider.
+/// A model's display name from the session's list, else its id without the provider. The usage names a model as the
+/// ledger does, without its provider (`bpm/x` for the session's `gateway/bpm/x`): that is the session's model, named
+/// as it is, so the footer says one name before the first call and after it.
 fn model_name(app: &App, model: &str) -> String {
-    let split = model.split_once('/');
+    let full = app
+        .current()
+        .map(|s| s.summary.model.as_str())
+        .filter(|f| f.len() > model.len() && f.ends_with(model) && f.as_bytes()[f.len() - model.len() - 1] == b'/')
+        .unwrap_or(model);
+    let split = full.split_once('/');
     let found = app.options.as_ref().and_then(|o| o.models.iter().find(|m| split == Some((m.provider.as_str(), m.id.as_str())) || m.id == model));
     match found {
         Some(m) if !m.name.is_empty() => m.name.clone(),
-        _ => model.rsplit('/').next().unwrap_or(model).to_string(),
+        // A gateway's id has a slash of its own: only the provider comes off.
+        _ => split.map_or(full, |(_, id)| id).to_string(),
     }
 }
 
@@ -1728,6 +1736,39 @@ mod tests {
             s.push('\n');
         }
         s
+    }
+
+    #[test]
+    fn a_gateway_models_footer_name_is_the_same_before_and_after_the_first_call() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.started("s1".into());
+        let summary = SessionSummary {
+            id: "s1".into(),
+            cwd: "/w".into(),
+            status: SessionStatus::Idle,
+            model: "omniroute/bpm/deepseek-v4".into(),
+            title: None,
+            started_at: "x".into(),
+            origin: "tui".into(),
+            ledger_session_id: None,
+            specialist: None,
+            effort: None,
+        };
+        app.on_event(&Event { event: "x".into(), session: "s1".into(), seq: 1, from: None, data: EventData::SessionStatus { session: summary } });
+        let before = model_name(&app, &app.model_now().unwrap());
+        app.on_event(&Event {
+            event: "x".into(),
+            session: "s1".into(),
+            seq: 2,
+            from: None,
+            data: EventData::Usage { usage: UsageData { model: Some("bpm/deepseek-v4".into()), calls: 1, ..Default::default() } },
+        });
+        let after = model_name(&app, &app.model_now().unwrap());
+        assert_eq!(before, "bpm/deepseek-v4");
+        assert_eq!(after, before);
+        // A model with no gateway part loses its provider only.
+        assert_eq!(model_name(&app, "anthropic/claude"), "claude");
     }
 
     fn app_with_session() -> App {
@@ -2260,7 +2301,7 @@ mod tests {
         assert!(matches!(&out[..], [crate::app::Action::Call { method: "permissions.get", .. }]));
         assert!(matches!(app.dialog, Some(Dialog::Permissions { selected: 0, .. })));
         app.on_reply(
-            crate::app::Then::Permissions,
+            crate::app::Then::Permissions("/w".into()),
             Ok(serde_json::json!({
                 "mode": "manual",
                 "outside": { "read": "ask", "write": "deny" },
