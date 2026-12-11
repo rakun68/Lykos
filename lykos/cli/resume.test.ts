@@ -533,6 +533,34 @@ describe("a refused or failed resume, as the engine server's client sees it", ()
     assert.equal(shown, 1, "a preflight that went on is shown");
     assert.deepEqual(refusals, ["the model gateway refused the key"]);
   });
+
+  it("a session closed while its resume was on its way is not shown, reopened or booted", async () => {
+    const { ledger, ledgerPath, dir } = realLedger();
+    seedOriginal(ledger, ledgerPath, "closing");
+    ledger.close();
+    let shown = 0;
+    let launched = 0;
+    const code = await runResume(dir, ledgerPath, "closing", {
+      yes: true,
+      now: OFF_PEAK,
+      stillWanted: async () => false,
+      onPreflight: () => void shown++,
+      launch: async () => {
+        launched += 1;
+        return { status: "ok" as const, sessionId: "closing" };
+      },
+    });
+    assert.equal(code, 0);
+    assert.equal(shown, 0);
+    assert.equal(launched, 0);
+    const after = Ledger.open(ledgerPath);
+    try {
+      const row = after.db.prepare(`SELECT ended_utc FROM sessions WHERE id = ?`).get("closing") as { ended_utc: string | null };
+      assert.equal(row.ended_utc, "2026-09-01T01:00:00.000Z", "the row stays ended: no session will boot to end it again");
+    } finally {
+      after.close();
+    }
+  });
 });
 
 describe("the replay's actual cost is measured or said to be unmeasured (AGENTS.md rule 4)", () => {

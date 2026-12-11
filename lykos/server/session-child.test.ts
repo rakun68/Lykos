@@ -259,6 +259,9 @@ describe("a real session on the engine server", () => {
       assert.ok(undone !== undefined, "the undo replaced the shown conversation");
       assert.ok(!events.some((e) => mine(first.id)(e) && e.seq > undone.seq && e.data.type === "message.user"), "without the undone prompt");
       assert.ok(events.some((e) => mine(first.id)(e) && e.seq > undone.seq && e.data.type === "report" && /rewound the conversation/.test(e.data.text)), "and says what it did");
+      // The end of the replay is said, so a client printing to scrollback knows what after it is new.
+      const replayed = events.find((e) => mine(first.id)(e) && e.seq > undone.seq && e.data.type === "transcript.replayed");
+      assert.ok(replayed !== undefined, "the replay's end is said");
       await c.request("session.prompt", { session: first.id, text: "Say it again." });
       await until((e) => mine(first.id)(e) && e.data.type === "turn.end" && events.filter((x) => mine(first.id)(x) && x.data.type === "turn.end").length === 2, "second turn.end");
       await c.request("session.close", { session: first.id });
@@ -330,7 +333,8 @@ describe("a real session on the engine server", () => {
       const since = booted.slice(booted.indexOf("starting"));
       assert.deepEqual(since.filter((x) => x === "idle"), ["idle"], `idle only once the fork booted: ${JSON.stringify(booted)}`);
       // The fork's history follows the reset: the turn it was copied with.
-      await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "message.user" && e.data.text === "Say apple.", "the fork's history");
+      const told = await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "message.user" && e.data.text === "Say apple.", "the fork's history");
+      await until((e) => mine(e) && e.seq > told.seq && e.data.type === "transcript.replayed", "the end of the fork's history");
       await new Promise((r) => setTimeout(r, 500));
       assert.ok(!events.some((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed"), `the fork ended at once:\n${logs.slice(-40).join("\n")}`);
       await c.request("session.prompt", { session: s.id, text: "What did you say?" });
@@ -338,6 +342,49 @@ describe("a real session on the engine server", () => {
       // The fork is named by its own first prompt, as its row in the history is, not by its parent's.
       const titled = [...events].reverse().find((e) => mine(e) && e.data.type === "session.status");
       assert.ok(titled?.data.type === "session.status" && titled.data.session.title === "What did you say?", JSON.stringify(titled?.data));
+      await c.request("session.close", { session: s.id });
+      await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed", "closed");
+      c.close();
+    } finally {
+      await server.stop("test");
+    }
+  });
+
+  it("a /followup typed mid-turn ending in a backslash is a follow-up, not a steer of the command's text", async () => {
+    const w = world();
+    model.script.set("pooled-key", [
+      { kind: "tool", name: "bash", input: { command: `node -e "setTimeout(() => {}, 4000)"` } },
+      { kind: "ok", text: "slept" },
+      { kind: "ok", text: "checked" },
+    ]);
+    const address = engineAddress(w.dir);
+    const logs: string[] = [];
+    const server = new EngineServer({ address, idleSeconds: 60, env: w.env, log: (l) => logs.push(l), trust: async () => "flag" });
+    await server.listen();
+    try {
+      const c = await connectEngine(address, readOrCreateKey(address));
+      const events: Event[] = [];
+      c.onEvent((e) => events.push(e));
+      const until = async (pred: (e: Event) => boolean, what: string): Promise<Event> => {
+        const deadline = Date.now() + 60_000;
+        for (;;) {
+          const hit = events.find(pred);
+          if (hit) return hit;
+          if (Date.now() > deadline) throw new Error(`no ${what} in ${JSON.stringify(events.map((e) => e.data), null, 1)}\n${logs.slice(-40).join("\n")}`);
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      };
+      await c.request("subscribe");
+      const s = await c.request<SessionSummary>("session.start", { cwd: w.workspace, model: `${PROVIDER}/m1`, mode: "full-access" });
+      const mine = (e: Event) => e.session === s.id;
+      await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "idle", "boot");
+      await c.request("session.prompt", { session: s.id, text: "Sleep a while." });
+      await until((e) => mine(e) && e.data.type === "tool.start", "the sleep");
+      await c.request("session.prompt", { session: s.id, text: "/followup check C:\\temp\\" });
+      await until((e) => mine(e) && e.data.type === "message.delta" && e.data.text === "checked", "the follow-up's answer");
+      const followups = events.filter((e) => mine(e) && e.data.type === "message.followup").map((e) => (e.data.type === "message.followup" ? e.data.text : ""));
+      assert.deepEqual(followups, ["check C:\\temp\\"]);
+      assert.ok(!events.some((e) => mine(e) && e.data.type === "message.user" && e.data.text.startsWith("/followup")), "the command is not sent as a steer");
       await c.request("session.close", { session: s.id });
       await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed", "closed");
       c.close();

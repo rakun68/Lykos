@@ -1584,7 +1584,8 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           endRequested = true;
           break;
         }
-        const mid = parseInteractiveInput(raced.line);
+        // The engine server's lines are whole prompts mid-turn too: one ending in a backslash is not half of one.
+        const mid = parseInteractiveInput(raced.line, { continuation: lineSource.whole !== true });
         if (mid.kind === "empty") continue;
         if (mid.kind === "exit") {
           endRequested = true;
@@ -1719,6 +1720,8 @@ export type ResumeRunner = (
     inputText?: string;
     /** Given each preflight once it is read: the engine server shows the conversation from it. */
     onPreflight?: (preflight: ResumePreflight) => void;
+    /** Asked before the conversation is shown or the row reopened: false stops the resume with nothing opened. */
+    stillWanted?: () => Promise<boolean>;
     /** Ask through `confirm` about a file the session edited that is gone, instead of refusing. */
     askMissingFiles?: boolean;
     confirm?: (preflight: string) => Promise<boolean>;

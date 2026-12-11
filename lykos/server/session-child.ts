@@ -367,10 +367,6 @@ export async function runSessionChild(
   const ledgerPath = params.ledgerPath;
   /** One process of the session on the server's seams: a new session, or the plan a resume made. */
   const launch = async (input: { model?: string | undefined; resume?: ResumePlan }): Promise<LaunchResult> => {
-    // The client closed the session while a fork or a rewind was on its way: the successor never boots. The ended
-    // session's last steps ran without a turn of the event loop, so a close that came meanwhile is read first.
-    await messagesIn();
-    if (lines.isEnded) return { status: "ok" };
     // A fork or a rewind's successor reads what is typed next: the loop before it closed the source when it ended.
     lines.reopen();
     const first = !launched;
@@ -400,6 +396,7 @@ export async function runSessionChild(
         ui.conversationReplaced = () => {
           emit({ type: "transcript.reset" });
           emitHistory(opts.ledgerPath, session.sessionId, emit);
+          emit({ type: "transcript.replayed" });
         };
         return ui;
       },
@@ -430,9 +427,6 @@ export async function runSessionChild(
     id: string,
     opts: { fork?: boolean; forkAt?: ForkAt; inputText?: string; show?: boolean; continuation?: boolean },
   ): Promise<number> => {
-    // The client closed the session before a fork or a rewind's successor was asked for: nothing is opened for it.
-    await messagesIn();
-    if (lines.isEnded) return 0;
     let refusal: string | undefined;
     let preflights = 0;
     const code = await runResume(params.cwd, ledgerPath ?? defaultLedgerPath(params.cwd), id, {
@@ -441,6 +435,12 @@ export async function runSessionChild(
       // Claude Code's resume does. A refusal still stops it.
       askMissingFiles: true,
       confirm: async () => true,
+      // The client closed the session while a fork or a rewind was on its way: its successor is not opened. The ended
+      // session's last steps ran without a turn of the event loop, so a close that came meanwhile is read first.
+      stillWanted: async () => {
+        await messagesIn();
+        return !lines.isEnded;
+      },
       ...(opts.fork === true ? { fork: true } : {}),
       ...(opts.forkAt !== undefined ? { forkAt: opts.forkAt.turn, inputText: opts.forkAt.inputText } : {}),
       // A session opened from the list shows its conversation so far, unless the server showed it already. A fork or a
@@ -455,6 +455,7 @@ export async function runSessionChild(
         for (const r of pre.branch?.records ?? []) events.record(r);
         events.endTurn();
         events.endInterrupted(pre.branch?.records ?? []);
+        if (continued) emit({ type: "transcript.replayed" });
       },
       ...(opts.inputText !== undefined ? { inputText: opts.inputText } : {}),
       onRefusal: (reason) => {

@@ -92,6 +92,12 @@ export interface ResumeOptions {
   confirm?: (preflight: string) => Promise<boolean>;
   /** Given the preflight once it is read and not refused, before anything is asked: the engine server shows the conversation from it. */
   onPreflight?: (preflight: ResumePreflight) => void;
+  /**
+   * Asked once the preflight passes, before the conversation is shown or the row reopened: false (the engine server's
+   * client closed the session meanwhile) stops the resume there, with nothing opened and nothing written. A fork or a
+   * rewind this resume continues into asks it again.
+   */
+  stillWanted?: () => Promise<boolean>;
   /** Called with the reason, once, whenever resume refuses or is declined, in addition to saying it on stderr. A caller with no one reading stderr (an MCP continuation) reports it itself. */
   onRefusal?: (reason: string) => void;
   /** T264: what goes in the input box when the session starts: the prompt a rewind past a resume went back to. */
@@ -366,6 +372,9 @@ async function resumeOnce(
       );
       return 1;
     }
+    // Nothing is shown and the row is not reopened for a session closed while this was on its way: a reopened row
+    // whose session never boots would never be ended.
+    if (opts?.stillWanted !== undefined && !(await opts.stillWanted())) return 0;
     // Only a preflight that can go on is shown: the engine server replaces the tab's conversation with it, and a
     // refusal leaves the conversation the person was looking at.
     opts?.onPreflight?.(pre);
