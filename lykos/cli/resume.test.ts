@@ -479,3 +479,90 @@ describe("PR 88 audit: one process continues a session at a time (findings 9 and
     assert.equal(third, 0, "the claim is released when the other process ends");
   });
 });
+
+/** What `runResume` wrote to stdout while `fn` ran. */
+async function stdoutOf(fn: () => Promise<unknown>): Promise<string> {
+  const out: string[] = [];
+  const write = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    out.push(String(chunk));
+    return true;
+  }) as typeof process.stdout.write;
+  try {
+    await fn();
+  } finally {
+    process.stdout.write = write;
+  }
+  return out.join("");
+}
+
+describe("a refused or failed resume, as the engine server's client sees it", () => {
+  it("a refused preflight is never handed to onPreflight: the server would replace the tab's conversation with it", async () => {
+    const { ledger, ledgerPath, dir } = realLedger();
+    seedOriginal(ledger, ledgerPath, "snap-2", { captureMode: "snapshot" });
+    ledger.close();
+    let shown = 0;
+    const refusals: string[] = [];
+    const code = await runResume(dir, ledgerPath, "snap-2", {
+      yes: true,
+      now: OFF_PEAK,
+      fork: true,
+      onPreflight: () => void shown++,
+      onRefusal: (r) => refusals.push(r),
+      launch: async () => ({ status: "ok" as const }),
+    });
+    assert.equal(code, 1);
+    assert.equal(shown, 0);
+    assert.match(refusals.join(" "), /refused/);
+  });
+
+  it("a session that fails to boot says why through onRefusal, not only on stderr", async () => {
+    const { ledger, ledgerPath, dir } = realLedger();
+    seedOriginal(ledger, ledgerPath, "boom");
+    ledger.close();
+    let shown = 0;
+    const refusals: string[] = [];
+    const code = await runResume(dir, ledgerPath, "boom", {
+      yes: true,
+      now: OFF_PEAK,
+      onPreflight: () => void shown++,
+      onRefusal: (r) => refusals.push(r),
+      launch: async () => ({ status: "error" as const, message: "the model gateway refused the key" }),
+    });
+    assert.equal(code, 1);
+    assert.equal(shown, 1, "a preflight that went on is shown");
+    assert.deepEqual(refusals, ["the model gateway refused the key"]);
+  });
+});
+
+describe("the replay's actual cost is measured or said to be unmeasured (AGENTS.md rule 4)", () => {
+  it("no call after the resume: no figure, the word unmeasured", async () => {
+    const { ledger, ledgerPath, dir } = realLedger();
+    seedOriginal(ledger, ledgerPath, "quiet");
+    ledger.close();
+    const report = await stdoutOf(() =>
+      runResume(dir, ledgerPath, "quiet", { yes: true, now: OFF_PEAK, launch: async () => ({ status: "ok" as const, sessionId: "quiet" }) }),
+    );
+    assert.match(report, /no call was made, so what it sends is unmeasured/);
+    assert.doesNotMatch(report, /actually sent/);
+  });
+
+  it("the tokens read from the cache were sent too, and are named", async () => {
+    const { ledger, ledgerPath, dir } = realLedger();
+    seedOriginal(ledger, ledgerPath, "cached");
+    ledger.close();
+    const report = await stdoutOf(() =>
+      runResume(dir, ledgerPath, "cached", {
+        yes: true,
+        now: OFF_PEAK,
+        launch: async () => {
+          const l = Ledger.open(ledgerPath);
+          l.recordCall({ sessionId: "cached", agent: "worker", provider: "omniroute", model: "m", priceBasis: "unpriced", tokens: { input: 263, cacheRead: 13_824, output: 5 } });
+          l.close();
+          return { status: "ok" as const, sessionId: "cached" };
+        },
+      }),
+    );
+    assert.match(report, /first call actually sent 14087 tokens \(13824 read from the cache\)/);
+  });
+});

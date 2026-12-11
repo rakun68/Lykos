@@ -1282,42 +1282,49 @@ function ingestSnapshotBody(
     const ttl = cacheTtlSeconds(usage.cacheWrite ?? 0, usage.cacheWrite1h);
     const fallbackAccounting = resolveCallAccounting(fallback.provider, fallback.model, providers);
     const aggregateHop = isLykosChild ? 1 : 0;
-    const directCallId = ledger.recordCall({
-      sessionId: snap.sessionId,
-      hop: aggregateHop,
-      ts,
-      agent: isLykosChild ? agentRole : "worker",
-      provider: fallback.provider,
-      model: fallback.model,
-      authMode: fallbackAccounting.authMode,
-      priceBasis: fallbackAccounting.priceBasis,
-      tokens: {
-        input: usage.input ?? 0,
-        output: usage.output ?? 0,
-        cacheRead: usage.cacheRead ?? 0,
-        cacheWrite: usage.cacheWrite ?? 0,
-        reasoning: usage.reasoning ?? 0,
-      },
-      ...(ttl !== undefined ? { cacheTtlSeconds: ttl } : {}),
-      // A Lykos child is hop 1 but still records its own tool surface — without
-      // this the aggregate path writes NULL tool_count and tool_names for every
-      // child, which is exactly the evidence the live acceptance leg asserts on.
-      ...hop0ToolNames(snap, aggregateHop, isLykosChild),
-    });
-    parentWriter?.append(
-      {
-        kind: "usage",
-        call_id: directCallId,
+    // AGENTS.md rule 4: a snapshot that lists its calls and lists none made none (a fork or a rewind with nothing
+    // typed). A zero-token row would record a call that never happened as a measurement of one.
+    const noCall =
+      Array.isArray(calls) &&
+      [usage.input, usage.output, usage.cacheRead, usage.cacheWrite, usage.reasoning].every((n) => (n ?? 0) === 0);
+    if (!noCall) {
+      const directCallId = ledger.recordCall({
+        sessionId: snap.sessionId,
         hop: aggregateHop,
+        ts,
+        agent: isLykosChild ? agentRole : "worker",
         provider: fallback.provider,
         model: fallback.model,
-        input: usage.input ?? 0,
-        output: usage.output ?? 0,
-        cache_read: usage.cacheRead ?? 0,
-        cache_write: usage.cacheWrite ?? 0,
-      },
-      ts,
-    );
+        authMode: fallbackAccounting.authMode,
+        priceBasis: fallbackAccounting.priceBasis,
+        tokens: {
+          input: usage.input ?? 0,
+          output: usage.output ?? 0,
+          cacheRead: usage.cacheRead ?? 0,
+          cacheWrite: usage.cacheWrite ?? 0,
+          reasoning: usage.reasoning ?? 0,
+        },
+        ...(ttl !== undefined ? { cacheTtlSeconds: ttl } : {}),
+        // A Lykos child is hop 1 but still records its own tool surface — without
+        // this the aggregate path writes NULL tool_count and tool_names for every
+        // child, which is exactly the evidence the live acceptance leg asserts on.
+        ...hop0ToolNames(snap, aggregateHop, isLykosChild),
+      });
+      parentWriter?.append(
+        {
+          kind: "usage",
+          call_id: directCallId,
+          hop: aggregateHop,
+          provider: fallback.provider,
+          model: fallback.model,
+          input: usage.input ?? 0,
+          output: usage.output ?? 0,
+          cache_read: usage.cacheRead ?? 0,
+          cache_write: usage.cacheWrite ?? 0,
+        },
+        ts,
+      );
+    }
     if (!isLykosChild && usage.nestedBasis === "reported_usage") {
       const nestedCallId = ledger.recordCall({
         sessionId: hop1Session("subagent", fallback.model),
