@@ -396,6 +396,9 @@ pub enum EventData {
     /// A fork or a rewind continued in a successor: what the tab shows is dropped, and its history follows.
     #[serde(rename = "transcript.reset")]
     TranscriptReset,
+    /// The history a `transcript.reset` announced has all been sent: what follows is new.
+    #[serde(rename = "transcript.replayed")]
+    TranscriptReplayed,
     #[serde(rename = "system")]
     System { text: String },
     /// A compaction began (`phase` "start") or ended; an end carries the summary the model is sent in place of what

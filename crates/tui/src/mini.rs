@@ -1,7 +1,7 @@
 //! `lykos-tui --mini` (P5 #44), as OpenCode's `opencode mini` (`mini/runtime.lifecycle.ts`, `mini/scrollback.writer.tsx`):
 //! no alternate screen. The transcript goes into the terminal's own scrollback a row at a time, once the row is done
 //! changing, and a footer under it holds what still changes and the prompt.
-use lykos_client::{Item, SessionStatus};
+use lykos_client::Item;
 
 use crate::app::App;
 use crate::transcript::{self, Row};
@@ -14,7 +14,7 @@ pub struct Mini {
     partial: usize,
     /// The session's `transcript.reset` count when last seen.
     resets: u64,
-    /// A fork or a rewind replaced the transcript and its successor is starting: what it replays is the conversation
+    /// A fork or a rewind replaced the transcript: what it replays (until `transcript.replayed`) is the conversation
     /// the scrollback already holds, up to where it was cut, so none of it is printed again.
     replaying: bool,
 }
@@ -33,8 +33,8 @@ impl Mini {
             (self.resets, self.replaying) = (s.resets, true);
         }
         if self.replaying {
-            (self.items, self.partial) = (s.items.len(), 0);
-            self.replaying = s.summary.status == SessionStatus::Starting;
+            (self.items, self.partial) = (if s.replaying { s.items.len() } else { s.replay_end }, 0);
+            self.replaying = s.replaying;
         }
         if s.items.len() < self.items {
             (self.items, self.partial) = (s.items.len(), 0);
@@ -150,9 +150,66 @@ mod tests {
         assert_eq!(texts(&m.take(&app, 40).0), Vec::<String>::new());
         ev(&mut app, EventData::MessageDelta { text: "went".into() });
         ev(&mut app, EventData::TurnEnd);
+        ev(&mut app, EventData::TranscriptReplayed);
         ev(&mut app, status(SessionStatus::Idle));
         assert_eq!(texts(&m.take(&app, 40).0), Vec::<String>::new(), "the history is in the scrollback already");
         ev(&mut app, EventData::MessageUser { text: "in the fork".into() });
         assert_eq!(texts(&m.take(&app, 40).0), ["in the fork"]);
+    }
+
+    #[test]
+    fn an_undo_in_place_replays_without_printing_and_what_follows_prints_once() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.started("s1".into());
+        let mut seq = 1;
+        let mut ev = |app: &mut App, data| {
+            app.on_event(&Event { event: String::new(), session: "s1".into(), seq, from: None, data });
+            seq += 1;
+        };
+        let mut m = Mini::default();
+        ev(&mut app, status(SessionStatus::Idle));
+        for (q, a) in [("one", "first"), ("two", "second")] {
+            ev(&mut app, EventData::MessageUser { text: q.into() });
+            ev(&mut app, EventData::MessageDelta { text: a.into() });
+            ev(&mut app, EventData::TurnEnd);
+        }
+        assert_eq!(texts(&m.take(&app, 40).0), ["one", "first", "two", "second"]);
+        // /undo in place: the session stays idle, and its history arrives over more than one frame.
+        ev(&mut app, EventData::TranscriptReset);
+        ev(&mut app, EventData::MessageUser { text: "one".into() });
+        assert_eq!(texts(&m.take(&app, 40).0), Vec::<String>::new());
+        ev(&mut app, EventData::MessageDelta { text: "first".into() });
+        ev(&mut app, EventData::TurnEnd);
+        ev(&mut app, EventData::TranscriptReplayed);
+        ev(&mut app, EventData::MessageUser { text: "three".into() });
+        assert_eq!(texts(&m.take(&app, 40).0), ["three"], "the replay is not printed again, and what follows it is printed");
+    }
+
+    #[test]
+    fn a_follow_up_typed_mid_reply_leaves_the_reply_printing_whole() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.started("s1".into());
+        let mut seq = 1;
+        let mut ev = |app: &mut App, data| {
+            app.on_event(&Event { event: String::new(), session: "s1".into(), seq, from: None, data });
+            seq += 1;
+        };
+        let mut m = Mini::default();
+        ev(&mut app, status(SessionStatus::Running));
+        ev(&mut app, EventData::MessageUser { text: "go".into() });
+        ev(&mut app, EventData::MessageDelta { text: "half".into() });
+        ev(&mut app, EventData::MessageFollowup { text: "and this".into() });
+        let (print, live) = m.take(&app, 40);
+        assert_eq!(texts(&print), ["go"]);
+        assert_eq!(texts(&live), ["half", "and this"], "the reply still streams above the follow-up");
+        ev(&mut app, EventData::MessageDelta { text: " and the rest".into() });
+        let (_, live) = m.take(&app, 40);
+        assert_eq!(texts(&live)[0], "half and the rest", "laid out again as it grows");
+        ev(&mut app, EventData::TurnEnd);
+        ev(&mut app, status(SessionStatus::Idle));
+        let (print, _) = m.take(&app, 40);
+        assert_eq!(texts(&print), ["half and the rest", "and this"], "printed whole, once it ended");
     }
 }

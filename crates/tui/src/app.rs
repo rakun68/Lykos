@@ -1867,7 +1867,8 @@ impl App {
                 if self.mode_asked.as_deref() == Some(dir.as_str()) {
                     self.mode_asked = None;
                 }
-                if let Some(mode) = v["mode"].as_str() {
+                // A late answer for a project no longer shown is not this one's badge: that one is asked when shown again.
+                if let Some(mode) = v["mode"].as_str().filter(|_| same_dir(&dir, &self.work_dir())) {
                     self.mode = Some((dir, mode.to_string()));
                 }
             }
@@ -5116,6 +5117,19 @@ mod tests {
         app.on_reply(Then::Mode("/t/one".into()), Ok(json!({ "mode": "manual" })));
         let out = app.run("session.new", Instant::now(), 10).unwrap();
         assert_eq!(calls(&out), [("permissions.get", json!({ "cwd": "C:/w/" }))]);
+    }
+
+    #[test]
+    fn a_late_mode_answer_for_a_project_no_longer_shown_leaves_the_badge() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.started("s2".into());
+        status_in(&mut app, "s2", 1, SessionStatus::Idle, "/t/one");
+        app.on_reply(Then::Mode("/t/one".into()), Ok(json!({ "mode": "auto" })));
+        assert_eq!(app.mode_now(), Some("auto"));
+        // The launch directory's answer, asked before the tab moved, arrives last.
+        app.on_reply(Then::Mode("/w".into()), Ok(json!({ "mode": "manual" })));
+        assert_eq!(app.mode_now(), Some("auto"));
     }
 
     #[test]

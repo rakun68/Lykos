@@ -2,7 +2,7 @@
 //! the same store; an event already applied (a replay overlapping what was seen) is skipped by its `seq`.
 use std::collections::BTreeMap;
 
-use crate::protocol::{CommandInfo, DiffData, Event, EventData, ForegroundInfo, JobInfo, RequestData, SessionSummary, UsageData};
+use crate::protocol::{CommandInfo, DiffData, Event, EventData, ForegroundInfo, JobInfo, RequestData, SessionStatus, SessionSummary, UsageData};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToolState {
@@ -66,6 +66,10 @@ pub struct Session {
     pub foreground: Vec<ForegroundInfo>,
     /// How many times the transcript was replaced (`transcript.reset`): a view keeps nothing it laid out before.
     pub resets: u64,
+    /// The history the last `transcript.reset` announced is still arriving (until `transcript.replayed`).
+    pub replaying: bool,
+    /// How many items the transcript held when its last replay ended: what came after is new.
+    pub replay_end: usize,
     /// True while an assistant message is streaming into the last item.
     open_assistant: bool,
     open_thinking: bool,
@@ -73,7 +77,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(summary: SessionSummary) -> Self {
-        Session { summary, items: Vec::new(), usage: None, requests: Vec::new(), commands: Vec::new(), last_seq: 0, tool_ends: 0, changed: Vec::new(), jobs: Vec::new(), foreground: Vec::new(), resets: 0, open_assistant: false, open_thinking: false }
+        Session { summary, items: Vec::new(), usage: None, requests: Vec::new(), commands: Vec::new(), last_seq: 0, tool_ends: 0, changed: Vec::new(), jobs: Vec::new(), foreground: Vec::new(), resets: 0, replaying: false, replay_end: 0, open_assistant: false, open_thinking: false }
     }
 
     /// Item `i` changed in place.
@@ -145,11 +149,19 @@ impl Session {
                 self.changed.clear();
                 self.tool_ends = 0;
                 self.resets += 1;
+                self.replaying = true;
                 self.close_stream();
-                // What the footer and the jobs list showed was the ended session's: the successor says its own.
-                self.usage = None;
-                self.jobs.clear();
-                self.foreground.clear();
+                // A fork or a rebuild ended the session the footer and the jobs list were about: its successor, starting,
+                // says its own. An undo in place is the same session, whose usage and jobs go on.
+                if self.summary.status == SessionStatus::Starting {
+                    self.usage = None;
+                    self.jobs.clear();
+                    self.foreground.clear();
+                }
+            }
+            EventData::TranscriptReplayed => {
+                self.replaying = false;
+                self.replay_end = self.items.len();
             }
             EventData::ToolStart { tool_id, name, summary, parent_id, .. } => {
                 if let Some(pid) = parent_id {
@@ -303,26 +315,59 @@ mod tests {
     }
 
     fn status() -> serde_json::Value {
+        status_of("idle")
+    }
+
+    fn status_of(status: &str) -> serde_json::Value {
         serde_json::json!({ "type": "session.status", "session": {
-            "id": "s1", "cwd": "/w", "status": "idle", "model": "m1", "title": null,
+            "id": "s1", "cwd": "/w", "status": status, "model": "m1", "title": null,
             "startedAt": "2026-12-01T00:00:00Z", "origin": "tui", "ledgerSessionId": null
         } })
+    }
+
+    fn usage_and_jobs() -> [serde_json::Value; 2] {
+        [
+            serde_json::json!({ "type": "usage", "usage": { "model": "m1", "contextTokens": 13946, "runUsd": 0.5, "calls": 3 } }),
+            serde_json::json!({ "type": "jobs", "jobs": [{ "id": "j1", "command": "sleep 99", "status": "running", "startedAt": "2026-12-01T00:00:00Z" }],
+                                "foreground": [{ "id": "f1", "command": "npm test" }] }),
+        ]
     }
 
     #[test]
     fn a_reset_forgets_the_ended_sessions_usage_and_jobs() {
         let mut store = Store::default();
-        feed(&mut store, &[
-            status(),
-            serde_json::json!({ "type": "usage", "usage": { "model": "m1", "contextTokens": 13946, "runUsd": 0.5, "calls": 3 } }),
-            serde_json::json!({ "type": "jobs", "jobs": [{ "id": "j1", "command": "sleep 99", "status": "running", "startedAt": "2026-12-01T00:00:00Z" }],
-                                "foreground": [{ "id": "f1", "command": "npm test" }] }),
-            serde_json::json!({ "type": "transcript.reset" }),
-        ]);
+        let [usage, jobs] = usage_and_jobs();
+        feed(&mut store, &[status(), usage, jobs, status_of("starting"), serde_json::json!({ "type": "transcript.reset" })]);
         let s = &store.sessions["s1"];
         assert_eq!(s.usage, None);
         assert!(s.jobs.is_empty());
         assert!(s.foreground.is_empty());
+    }
+
+    #[test]
+    fn an_undo_in_place_keeps_the_sessions_usage_and_running_jobs() {
+        let mut store = Store::default();
+        let [usage, jobs] = usage_and_jobs();
+        feed(&mut store, &[
+            status(),
+            usage,
+            jobs,
+            serde_json::json!({ "type": "message.user", "text": "kept" }),
+            serde_json::json!({ "type": "transcript.reset" }),
+            serde_json::json!({ "type": "message.user", "text": "kept" }),
+        ]);
+        let s = &store.sessions["s1"];
+        assert!(s.replaying, "the history is still arriving");
+        assert!(s.usage.is_some(), "the same session: its usage goes on");
+        assert_eq!(s.jobs.len(), 1, "and its job still runs");
+        assert_eq!(s.foreground.len(), 1);
+        let mut store2 = store.clone();
+        let next = store2.sessions["s1"].last_seq + 1;
+        let event: Event = serde_json::from_value(serde_json::json!({ "event": "", "session": "s1", "seq": next, "data": { "type": "transcript.replayed" } })).unwrap();
+        assert!(store2.apply(&event));
+        let s = &store2.sessions["s1"];
+        assert!(!s.replaying);
+        assert_eq!(s.replay_end, 1, "what the replay held");
     }
 
     #[test]

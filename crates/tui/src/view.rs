@@ -1675,9 +1675,9 @@ mod tests {
         let y = s.lines().position(|l| l.contains("Full Access")).unwrap() as u16;
         let x = (0..buf.width).find(|&x| buf.get(x, y).ch == 'F').unwrap();
         assert_eq!(buf.get(x, y).style.fg, crate::theme::c().love, "red: it asks nothing");
-        // Another project's mode is not this one's.
+        // Another project's mode is not this one's, and does not take its badge.
         app.on_reply(crate::app::Then::Mode("/other".into()), Ok(serde_json::json!({ "mode": "auto" })));
-        assert_eq!(app.mode_now(), None);
+        assert_eq!(app.mode_now(), Some("full-access"));
     }
 
     #[test]
