@@ -278,7 +278,9 @@ fn diff(front: &Buffer, back: &Buffer, full: bool, origin: u16, out: &mut Vec<u8
                 style = Some(cell.style);
             }
             push_char(out, cell);
-            at = Some((x16 + if wide { 2 } else { 1 }, y));
+            // A terminal may draw a symbol or an emoji (⚡, ⚠) one column wide where the buffer gave it two: the cell
+            // after one is placed with a move, never left where the terminal's cursor happens to be.
+            at = if wide && !sure_wide(cell.ch) { None } else { Some((x16 + if wide { 2 } else { 1 }, y)) };
             x += 1;
         }
     }
@@ -286,6 +288,12 @@ fn diff(front: &Buffer, back: &Buffer, full: bool, origin: u16, out: &mut Vec<u8
         out.extend_from_slice(b"\x1b[0m");
     }
     changed
+}
+
+/// A wide character every terminal draws two columns wide: CJK, Hangul and the fullwidth forms. Others the buffer
+/// counts as wide (symbols, emoji) differ between terminals and fonts.
+fn sure_wide(ch: char) -> bool {
+    matches!(ch as u32, 0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xA000..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x20000..=0x3FFFD)
 }
 
 fn push_char(out: &mut Vec<u8>, cell: &Cell) {
@@ -547,6 +555,18 @@ mod tests {
         assert_eq!(s, "\x1b[?2026h\x1b[?25l\x1b[0m\x1b[1;3r\x1b[1S\x1b[r\x1b[3;1H\x1b[0md\x1b[0m\x1b[?2026l", "{s:?}");
         let s = frame(&mut t, 0, Some(-1));
         assert!(s.contains("\x1b[1T") && s.contains("\x1b[1;1H\x1b[0ma") && !s.contains('b'), "{s:?}");
+    }
+
+    #[test]
+    fn the_cell_after_a_symbol_drawn_wide_is_placed_with_a_move_and_after_cjk_is_not() {
+        let mut t = Terminal::new(Vec::new(), 10, 2);
+        hello(&mut t, "⚡ok");
+        let s = String::from_utf8(std::mem::take(t.writer())).unwrap();
+        assert!(s.contains("⚡\x1b[1;3Hok"), "a terminal that drew ⚡ one column wide still puts o in column 3: {s:?}");
+        let mut t = Terminal::new(Vec::new(), 10, 2);
+        hello(&mut t, "中ok");
+        let s = String::from_utf8(std::mem::take(t.writer())).unwrap();
+        assert!(s.contains("中ok"), "{s:?}");
     }
 
     #[test]
