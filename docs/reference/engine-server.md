@@ -103,7 +103,8 @@ rewind put back, for the client's prompt) and `jobs` (`{jobs: [{id, command, sta
 are `lykos/server/protocol.ts`; `crates/client/src/protocol.rs` mirrors them, and reads a type it
 does not know as `Unknown`.
 
-`SessionSummary`: `{id, cwd, status, model, title, startedAt, origin, ledgerSessionId}`. `status` is
+`SessionSummary`: `{id, cwd, status, model, title, startedAt, origin, ledgerSessionId, specialist?, effort?}`.
+`specialist` and `effort` are set on a session opened from its archive: what its resume goes on with. `status` is
 `starting`, `idle`, `running`, `waiting` (a request is open) or `closed`. `title` is the first
 prompt. `origin` is who started it: `tui`, or for a watched session its owner, `mcp` or `run`.
 

@@ -292,6 +292,8 @@ mod tests {
             started_at: String::new(),
             origin: "tui".into(),
             ledger_session_id: None,
+            specialist: None,
+            effort: None,
         };
         let ev = |seq, data| Event { event: String::new(), session: "s1".into(), seq, from: None, data };
         assert!(record_seen(&mut seen, &ev(1, EventData::SessionStatus { session: summary(SessionStatus::Running) })));

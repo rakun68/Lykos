@@ -1231,9 +1231,13 @@ impl App {
         let usage = self.current().and_then(|s| s.usage.as_ref()).and_then(|u| u.effort.clone());
         let live = usage.or_else(|| self.options.as_ref().and_then(|o| o.effort.clone())).filter(|e| !e.is_empty());
         // #58 item 10: before a session answers, the effort a new one would start with. A tab on an existing session
-        // is not a new one: until it says, its effort is unknown (PR 88 finding 59).
-        if live.is_some() || self.options.is_some() || self.on_existing() {
+        // is not a new one: until it says, its effort is the one its archive says the resume goes on with, else
+        // unknown (PR 88 finding 59).
+        if live.is_some() || self.options.is_some() {
             return live;
+        }
+        if self.on_existing() {
+            return self.current().and_then(|s| s.summary.effort.clone()).filter(|e| !e.is_empty());
         }
         self.next_effort.clone().or_else(|| self.defaults.as_ref().map(|d| d.effort.clone()).filter(|e| !e.is_empty()))
     }
@@ -1246,8 +1250,12 @@ impl App {
     /// The specialist in use, else the one a new session starts as.
     pub fn specialist_now(&self) -> Option<String> {
         let live = self.options.as_ref().map(|o| o.specialist.clone()).filter(|s| !s.is_empty());
-        if live.is_some() || self.on_existing() {
+        if live.is_some() {
             return live;
+        }
+        // An existing session's, as its archive says its resume goes on with: never a new session's.
+        if self.on_existing() {
+            return self.current().and_then(|s| s.summary.specialist.clone()).filter(|s| !s.is_empty());
         }
         live.or_else(|| self.next_specialist.clone())
             .or_else(|| self.defaults.as_ref().map(|d| d.specialist.clone()).filter(|s| !s.is_empty()))
@@ -3874,6 +3882,8 @@ mod tests {
             started_at: "2026-11-23T00:00:00Z".into(),
             origin: "tui".into(),
             ledger_session_id: None,
+            specialist: None,
+            effort: None,
         };
         app.on_event(&Event { event: "session.status".into(), session: "s1".into(), seq, from: None, data: EventData::SessionStatus { session: summary } })
     }
@@ -4113,6 +4123,8 @@ mod tests {
             started_at: "2026-11-23T00:00:00Z".into(),
             origin: "tui".into(),
             ledger_session_id: None,
+            specialist: None,
+            effort: None,
         };
         app.on_event(&Event { event: "session.status".into(), session: id.into(), seq, from: None, data: EventData::SessionStatus { session: summary } })
     }
@@ -4862,6 +4874,8 @@ mod tests {
             started_at: "2026-11-23T00:00:00Z".into(),
             origin: "tui".into(),
             ledger_session_id: Some(ledger.into()),
+            specialist: None,
+            effort: None,
         };
         app.on_event(&Event { event: "session.status".into(), session: id.into(), seq, from: None, data: EventData::SessionStatus { session: summary } })
     }
@@ -4881,6 +4895,8 @@ mod tests {
                 started_at: "2026-11-25T00:00:00Z".into(),
                 origin: "tui".into(),
                 ledger_session_id: ledger.map(Into::into),
+                specialist: None,
+                effort: None,
             },
         }
     }

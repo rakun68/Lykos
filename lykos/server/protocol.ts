@@ -162,6 +162,9 @@ export interface SessionSummary {
   origin: string;
   /** The ledger's session id once the session has booted: what `lykos sessions` and resume name. */
   ledgerSessionId: string | null;
+  /** A session opened from its archive: the specialist and effort its resume goes on with, until it answers. */
+  specialist?: string;
+  effort?: string;
 }
 
 /** P5 #51: a delegated session of the project that runs now: `sessions.history`'s `delegated`, by ledger id. */

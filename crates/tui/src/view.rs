@@ -1597,6 +1597,40 @@ mod tests {
     use super::*;
     use lykos_client::{Event, EventData, SessionSummary, UsageData};
 
+    #[test]
+    fn a_reopened_session_shows_the_specialist_and_effort_its_resume_goes_on_with() {
+        let mut app = crate::app::App::new("/w".into());
+        app.connected();
+        app.next_effort = Some("high".into());
+        app.next_specialist = Some("debug".into());
+        app.on_reply(crate::app::Then::Started { replaces: None }, Ok(serde_json::json!({ "id": "old" })));
+        let mut summary = SessionSummary {
+            id: "old".into(),
+            cwd: "/w".into(),
+            status: lykos_client::SessionStatus::Idle,
+            model: "p/m".into(),
+            title: None,
+            started_at: String::new(),
+            origin: "tui".into(),
+            ledger_session_id: Some("L".into()),
+            specialist: Some("build".into()),
+            effort: Some("low".into()),
+        };
+        app.on_event(&Event { event: "session.status".into(), session: "old".into(), seq: 1, from: None, data: EventData::SessionStatus { session: summary.clone() } });
+        assert_eq!(app.specialist_now().as_deref(), Some("build"), "its archive's, not the next session's");
+        assert_eq!(app.effort_now().as_deref(), Some("low"));
+        let mut buf = Buffer::new(80, 24);
+        draw(&app, &mut buf);
+        let s = screen(&buf);
+        assert!(s.contains("Build · m · low"), "{s}");
+        // A session whose archive names neither: unknown, never the next session's picks (finding 59).
+        summary.specialist = None;
+        summary.effort = None;
+        app.on_event(&Event { event: "session.status".into(), session: "old".into(), seq: 2, from: None, data: EventData::SessionStatus { session: summary } });
+        assert_eq!(app.specialist_now(), None);
+        assert_eq!(app.effort_now(), None);
+    }
+
     fn screen(buf: &Buffer) -> String {
         let mut s = String::new();
         for y in 0..buf.height {
@@ -1624,6 +1658,8 @@ mod tests {
             started_at: "x".into(),
             origin: "tui".into(),
             ledger_session_id: None,
+            specialist: None,
+            effort: None,
         };
         let events = [
             EventData::SessionStatus { session: summary },
@@ -2038,7 +2074,7 @@ mod tests {
     fn chat_and_dialog_scroll_never_overshoot_past_either_end() {
         let mut app = App::new("/w".into());
         app.connected();
-        let summary = lykos_client::SessionSummary { id: "s1".into(), cwd: "/w".into(), status: lykos_client::SessionStatus::Idle, model: "m".into(), title: None, started_at: String::new(), origin: "tui".into(), ledger_session_id: None };
+        let summary = lykos_client::SessionSummary { id: "s1".into(), cwd: "/w".into(), status: lykos_client::SessionStatus::Idle, model: "m".into(), title: None, started_at: String::new(), origin: "tui".into(), ledger_session_id: None, specialist: None, effort: None };
         let mut s = lykos_client::Session::new(summary);
         for i in 0..40 {
             s.items.push(Item::User(format!("prompt {i}")));

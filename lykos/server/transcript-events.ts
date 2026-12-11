@@ -4,18 +4,22 @@
  */
 import type { TranscriptRecord } from "../session/replay.js";
 import { activeBranch, lastAnsweredModel } from "../session/active-branch.js";
-import { INTERRUPTED_OUTCOME, interruptedToolCalls } from "../session/replay.js";
-import { readTranscript, transcriptFilePath } from "../session/transcript.js";
+import { INTERRUPTED_OUTCOME, interruptedToolCalls, resumedSettings } from "../session/replay.js";
+import { readSessionMeta, readTranscript, transcriptFilePath } from "../session/transcript.js";
 import { toolSummary } from "../surface/s0.js";
 import { toolEndData } from "./event-ui.js";
 import type { EventData } from "./protocol.js";
 
 /**
  * An archived session's conversation, as its resume would show it (the active branch, without the turns a rewind
- * undid), read from its transcript file. Returns false when there is no transcript to read, else the model the
- * last reply on the branch names: the one its resume goes on with.
+ * undid), read from its transcript file. Returns false when there is no transcript to read, else what its resume
+ * goes on with: the model the last reply on the branch names, and the specialist and effort.
  */
-export function emitHistory(ledgerPath: string, sessionId: string, emit: (data: EventData) => void): false | { model?: string } {
+export function emitHistory(
+  ledgerPath: string,
+  sessionId: string,
+  emit: (data: EventData) => void,
+): false | { model?: string; specialist?: string; effort?: string } {
   let records: TranscriptRecord[];
   try {
     records = readTranscript(transcriptFilePath(ledgerPath, sessionId)).events as TranscriptRecord[];
@@ -28,7 +32,7 @@ export function emitHistory(ledgerPath: string, sessionId: string, emit: (data: 
   events.endTurn();
   events.endInterrupted(branch);
   const model = lastAnsweredModel(branch);
-  return model !== undefined ? { model } : {};
+  return { ...(model !== undefined ? { model } : {}), ...resumedSettings(branch, readSessionMeta(ledgerPath, sessionId)) };
 }
 
 export class TranscriptEvents {

@@ -738,7 +738,7 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
     }
   });
 
-  it("names the model that last answered on a reopened session's tab (PR 88 finding 25)", async () => {
+  it("names the model that last answered, and the specialist and effort its resume goes on with, on a reopened session's tab (PR 88 finding 25)", async () => {
     const { server, key } = setup();
     await server.listen();
     const cwd = project();
@@ -748,6 +748,8 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       const records = [
         { kind: "user_message", text: "fix the parser", turn_index: 0, ts_utc: "2026-11-25T00:00:00.000Z" },
         { kind: "assistant_message", text: "fixed", final: true, model: "faux/later", turn_index: 1, ts_utc: "2026-11-25T00:00:01.000Z" },
+        { kind: "intervention", action: "specialist", detail: "debug", turn_index: 2, ts_utc: "2026-11-25T00:00:02.000Z" },
+        { kind: "intervention", action: "effort", detail: "low", turn_index: 2, ts_utc: "2026-11-25T00:00:02.000Z" },
       ];
       writeFileSync(join(dir, "transcript.jsonl"), records.map((r) => JSON.stringify(r)).join("\n") + "\n");
       const c = await connectEngine(server.address, key);
@@ -758,7 +760,10 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       const named = (): boolean => seen.some((e) => e.session === opened.id && e.data.type === "session.status" && (e.data as { session: SessionSummary }).session.model === "faux/later");
       for (let i = 0; i < 100 && !named(); i += 1) await new Promise((r) => setTimeout(r, 20));
       const last = seen.filter((e) => e.session === opened.id && e.data.type === "session.status").at(-1);
-      assert.equal((last!.data as { session: SessionSummary }).session.model, "faux/later");
+      const said = (last!.data as { session: SessionSummary }).session;
+      assert.equal(said.model, "faux/later");
+      assert.equal(said.specialist, "debug", "the footer names it before anything is typed");
+      assert.equal(said.effort, "low");
       c.close();
     } finally {
       await server.stop("test");
