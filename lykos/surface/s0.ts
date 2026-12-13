@@ -11,6 +11,8 @@
 import type { ExtensionUIContext } from "@lykos/coding-agent";
 import type { ResolvedConfig } from "../config/types.js";
 import type { ApprovalRequest } from "../gate/approval.js";
+import type { CompactionRecord } from "../loop/self-compact.js";
+import { resolveCompactionEnd } from "../session/live-capture.js";
 import type { StandaloneSessionState } from "../session/session.js";
 import { collect } from "./collect.js";
 import { derive } from "./derive.js";
@@ -364,6 +366,8 @@ export interface AgentUiOptions {
   startedUtc: string;
   /** P24 T317: optional Code Mode breaker status text for the TUI status line. */
   codemodeStatus?: () => string | undefined;
+  /** CMP-7: self-compact records written so far, so a shake that cancels Engine's compaction reports as completed. */
+  compactionRecords?: () => ReadonlyArray<CompactionRecord>;
 }
 
 export interface AgentUi {
@@ -497,6 +501,7 @@ export function createAgentUi(opts: AgentUiOptions): AgentUi {
     },
     attach(session, getState) {
       void getState;
+      let compactionRecordsBefore = 0;
       return session.subscribe((ev) => {
         switch (ev.type) {
           case "message_update": {
@@ -549,11 +554,24 @@ export function createAgentUi(opts: AgentUiOptions): AgentUi {
             break;
           }
           case "compaction_start":
+            compactionRecordsBefore = opts.compactionRecords?.().length ?? 0;
             emit({ kind: "system", text: "compacting…" });
             break;
-          case "compaction_end":
-            emit({ kind: "system", text: (ev as { aborted?: boolean }).aborted === true ? "compaction cancelled" : "compacted" });
+          case "compaction_end": {
+            const resolved = resolveCompactionEnd(
+              ev as { aborted?: boolean; result?: unknown; errorMessage?: string },
+              opts.compactionRecords?.().slice(compactionRecordsBefore) ?? [],
+            );
+            const text = resolved.aborted
+              ? "compaction cancelled"
+              : resolved.error !== undefined
+                ? resolved.error
+                : resolved.fromShake && resolved.summary !== undefined
+                  ? resolved.summary
+                  : "compacted";
+            emit({ kind: "system", text });
             break;
+          }
           default:
             break;
         }

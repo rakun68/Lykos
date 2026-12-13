@@ -392,6 +392,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     config,
     startedUtc: booted.startedAt,
     ...(booted.codemode !== undefined ? { codemodeStatus: () => booted.codemode?.breaker.statusLine() } : {}),
+    compactionRecords: () => compactionRecordsOf(booted),
   };
   const options = (): SessionOptions =>
     sessionOptions({

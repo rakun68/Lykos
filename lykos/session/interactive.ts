@@ -908,9 +908,9 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
       compacting = false;
     }
     if (compactionAborted) return;
-    const made = asked.method !== undefined ? opts.compactionRecords?.().slice(seen) : undefined;
+    const made = opts.compactionRecords?.().slice(seen);
     const last = made?.[made.length - 1];
-    if (last !== undefined) {
+    if (asked.method !== undefined && last !== undefined) {
       const figures =
         last.tokens_before !== null && last.tokens_after !== null
           ? `, about ${last.tokens_before} to ${last.tokens_after} tokens (an estimate)`
@@ -920,6 +920,9 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           ? `compacted by ${last.method ?? asked.method}${figures}`
           : `lykos: /compact ${asked.method} did not compact (${last.result}${last.error !== undefined ? `: ${last.error}` : ""})`,
       );
+    } else if (last?.method === "shake" && last.result === "ok") {
+      // CMP-7: a plain `/compact` that ended in a shake succeeded by cancelling Engine's compaction;
+      // do not report Engine's cancellation as an error.
     } else if (failure !== undefined) {
       report(`lykos: compact: ${failure.message}`);
     }

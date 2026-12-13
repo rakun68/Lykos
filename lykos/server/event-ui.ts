@@ -11,7 +11,7 @@ import { extractDiff, type ConversationView } from "../surface/renderers/convers
 import { renderJson } from "../surface/renderers/json.js";
 import type { EventData, SessionStatus, UsageData } from "./protocol.js";
 import { headTokens } from "../session/context-breakdown.js";
-import { compactionSummary } from "../session/live-capture.js";
+import { resolveCompactionEnd } from "../session/live-capture.js";
 import { ReplyClock, replyModel } from "../session/reply-clock.js";
 
 /** A tool's output is shown, not stored, here: the transcript keeps all of it. */
@@ -172,6 +172,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
       return `${req.kind}: ${req.summary}`;
     },
     attach(source, getState) {
+      let compactionRecordsBefore = 0;
       return source.subscribe((ev: StreamEvent) => {
         const took = clock.observe(ev.type, ev.assistantMessageEvent?.type);
         switch (ev.type) {
@@ -261,17 +262,18 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
             }
             break;
           case "compaction_start":
+            compactionRecordsBefore = opts.compactionRecords?.().length ?? 0;
             hooks.emit({ type: "compaction", phase: "start" });
             break;
           case "compaction_end": {
             const end = ev as { aborted?: boolean; result?: unknown; errorMessage?: string };
-            const summary = end.aborted === true ? undefined : compactionSummary(end.result);
+            const resolved = resolveCompactionEnd(end, opts.compactionRecords?.().slice(compactionRecordsBefore) ?? []);
             hooks.emit({
               type: "compaction",
               phase: "end",
-              ...(end.aborted === true ? { aborted: true } : {}),
-              ...(end.errorMessage !== undefined ? { error: end.errorMessage } : {}),
-              ...(summary !== undefined ? { summary } : {}),
+              ...(resolved.aborted ? { aborted: true } : {}),
+              ...(resolved.error !== undefined ? { error: resolved.error } : {}),
+              ...(resolved.summary !== undefined ? { summary: resolved.summary } : {}),
             });
             break;
           }

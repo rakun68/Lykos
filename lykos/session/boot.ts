@@ -132,6 +132,7 @@ import { COMPACTION_METHODS, parseMethodOrder } from "../loop/compaction-chain.j
 import { resolveContextStrategy, type ResolvedContextStrategy } from "../loop/context-strategy.js";
 import {
   encodeSelfCompactPolicyEnv,
+  compactionRecordsOf,
   formatTokens,
   resolveSelfCompact,
   parseSelfCompactRecords,
@@ -2061,13 +2062,16 @@ export function startLiveCapture(opts: {
     }
   };
   const unsubscribe = subscribe
-    ? recorder.attach({
-        subscribe: (fn) =>
-          subscribe((ev) => {
-            fn(ev);
-            copyRecord(ev);
-          }),
-      })
+    ? recorder.attach(
+        {
+          subscribe: (fn) =>
+            subscribe((ev) => {
+              fn(ev);
+              copyRecord(ev);
+            }),
+        },
+        () => compactionRecordsOf(opts.booted),
+      )
     : () => {};
   const detach = (): void => {
     unsubscribe();

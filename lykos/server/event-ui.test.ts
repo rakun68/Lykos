@@ -198,4 +198,80 @@ describe("the status line during a run", () => {
       [{ type: "system", text: "self-compact: compaction did not complete; the note is kept and will be tried again" }],
     );
   });
+
+  it("CMP-7: reports a successful shake as a finished compaction with summary instead of cancelled", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-event-ui-cmp7-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const records: Array<{
+      kind: "compaction";
+      id: string;
+      trigger: "manual";
+      strategy: "self-compact";
+      model: string;
+      tier: string;
+      context_window: number;
+      tokens_before: number | null;
+      tokens_after: number | null;
+      result: "ok" | "failed" | "cancelled";
+      error?: string;
+      attempt: number;
+      ts: string;
+      method: "shake";
+      fell_through: [];
+      input_tokens: null;
+      output_tokens: null;
+      cache_read_tokens: null;
+      cache_write_tokens: null;
+      cost_usd: null;
+    }> = [];
+    const session = { getContextUsage: () => ({ tokens: 80_000, contextWindow: 100_000, percent: 80 }), systemPrompt: "", sessionId: "s1" } as unknown as InteractiveSession;
+    const opts = {
+      header: { model: "p/m" },
+      ledgerPath: join(dir, "ledger.db"),
+      config: { budget: {} },
+      startedUtc: new Date().toISOString(),
+      compactionRecords: () => records,
+    } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    const ui = createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+    let listener: ((ev: StreamEvent) => void) | undefined;
+    const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0, nestedInput: 0, nestedOutput: 0, nestedCacheRead: 0, nestedCacheWrite: 0, calls: [] };
+    const state = { usage, toolCalls: [], turns: 0, lastText: "", humanInterventions: 0, initialModel: "p/m", currentModel: "p/m", modelSwitches: 0 };
+    ui.attach({ subscribe: (l) => ((listener = l), () => {}) }, () => state as unknown as Parameters<AgentUi["writeHud"]>[0]);
+
+    // 1. Successful shake cancels Engine's compaction after recording method: "shake", result: "ok".
+    listener?.({ type: "compaction_start", reason: "manual" } as unknown as StreamEvent);
+    records.push({
+      kind: "compaction",
+      id: "c1",
+      trigger: "manual",
+      strategy: "self-compact",
+      model: "p/m",
+      tier: "100k",
+      context_window: 100_000,
+      tokens_before: 80_000,
+      tokens_after: 50_000,
+      result: "ok",
+      attempt: 1,
+      ts: new Date().toISOString(),
+      method: "shake",
+      fell_through: [],
+      input_tokens: null,
+      output_tokens: null,
+      cache_read_tokens: null,
+      cache_write_tokens: null,
+      cost_usd: null,
+    });
+    listener?.({ type: "compaction_end", reason: "manual", aborted: true, result: undefined } as unknown as StreamEvent);
+
+    // 2. Real cancel (no new shake record) still emits aborted: true.
+    listener?.({ type: "compaction_start", reason: "manual" } as unknown as StreamEvent);
+    listener?.({ type: "compaction_end", reason: "manual", aborted: true, result: undefined } as unknown as StreamEvent);
+
+    const ends = events.filter((e): e is Extract<EventData, { type: "compaction" }> => e.type === "compaction" && e.phase === "end");
+    assert.equal(ends.length, 2);
+    assert.equal(ends[0]!.aborted, undefined, "successful shake must not emit aborted: true");
+    assert.ok(typeof ends[0]!.summary === "string" && ends[0]!.summary.includes("Shook"), `expected shake summary, got: ${JSON.stringify(ends[0])}`);
+    assert.equal(ends[1]!.aborted, true, "real cancel still emits aborted: true");
+  });
 });
