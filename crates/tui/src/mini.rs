@@ -107,11 +107,11 @@ mod tests {
         let mut m = Mini::default();
         ev(&mut app, status(SessionStatus::Running));
         ev(&mut app, EventData::MessageUser { text: "go".into() });
-        ev(&mut app, EventData::MessageDelta { text: "line one\n\nline".into() });
+        ev(&mut app, EventData::MessageDelta { text: "line one\n\nline".into(), output_tokens: None });
         let (print, live) = m.take(&app, 40);
         assert_eq!(texts(&print), ["go", "line one"]);
         assert_eq!(texts(&live), ["line"]);
-        ev(&mut app, EventData::MessageDelta { text: " two".into() });
+        ev(&mut app, EventData::MessageDelta { text: " two".into(), output_tokens: None });
         let (print, live) = m.take(&app, 40);
         assert_eq!(texts(&print), Vec::<String>::new(), "nothing twice");
         assert_eq!(texts(&live), ["line two"]);
@@ -139,7 +139,7 @@ mod tests {
         let mut m = Mini::default();
         ev(&mut app, status(SessionStatus::Running));
         ev(&mut app, EventData::MessageUser { text: "go".into() });
-        ev(&mut app, EventData::MessageDelta { text: "went".into() });
+        ev(&mut app, EventData::MessageDelta { text: "went".into(), output_tokens: None });
         ev(&mut app, EventData::TurnEnd);
         ev(&mut app, status(SessionStatus::Idle));
         assert_eq!(texts(&m.take(&app, 40).0), ["go", "went"]);
@@ -148,7 +148,7 @@ mod tests {
         ev(&mut app, EventData::TranscriptReset);
         ev(&mut app, EventData::MessageUser { text: "go".into() });
         assert_eq!(texts(&m.take(&app, 40).0), Vec::<String>::new());
-        ev(&mut app, EventData::MessageDelta { text: "went".into() });
+        ev(&mut app, EventData::MessageDelta { text: "went".into(), output_tokens: None });
         ev(&mut app, EventData::TurnEnd);
         ev(&mut app, EventData::TranscriptReplayed);
         ev(&mut app, status(SessionStatus::Idle));
@@ -171,7 +171,7 @@ mod tests {
         ev(&mut app, status(SessionStatus::Idle));
         for (q, a) in [("one", "first"), ("two", "second")] {
             ev(&mut app, EventData::MessageUser { text: q.into() });
-            ev(&mut app, EventData::MessageDelta { text: a.into() });
+            ev(&mut app, EventData::MessageDelta { text: a.into(), output_tokens: None });
             ev(&mut app, EventData::TurnEnd);
         }
         assert_eq!(texts(&m.take(&app, 40).0), ["one", "first", "two", "second"]);
@@ -179,7 +179,7 @@ mod tests {
         ev(&mut app, EventData::TranscriptReset);
         ev(&mut app, EventData::MessageUser { text: "one".into() });
         assert_eq!(texts(&m.take(&app, 40).0), Vec::<String>::new());
-        ev(&mut app, EventData::MessageDelta { text: "first".into() });
+        ev(&mut app, EventData::MessageDelta { text: "first".into(), output_tokens: None });
         ev(&mut app, EventData::TurnEnd);
         ev(&mut app, EventData::TranscriptReplayed);
         ev(&mut app, EventData::MessageUser { text: "three".into() });
@@ -199,12 +199,12 @@ mod tests {
         let mut m = Mini::default();
         ev(&mut app, status(SessionStatus::Running));
         ev(&mut app, EventData::MessageUser { text: "go".into() });
-        ev(&mut app, EventData::MessageDelta { text: "half".into() });
+        ev(&mut app, EventData::MessageDelta { text: "half".into(), output_tokens: None });
         ev(&mut app, EventData::MessageFollowup { text: "and this".into() });
         let (print, live) = m.take(&app, 40);
         assert_eq!(texts(&print), ["go"]);
         assert_eq!(texts(&live), ["half", "and this"], "the reply still streams above the follow-up");
-        ev(&mut app, EventData::MessageDelta { text: " and the rest".into() });
+        ev(&mut app, EventData::MessageDelta { text: " and the rest".into(), output_tokens: None });
         let (_, live) = m.take(&app, 40);
         assert_eq!(texts(&live)[0], "half and the rest", "laid out again as it grows");
         ev(&mut app, EventData::TurnEnd);

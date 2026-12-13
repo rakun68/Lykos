@@ -1452,8 +1452,66 @@ fn context_bar(app: &App) -> Option<(String, String, lykos_term::Color)> {
     Some((cells, format!("{}%", p.round() as u64), colour))
 }
 
-/// The row under the prompt box: the spinner and `esc interrupt` while running, else the directory; on the right,
-/// the context window's use.
+/// Fixed-capacity UTF-8 buffer on the stack so per-frame footer figures allocate nothing (rule 10).
+struct StackStr<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> StackStr<N> {
+    fn new() -> Self {
+        Self { buf: [0; N], len: 0 }
+    }
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> std::fmt::Write for StackStr<N> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let bytes = s.as_bytes();
+        let avail = N.saturating_sub(self.len);
+        if bytes.len() > avail {
+            return Err(std::fmt::Error);
+        }
+        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
+        Ok(())
+    }
+}
+
+/// Elapsed turn time, ticking once a second: `12s`, `1m 05s`, `1h 02m 05s`.
+fn fmt_elapsed(secs: u64) -> StackStr<24> {
+    use std::fmt::Write;
+    let mut out = StackStr::new();
+    if secs < 60 {
+        let _ = write!(&mut out, "{secs}s");
+    } else if secs < 3600 {
+        let _ = write!(&mut out, "{}m {:02}s", secs / 60, secs % 60);
+    } else {
+        let _ = write!(&mut out, "{}h {:02}m {:02}s", secs / 3600, (secs % 3600) / 60, secs % 60);
+    }
+    out
+}
+
+/// Live output tokens streamed in this turn: `↓ 1.2k tokens`, or `↓ ~1.2k tokens` for a client-side estimate.
+fn fmt_stream_tokens(count: u64, estimated: bool) -> StackStr<32> {
+    use std::fmt::Write;
+    let mut out = StackStr::new();
+    let prefix = if estimated { "↓ ~" } else { "↓ " };
+    if count >= 1_000_000 {
+        let _ = write!(&mut out, "{prefix}{:.2}M tokens", count as f64 / 1_000_000.0);
+    } else if count >= 1_000 {
+        let _ = write!(&mut out, "{prefix}{:.1}k tokens", count as f64 / 1_000.0);
+    } else {
+        let _ = write!(&mut out, "{prefix}{count} tokens");
+    }
+    out
+}
+
+/// The row under the prompt box: the spinner, live turn figures and `esc interrupt` while running, else the
+/// directory; on the right, the context window's use.
 pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u16, pad: u16) {
     let x = x + pad;
     let width = width.saturating_sub(2 * pad);
@@ -1462,14 +1520,18 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
         k if k.is_empty() => l,
         k => format!("{k} {l}"),
     });
-    // The old footer's triad and context in two thirds of the row at most; the directory keeps the rest.
-    let room = (width as usize * 2 / 3).saturating_sub(live.as_ref().map_or(0, |l| l.width() + 3));
+    // While idle, the directory needs little room so usage gets up to two thirds; while busy, cap usage at half so
+    // the elapsed timer, streamed tokens and `esc interrupt` keep room on narrow screens.
+    let busy = app.link == Link::Ready && (app.compacting() || app.running());
+    let share = if busy { width as usize / 2 } else { width as usize * 2 / 3 };
+    let room = share.saturating_sub(live.as_ref().map_or(0, |l| l.width() + 3));
     let right = match (live, usage_line(app, room)) {
         (Some(l), Some(c)) => Some(format!("{l} · {c}")),
         (l, c) => l.or(c),
     };
     let rw = right.as_ref().map_or(0, |r| r.width() as u16);
     let left_w = width.saturating_sub(rw + 2);
+    let mut sp_buf = [0u8; 4];
     match &app.link {
         Link::Connecting => {
             let s = format!("{} connecting to the engine server", spinner(app));
@@ -1487,7 +1549,8 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
         Link::Ready if app.compacting() => {
             let accent = Style::fg(c().accent);
             let left_end = x + 1 + left_w;
-            let mut col = buf.text(x + 1, y, left_w, &spinner(app).to_string(), accent);
+            let sp = spinner(app).encode_utf8(&mut sp_buf);
+            let mut col = buf.text(x + 1, y, left_w, sp, accent);
             col += 1;
             let rest = " cancel";
             let hint_w = 1 + 3 + rest.len() as u16;
@@ -1495,17 +1558,24 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
             for s in transcript::shimmer("Compacting...", app.tick, accent, c().text, app.prefs.animations) {
                 col = buf.text(col, y, word_end.saturating_sub(col), &s.text, s.style);
             }
+            if let Some(elapsed) = app.turn_elapsed().map(|d| fmt_elapsed(d.as_secs())) {
+                let avail = left_end.saturating_sub(col + hint_w) as usize;
+                if 1 + elapsed.as_str().width() <= avail {
+                    col = buf.text(col + 1, y, left_end.saturating_sub(col + 1), elapsed.as_str(), theme::muted());
+                }
+            }
             col = buf.text(col + 1, y, left_end.saturating_sub(col + 1), "esc", theme::text());
             buf.text(col, y, left_end.saturating_sub(col), rest, theme::muted());
         }
         Link::Ready if app.running() => {
             let accent = Style::fg(c().accent);
             let left_end = x + 1 + left_w;
-            let mut col = buf.text(x + 1, y, left_w, &spinner(app).to_string(), accent);
+            let sp = spinner(app).encode_utf8(&mut sp_buf);
+            let mut col = buf.text(x + 1, y, left_w, sp, accent);
             // The turn's word, as the transcript shows it.
             let turn = app.current().map_or(0, |s| crate::transcript::turn_of(&s.items, s.items.len().saturating_sub(1)));
             col += 1;
-            // Reserve room for `esc interrupt` so neither the word nor the phase pushes it into the usage line.
+            // Reserve room for `esc interrupt` so neither the word nor the live figures push it into the usage line.
             let queued_compact = app.compaction_queued();
             let rest = if queued_compact {
                 " cancel compact"
@@ -1520,10 +1590,35 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
             for s in transcript::shimmer(&format!("{}...", crate::transcript::busy_word(turn)), app.tick, accent, c().text, app.prefs.animations) {
                 col = buf.text(col, y, word_end.saturating_sub(col), &s.text, s.style);
             }
+            let avail = left_end.saturating_sub(col + hint_w) as usize;
+            let elapsed = app.turn_elapsed().map(|d| fmt_elapsed(d.as_secs()));
+            let stream_tokens = app.turn_stream_tokens().map(|(n, est)| fmt_stream_tokens(n, est));
             let phase = app.current().map_or_else(|| "waiting for the model".into(), crate::transcript::phase);
-            let phase_room = left_end.saturating_sub(col + 1 + hint_w);
-            if phase_room > 0 {
-                col = buf.text(col + 1, y, phase_room, &phase, theme::muted());
+            // Progressive width gating: elapsed first (always compact), then phase, then streamed tokens.
+            let mut used = 0usize;
+            let show_elapsed = elapsed.as_ref().is_some_and(|e| 1 + e.as_str().width() <= avail);
+            if show_elapsed {
+                used += 1 + elapsed.as_ref().unwrap().as_str().width();
+            }
+            let show_phase = used + 1 + phase.width() <= avail;
+            if show_phase {
+                used += 1 + phase.width();
+            }
+            let tok_sep = if show_elapsed { 3 } else { 1 };
+            let show_tokens = stream_tokens.as_ref().is_some_and(|t| used + tok_sep + t.as_str().width() <= avail);
+            if show_phase {
+                col = buf.text(col + 1, y, left_end.saturating_sub(col + 1), &phase, theme::muted());
+            }
+            if let Some(e) = elapsed.as_ref().filter(|_| show_elapsed) {
+                col = buf.text(col + 1, y, left_end.saturating_sub(col + 1), e.as_str(), theme::muted());
+            }
+            if let Some(t) = stream_tokens.as_ref().filter(|_| show_tokens) {
+                if show_elapsed {
+                    col = buf.text(col, y, left_end.saturating_sub(col), " · ", theme::muted());
+                } else {
+                    col += 1;
+                }
+                col = buf.text(col, y, left_end.saturating_sub(col), t.as_str(), theme::muted());
             }
             col = buf.text(col + 1, y, left_end.saturating_sub(col + 1), "esc", if armed_style { Style::fg(c().gold) } else { theme::text() });
             buf.text(col, y, left_end.saturating_sub(col), rest, if armed_style { Style::fg(c().gold) } else { theme::muted() });
@@ -1727,7 +1822,7 @@ mod tests {
         send(&mut app, EventData::SessionStatus { session: summary });
         for t in ["first question", "second question"] {
             send(&mut app, EventData::MessageUser { text: t.into() });
-            send(&mut app, EventData::MessageDelta { text: format!("answer to {t}") });
+            send(&mut app, EventData::MessageDelta { text: format!("answer to {t}"), output_tokens: None });
             send(&mut app, EventData::TurnEnd);
         }
         let mut buf = Buffer::new(100, 30);
@@ -1736,7 +1831,7 @@ mod tests {
         // The fork was cut before the second prompt: its history is the first turn, as long a list as before.
         send(&mut app, EventData::TranscriptReset);
         send(&mut app, EventData::MessageUser { text: "first question".into() });
-        send(&mut app, EventData::MessageDelta { text: "answer to first question".into() });
+        send(&mut app, EventData::MessageDelta { text: "answer to first question".into(), output_tokens: None });
         send(&mut app, EventData::TurnEnd);
         send(&mut app, EventData::MessageUser { text: "forked question".into() });
         let mut buf = Buffer::new(100, 30);
@@ -1812,7 +1907,7 @@ mod tests {
         let events = [
             EventData::SessionStatus { session: summary },
             EventData::MessageUser { text: "Fix it".into() },
-            EventData::MessageDelta { text: "On it.".into() },
+            EventData::MessageDelta { text: "On it.".into(), output_tokens: None },
             EventData::ToolStart { tool_id: "t1".into(), name: "read".into(), summary: "src/main.rs".into(), args: serde_json::Value::Null, parent_id: None },
             EventData::Usage {
                 usage: UsageData { model: Some("claude-opus".into()), effort: Some("high".into()), context_tokens: Some(12345.0), context_window: Some(200000.0), context_percent: Some(6.2), ..Default::default() },
@@ -2101,7 +2196,7 @@ mod tests {
         draw(&app, &mut buf);
         let s = screen(&buf);
         let word = format!("{}...", crate::transcript::busy_word(1));
-        assert!(s.contains(&format!("{word} running read esc interrupt")), "the turn's word and what it waits on beside the spinner: {s}");
+        assert!(s.contains(&format!("{word} running read 0s esc interrupt")), "the turn's word, phase and elapsed time beside the spinner: {s}");
         // On an 80-col terminal the phase yields to `esc interrupt` and neither overwrites the usage line.
         let mut narrow = Buffer::new(80, 24);
         draw(&app, &mut narrow);
@@ -2382,6 +2477,184 @@ mod tests {
         let retry = app.on_reply(crate::app::Then::Trusted, Ok(serde_json::json!({ "projectId": "p1", "source": "prompt" })));
         assert_eq!(retry, vec![crate::app::Action::Start { model: None }]);
         assert!(app.notice.is_none());
+    }
+
+    fn status_summary(id: &str, status: SessionStatus) -> SessionSummary {
+        SessionSummary {
+            id: id.into(),
+            cwd: "C:/work".into(),
+            status,
+            model: "anthropic/claude".into(),
+            title: Some(format!("Tab {id}")),
+            started_at: "x".into(),
+            origin: "tui".into(),
+            ledger_session_id: None,
+            specialist: None,
+            effort: None,
+        }
+    }
+
+    #[test]
+    fn footer_shows_elapsed_time_and_survives_compaction_and_clears_when_idle() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut app = App::new("C:/work".into());
+        app.connected();
+        app.started("s1".into());
+        let mut seq = 0;
+        let mut ev = |app: &mut App, at: Instant, data: EventData| {
+            seq += 1;
+            app.on_event_at(&Event { event: String::new(), session: "s1".into(), seq, from: None, data }, at);
+        };
+        let footer = |app: &App| {
+            let mut buf = Buffer::new(120, 24);
+            draw(app, &mut buf);
+            screen(&buf).lines().last().unwrap().to_string()
+        };
+
+        ev(&mut app, t0, EventData::SessionStatus { session: status_summary("s1", SessionStatus::Running) });
+        ev(&mut app, t0, EventData::MessageUser { text: "go".into() });
+        assert!(footer(&app).contains("0s"), "starts at 0s: {}", footer(&app));
+
+        app.on_tick(t0 + Duration::from_secs(12));
+        assert!(footer(&app).contains("12s"), "ticks seconds: {}", footer(&app));
+
+        // Approval wait keeps the same clock.
+        ev(&mut app, t0 + Duration::from_secs(40), EventData::SessionStatus { session: status_summary("s1", SessionStatus::Waiting) });
+        ev(&mut app, t0 + Duration::from_secs(65), EventData::SessionStatus { session: status_summary("s1", SessionStatus::Running) });
+        assert!(footer(&app).contains("1m 05s"), "formats minutes with padded seconds: {}", footer(&app));
+
+        // Mid-turn compaction keeps the clock and resumes cleanly into the running turn.
+        ev(&mut app, t0 + Duration::from_secs(66), EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None });
+        app.on_tick(t0 + Duration::from_secs(68));
+        assert!(footer(&app).contains("Compacting") && footer(&app).contains("1m 08s"), "clock survives mid-turn compaction: {}", footer(&app));
+        ev(&mut app, t0 + Duration::from_secs(69), EventData::Compaction { phase: "end".into(), aborted: false, error: None, summary: Some("mid".into()) });
+        assert!(footer(&app).contains("1m 09s") && footer(&app).contains("esc interrupt"), "clock resumes after mid-turn compaction: {}", footer(&app));
+
+        // Post-run compaction (Idle before Compaction start, before TurnEnd) preserves the turn's elapsed clock.
+        ev(&mut app, t0 + Duration::from_secs(70), EventData::SessionStatus { session: status_summary("s1", SessionStatus::Idle) });
+        ev(&mut app, t0 + Duration::from_secs(70), EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None });
+        app.on_tick(t0 + Duration::from_secs(75));
+        let f = footer(&app);
+        assert!(f.contains("Compacting") && f.contains("1m 15s") && f.contains("esc cancel"), "clock survives post-run compaction: {f:?}");
+
+        ev(&mut app, t0 + Duration::from_secs(76), EventData::Compaction { phase: "end".into(), aborted: false, error: None, summary: Some("ok".into()) });
+        ev(&mut app, t0 + Duration::from_secs(76), EventData::TurnEnd);
+        app.on_tick(t0 + Duration::from_secs(80));
+        let idle = footer(&app);
+        assert!(!idle.contains("1m 15s") && !idle.contains("1m 20s") && idle.contains("C:/work"), "elapsed disappears when idle: {idle:?}");
+
+        // Manual /compact from idle ticks its own clock and clears when compaction ends.
+        let t_cmp = t0 + Duration::from_secs(100);
+        ev(&mut app, t_cmp, EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None });
+        app.on_tick(t_cmp + Duration::from_secs(4));
+        assert!(footer(&app).contains("Compacting") && footer(&app).contains("4s"), "idle compaction shows elapsed: {}", footer(&app));
+        ev(&mut app, t_cmp + Duration::from_secs(5), EventData::Compaction { phase: "end".into(), aborted: false, error: None, summary: Some("done".into()) });
+        assert!(!footer(&app).contains("5s") && footer(&app).contains("C:/work"), "idle compaction clears on end: {}", footer(&app));
+
+        assert_eq!(fmt_elapsed(3725).as_str(), "1h 02m 05s");
+        assert_eq!(fmt_stream_tokens(1_234_567, false).as_str(), "↓ 1.23M tokens");
+    }
+
+    #[test]
+    fn footer_shows_live_streamed_tokens_real_and_estimated_and_clears_when_idle() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut app = App::new("C:/work".into());
+        app.connected();
+        app.started("s1".into());
+        let mut seq = 0;
+        let mut ev = |app: &mut App, at: Instant, data: EventData| {
+            seq += 1;
+            app.on_event_at(&Event { event: String::new(), session: "s1".into(), seq, from: None, data }, at);
+        };
+        let footer = |app: &App| {
+            let mut buf = Buffer::new(140, 24);
+            draw(app, &mut buf);
+            screen(&buf).lines().last().unwrap().to_string()
+        };
+
+        // Turn 1: provider sends no mid-stream usage -> client estimate marked with `~` (4 chars/token).
+        ev(&mut app, t0, EventData::SessionStatus { session: status_summary("s1", SessionStatus::Running) });
+        ev(&mut app, t0, EventData::MessageUser { text: "go".into() });
+        assert!(!footer(&app).contains("tokens"), "no token count before streaming starts: {}", footer(&app));
+        ev(&mut app, t0 + Duration::from_secs(3), EventData::ThinkingDelta { text: "a".repeat(800), output_tokens: None });
+        ev(&mut app, t0 + Duration::from_secs(5), EventData::MessageDelta { text: "b".repeat(4000), output_tokens: None });
+        let f = footer(&app);
+        assert!(f.contains("↓ ~1.2k tokens") && f.contains("5s"), "estimated count carries ~ mark: {f:?}");
+
+        // Turn end replaces live count with real footer usage.
+        ev(&mut app, t0 + Duration::from_secs(6), EventData::Usage {
+            usage: UsageData {
+                model: Some("claude-opus".into()),
+                tokens: lykos_client::TokenCounters { fresh: 100.0, cache_read: 0.0, cache_write: 0.0, output: 1350.0, reasoning: 0.0 },
+                ..Default::default()
+            },
+        });
+        ev(&mut app, t0 + Duration::from_secs(6), EventData::SessionStatus { session: status_summary("s1", SessionStatus::Idle) });
+        ev(&mut app, t0 + Duration::from_secs(6), EventData::TurnEnd);
+        let idle = footer(&app);
+        assert!(!idle.contains("~1.2k") && idle.contains("↓1.4k"), "idle shows real usage without estimate: {idle:?}");
+
+        // Turn 2: provider sends real mid-stream usage -> shown unmarked (no `~`).
+        let t1 = t0 + Duration::from_secs(10);
+        ev(&mut app, t1, EventData::SessionStatus { session: status_summary("s1", SessionStatus::Running) });
+        ev(&mut app, t1, EventData::MessageUser { text: "next".into() });
+        ev(&mut app, t1 + Duration::from_secs(2), EventData::MessageDelta { text: "hi".into(), output_tokens: Some(1200) });
+        let f2 = footer(&app);
+        assert!(f2.contains("↓ 1.2k tokens") && !f2.contains("~1.2k") && f2.contains("2s"), "real count has no ~ mark: {f2:?}");
+    }
+
+    #[test]
+    fn background_tabs_keep_independent_turn_clocks_and_stream_counts() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut app = App::new("C:/work".into());
+        app.connected();
+        app.started("a".into());
+        app.on_event_at(&Event { event: String::new(), session: "a".into(), seq: 1, from: None, data: EventData::SessionStatus { session: status_summary("a", SessionStatus::Running) } }, t0);
+        app.on_event_at(&Event { event: String::new(), session: "a".into(), seq: 2, from: None, data: EventData::MessageUser { text: "task a".into() } }, t0);
+        app.on_event_at(&Event { event: String::new(), session: "a".into(), seq: 3, from: None, data: EventData::MessageDelta { text: "x".into(), output_tokens: Some(300) } }, t0 + Duration::from_secs(5));
+
+        app.started("b".into());
+        app.on_event_at(&Event { event: String::new(), session: "b".into(), seq: 1, from: None, data: EventData::SessionStatus { session: status_summary("b", SessionStatus::Running) } }, t0 + Duration::from_secs(20));
+        app.on_event_at(&Event { event: String::new(), session: "b".into(), seq: 2, from: None, data: EventData::MessageUser { text: "task b".into() } }, t0 + Duration::from_secs(20));
+        app.on_event_at(&Event { event: String::new(), session: "b".into(), seq: 3, from: None, data: EventData::MessageDelta { text: "y".repeat(160), output_tokens: None } }, t0 + Duration::from_secs(25));
+
+        let footer = |app: &App| {
+            let mut buf = Buffer::new(140, 24);
+            draw(app, &mut buf);
+            screen(&buf).lines().last().unwrap().to_string()
+        };
+
+        // Currently on tab B at t0 + 35s -> 15s elapsed, ~40 tokens.
+        app.on_tick(t0 + Duration::from_secs(35));
+        let fb = footer(&app);
+        assert!(fb.contains("15s") && fb.contains("↓ ~40 tokens"), "tab B has its own clock and tokens: {fb:?}");
+
+        // Switch to tab A (Ctrl+1) at t0 + 35s -> 35s elapsed, 300 real tokens.
+        app.on_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::CONTROL), t0 + Duration::from_secs(35), 10);
+        let fa = footer(&app);
+        assert!(fa.contains("35s") && fa.contains("↓ 300 tokens") && !fa.contains("~300"), "tab A kept its own clock in background: {fa:?}");
+    }
+
+    #[test]
+    fn mini_mode_footer_shows_elapsed_time_and_streamed_tokens() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut app = App::new("C:/work".into());
+        app.mini = true;
+        app.connected();
+        app.started("s1".into());
+        app.on_event_at(&Event { event: String::new(), session: "s1".into(), seq: 1, from: None, data: EventData::SessionStatus { session: status_summary("s1", SessionStatus::Running) } }, t0);
+        app.on_event_at(&Event { event: String::new(), session: "s1".into(), seq: 2, from: None, data: EventData::MessageUser { text: "go".into() } }, t0);
+        app.on_event_at(&Event { event: String::new(), session: "s1".into(), seq: 3, from: None, data: EventData::MessageDelta { text: "z".repeat(400), output_tokens: None } }, t0 + Duration::from_secs(12));
+        let h = mini_height(&app, 120, 24, 0);
+        let mut buf = Buffer::new(120, h);
+        draw_mini(&app, &mut buf, &[], 24);
+        let s = screen(&buf);
+        assert!(s.contains("12s") && s.contains("↓ ~100 tokens"), "mini mode shows elapsed time and streamed tokens:\n{s}");
     }
 }
 

@@ -124,7 +124,7 @@ impl Session {
             }
             // A follow-up typed while a reply or a thought streams waits below it: the block goes on growing above it.
             EventData::MessageFollowup { text } => self.items.push(Item::Followup(text.clone())),
-            EventData::MessageDelta { text } => {
+            EventData::MessageDelta { text, .. } => {
                 self.open_thinking = false;
                 match streaming(&mut self.items) {
                     Some(Item::Assistant(s)) if self.open_assistant => s.push_str(text),
@@ -134,7 +134,7 @@ impl Session {
                     }
                 }
             }
-            EventData::ThinkingDelta { text } => {
+            EventData::ThinkingDelta { text, .. } => {
                 self.open_assistant = false;
                 match streaming(&mut self.items) {
                     Some(Item::Thinking(s, _)) if self.open_thinking => s.push_str(text),

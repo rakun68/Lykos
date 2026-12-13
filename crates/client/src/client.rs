@@ -298,7 +298,7 @@ mod tests {
         let ev = |seq, data| Event { event: String::new(), session: "s1".into(), seq, from: None, data };
         assert!(record_seen(&mut seen, &ev(1, EventData::SessionStatus { session: summary(SessionStatus::Running) })));
         assert_eq!(seen.get("s1"), Some(&1));
-        assert!(!record_seen(&mut seen, &ev(1, EventData::MessageDelta { text: "dup".into() })));
+        assert!(!record_seen(&mut seen, &ev(1, EventData::MessageDelta { text: "dup".into(), output_tokens: None })));
         assert!(record_seen(&mut seen, &ev(2, EventData::SessionStatus { session: summary(SessionStatus::Closed) })));
         assert!(!seen.contains_key("s1"), "closed session leaves the sequence map");
     }

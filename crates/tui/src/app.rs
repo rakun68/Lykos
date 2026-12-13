@@ -311,6 +311,19 @@ impl Selection {
 /// click or ctrl+c copies it (`app.tsx`).
 const COPY_ON_SELECT: bool = !cfg!(windows);
 
+/// Per-session live turn clock and streamed output-token counter (LIVE-1).
+#[derive(Clone, Copy, Debug)]
+struct TurnLive {
+    started: Instant,
+    /// True once `session.status: idle` arrived without an active compaction; kept until `turn.end` so post-run
+    /// compaction inherits the turn's clock, while a new `running` turn without `turn.end` starts a fresh one.
+    settled: bool,
+    /// Characters streamed across `message.delta` and `thinking.delta` in this turn, for the `~` fallback estimate.
+    stream_chars: u64,
+    /// Provider-reported cumulative output tokens for this turn, when the provider sends them mid-stream.
+    real_output_tokens: Option<u64>,
+}
+
 /// Where the input was last drawn, so the mouse can find a character.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct InputArea {
@@ -463,6 +476,10 @@ pub struct App {
     start_error: Option<String>,
     /// Session id for which a compaction cancel (running or queued) is in flight, so rapid Esc does not double-send.
     cancelling_compaction: Option<String>,
+    /// Current clock for live turn timers; updated on ticks, events and input so view drawing stays pure and testable.
+    now: Instant,
+    /// Per-session turn clock and streamed token count (LIVE-1), keyed by session id so background tabs keep their own.
+    turn_live: BTreeMap<String, TurnLive>,
 }
 
 /// One palette row: an action (`id`), or a slash command (`slash`, with `id` empty).
@@ -620,6 +637,8 @@ impl App {
             last_mouse: None,
             start_error: None,
             cancelling_compaction: None,
+            now: Instant::now(),
+            turn_live: BTreeMap::new(),
         }
     }
 
@@ -878,9 +897,28 @@ impl App {
             || self.current().is_some_and(|s| !s.foreground.is_empty())
     }
 
+    /// Elapsed time of the current session's active turn (or compaction), from the injected/frame clock.
+    pub fn turn_elapsed(&self) -> Option<Duration> {
+        let id = self.session.as_deref()?;
+        let live = self.turn_live.get(id).filter(|t| !t.settled)?;
+        Some(self.now.saturating_duration_since(live.started))
+    }
+
+    /// Streamed output tokens of the current turn so far: `(tokens, estimated)`.
+    /// Uses provider-reported tokens when present mid-stream, else a 4-characters-per-token ceiling estimate.
+    pub fn turn_stream_tokens(&self) -> Option<(u64, bool)> {
+        let id = self.session.as_deref()?;
+        let live = self.turn_live.get(id).filter(|t| !t.settled)?;
+        if let Some(real) = live.real_output_tokens.filter(|n| *n > 0) {
+            return Some((real, false));
+        }
+        (live.stream_chars > 0).then(|| (live.stream_chars.div_ceil(4), true))
+    }
+
     /// Time passed: the spinner moves, an armed interrupt or leader lapses, the ctrl+b hint comes up and the output
     /// view reads more.
     pub fn on_tick(&mut self, now: Instant) -> Vec<Action> {
+        self.now = now;
         self.tick = self.tick.wrapping_add(1);
         // `BackgroundToolHint`: 3 s after a shell call began holding the turn.
         let holding = self.current().is_some_and(|s| !s.foreground.is_empty());
@@ -1078,7 +1116,12 @@ impl App {
     }
 
     pub fn on_event(&mut self, event: &Event) -> Vec<Action> {
-        let out = self.handle_event(event);
+        self.on_event_at(event, Instant::now())
+    }
+
+    pub fn on_event_at(&mut self, event: &Event, now: Instant) -> Vec<Action> {
+        self.now = now;
+        let out = self.handle_event(event, now);
         if matches!(event.data, EventData::SessionStatus { .. }) {
             self.prune();
         }
@@ -1100,11 +1143,12 @@ impl App {
             self.drafts.remove(&id);
             self.opened.remove(&id);
             self.existing.remove(&id);
+            self.turn_live.remove(&id);
         }
     }
 
-    fn handle_event(&mut self, event: &Event) -> Vec<Action> {
-        let mut out = self.apply_event(event);
+    fn handle_event(&mut self, event: &Event, now: Instant) -> Vec<Action> {
+        let mut out = self.apply_event(event, now);
         // The shown session said where it works (the server's spelling of it, a worktree): the badge is that project's.
         if matches!(event.data, EventData::SessionStatus { .. }) && self.session.as_ref() == Some(&event.session) {
             out.extend(self.mode_refresh());
@@ -1118,12 +1162,72 @@ impl App {
         out
     }
 
-    fn apply_event(&mut self, event: &Event) -> Vec<Action> {
+    fn update_turn_live(&mut self, session_id: &str, data: &EventData, now: Instant) {
+        let replaying = self.store.sessions.get(session_id).is_some_and(|s| s.replaying);
+        let compacting = self.store.sessions.get(session_id).is_some_and(Session::is_compacting);
+        let status = self.store.sessions.get(session_id).map(|s| s.summary.status);
+        match data {
+            EventData::TranscriptReset => {
+                self.turn_live.remove(session_id);
+            }
+            EventData::SessionStatus { session } => match session.status {
+                SessionStatus::Running | SessionStatus::Waiting => {
+                    let fresh = self.turn_live.get(session_id).is_none_or(|t| t.settled);
+                    if fresh {
+                        self.turn_live.insert(session_id.to_string(), TurnLive { started: now, settled: false, stream_chars: 0, real_output_tokens: None });
+                    }
+                }
+                SessionStatus::Idle => {
+                    if let Some(t) = self.turn_live.get_mut(session_id) {
+                        if !compacting {
+                            t.settled = true;
+                        }
+                    }
+                }
+                SessionStatus::Starting | SessionStatus::Closed => {
+                    self.turn_live.remove(session_id);
+                }
+            },
+            EventData::Compaction { phase, .. } if !replaying => {
+                if phase == "start" {
+                    match self.turn_live.get_mut(session_id) {
+                        Some(t) => t.settled = false,
+                        None => {
+                            self.turn_live.insert(session_id.to_string(), TurnLive { started: now, settled: false, stream_chars: 0, real_output_tokens: None });
+                        }
+                    }
+                } else if phase == "end" && !matches!(status, Some(SessionStatus::Running | SessionStatus::Waiting)) {
+                    self.turn_live.remove(session_id);
+                }
+            }
+            EventData::MessageDelta { text, output_tokens } | EventData::ThinkingDelta { text, output_tokens } if !replaying => {
+                if let Some(t) = self.turn_live.get_mut(session_id) {
+                    if !t.settled {
+                        t.stream_chars = t.stream_chars.saturating_add(text.chars().count() as u64);
+                        if let Some(n) = output_tokens.filter(|n| *n > 0) {
+                            t.real_output_tokens = Some(t.real_output_tokens.map_or(n, |prev| prev.max(n)));
+                        }
+                    }
+                }
+            }
+            EventData::TurnEnd => {
+                if !compacting {
+                    self.turn_live.remove(session_id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_event(&mut self, event: &Event, now: Instant) -> Vec<Action> {
         let was_starting = self.store.sessions.get(&event.session).is_some_and(|s| s.summary.status == SessionStatus::Starting);
         let mine = self.session.as_ref() == Some(&event.session);
         let blocks = |app: &Self| if mine { app.current().map_or(0, |s| s.items.len()) } else { 0 };
         let before = blocks(self);
-        self.store.apply(event);
+        let applied = self.store.apply(event);
+        if applied {
+            self.update_turn_live(&event.session, &event.data, now);
+        }
         // Something new on the open session (a message, a tool call, a line, a question) brings a scrolled-up transcript
         // back to its end, as Claude Code's terminal does. More text for the block already open does not, so the
         // transcript can still be read further up while a reply streams.
@@ -2645,6 +2749,7 @@ impl App {
     /// The old TUI's mouse in the prompt box: a click puts the cursor, a drag selects, a double click selects a
     /// word and a triple click the whole prompt. The wheel scrolls the transcript.
     pub fn on_mouse(&mut self, m: MouseEvent, now: Instant) -> Vec<Action> {
+        self.now = now;
         if m.kind == MouseEventKind::Moved {
             self.hover = None;
         }
@@ -2725,6 +2830,7 @@ impl App {
 
     /// Keys, as OpenCode binds them by default (`config/keybind.ts`), then the old TUI's that do not collide.
     pub fn on_key(&mut self, key: KeyEvent, now: Instant, page: usize) -> Vec<Action> {
+        self.now = now;
         if key.kind == KeyEventKind::Release {
             return Vec::new();
         }
@@ -5115,7 +5221,7 @@ mod tests {
     fn a_reset_drops_where_the_timeline_jumped() {
         let mut app = idle();
         event(&mut app, "s1", 2, EventData::MessageUser { text: "first prompt".into() });
-        event(&mut app, "s1", 3, EventData::MessageDelta { text: "answer".into() });
+        event(&mut app, "s1", 3, EventData::MessageDelta { text: "answer".into(), output_tokens: None });
         app.jumped.set(Some(7));
         app.jump.set(Some(0));
         event(&mut app, "s1", 4, EventData::TranscriptReset);
@@ -5412,7 +5518,7 @@ mod tests {
         let mut seq = 2;
         for i in 0..n {
             event(&mut app, "s1", seq, EventData::MessageUser { text: format!("prompt {i}") });
-            event(&mut app, "s1", seq + 1, EventData::MessageDelta { text: format!("answer {i}") });
+            event(&mut app, "s1", seq + 1, EventData::MessageDelta { text: format!("answer {i}"), output_tokens: None });
             event(&mut app, "s1", seq + 2, EventData::MessageEnd { model: None, duration_ms: None });
             seq += 3;
         }
@@ -5437,12 +5543,12 @@ mod tests {
         // A new prompt is a new block: it brings the end back.
         event(&mut app, "s1", 33, EventData::MessageUser { text: "next".into() });
         assert_eq!(app.scroll_now(), 0);
-        event(&mut app, "s1", 34, EventData::MessageDelta { text: "an answer".into() });
+        event(&mut app, "s1", 34, EventData::MessageDelta { text: "an answer".into(), output_tokens: None });
         // More text for the reply already open keeps the place being read.
         draw(&app);
         app.scroll_chat(true, 6);
         assert!(app.scroll > 0);
-        event(&mut app, "s1", 35, EventData::MessageDelta { text: " and more".into() });
+        event(&mut app, "s1", 35, EventData::MessageDelta { text: " and more".into(), output_tokens: None });
         assert!(app.scroll > 0);
         event(&mut app, "s1", 36, EventData::ToolStart { tool_id: "t1".into(), name: "read".into(), summary: "a.rs".into(), args: serde_json::Value::Null, parent_id: None });
         assert_eq!(app.scroll_now(), 0);
@@ -5477,7 +5583,7 @@ mod tests {
         assert_eq!(app.run("messages.copy", now, 10).unwrap(), Vec::new());
         assert_eq!(said(&app), Some("No assistant messages found"));
         event(&mut app, "s1", 2, EventData::MessageUser { text: "hi".into() });
-        event(&mut app, "s1", 3, EventData::MessageDelta { text: "  hello  ".into() });
+        event(&mut app, "s1", 3, EventData::MessageDelta { text: "  hello  ".into(), output_tokens: None });
         assert_eq!(app.run("messages.copy", now, 10).unwrap(), vec![Action::Copy("hello".into())]);
         assert_eq!(said(&app), Some("Message copied to clipboard!"));
         assert!(crate::menu::LOCAL.iter().any(|(l, name, _)| *name == "/copy" && *l == Local::Run("messages.copy")));
@@ -5508,7 +5614,7 @@ mod tests {
     fn an_answer_is_drawn_as_markdown_and_a_click_on_its_link_opens_it() {
         let mut app = idle();
         event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into() });
-        event(&mut app, "s1", 3, EventData::MessageDelta { text: "## Done\nsee **the** [docs](https://example.com) now".into() });
+        event(&mut app, "s1", 3, EventData::MessageDelta { text: "## Done\nsee **the** [docs](https://example.com) now".into(), output_tokens: None });
         let s: String = draw(&app).cells.iter().map(|c| c.ch).collect();
         assert!(s.contains("Done") && !s.contains("## Done") && s.contains("see the docs now"), "{s}");
         let lay = app.laid.borrow().clone().unwrap();
@@ -5539,7 +5645,7 @@ mod tests {
     fn a_double_click_or_ctrl_click_on_a_prompt_opens_its_message_actions() {
         let mut app = idle();
         event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into() });
-        event(&mut app, "s1", 3, EventData::MessageDelta { text: "done".into() });
+        event(&mut app, "s1", 3, EventData::MessageDelta { text: "done".into(), output_tokens: None });
         event(&mut app, "s1", 4, EventData::MessageUser { text: "go".into() });
         draw(&app);
         let lay = app.laid.borrow().clone().unwrap();
@@ -5572,7 +5678,7 @@ mod tests {
         event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into() });
         event(&mut app, "s1", 3, EventData::ToolStart { tool_id: "t1".into(), name: "bash".into(), summary: "ls".into(), args: Value::Null, parent_id: None });
         event(&mut app, "s1", 4, EventData::ToolEnd { tool_id: "t1".into(), name: "bash".into(), ok: true, preview: None, diff: None, parent_id: None, duration_ms: None });
-        event(&mut app, "s1", 5, EventData::MessageDelta { text: "done here".into() });
+        event(&mut app, "s1", 5, EventData::MessageDelta { text: "done here".into(), output_tokens: None });
         draw(&app);
         let f = app.frame.get().unwrap();
         let lay = app.laid.borrow().clone().unwrap();
@@ -5616,7 +5722,7 @@ mod tests {
         event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into() });
         event(&mut app, "s1", 3, EventData::ToolStart { tool_id: "t1".into(), name: "bash".into(), summary: "seq 8".into(), args: Value::Null, parent_id: None });
         event(&mut app, "s1", 4, EventData::ToolEnd { tool_id: "t1".into(), name: "bash".into(), ok: true, preview: Some(out), diff: None, parent_id: None, duration_ms: None });
-        event(&mut app, "s1", 5, EventData::MessageDelta { text: "done".into() });
+        event(&mut app, "s1", 5, EventData::MessageDelta { text: "done".into(), output_tokens: None });
         let before: String = draw(&app).cells.iter().map(|c| c.ch).collect();
         assert!(before.contains("… +5 lines") && before.contains("out-8") && !before.contains("out-1"), "{before}");
 
@@ -5646,7 +5752,7 @@ mod tests {
     fn the_timeline_jumps_to_a_prompt_and_copy_export_and_the_worktrees_ask_the_server() {
         let mut app = idle();
         event(&mut app, "s1", 2, EventData::MessageUser { text: "first prompt".into() });
-        event(&mut app, "s1", 3, EventData::MessageDelta { text: "answer".into() });
+        event(&mut app, "s1", 3, EventData::MessageDelta { text: "answer".into(), output_tokens: None });
         event(&mut app, "s1", 4, EventData::MessageUser { text: "second prompt".into() });
         press(&mut app, ctrl('x'));
         press(&mut app, key(KeyCode::Char('g')));

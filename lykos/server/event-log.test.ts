@@ -72,4 +72,14 @@ describe("EventLog (PR 88 finding 50)", () => {
       assert.equal(pieces.slice(0, seen).join("") + missed, pieces.join(""), `after seq ${seen}`);
     }
   });
+
+  it("keeps the latest outputTokens when folding a run of deltas", () => {
+    const log = new EventLog("s");
+    log.push({ type: "message.delta", text: "a" });
+    log.push({ type: "message.delta", text: "b", outputTokens: 15 });
+    log.push({ type: "message.delta", text: "c", outputTokens: 42 });
+    log.push({ type: "message.end" });
+    const first = log.after(0)[0]!;
+    assert.deepEqual(first.data, { type: "message.delta", text: "abc", outputTokens: 42 });
+  });
 });

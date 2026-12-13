@@ -163,9 +163,15 @@ names the file.
   a spinner while running, `✗` on failure) and, once finished, a collapsed output body (shell tail,
   coloured inline diff, or error text) that expands on click.
 - **Prompt box:** a bar in the accent colour (gold while a turn runs), the input, then the model and
-  the thinking effort (`model · effort`, the effort in bold gold). Under it, the footer: the spinner
-  and `esc interrupt` (`esc again to interrupt` once armed) while a turn runs, else the workspace;
-  on the right, `N tokens · P% used` from the last `usage` event.
+  the thinking effort (`model · effort`, the effort in bold gold). Under it, the footer: while a turn
+  runs (or compacts), the spinner, the turn's word, phase, elapsed time (`12s`, `1m 05s`, `1h 02m 05s`,
+  ticking once a second from turn start and surviving compaction, kept per tab), live streamed output
+  tokens (`↓ 1.2k tokens` from the provider when reported mid-stream, or `↓ ~1.2k tokens` estimated at
+  `ceil(chars / 4)` over streamed `message.delta` and `thinking.delta` Unicode characters and always
+  marked with `~`), and `esc interrupt` (`esc again to interrupt` once armed, `esc cancel` while
+  compacting), else the workspace; on the right, the live usage line (`N tokens · P% used`, triad and
+  cost) from the last `usage` event, which replaces the live stream count at turn end. Mini mode
+  (`--mini`) shares the same footer line.
 
 - **Completion:** `/` at the start of the prompt lists the TUI's own commands, then the session's
   (from its `commands` event); `@` at the start or after a space lists the workspace's files
@@ -481,7 +487,7 @@ The transcript (#44) follows OpenCode's `routes/session/grouping/` and `message-
   the session cut before it, the prompt in its box). The session finds the prompt by its text
   (`/__rewind`, `/__fork`). The transcript keeps what was reverted, as it does after `/undo`.
 - **Thinking:** hidden by default; shown, each thought is muted italic text under a `Thought` line.
-- **Compaction:** a thought's line under its own name, in the thought's colour moved part way to the error colour: a spinner and `Compacting…` while it runs (tracked from the compaction start/end events themselves, at idle and after a turn alike; the footer shows `Compacting... esc cancel`, prompts typed meanwhile wait in the queue, and `Esc` cancels it without arming turn interrupt or exit), then `+ Compaction`, which a click opens on the summary the model is sent in place of what it cut, in the thought's box. A cancelled or failed one says so (`Compaction cancelled` or `Compaction did not finish` when the session ended or a replay had no end event) and does not open. `/compact` or `Ctrl+X C` during a running turn never aborts the turn: it queues until the turn ends, the footer shows `esc cancel compact`, and `Esc` drops it from the queue without interrupting the turn. OpenCode shows the summary as a whole message instead.
+- **Compaction:** a thought's line under its own name, in the thought's colour moved part way to the error colour: a spinner and `Compacting…` while it runs (tracked from the compaction start/end events themselves, at idle and after a turn alike; the footer shows `Compacting... <elapsed> esc cancel`, keeping the turn's elapsed clock across mid-turn and post-run compaction, prompts typed meanwhile wait in the queue, and `Esc` cancels it without arming turn interrupt or exit), then `+ Compaction`, which a click opens on the summary the model is sent in place of what it cut, in the thought's box. A cancelled or failed one says so (`Compaction cancelled` or `Compaction did not finish` when the session ended or a replay had no end event) and does not open. `/compact` or `Ctrl+X C` during a running turn never aborts the turn: it queues until the turn ends, the footer shows `esc cancel compact`, and `Esc` drops it from the queue without interrupting the turn. OpenCode shows the summary as a whole message instead.
 - **Markdown:** an answer is drawn, not shown as source (`markdown.rs`, no dependency). Headings lose their `#`
   and take a colour a level (the first underlined); `**bold**` is bold in a warmer colour; `*italic*`,
   `~~struck~~` (SGR 9), `<u>underline</u>` and `++underline++` take their attribute; `==marked==` and `` `code` ``
@@ -496,10 +502,14 @@ The transcript (#44) follows OpenCode's `routes/session/grouping/` and `message-
   too. LaTeX (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`) loses its delimiters and takes a background of its own;
   what has a character is drawn as it (`\pi` → π, `\leq` → ≤, `x^2` → x², `x_1` → x₁, `\frac{a}{b}` → a/b,
   `\sqrt{x}` → √x, `\mathbb{R}` → ℝ), and a display formula is centred. `$5 and $10` stays as it is.
-- **The turn's word:** while the model works, a famous city as a verb from `BUSY_WORDS` (`transcript.rs`: `Parising`, `Ha Noiing`,
+- **The turn's word and live figures:** while the model works, a famous city as a verb from `BUSY_WORDS` (`transcript.rs`: `Parising`, `Ha Noiing`,
   `Tokyoing`…, at most four a country) stands where `Thinking` would, the same one a turn in the transcript and beside the spinner in
-  the footer. The footer then says what the turn waits on, from the turn's active state: `waiting for the model`,
-  `thinking`, `writing` or `running <tool>` (`⠋ Parising… running bash esc interrupt`).
+  the footer. The footer then shows the active phase (`waiting for the model`, `thinking`, `writing` or `running <tool>`),
+  the turn's elapsed time (`12s`, then `1m 05s`, then `1h 02m 05s`), and—once output streams—the turn's streamed output
+  tokens (`↓ 1.2k tokens` when the provider sends mid-stream usage, or `↓ ~1.2k tokens` using the client-side `ceil(chars / 4)`
+  character estimate over streamed text and thinking deltas, always prefixed with `~`), dropping whole segments cleanly on narrow
+  terminals so `esc interrupt` and the right-hand usage line stay intact (`⠋ Parising... writing 12s · ↓ ~1.2k tokens esc interrupt`).
+  Background tabs keep their own clocks and streamed counts; everything resets at turn end when the footer returns to idle.
 - **Selection:** a drag in the transcript selects rows (shown reversed). `Ctrl+C` copies it; off
   Windows, letting go copies it, as OpenCode does. `/copy` and `<leader>y` copy the last answer.
 - **Scrollbar:** off by default; on, a one-column bar at the transcript's right edge.

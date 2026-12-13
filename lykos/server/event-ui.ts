@@ -62,6 +62,31 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
   let assistantOpen = false;
   const clock = new ReplyClock();
   let toolSeq = 0;
+  // Live mid-stream provider output tokens (LIVE-1): accumulated across assistant calls in one turn, emitted only when
+  // a provider actually advances `message.usage.output` during streaming (never a frozen `message_start` stub).
+  let turnBaseOutput = 0;
+  let msgInitialOutput: number | undefined;
+  let msgLiveOutput = false;
+  const resetMessageOutput = (): void => {
+    msgInitialOutput = undefined;
+    msgLiveOutput = false;
+  };
+  const resetTurnOutput = (): void => {
+    turnBaseOutput = 0;
+    resetMessageOutput();
+  };
+  const liveOutputTokens = (message: StreamEvent["message"]): number | undefined => {
+    const raw = message?.usage?.output;
+    if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) return undefined;
+    if (msgInitialOutput === undefined) {
+      msgInitialOutput = raw;
+      return undefined;
+    }
+    if (raw > msgInitialOutput) msgLiveOutput = true;
+    if (!msgLiveOutput) return undefined;
+    const total = Math.round(turnBaseOutput + raw);
+    return total > 0 ? total : undefined;
+  };
 
   // The head's estimate, worked out again only when the prompt or the tool set changes.
   let head: { key: string; tokens: number } | undefined;
@@ -127,6 +152,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
     endTurn() {
       if (assistantOpen) hooks.emit({ type: "message.end" });
       assistantOpen = false;
+      resetTurnOutput();
       hooks.emit({ type: "turn.end" });
     },
     writeSystem(text) {
@@ -150,20 +176,33 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
         const took = clock.observe(ev.type, ev.assistantMessageEvent?.type);
         switch (ev.type) {
           case "agent_start":
+            resetTurnOutput();
             hooks.status("running");
             break;
           case "agent_end":
             if (assistantOpen) hooks.emit({ type: "message.end" });
             assistantOpen = false;
+            resetTurnOutput();
             hooks.status("idle");
             break;
+          case "turn_start":
+          case "message_start":
+            resetMessageOutput();
+            break;
+          case "message_end": {
+            const out = ev.message?.usage?.output;
+            if (typeof out === "number" && Number.isFinite(out) && out > 0) turnBaseOutput += out;
+            resetMessageOutput();
+            break;
+          }
           case "message_update": {
             const ame = ev.assistantMessageEvent;
             if (!ame) break;
+            const outputTokens = liveOutputTokens(ev.message);
             if (ame.type === "text_delta" && typeof ame.delta === "string") {
               streamed = true;
               assistantOpen = true;
-              hooks.emit({ type: "message.delta", text: ame.delta });
+              hooks.emit({ type: "message.delta", text: ame.delta, ...(outputTokens !== undefined ? { outputTokens } : {}) });
             } else if (ame.type === "text_end") {
               if (assistantOpen) {
                 const model = replyModel(ev.message);
@@ -171,7 +210,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
               }
               assistantOpen = false;
             } else if (ame.type === "thinking_delta" && typeof ame.delta === "string") {
-              hooks.emit({ type: "thinking.delta", text: ame.delta });
+              hooks.emit({ type: "thinking.delta", text: ame.delta, ...(outputTokens !== undefined ? { outputTokens } : {}) });
             } else if (ame.type === "thinking_end") {
               hooks.emit({ type: "thinking.end", ...(took !== undefined ? { durationMs: took } : {}) });
             }

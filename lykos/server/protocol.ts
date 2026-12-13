@@ -223,10 +223,10 @@ export type EventData =
   | { type: "session.status"; session: SessionSummary }
   | { type: "message.user"; text: string }
   | { type: "message.followup"; text: string }
-  | { type: "message.delta"; text: string }
+  | { type: "message.delta"; text: string; outputTokens?: number }
   /** A reply closed: the model that wrote it and how long its turn took, where the stream said. */
   | { type: "message.end"; model?: string; durationMs?: number }
-  | { type: "thinking.delta"; text: string }
+  | { type: "thinking.delta"; text: string; outputTokens?: number }
   /** A thinking block closed, with how long it took where the stream marked its start. */
   | { type: "thinking.end"; durationMs?: number }
   | { type: "tool.start"; toolId: string; name: string; summary: string; args: unknown; parentId?: string }

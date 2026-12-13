@@ -42,8 +42,8 @@ export interface SystemPart {
 export interface StreamEvent {
   type: string;
   assistantMessageEvent?: { type?: string; delta?: string; content?: string };
-  /** The assistant message an update belongs to: who wrote it. */
-  message?: { provider?: string; model?: string };
+  /** The assistant message an update belongs to: who wrote it and any provider usage reported on it. */
+  message?: { provider?: string; model?: string; usage?: { output?: number } };
   toolCallId?: string;
   /** P24 T317: the enclosing `codemode` tool call id for a nested call. */
   parentToolCallId?: string;

@@ -94,7 +94,7 @@ A client whose socket stops taking writes gets nothing more until it drains, the
 from what the server kept: the server builds no second queue for it.
 
 `data.type`: `session.status` (with the whole `SessionSummary`), `message.user`, `message.followup`,
-`message.delta`, `thinking.delta`, `thinking.end` (`{durationMs?}`: the block's time from its start), `message.end`
+`message.delta` (`{text, outputTokens?}`: optional `outputTokens` is the provider's cumulative mid-stream output token count for the current turn when the provider updates `usage.output` during streaming; folded runs keep the latest value), `thinking.delta` (`{text, outputTokens?}`), `thinking.end` (`{durationMs?}`: the block's time from its start), `message.end`
 (`{model?, durationMs?}`: the `provider/model` that wrote the reply and its turn's time so far), `tool.start`, `tool.end` (preview capped at 8 KB,
 `diff?` for a file change), `request`, `request.resolved`, `usage`, `system` (a notice line), `compaction` (`{phase, aborted?, error?, summary?}`: `phase` is `queued` or `dequeued` when `/compact` waits for a running turn to end, `start` when compaction begins, or `end`, which carries
 the summary the model is sent in place of what it cut), `turn.end`, `transcript.reset` (a fork or a rewind continued in

@@ -713,7 +713,7 @@ fn bench(app: &mut App, term: &mut Terminal<io::Stdout>) {
         push(app, EventData::SessionStatus { session: summary });
         for i in 0..messages / 2 {
             push(app, EventData::MessageUser { text: format!("Question {i}: where does the time go in frame {i}?") });
-            push(app, EventData::MessageDelta { text: format!("Answer {i}: the frame is drawn into a buffer of cells, diffed against the last one, and written once.") });
+            push(app, EventData::MessageDelta { text: format!("Answer {i}: the frame is drawn into a buffer of cells, diffed against the last one, and written once."), output_tokens: None });
             push(app, EventData::MessageEnd { model: None, duration_ms: None });
         }
         let mut times = Vec::with_capacity(frames);
@@ -777,7 +777,7 @@ fn bench(app: &mut App, term: &mut Terminal<io::Stdout>) {
         if i % 40 == 39 {
             text.push_str("\n\n");
         }
-        push(app, EventData::MessageDelta { text });
+        push(app, EventData::MessageDelta { text, output_tokens: None });
         app.on_tick(Instant::now());
         let t = Instant::now();
         let _ = term.draw(|b| view::draw(app, b));

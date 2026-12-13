@@ -1233,7 +1233,7 @@ mod tests {
         push(&mut store, EventData::SessionStatus { session: summary });
         push(&mut store, EventData::MessageUser { text: "go".into() });
         assert_eq!(phase(&store.sessions["s1"]), "waiting for the model");
-        push(&mut store, EventData::ThinkingDelta { text: "hm".into() });
+        push(&mut store, EventData::ThinkingDelta { text: "hm".into(), output_tokens: None });
         assert_eq!(phase(&store.sessions["s1"]), "thinking");
         // Even a bare ThinkingEnd (no duration) closes thinking immediately in both phase and transcript layout.
         push(&mut store, EventData::ThinkingEnd { duration_ms: None });
@@ -1241,7 +1241,7 @@ mod tests {
         let cache = RefCell::new(Cache::default());
         let shown = Look { verbosity: Verbosity::Medium, show_thinking: true, animations: false, ..Look::default() };
         assert_eq!(text(&layout(&cache, &store.sessions["s1"], shown, 60, 0, None))[1], "Thought");
-        push(&mut store, EventData::MessageDelta { text: "a".into() });
+        push(&mut store, EventData::MessageDelta { text: "a".into(), output_tokens: None });
         assert_eq!(phase(&store.sessions["s1"]), "writing");
         // Even a bare MessageEnd (no model/duration) closes writing.
         push(&mut store, EventData::MessageEnd { model: None, duration_ms: None });
@@ -1385,7 +1385,7 @@ mod tests {
             parent_id: None,
             duration_ms: Some(1500),
         });
-        push(lykos_client::EventData::MessageDelta { text: "finished".into() });
+        push(lykos_client::EventData::MessageDelta { text: "finished".into(), output_tokens: None });
 
         let s = &store.sessions["s1"];
         let cm_children = match &s.items[1] {
