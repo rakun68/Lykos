@@ -395,4 +395,122 @@ describe("the status line during a run", () => {
     assert.equal(usages[2]!.contextPercent, 22);
     assert.equal(usages[2]!.contextEstimated, undefined);
   });
+
+  it("LIVE-2: emits usage immediately at each assistant message_end before tools run in a multi-call turn", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-event-ui-live2-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    let ctxTokens = 10_000;
+    const session = {
+      getContextUsage: () => ({ tokens: ctxTokens, contextWindow: 100_000, percent: ctxTokens / 1000 }),
+      systemPrompt: "",
+      sessionId: "s1",
+    } as unknown as InteractiveSession;
+    const opts = {
+      header: { model: "p/m" },
+      ledgerPath: join(dir, "ledger.db"),
+      config: { budget: {} },
+      startedUtc: new Date().toISOString(),
+    } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    const ui = createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+    let listener: ((ev: StreamEvent) => void) | undefined;
+    const calls: Array<{ source: string; provider: string; model: string; input: number; output: number; costUsd: number }> = [];
+    const u = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0, nestedInput: 0, nestedOutput: 0, nestedCacheRead: 0, nestedCacheWrite: 0, calls };
+    const state = { usage: u, toolCalls: [], turns: 0, lastText: "", humanInterventions: 0, initialModel: "p/m", currentModel: "p/m", modelSwitches: 0 };
+    ui.attach({ subscribe: (l) => ((listener = l), () => {}) }, () => state as unknown as Parameters<AgentUi["writeHud"]>[0]);
+
+    // First model call completes and calls a long-running tool (turn_end has NOT fired yet).
+    listener?.({ type: "turn_start" });
+    listener?.({ type: "message_start", message: { role: "assistant", usage: { output: 0 } } });
+    calls.push({ source: "assistant_message", provider: "p", model: "m", input: 1000, output: 50, costUsd: 0.01 });
+    u.input = 1000;
+    u.output = 50;
+    listener?.({ type: "message_end", message: { role: "assistant", usage: { output: 50 } } });
+    listener?.({ type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { command: "sleep 60" } });
+
+    const beforeToolEnd = events.filter((e): e is Extract<EventData, { type: "usage" }> => e.type === "usage");
+    assert.equal(beforeToolEnd.length, 1, "usage must be emitted right at message_end before tool finishes");
+    assert.equal(beforeToolEnd[0]!.usage.calls, 1);
+    assert.equal(beforeToolEnd[0]!.usage.runUsd, 0.01);
+
+    // Tool finishes, turn_end fires (should not duplicate identical usage), then second call runs.
+    listener?.({ type: "tool_execution_end", toolCallId: "t1", toolName: "bash", isError: false, result: "ok" });
+    listener?.({ type: "turn_end" });
+    assert.equal(events.filter((e) => e.type === "usage").length, 1, "turn_end does not duplicate unchanged usage");
+
+    ctxTokens = 15_000;
+    listener?.({ type: "turn_start" });
+    listener?.({ type: "message_start", message: { role: "assistant", usage: { output: 0 } } });
+    calls.push({ source: "assistant_message", provider: "p", model: "m", input: 500, output: 30, costUsd: 0.005 });
+    u.input = 1500;
+    u.output = 80;
+    listener?.({ type: "message_end", message: { role: "assistant", usage: { output: 30 } } });
+
+    const afterSecond = events.filter((e): e is Extract<EventData, { type: "usage" }> => e.type === "usage");
+    assert.equal(afterSecond.length, 2, "second model call emits usage immediately at message_end");
+    assert.equal(afterSecond[1]!.usage.calls, 2);
+    assert.equal(afterSecond[1]!.usage.contextTokens, 15_000);
+  });
+
+  it("LIVE-15: caches today.json across repeated writeHud calls and refreshes only when a new model call arrives", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-event-ui-live15-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const ledgerPath = join(dir, "ledger.db");
+    const { writeTodayRollup } = await import("../ledger/live.js");
+    const today = new Date().toISOString().slice(0, 10);
+    writeTodayRollup(ledgerPath, { schemaVersion: 1, date: today, spentUsd: 1.25, sessions: 1, successes: 1, updatedUtc: new Date().toISOString() });
+
+    const session = { getContextUsage: () => ({ tokens: 1000, contextWindow: 100_000, percent: 1 }), systemPrompt: "", sessionId: "s1" } as unknown as InteractiveSession;
+    const opts = { header: { model: "p/m" }, ledgerPath, config: { budget: {} }, startedUtc: new Date().toISOString() } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    const ui = createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+    const calls: Array<{ source: string; provider: string; model: string; input: number; output: number; costUsd: number }> = [];
+    const u = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0, nestedInput: 0, nestedOutput: 0, nestedCacheRead: 0, nestedCacheWrite: 0, calls };
+    const state = { usage: u, toolCalls: [], turns: 0, lastText: "", humanInterventions: 0, initialModel: "p/m", currentModel: "p/m", modelSwitches: 0 };
+    const typed = state as unknown as Parameters<AgentUi["writeHud"]>[0];
+
+    ui.writeHud(typed, "s1");
+    // Update today.json on disk without a new model call: cached value must be reused (no re-read).
+    writeTodayRollup(ledgerPath, { schemaVersion: 1, date: today, spentUsd: 9.99, sessions: 2, successes: 2, updatedUtc: new Date().toISOString() });
+    ui.writeHud(typed, "s1");
+
+    // Now a new model call arrives: cache refreshes from disk.
+    calls.push({ source: "assistant_message", provider: "p", model: "m", input: 100, output: 10, costUsd: 0.01 });
+    ui.writeHud(typed, "s1");
+
+    const todayVals = events.filter((e): e is Extract<EventData, { type: "usage" }> => e.type === "usage").map((e) => e.usage.todayUsd);
+    assert.equal(todayVals[0], 1.25);
+    assert.equal(todayVals[1], 1.25, "without a new model call, today.json is served from cache");
+    assert.ok(todayVals[2]! >= 9.99, `after a new model call, today.json refreshes (got ${todayVals[2]})`);
+  });
+
+  it("LIVE-3: forwards auto_retry_start and auto_retry_end as retry protocol events with a short reason", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-event-ui-live3-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const session = { getContextUsage: () => undefined, systemPrompt: "", sessionId: "s1" } as unknown as InteractiveSession;
+    const opts = { header: { model: "p/m" }, ledgerPath: join(dir, "ledger.db"), config: { budget: {} }, startedUtc: new Date().toISOString() } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    const ui = createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+    let listener: ((ev: StreamEvent) => void) | undefined;
+    ui.attach({ subscribe: (l) => ((listener = l), () => {}) }, () => ({}) as unknown as Parameters<AgentUi["writeHud"]>[0]);
+
+    listener?.({
+      type: "auto_retry_start",
+      attempt: 1,
+      maxAttempts: 3,
+      delayMs: 5000,
+      errorMessage: "Error: 429 rate limit exceeded\nsecond line detail",
+    } as StreamEvent);
+    listener?.({
+      type: "auto_retry_end",
+      attempt: 1,
+      success: true,
+    } as StreamEvent);
+
+    const retries = events.filter((e) => (e as { type: string }).type === "retry");
+    assert.deepEqual(retries, [
+      { type: "retry", phase: "start", attempt: 1, maxAttempts: 3, delayMs: 5000, reason: "429 rate limit exceeded" },
+      { type: "retry", phase: "end", attempt: 1, success: true },
+    ]);
+  });
 });

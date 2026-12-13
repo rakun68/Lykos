@@ -30,7 +30,7 @@ import {
 import { renderJson } from "./renderers/json.js";
 import type { ResolvedTheme } from "./theme/resolve.js";
 import { contextTokens } from "../ledger/context-tokens.js";
-import type { RunLastCall, RunSnapshot, Snapshot, ViewModel } from "./types.js";
+import type { RunLastCall, RunSnapshot, Snapshot, TodaySnapshot, ViewModel } from "./types.js";
 import type { CacheObservation } from "./cache-gauge.js";
 import type { SemanticToken } from "./theme/types.js";
 import type { ContextBreakdown } from "../session/context-breakdown.js";
@@ -46,7 +46,7 @@ export interface StreamEvent {
   type: string;
   assistantMessageEvent?: { type?: string; delta?: string; content?: string };
   /** The assistant message an update belongs to: who wrote it and any provider usage reported on it. */
-  message?: { provider?: string; model?: string; usage?: { output?: number } };
+  message?: { role?: string; provider?: string; model?: string; usage?: { output?: number } };
   toolCallId?: string;
   /** P24 T317: the enclosing `codemode` tool call id for a nested call. */
   parentToolCallId?: string;
@@ -54,6 +54,13 @@ export interface StreamEvent {
   args?: unknown;
   result?: unknown;
   isError?: boolean;
+  /** Retry backoff fields from Engine's auto_retry_* and summarization_retry_* events (LIVE-3). */
+  attempt?: number;
+  maxAttempts?: number;
+  delayMs?: number;
+  errorMessage?: string;
+  success?: boolean;
+  finalError?: string;
 }
 
 export interface Subscribable {
@@ -332,8 +339,15 @@ export function deriveHud(opts: {
   startedUtc: string;
   state: StandaloneSessionState;
   live?: LiveSessionFacts;
+  /** LIVE-15: cached TodaySnapshot from the caller so deriveHud does not re-read disk on every usage event. */
+  todayOverride?: TodaySnapshot | null;
 }): ViewModel {
-  const base = collect({ ledgerPath: opts.ledgerPath, sessionId: null, config: opts.config });
+  const base = collect({
+    ledgerPath: opts.ledgerPath,
+    sessionId: null,
+    config: opts.config,
+    ...(opts.todayOverride !== undefined ? { todayOverride: opts.todayOverride } : {}),
+  });
   const run = runFromSessionState({ sessionId: opts.sessionId, startedUtc: opts.startedUtc, state: opts.state });
   const last = run.lastCall;
   const live = opts.live;

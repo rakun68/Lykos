@@ -13,10 +13,22 @@ import type { EventData, SessionStatus, UsageData } from "./protocol.js";
 import { headTokens } from "../session/context-breakdown.js";
 import { resolveCompactionEnd } from "../session/live-capture.js";
 import { ReplyClock, replyModel } from "../session/reply-clock.js";
+import { readTodayRollup } from "../ledger/live.js";
+import type { TodaySnapshot } from "../surface/types.js";
 
 /** A tool's output is shown, not stored, here: the transcript keeps all of it. */
 const PREVIEW_MAX = 8 * 1024;
 const SHELL_TOOLS = new Set(["bash", "powershell", "shell"]);
+const RETRY_REASON_MAX = 48;
+
+/** Condenses a provider error into a single short phrase for the retry footer (LIVE-3). */
+export function shortRetryReason(raw: string | undefined): string {
+  const firstLine = (raw ?? "").split(/\r?\n/, 1)[0] ?? "";
+  const cleaned = firstLine.replace(/^(?:Error|APIError|ProviderError):\s*/i, "").replace(/\s+/g, " ").trim();
+  if (cleaned.length === 0) return "provider error";
+  if (cleaned.length <= RETRY_REASON_MAX) return cleaned;
+  return `${cleaned.slice(0, RETRY_REASON_MAX - 1).trimEnd()}…`;
+}
 
 /** A tool call's end as the TUI draws it: its output's head (or tail for shell commands) and, for a succeeded edit, its diff. */
 export function toolEndData(
@@ -106,7 +118,28 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
 
   /** The effort as the person names it: `auto` and `none` on a model whose efforts are Lykos's. */
   const effort = (): string | undefined => (session.thinkingLevel !== undefined ? effortLabel(session.model, session.thinkingLevel) : undefined);
+  // LIVE-15: cache Today across usage events; refresh from disk at most once per model call.
+  let cachedToday: TodaySnapshot | null | undefined;
+  let lastTodayRefreshCalls = -1;
+  let usageEmittedForCall = false;
+  let lastEmittedCalls = -1;
+  const callCountOf = (state: Parameters<AgentUi["writeHud"]>[0] | undefined): number =>
+    state?.usage?.calls?.length ?? 0;
+
   const usage = (state: Parameters<AgentUi["writeHud"]>[0], sessionId: string): ReturnType<AgentUi["writeHud"]> => {
+    const callsNow = callCountOf(state);
+    if (cachedToday === undefined || callsNow !== lastTodayRefreshCalls) {
+      const rollup = readTodayRollup(opts.ledgerPath);
+      cachedToday = rollup
+        ? {
+            date: rollup.date,
+            spentUsd: rollup.spentUsd,
+            sessions: rollup.sessions,
+            successes: rollup.successes,
+          }
+        : null;
+      lastTodayRefreshCalls = callsNow;
+    }
     const contextUsage = session.getContextUsage?.();
     const model = opts.header.model;
     const vm = deriveHud({
@@ -116,7 +149,9 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
       startedUtc: opts.startedUtc,
       state,
       live: { contextUsage, thinkingLevel: effort(), model: state.currentModel ?? model },
+      todayOverride: cachedToday,
     });
+    lastEmittedCalls = callsNow;
     view.hud = vm;
     const contextWindow =
       contextUsage?.contextWindow !== undefined && contextUsage.contextWindow > 0
@@ -207,11 +242,22 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
           case "turn_start":
           case "message_start":
             resetMessageOutput();
+            usageEmittedForCall = false;
             break;
           case "message_end": {
             const out = ev.message?.usage?.output;
             if (typeof out === "number" && Number.isFinite(out) && out > 0) turnBaseOutput += out;
             resetMessageOutput();
+            // LIVE-2: emit usage immediately when an assistant model call completes, before tools run.
+            if (ev.message?.role === "assistant" && ev.message?.usage !== undefined) {
+              postCompactionEstimate = null;
+              try {
+                usage(getState(), session.sessionId);
+                usageEmittedForCall = true;
+              } catch {
+                // turn_end or writeHud draws it again.
+              }
+            }
             break;
           }
           case "message_update": {
@@ -271,16 +317,21 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
             );
             break;
           }
-          case "turn_end":
+          case "turn_end": {
             // A completed model turn supersedes any post-compaction estimate (CMP-6).
             postCompactionEstimate = null;
-            // The context and cost move with every model call, not only when the run ends.
-            try {
-              usage(getState(), session.sessionId);
-            } catch {
-              // The run's own end draws it again.
+            const state = getState();
+            // Avoid duplicating an identical usage event already emitted at message_end unless calls changed.
+            if (!usageEmittedForCall || callCountOf(state) !== lastEmittedCalls) {
+              try {
+                usage(state, session.sessionId);
+              } catch {
+                // The run's own end draws it again.
+              }
             }
+            usageEmittedForCall = false;
             break;
+          }
           case "compaction_start":
             compactionRecordsBefore = opts.compactionRecords?.().length ?? 0;
             hooks.emit({ type: "compaction", phase: "start" });
@@ -309,6 +360,30 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
             }
             break;
           }
+          case "auto_retry_start":
+          case "summarization_retry_scheduled":
+            hooks.emit({
+              type: "retry",
+              phase: "start",
+              attempt: typeof ev.attempt === "number" ? ev.attempt : 1,
+              maxAttempts: typeof ev.maxAttempts === "number" ? ev.maxAttempts : 1,
+              delayMs: typeof ev.delayMs === "number" && Number.isFinite(ev.delayMs) ? Math.max(0, Math.round(ev.delayMs)) : 0,
+              reason: shortRetryReason(ev.errorMessage),
+            });
+            break;
+          case "auto_retry_end":
+            hooks.emit({
+              type: "retry",
+              phase: "end",
+              attempt: typeof ev.attempt === "number" ? ev.attempt : 0,
+              success: ev.success === true,
+              ...(ev.finalError !== undefined ? { error: shortRetryReason(ev.finalError) } : {}),
+            });
+            break;
+          case "summarization_retry_attempt_start":
+          case "summarization_retry_finished":
+            hooks.emit({ type: "retry", phase: "end", attempt: 0, success: true });
+            break;
           default:
             break;
         }

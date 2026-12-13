@@ -241,6 +241,9 @@ export type EventData =
   | { type: "system"; text: string }
   /** A compaction was queued for turn end, dropped from that queue, began, or ended. An end carries the summary the model is sent in place of what it cut, or why it has none. */
   | { type: "compaction"; phase: "queued" | "dequeued" | "start" | "end"; aborted?: boolean; error?: string; summary?: string }
+  /** A transient provider failure entered or left retry backoff (LIVE-3 / GAP-15). */
+  | { type: "retry"; phase: "start"; attempt: number; maxAttempts: number; delayMs: number; reason: string }
+  | { type: "retry"; phase: "end"; attempt: number; success: boolean; error?: string }
   /** A slash command's answer: the TUI shows it in a popup (one line: a toast), out of the conversation. `/context` carries its parts. */
   | { type: "report"; command: string; text: string; context?: ContextBreakdown }
   | { type: "usage"; usage: UsageData }
