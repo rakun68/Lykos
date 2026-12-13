@@ -54,9 +54,15 @@ impl Mini {
                 (self.items, self.partial) = (b.last + 1, 0);
                 continue;
             }
-            // An answer streaming in: every row before its last line of text is done.
+            // An answer streaming in: every row before its last line of text is done, except rows that may still
+            // become or grow a markdown table (TUI-23).
             if printing && b.leaf {
-                let hold = b.rows.iter().rposition(|r| !r.text.trim().is_empty()).unwrap_or(0).max(from);
+                let default_hold = b.rows.iter().rposition(|r| !r.text.trim().is_empty()).unwrap_or(0);
+                let table_hold = match s.items.get(b.first) {
+                    Some(Item::Assistant(raw)) => crate::markdown::streaming_table_hold(raw, width.saturating_sub(3)),
+                    _ => None,
+                };
+                let hold = table_hold.map_or(default_hold, |h| h.min(default_hold)).max(from);
                 print.extend_from_slice(&b.rows[from..hold]);
                 self.partial = hold;
                 live.extend_from_slice(&b.rows[hold..]);
@@ -211,5 +217,53 @@ mod tests {
         ev(&mut app, status(SessionStatus::Idle));
         let (print, _) = m.take(&app, 40);
         assert_eq!(texts(&print), ["half and the rest", "and this"], "printed whole, once it ended");
+    }
+
+    #[test]
+    fn a_streaming_table_is_held_until_settled_and_printed_whole() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.started("s1".into());
+        let mut seq = 1;
+        let mut ev = |app: &mut App, data| {
+            app.on_event(&Event { event: String::new(), session: "s1".into(), seq, from: None, data });
+            seq += 1;
+        };
+        let mut m = Mini::default();
+        let mut printed = Vec::new();
+        ev(&mut app, status(SessionStatus::Running));
+        ev(&mut app, EventData::MessageUser { text: "go".into() });
+        // Header + partial rule: "Intro" may print, but "| a | b |" must not print as a paragraph.
+        ev(&mut app, EventData::MessageDelta { text: "Intro\n\n| a | b |\n|".into(), output_tokens: None });
+        let (p, _) = m.take(&app, 50);
+        let t = texts(&p);
+        assert_eq!(t, ["go", "Intro"], "only prompt and settled intro should print: {t:?}");
+        printed.extend(t);
+        // Rule + first data row: table is still open and may widen.
+        ev(&mut app, EventData::MessageDelta { text: "---|---|\n| 1 | 2 |".into(), output_tokens: None });
+        let (p, live) = m.take(&app, 50);
+        assert!(texts(&p).is_empty(), "open table must stay held back: {:?}", texts(&p));
+        assert!(texts(&live).iter().any(|r| r.contains('┌')), "table shows in footer while streaming");
+        // Wider row arrives: still open.
+        ev(&mut app, EventData::MessageDelta { text: "\n| 10000 | 20000 |".into(), output_tokens: None });
+        let (p, _) = m.take(&app, 50);
+        assert!(texts(&p).is_empty(), "growing table must stay held back: {:?}", texts(&p));
+        // Blank line + following paragraph settles the table: the entire wide table prints once.
+        ev(&mut app, EventData::MessageDelta { text: "\n\nAfter".into(), output_tokens: None });
+        let (p, live) = m.take(&app, 50);
+        let t = texts(&p);
+        assert!(t.iter().any(|r| r.starts_with('┌')), "settled table prints top border: {t:?}");
+        assert!(t.iter().any(|r| r.contains("10000") && r.contains("20000")), "settled table has wide row: {t:?}");
+        assert!(t.iter().any(|r| r.starts_with('└')), "settled table prints bottom border: {t:?}");
+        let table_widths: Vec<usize> = t.iter().filter(|r| r.starts_with('┌') || r.starts_with('│') || r.starts_with('├') || r.starts_with('└')).map(|r| lykos_term::display_width(r)).collect();
+        assert!(table_widths.len() >= 5 && table_widths.iter().all(|&w| w == table_widths[0]), "all table rows share final width: {t:?}");
+        assert_eq!(texts(&live), ["After"]);
+        printed.extend(t);
+        ev(&mut app, EventData::TurnEnd);
+        ev(&mut app, status(SessionStatus::Idle));
+        let (p, live) = m.take(&app, 50);
+        assert_eq!(texts(&p), ["After"]);
+        assert!(texts(&live).is_empty());
+        assert!(!printed.iter().any(|r| r == "| a | b |"), "raw table header never leaked into scrollback: {printed:?}");
     }
 }

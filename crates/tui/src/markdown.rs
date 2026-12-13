@@ -82,12 +82,33 @@ fn with(s: Style, attr: Attr) -> Style {
 
 /// `text`'s rows at `width` columns.
 pub fn render(text: &str, width: usize) -> Vec<Vec<Span>> {
+    render_inner(text, width).0
+}
+
+/// For mini mode (TUI-23): if a streaming markdown reply ends in an open table or lines that may still become one,
+/// returns the row index in `render(raw.trim_end(), width)` from which rows must be held back until settled.
+pub fn streaming_table_hold(raw: &str, width: usize) -> Option<usize> {
+    let trimmed = raw.trim_end();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if raw[trimmed.len()..].bytes().filter(|&b| b == b'\n').count() >= 2 {
+        return None;
+    }
+    render_inner(trimmed, width).1
+}
+
+fn render_inner(text: &str, width: usize) -> (Vec<Vec<Span>>, Option<usize>) {
     let width = width.max(8);
     let l = look();
     // A reply streams in and is laid out again each frame: copy it only when there is something to replace.
     let text: std::borrow::Cow<str> = if text.contains(['\r', '\t']) { text.replace("\r\n", "\n").replace('\t', "    ").into() } else { text.into() };
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out: Vec<Vec<Span>> = Vec::new();
+    let mut active_table_row: Option<usize> = None;
+    // Last two non-empty plain lines: (line_index, start_row, has_pipe, rule_prefix).
+    let mut prev_line: Option<(usize, usize, bool, bool)> = None;
+    let mut last_line: Option<(usize, usize, bool, bool)> = None;
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
@@ -95,6 +116,9 @@ pub fn render(text: &str, width: usize) -> Vec<Vec<Span>> {
         let lead = line.len() - t.len();
         // A fenced code block, to its closing fence or the end (a block still streaming).
         if let Some((fence, lang)) = fence_open(t) {
+            active_table_row = None;
+            prev_line = None;
+            last_line = None;
             let mut body = Vec::new();
             i += 1;
             while i < lines.len() {
@@ -111,6 +135,9 @@ pub fn render(text: &str, width: usize) -> Vec<Vec<Span>> {
         }
         // Display math: `$$ … $$` or `\[ … \]`, on one line or several.
         if let Some(close) = if t.starts_with("$$") { Some("$$") } else if t.starts_with("\\[") { Some("\\]") } else { None } {
+            active_table_row = None;
+            prev_line = None;
+            last_line = None;
             let after = &t[2..];
             let mut body = String::new();
             if let Some(end) = after.find(close) {
@@ -136,6 +163,7 @@ pub fn render(text: &str, width: usize) -> Vec<Vec<Span>> {
         }
         // A table: a row of cells, then a row of dashes.
         if t.contains('|') && lines.get(i + 1).is_some_and(|n| is_table_rule(n)) {
+            let start_row = out.len();
             let mut rows = vec![cells(t)];
             let aligns: Vec<Align> = cells(lines[i + 1].trim()).iter().map(|c| align_of(c)).collect();
             i += 2;
@@ -144,16 +172,52 @@ pub fn render(text: &str, width: usize) -> Vec<Vec<Span>> {
                 i += 1;
             }
             table(&rows, &aligns, width, &l, &mut out);
+            active_table_row = (i == lines.len()).then_some(start_row);
+            prev_line = None;
+            last_line = None;
             continue;
         }
+        let line_idx = i;
         i += 1;
+        active_table_row = None;
         if t.is_empty() {
+            prev_line = None;
+            last_line = None;
             out.push(Vec::new());
             continue;
         }
+        let start_row = out.len();
+        let trimmed_line = t.trim();
+        let has_pipe = trimmed_line.contains('|');
+        let rule_prefix = !trimmed_line.is_empty() && trimmed_line.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '));
+        prev_line = last_line;
+        last_line = Some((line_idx, start_row, has_pipe, rule_prefix));
         block_line(line, width, &l, &mut out);
     }
-    out
+    let hold = if active_table_row.is_some() {
+        active_table_row
+    } else if let Some((li, lr, has_pipe, rule_prefix)) = last_line {
+        if li + 1 == lines.len() {
+            if let Some((pi, pr, prev_pipe, _)) = prev_line {
+                if pi + 1 == li && prev_pipe && rule_prefix {
+                    Some(pr)
+                } else if has_pipe {
+                    Some(lr)
+                } else {
+                    None
+                }
+            } else if has_pipe {
+                Some(lr)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    (out, hold)
 }
 
 /// One line that is not part of a code block, a formula or a table.
