@@ -1055,20 +1055,47 @@ fn table(rows: &[Vec<String>], aligns: &[Align], width: usize, l: &Look, out: &m
         })
         .collect();
     let wid = |s: &Vec<Span>| s.iter().map(|x| display_width(&x.text)).sum::<usize>();
-    let mut cols: Vec<usize> = (0..n).map(|k| drawn.iter().map(|r| wid(&r[k])).max().unwrap_or(0).max(1)).collect();
-    // Columns shrink, the widest first, until the table fits; a cell then wraps in its column.
-    let room = width.saturating_sub(3 * n + 1);
+    let min_w: Vec<usize> = (0..n)
+        .map(|k| {
+            drawn
+                .iter()
+                .flat_map(|r| r[k].iter())
+                .flat_map(|s| s.text.graphemes(true))
+                .map(grapheme_width)
+                .max()
+                .unwrap_or(1)
+                .clamp(1, 2)
+        })
+        .collect();
+    let min_sum: usize = min_w.iter().sum();
+    // Keep 1-space cell padding when it fits; drop padding if needed; fall back to stacked cards if even
+    // minimal columns + borders exceed `width`.
+    let pad = if min_sum + 3 * n + 1 <= width {
+        1
+    } else if min_sum + n + 1 <= width {
+        0
+    } else {
+        table_stacked(&drawn, n, width, l, out);
+        return;
+    };
+    let mut cols: Vec<usize> = (0..n).map(|k| drawn.iter().map(|r| wid(&r[k])).max().unwrap_or(0).max(min_w[k])).collect();
+    let room = width.saturating_sub((1 + 2 * pad) * n + 1);
     while cols.iter().sum::<usize>() > room {
-        let (k, w) = cols.iter().enumerate().max_by_key(|(_, w)| **w).map(|(k, w)| (k, *w)).unwrap_or((0, 1));
-        if w <= 3 {
+        let Some((k, w)) = cols
+            .iter()
+            .enumerate()
+            .filter(|&(k, &w)| w > min_w[k])
+            .max_by_key(|&(_, &w)| w)
+            .map(|(k, &w)| (k, w))
+        else {
             break;
-        }
+        };
         cols[k] = w - 1;
     }
     let border = |left: &str, mid: &str, right: &str| {
         let mut s = left.to_string();
         for (k, w) in cols.iter().enumerate() {
-            s.push_str(&"─".repeat(w + 2));
+            s.push_str(&"─".repeat(w + 2 * pad));
             s.push_str(if k + 1 == n { right } else { mid });
         }
         vec![Span::new(s, l.rule)]
@@ -1088,9 +1115,13 @@ fn table(rows: &[Vec<String>], aligns: &[Align], width: usize, l: &Look, out: &m
                     Align::Right => (gap, 0),
                     Align::Center => (gap / 2, gap - gap / 2),
                 };
-                spans.push(Span::new(" ".repeat(before + 1), l.text));
+                if before + pad > 0 {
+                    spans.push(Span::new(" ".repeat(before + pad), l.text));
+                }
                 spans.extend(part);
-                spans.push(Span::new(" ".repeat(after + 1), l.text));
+                if after + pad > 0 {
+                    spans.push(Span::new(" ".repeat(after + pad), l.text));
+                }
                 spans.push(Span::new("│", l.rule));
             }
             out.push(spans);
@@ -1100,6 +1131,45 @@ fn table(rows: &[Vec<String>], aligns: &[Align], width: usize, l: &Look, out: &m
         }
     }
     out.push(border("└", "┴", "┘"));
+}
+
+/// Fallback when a table has too many columns for even 1-column cells plus borders to fit in `width`:
+/// one bordered card per data row, with each column wrapped as `header: value` inside `width`.
+fn table_stacked(drawn: &[Vec<Vec<Span>>], n: usize, width: usize, l: &Look, out: &mut Vec<Vec<Span>>) {
+    let inner = width.saturating_sub(4).max(2);
+    let wid = |s: &[Span]| s.iter().map(|x| display_width(&x.text)).sum::<usize>();
+    let border = |left: &str, right: &str| vec![Span::new(format!("{left}{}{right}", "─".repeat(inner + 2)), l.rule)];
+    let push_wrapped_cell = |spans: &[Span], out: &mut Vec<Vec<Span>>| {
+        for part in wrap_spans(spans, inner) {
+            let gap = inner.saturating_sub(wid(&part));
+            let mut row = vec![Span::new("│", l.rule), Span::new(" ", l.text)];
+            row.extend(part);
+            row.push(Span::new(" ".repeat(gap + 1), l.text));
+            row.push(Span::new("│", l.rule));
+            out.push(row);
+        }
+    };
+    out.push(border("┌", "┐"));
+    if drawn.len() > 1 {
+        for (idx, row) in drawn[1..].iter().enumerate() {
+            if idx > 0 {
+                out.push(border("├", "┤"));
+            }
+            for k in 0..n {
+                let mut line = drawn[0][k].clone();
+                if !line.is_empty() {
+                    line.push(Span::new(": ", l.rule));
+                }
+                line.extend(row[k].iter().cloned());
+                push_wrapped_cell(&line, out);
+            }
+        }
+    } else {
+        for k in 0..n {
+            push_wrapped_cell(&drawn[0][k], out);
+        }
+    }
+    out.push(border("└", "┘"));
 }
 
 // --- code -----------------------------------------------------------------------------------------------------------
@@ -1677,6 +1747,30 @@ mod tests {
         assert_eq!(p, vec!["┌───┬─────┐", "│ a │ bee │", "├───┼─────┤", "│ x │  y  │", "└───┴─────┘"]);
         let wide = render("| a | b |\n|---|---|\n| one two three four five six | seven eight nine ten |", 24);
         assert!(plain(&wide).iter().all(|r| display_width(r) <= 24), "{:?}", plain(&wide));
+    }
+
+    #[test]
+    fn wide_tables_keep_all_borders_inside_the_pane() {
+        let cols_12 = (1..=12).map(|k| format!("c{k}")).collect::<Vec<_>>().join(" | ");
+        let rule_12 = vec!["---"; 12].join("|");
+        let vals_12 = (1..=12).map(|k| format!("val{k}")).collect::<Vec<_>>().join(" | ");
+        let md12 = format!("| {cols_12} |\n|{rule_12}|\n| {vals_12} |");
+        let p12 = plain(&render(&md12, 54));
+        assert!(p12.iter().all(|r| display_width(r) <= 54), "12 cols at width 54 overflowed: {p12:?}");
+        assert!(p12[0].starts_with('┌') && p12[0].ends_with('┐'), "top border intact: {:?}", p12[0]);
+        assert!(p12.last().unwrap().starts_with('└') && p12.last().unwrap().ends_with('┘'), "bottom border intact: {:?}", p12.last());
+        assert!(p12.iter().all(|r| r.ends_with('┐') || r.ends_with('│') || r.ends_with('┤') || r.ends_with('┘')), "{p12:?}");
+
+        // 20 columns at width 30: even 1-char columns + borders exceed 30, so it falls back to stacked cards inside borders.
+        let cols_20 = (1..=20).map(|k| format!("h{k}")).collect::<Vec<_>>().join(" | ");
+        let rule_20 = vec!["---"; 20].join("|");
+        let vals_20 = (1..=20).map(|k| format!("v{k}")).collect::<Vec<_>>().join(" | ");
+        let md20 = format!("| {cols_20} |\n|{rule_20}|\n| {vals_20} |");
+        let p20 = plain(&render(&md20, 30));
+        assert!(p20.iter().all(|r| display_width(r) <= 30), "20 cols at width 30 overflowed: {p20:?}");
+        assert!(p20.iter().all(|r| r.ends_with('┐') || r.ends_with('│') || r.ends_with('┤') || r.ends_with('┘')), "{p20:?}");
+        let joined = p20.join("\n");
+        assert!(joined.contains("h20") && joined.contains("v20"), "last column preserved: {joined}");
     }
 
     #[test]
