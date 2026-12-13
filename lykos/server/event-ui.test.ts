@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { createExtensionRuntime, ExtensionRunner, SessionManager } from "@lykos/coding-agent";
 import type { InteractiveSession } from "../session/interactive.js";
 import type { AgentUi, AgentUiOptions, StreamEvent } from "../surface/s0.js";
 import { createEventUi, toolEndData } from "./event-ui.js";
@@ -170,6 +171,31 @@ describe("the status line during a run", () => {
         { type: "message.delta", text: "a" },
         { type: "message.delta", text: "b" },
       ],
+    );
+  });
+
+  it("CMP-8: binds extension UI notify so self-compact notices reach the session event stream", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-event-ui-cmp8-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const runner = new ExtensionRunner([], createExtensionRuntime(), dir, SessionManager.inMemory(), {} as never);
+    assert.equal(runner.hasUI(), false, "unbound runner starts without UI");
+    const session = {
+      getContextUsage: () => undefined,
+      systemPrompt: "",
+      sessionId: "s1",
+      extensionRunner: runner,
+    } as unknown as InteractiveSession;
+    const opts = { header: { model: "p/m" }, ledgerPath: join(dir, "ledger.db"), config: { budget: {} }, startedUtc: new Date().toISOString() } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+
+    assert.equal(runner.hasUI(), true, "creating the event UI binds extension UI");
+    runner.getUIContext().notify("self-compact: compaction did not complete; the note is kept and will be tried again", "warning");
+    runner.getUIContext().notify("   ", "info");
+
+    assert.deepEqual(
+      events.filter((e) => e.type === "system"),
+      [{ type: "system", text: "self-compact: compaction did not complete; the note is kept and will be tried again" }],
     );
   });
 });

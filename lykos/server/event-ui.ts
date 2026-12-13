@@ -6,7 +6,7 @@
 import type { ApprovalRequest } from "../gate/approval.js";
 import type { InteractiveSession } from "../session/interactive.js";
 import { effortLabel } from "../config/model-efforts.js";
-import { deriveHud, previewResult, toolSummary, type AgentUi, type AgentUiOptions, type StreamEvent } from "../surface/s0.js";
+import { bindExtensionNotify, deriveHud, previewResult, toolSummary, type AgentUi, type AgentUiOptions, type StreamEvent } from "../surface/s0.js";
 import { extractDiff, type ConversationView } from "../surface/renderers/conversation.js";
 import { renderJson } from "../surface/renderers/json.js";
 import type { EventData, SessionStatus, UsageData } from "./protocol.js";
@@ -140,7 +140,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
     return vm;
   };
 
-  return {
+  const ui: AgentUi = {
     view,
     get streamed() {
       return streamed;
@@ -284,4 +284,6 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
       return view.hud ? renderJson(view.hud) : "{}";
     },
   };
+  bindExtensionNotify(session, ui);
+  return ui;
 }

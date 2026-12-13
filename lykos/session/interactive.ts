@@ -46,6 +46,7 @@
 // session with exact, scripted timing, with no network call and no real
 // terminal.
 
+import type { ExtensionUIContext } from "@lykos/coding-agent";
 import { sessionRoleModel } from "../config/roles.js";
 import { startContainment, type Containment } from "../containment/containment.js";
 import { collectPathRules } from "../gate/path-rules.js";
@@ -193,6 +194,11 @@ export interface InteractiveSession extends RewindableSession {
   getAvailableThinkingLevels?(): string[];
   supportsThinking?(): boolean;
   getContextUsage?(): { tokens: number | null; contextWindow: number; percent: number | null } | undefined;
+  /** Engine's extension runner, when present: surfaces bind `notify` here so extension notices reach the user (CMP-8). */
+  readonly extensionRunner?: {
+    getUIContext(): ExtensionUIContext;
+    setUIContext(uiContext?: ExtensionUIContext, mode?: "tui" | "rpc" | "json" | "print"): void;
+  };
   /** Every configured tool with its schema: what `/context` sizes the tools from. */
   getAllTools?(): ContextTool[];
   /** The conversation so far: what `/context` sizes the messages from before Engine has a total. */

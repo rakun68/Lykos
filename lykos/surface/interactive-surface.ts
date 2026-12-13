@@ -17,7 +17,7 @@ import { sessionOptions, type SessionOptions } from "../session/session-options.
 import { compactionRecordsOf } from "../loop/self-compact.js";
 import { stdoutWrite, stderrWrite } from "../io-mode.js";
 import { detectColorCapability, detectGlyphSet, resolveTheme } from "./theme/resolve.js";
-import { createAgentUi, type AgentUi } from "./s0.js";
+import { bindExtensionNotify, createAgentUi, type AgentUi } from "./s0.js";
 import {
   bootInteractiveSession,
   createReadlineLineSource,
@@ -416,6 +416,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     return call;
   };
   ui = input.createUi !== undefined ? input.createUi(uiOptions, session, aside, options) : createAgentUi(uiOptions);
+  bindExtensionNotify(session, ui);
   const unsubUi = session.subscribe
     ? ui.attach({ subscribe: (fn) => session.subscribe!((ev) => fn(ev as import("./s0.js").StreamEvent)) }, () => state)
     : undefined;

@@ -8,6 +8,7 @@
 // mid-turn. Overlaying is not a second accounting path: same Snapshot
 // shape, same derive(), same renderTriadLine().
 
+import type { ExtensionUIContext } from "@lykos/coding-agent";
 import type { ResolvedConfig } from "../config/types.js";
 import type { ApprovalRequest } from "../gate/approval.js";
 import type { StandaloneSessionState } from "../session/session.js";
@@ -566,3 +567,30 @@ export function createAgentUi(opts: AgentUiOptions): AgentUi {
 }
 
 export { S0_HELP };
+
+/**
+ * CMP-8: bind Engine's extension UI `notify` to the active surface's notice channel (`ui.writeSystem`)
+ * so extension notices (such as self-compact warnings) reach the user instead of hitting Engine's no-op UI.
+ */
+export function bindExtensionNotify(
+  session: {
+    extensionRunner?: {
+      getUIContext(): ExtensionUIContext;
+      setUIContext(uiContext?: ExtensionUIContext, mode?: "tui" | "rpc" | "json" | "print"): void;
+    };
+  },
+  ui: Pick<AgentUi, "writeSystem">,
+): void {
+  const runner = session.extensionRunner;
+  if (!runner) return;
+  const base = runner.getUIContext();
+  runner.setUIContext(
+    {
+      ...base,
+      notify(message: string): void {
+        if (message.trim().length > 0) ui.writeSystem(message);
+      },
+    },
+    "tui",
+  );
+}
