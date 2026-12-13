@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use lykos_client::{Item, Session, SessionStatus};
-use lykos_term::{Attr, Buffer, Cell, Scroll, Style};
+use lykos_term::{Attr, Buffer, Cell, Color, Scroll, Style};
 
 use crate::app::{App, Dialog, Frame, Info, InputArea, Link, List, Row as ListRow};
 use crate::editor::{Chip, Editor};
@@ -1059,16 +1059,27 @@ fn dialog(app: &App, buf: &mut Buffer) {
         }
         Dialog::Input { title, text, .. } => (title.clone(), vec![line(format!("{text}▏"), theme::text())], None, format!("{} confirm · {close}", k("dialog.select.submit"))),
         Dialog::Aside { title, answer, scroll } => {
-            let (text, style) = match answer {
-                Ok(a) => (a.as_str(), theme::text()),
-                Err(e) => (e.as_str(), Style::fg(c().love)),
+            let to_lines = |w: usize| -> Vec<Line> {
+                match answer {
+                    Ok(a) => crate::markdown::render(a.trim_end(), w)
+                        .into_iter()
+                        .map(|spans| {
+                            if spans.is_empty() {
+                                line("", theme::text())
+                            } else {
+                                runs(spans.into_iter().map(|s| (s.text, s.style)).collect())
+                            }
+                        })
+                        .collect(),
+                    Err(e) => wrap(e, w).into_iter().map(|l| line(l, Style::fg(c().love))).collect(),
+                }
             };
-            let all = wrap(text, inner.max(1));
-            let end = all.len().saturating_sub(room);
-            dialog_max_scroll = Some(end);
-            let start = (*scroll).min(end);
-            let shown = all.into_iter().skip(start).take(room).map(|l| line(l, style)).collect();
-            (title.clone(), shown, None, format!("{} copy · ↑↓ scroll · {close}", k("aside.copy")))
+            let mut all = to_lines(inner.max(1));
+            if all.len() > room && inner > 1 {
+                all = to_lines(inner - 1);
+            }
+            scrolled = Some(*scroll);
+            (title.clone(), all, None, format!("{} copy · ↑↓ scroll · {close}", k("aside.copy")))
         }
         // A sign-in: what it said, then its question with the answer typed so far, masked when it is a secret.
         Dialog::Login(l) => {
@@ -1196,7 +1207,13 @@ fn dialog(app: &App, buf: &mut Buffer) {
         if !l.runs.is_empty() {
             let mut col = x + 2;
             for (t, st) in &l.runs {
-                let st = if on { style } else { st.on(c().surface) };
+                let st = if on {
+                    style
+                } else if st.bg == Color::Reset {
+                    st.on(c().surface)
+                } else {
+                    *st
+                };
                 col = buf.text(col, ly, (x + 2 + width).saturating_sub(col), t, st);
             }
             continue;
@@ -2655,6 +2672,38 @@ mod tests {
         draw_mini(&app, &mut buf, &[], 24);
         let s = screen(&buf);
         assert!(s.contains("12s") && s.contains("↓ ~100 tokens"), "mini mode shows elapsed time and streamed tokens:\n{s}");
+    }
+
+    #[test]
+    fn aside_dialog_renders_markdown_styled_and_copies_raw() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use std::time::Instant;
+
+        let raw = "# Heading\n\n- first item\n\n```rs\nlet x = 1;\n```";
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.dialog = Some(Dialog::Aside { title: "/btw explain".into(), answer: Ok(raw.into()), scroll: 0 });
+        let mut buf = Buffer::new(80, 24);
+        draw(&app, &mut buf);
+        let s = screen(&buf);
+        assert!(s.contains("Heading") && !s.contains("# Heading"), "heading renders without raw `# `:\n{s}");
+        assert!(s.contains("• first item") && !s.contains("- first item"), "list renders with bullet:\n{s}");
+        assert!(s.contains("let x = 1;") && !s.contains("```rs"), "code fence renders without raw backticks:\n{s}");
+
+        // Heading cell is styled bold (not plain body text).
+        let heading_cell = (0..buf.height)
+            .find_map(|y| {
+                let row: String = (0..buf.width).map(|x| buf.get(x, y).ch).collect();
+                let col = row.find("Heading")?;
+                let x = row[..col].chars().count() as u16;
+                Some(buf.get(x, y))
+            })
+            .expect("Heading cell found");
+        assert!(heading_cell.style.attr.has(Attr::BOLD), "heading should be bold: {:?}", heading_cell.style);
+
+        // `c` still copies the raw markdown text.
+        let out = app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), Instant::now(), 10);
+        assert_eq!(out, vec![crate::app::Action::Copy(raw.into())]);
     }
 }
 
