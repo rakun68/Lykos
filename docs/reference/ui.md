@@ -75,6 +75,7 @@ Commands are dispatched locally without incurring LLM turns:
 - `/skill:<name>`: Load and invoke a specific registered skill; `/<name>` too when no built-in owns the word (`/handoff`).
 - `/context`: What the context holds: the usage Engine measures, the system prompt, context files, skills and tools.
 - `/followup <text>`: Send `text` as the next prompt; typed while a turn runs, it is queued for after it.
+- `! <command>` / `!! <command>`: Run a shell command locally without starting a model turn and show its output in the transcript. `!` records the command and output in context once so the next prompt carries it (as Claude Code and Pi do); `!!` excludes it from context.
 
 ### 2.3 Completion of Slash Commands
 `lykos-tui` completes `/` from every slash command the session can run, sent as the `commands` event
