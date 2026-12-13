@@ -905,4 +905,57 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("resolves a unique resume prefix to the full id before checking duplicates and reading its transcript, and refuses an ambiguous prefix listing matches (BFR-13)", async () => {
+    const { server, key } = setup();
+    await server.listen();
+    const cwd = project();
+    try {
+      const led = Ledger.open(join(cwd, ".lykos", "ledger.db"));
+      led.startSession({ id: "3f2a1111-aaaa", brief: "parser fix", startedUtc: "2026-09-02T00:00:00.000Z" });
+      led.endSession({ id: "3f2a1111-aaaa", endedUtc: "2026-09-02T00:10:00.000Z" });
+      led.startSession({ id: "3f2a2222-bbbb", brief: "lexer fix", startedUtc: "2026-09-03T00:00:00.000Z" });
+      led.endSession({ id: "3f2a2222-bbbb", endedUtc: "2026-09-03T00:10:00.000Z" });
+      led.close();
+      for (const [sid, prompt] of [["3f2a1111-aaaa", "fix the parser"], ["3f2a2222-bbbb", "fix the lexer"]] as const) {
+        const sdir = join(cwd, ".lykos", "sessions", sid);
+        mkdirSync(sdir, { recursive: true });
+        const records = [
+          { kind: "user_message", text: prompt, turn_index: 0, ts_utc: "2026-09-02T00:00:00.000Z" },
+          { kind: "assistant_message", text: "done", turn_index: 1, ts_utc: "2026-09-02T00:00:01.000Z" },
+        ];
+        writeFileSync(join(sdir, "transcript.jsonl"), records.map((r) => JSON.stringify(r)).join("\n") + "\n");
+      }
+      const c = await connectEngine(server.address, key);
+      const seen: Event[] = [];
+      c.onEvent((e) => seen.push(e));
+      await c.request("subscribe");
+
+      // Ambiguous prefix lists the matching ids.
+      await assert.rejects(
+        c.request("session.start", { cwd, resume: "3f2a" }),
+        (err: Error) => /ambiguous/i.test(err.message) && err.message.includes("3f2a1111-aaaa") && err.message.includes("3f2a2222-bbbb"),
+      );
+
+      // Unique prefix resolves to the full id, reads its transcript with no error, and keeps its title.
+      const opened = await c.request<SessionSummary>("session.start", { cwd, resume: "3f2a1" });
+      assert.equal(opened.ledgerSessionId, "3f2a1111-aaaa");
+      assert.equal(opened.title, "parser fix");
+      assert.equal(opened.status, "idle");
+      for (let i = 0; i < 100 && !seen.some((e) => e.session === opened.id && e.data.type === "message.user"); i += 1) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const sysErrors = seen.filter((e) => e.session === opened.id && e.data.type === "system");
+      assert.deepEqual(sysErrors, [], "no 'could not be read' error before opening");
+      assert.ok(seen.some((e) => e.session === opened.id && e.data.type === "message.user"));
+
+      // Duplicate guard uses the full id: both full id and another prefix of the same session are refused.
+      await assert.rejects(c.request("session.start", { cwd, resume: "3f2a1111-aaaa" }), /already open/);
+      await assert.rejects(c.request("session.start", { cwd, resume: "3f2a11" }), /already open/);
+      c.close();
+    } finally {
+      await server.stop("test");
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
 });

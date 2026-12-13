@@ -107,6 +107,31 @@ export function renameHistorySession(ledgerPath: string, id: string, title: stri
   if (!withProjectLedger(ledgerPath, (l) => l.renameSession(id, name))) throw new Error(`no session ${id}`);
 }
 
+/**
+ * Resolves a session id or unique prefix against the project ledger (BFR-13).
+ * Throws with the matching ids when a prefix is ambiguous; returns `idOrPrefix`
+ * unchanged when the ledger does not exist or has no match (so transcript-only
+ * callers and the child's own refusal path continue to handle it).
+ */
+export function resolveResumeId(ledgerPath: string, idOrPrefix: string): string {
+  if (!existsSync(ledgerPath)) return idOrPrefix;
+  return withLedgerSync(ledgerPath, (l) => {
+    const exact = l.db.prepare(`SELECT id FROM sessions WHERE id = ?`).get(idOrPrefix) as { id: string } | undefined;
+    if (exact !== undefined) return exact.id;
+    const escaped = idOrPrefix.replace(/[\\%_]/g, "\\$&");
+    const matches = l.db
+      .prepare(`SELECT id FROM sessions WHERE id LIKE ? ESCAPE '\\' ORDER BY started_utc DESC`)
+      .all(`${escaped}%`) as Array<{ id: string }>;
+    if (matches.length === 1) return matches[0]!.id;
+    if (matches.length > 1) {
+      const shown = matches.slice(0, 5).map((m) => m.id).join(", ");
+      const more = matches.length > 5 ? ` (+${matches.length - 5} more)` : "";
+      throw new Error(`ambiguous session prefix "${idOrPrefix}": matches ${shown}${more}`);
+    }
+    return idOrPrefix;
+  });
+}
+
 /** OpenCode `session.delete`, as an archive: the row and transcript stay; the TUI's list leaves it out. */
 export function archiveHistorySession(ledgerPath: string, id: string): void {
   if (!withProjectLedger(ledgerPath, (l) => l.archiveSession(id))) throw new Error(`no session ${id}`);

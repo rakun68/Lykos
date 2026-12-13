@@ -42,7 +42,7 @@ import { runPermissionsCommand } from "../gate/permissions-command.js";
 import { workspaceDiff, type DiffMode } from "../git/diff.js";
 import { createNamedWorktree, listNamedWorktrees, removeNamedWorktree } from "../git/worktree.js";
 import { resolveProject } from "../session/identity.js";
-import { type HistoryRow, archiveHistorySession, exportHistorySession, historyRows, historyRowsYielding, ledgerFor, projectRoot, renameHistorySession } from "./history.js";
+import { type HistoryRow, archiveHistorySession, exportHistorySession, historyRows, historyRowsYielding, ledgerFor, projectRoot, renameHistorySession, resolveResumeId } from "./history.js";
 import { engineAddress, ensureEngineDir, readOrCreateKey, type EngineAddress } from "./address.js";
 import type { ChildStartParams, FromChild, ToChild } from "./session-child.js";
 import type { DelegatedWatch } from "./watch.js";
@@ -634,7 +634,10 @@ export class EngineServer {
     if (this.stopping) throw new Error("the server is stopping");
     if (typeof params.cwd !== "string" || params.cwd === "") throw new Error("session.start needs cwd");
     const cwd = resolvePath(params.cwd);
-    const resume = typeof params.resume === "string" && params.resume !== "" && params.fork !== true ? params.resume : undefined;
+    const ledgerPath = ledgerPathOverride ?? ledgerFor(cwd);
+    const rawResume = typeof params.resume === "string" && params.resume !== "" ? params.resume : undefined;
+    const resolvedResume = rawResume !== undefined ? resolveResumeId(ledgerPath, rawResume) : undefined;
+    const resume = resolvedResume !== undefined && params.fork !== true ? resolvedResume : undefined;
     if (resume !== undefined) {
       const open = [...this.sessions.values()].find((s) => s.summary.ledgerSessionId === resume);
       if (open !== undefined || this.resuming.has(resume)) throw new Error(`session ${resume} is already open${open !== undefined ? ` (${open.summary.id})` : ""}`);
@@ -663,7 +666,6 @@ export class EngineServer {
       // A resume names its ledger session from the start, so a client finds its tab while the session still starts.
       ledgerSessionId: resume ?? null,
     };
-    const ledgerPath = ledgerPathOverride ?? ledgerFor(cwd);
     let exited!: () => void;
     const live: LiveSession = {
       summary,
@@ -678,7 +680,7 @@ export class EngineServer {
       cwd,
       trustSource,
       ledgerPath,
-      ...(typeof params.resume === "string" && params.resume !== "" ? { resume: params.resume } : {}),
+      ...(resolvedResume !== undefined ? { resume: resolvedResume } : {}),
       ...(params.fork === true ? { fork: true } : {}),
       ...(typeof params.model === "string" && params.model !== "" ? { model: params.model } : {}),
       ...(typeof params.mode === "string" ? { mode: params.mode as InteractionMode } : {}),
