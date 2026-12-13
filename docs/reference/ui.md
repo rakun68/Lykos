@@ -188,8 +188,10 @@ names the file.
 - **History:** the workspace's `.lykos/history.json`, the last 500 prompts, shared by every TUI in it.
 - **Stash:** `~/.lykos/tui/prompt-stash.jsonl` (or `$LYKOS_TUI_DIR`), the last 50.
 
-TUI commands: `/btw <question>` (asks aside: the answer opens in a dialog, `c` copies it, `Esc`
-closes; the transcript is untouched), `/editor`, `/images`, `/queue` (`Ctrl+U` takes a queued prompt
+TUI commands: `/btw <question>` (asks aside for the active session: the answer renders as markdown
+in a scrollable dialog without replacing any open dialog — held until it closes — and if another
+tab is shown, waits on its own tab marked unread until you switch back; `c` copies the raw text,
+`Esc` closes; the transcript is untouched), `/editor`, `/images`, `/queue` (`Ctrl+U` takes a queued prompt
 back into the box, `Ctrl+D` deletes it), `/stash`, `/stash list` (`Enter` restores, `Ctrl+D`
 deletes), `/stash pop`.
 
@@ -487,7 +489,7 @@ The transcript (#44) follows OpenCode's `routes/session/grouping/` and `message-
   the session cut before it, the prompt in its box). The session finds the prompt by its text
   (`/__rewind`, `/__fork`). The transcript keeps what was reverted, as it does after `/undo`.
 - **Thinking:** hidden by default; shown, each thought is muted italic text under a `Thought` line.
-- **Compaction:** a thought's line under its own name, in the thought's colour moved part way to the error colour: a spinner and `Compacting…` while it runs (tracked from the compaction start/end events themselves, at idle and after a turn alike; the footer shows `Compacting... <elapsed> esc cancel`, keeping the turn's elapsed clock across mid-turn and post-run compaction, prompts typed meanwhile wait in the queue, and `Esc` cancels it without arming turn interrupt or exit), then `+ Compaction`, which a click opens on the summary the model is sent in place of what it cut, in the thought's box. A cancelled or failed one says so (`Compaction cancelled` or `Compaction did not finish` when the session ended or a replay had no end event) and does not open. `/compact` or `Ctrl+X C` during a running turn never aborts the turn: it queues until the turn ends, the footer shows `esc cancel compact`, and `Esc` drops it from the queue without interrupting the turn. OpenCode shows the summary as a whole message instead.
+- **Compaction:** a thought's line under its own name, in the thought's colour moved part way to the error colour: a spinner and `Compacting…` while it runs (tracked from the compaction start/end events themselves, at idle and after a turn alike; the footer shows `Compacting... <elapsed> esc cancel`, keeping the turn's elapsed clock across mid-turn and post-run compaction, prompts typed meanwhile wait in the queue, and `Esc` cancels it without arming turn interrupt or exit), then `+ Compaction`, which a click opens on the summary the model is sent in place of what it cut (or the shake summary when `self-compact` shook out old tool results), in the thought's box. A cancelled or failed one says so (`Compaction cancelled` or `Compaction did not finish` when the session ended or a replay had no end event) and does not open. `/compact` or `Ctrl+X C` during a running turn never aborts the turn: it queues until the turn ends, the footer shows `esc cancel compact`, and `Esc` drops it from the queue without interrupting the turn. Every compaction end emits a fresh `usage` update immediately; until the next model response reports measured usage, the bar, footer, and sidebar show Engine's post-compaction token estimate prefixed with `~` (`contextEstimated: true`) rather than falling back to the head-only estimate or hiding the context row. Extension notifications (`ctx.ui.notify`) are routed to the session's `system` notice channel. Automatic compaction pauses after 3 consecutive failures in a session with a one-time notice; manual `/compact` still runs and resets the counter on success. OpenCode shows the summary as a whole message instead.
 - **Markdown:** an answer is drawn, not shown as source (`markdown.rs`, no dependency). Headings lose their `#`
   and take a colour a level (the first underlined); `**bold**` is bold in a warmer colour; `*italic*`,
   `~~struck~~` (SGR 9), `<u>underline</u>` and `++underline++` take their attribute; `==marked==` and `` `code` ``

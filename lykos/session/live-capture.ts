@@ -53,7 +53,7 @@ import {
 import type { ResumePlan } from "./interactive.js";
 import { isFileChangingCall, resolveActualToolArgs } from "../tools/tool-call.js";
 import { readLiveSnapshot, recordLiveTurns } from "../ledger/live.js";
-import { SELF_COMPACT_NOTE_TYPE } from "../loop/self-compact.js";
+import { SELF_COMPACT_NOTE_TYPE, type CompactionRecord } from "../loop/self-compact.js";
 import { PRUNE_ENTRY_TYPE, prunePartialFromEntry } from "../loop/tool-result-prune.js";
 import { SHAKE_ENTRY_TYPE, shakeRecordFromData } from "../loop/shake.js";
 import { ReplyClock, replyModel } from "./reply-clock.js";
@@ -262,7 +262,8 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
    * bytes as the matching `*_end` event that follows, and appending them
    * would multiply the size of a permanent, never-deleted file for nothing.
    */
-  attach(source: EventSource): () => void {
+  attach(source: EventSource, compactionRecords?: () => ReadonlyArray<CompactionRecord>): () => void {
+    let compactionRecordsBefore = 0;
     return source.subscribe((raw) => {
       const ev = raw as AgentEventish;
       const took = this.clock.observe(ev.type, ev.assistantMessageEvent?.type);
@@ -386,17 +387,20 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
           break;
         }
         case "compaction_start":
+          compactionRecordsBefore = compactionRecords?.().length ?? 0;
           this.append({ kind: "compaction", phase: "start", ...(ev.reason ? { reason: ev.reason } : {}) });
           break;
-        case "compaction_end":
+        case "compaction_end": {
+          const resolved = resolveCompactionEnd(ev, compactionRecords?.().slice(compactionRecordsBefore) ?? []);
           this.append({
             kind: "compaction",
             phase: "end",
             ...(ev.reason ? { reason: ev.reason } : {}),
-            ...(ev.aborted !== undefined ? { aborted: ev.aborted } : {}),
-            ...(ev.aborted !== true && typeof compactionSummary(ev.result) === "string" ? { summary: compactionSummary(ev.result)! } : {}),
+            ...(resolved.aborted ? { aborted: true } : ev.aborted !== undefined ? { aborted: false } : {}),
+            ...(resolved.summary !== undefined ? { summary: resolved.summary } : {}),
           });
           break;
+        }
         default:
           break;
       }
@@ -409,4 +413,58 @@ export function compactionSummary(result: unknown): string | undefined {
   if (result === null || typeof result !== "object") return undefined;
   const summary = (result as { summary?: unknown }).summary;
   return typeof summary === "string" && summary.length > 0 ? summary : undefined;
+}
+
+/** Engine's post-compaction message token estimate, when `compaction_end.result` carries one (CMP-6). */
+export function compactionEstimatedTokensAfter(result: unknown): number | undefined {
+  if (result === null || typeof result !== "object") return undefined;
+  const tokens = (result as { estimatedTokensAfter?: unknown }).estimatedTokensAfter;
+  return typeof tokens === "number" && Number.isFinite(tokens) && tokens >= 0 ? tokens : undefined;
+}
+
+export interface ResolvedCompactionEnd {
+  aborted: boolean;
+  summary?: string;
+  error?: string;
+  /** Post-compaction token estimate from Engine's result or a shake record (CMP-6). */
+  estimatedTokensAfter?: number;
+  /** True when the estimate came from a shake (Engine's `getContextUsage` still reflects pre-shake). */
+  fromShake?: boolean;
+}
+
+/**
+ * Normalizes Engine's `compaction_end` against any `lykos-self-compact` record written during that compaction (CMP-7).
+ * A shake works by cancelling Engine's compaction (`aborted: true`), so without checking the shake record a
+ * successful shake would be reported as "Compaction cancelled".
+ */
+export function resolveCompactionEnd(
+  ev: { aborted?: boolean; result?: unknown; errorMessage?: string },
+  addedRecords: ReadonlyArray<CompactionRecord>,
+): ResolvedCompactionEnd {
+  if (ev.aborted === true) {
+    const last = addedRecords[addedRecords.length - 1];
+    if (last?.method === "shake" && last.result === "ok") {
+      const summary =
+        last.tokens_before !== null && last.tokens_after !== null
+          ? `Shook out old tool results (~${Math.max(0, last.tokens_before - last.tokens_after).toLocaleString("en-US")} tokens saved, ~${last.tokens_after.toLocaleString("en-US")} remaining, estimated)`
+          : "Shook out old tool results";
+      return {
+        aborted: false,
+        summary,
+        ...(last.tokens_after !== null ? { estimatedTokensAfter: last.tokens_after, fromShake: true } : {}),
+      };
+    }
+    if (last?.method === "shake" && last.result === "failed") {
+      return { aborted: false, error: last.error ?? "shake dropped nothing" };
+    }
+    return { aborted: true };
+  }
+  const summary = compactionSummary(ev.result);
+  const estimatedTokensAfter = compactionEstimatedTokensAfter(ev.result);
+  return {
+    aborted: false,
+    ...(summary !== undefined ? { summary } : {}),
+    ...(ev.errorMessage !== undefined ? { error: ev.errorMessage } : {}),
+    ...(estimatedTokensAfter !== undefined ? { estimatedTokensAfter } : {}),
+  };
 }

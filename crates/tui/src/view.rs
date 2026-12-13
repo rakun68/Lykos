@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use lykos_client::{Item, Session, SessionStatus};
-use lykos_term::{Attr, Buffer, Cell, Scroll, Style};
+use lykos_term::{Attr, Buffer, Cell, Color, Scroll, Style};
 
 use crate::app::{App, Dialog, Frame, Info, InputArea, Link, List, Row as ListRow};
 use crate::editor::{Chip, Editor};
@@ -397,7 +397,7 @@ fn tab_strip(app: &App, session: &Session, buf: &mut Buffer, x: u16, width: u16)
     let end = x + width;
     for (i, id) in app.tabs.open.iter().enumerate() {
         let shown = app.session.as_deref() == Some(id.as_str());
-        let mark = if app.tabs.unread.contains(id) { "• " } else { "" };
+        let mark = if app.tabs.unread.contains(id) || app.has_pending_aside(id) { "• " } else { "" };
         let title: String = first_line(&title_of(id)).chars().take(24).collect();
         let label = format!(" {mark}{} {title} ", i + 1);
         let style = if shown { Style::fg(c().accent).bold() } else { theme::subtle() };
@@ -895,7 +895,8 @@ fn dialog(app: &App, buf: &mut Buffer) {
                         row("Theme", theme::c().name.to_string()),
                     ];
                     // The context window as the prompt box shows it, with the tokens behind the percent.
-                    let tokens = usage.context_tokens.map(|t| format!(" · {} tokens", group(t.round() as u64))).unwrap_or_default();
+                    let est = if usage.context_estimated { "~" } else { "" };
+                    let tokens = usage.context_tokens.map(|t| format!(" · {est}{} tokens", group(t.round() as u64))).unwrap_or_default();
                     // Before the first answer: the bar from the system prompt and tools, estimated; with no reading at
                     // all, an empty bar.
                     let tokens = if tokens.is_empty() { usage.head_tokens.map(|t| format!(" · ~{} tokens before a message", group(t.round() as u64))).unwrap_or_default() } else { tokens };
@@ -1059,16 +1060,27 @@ fn dialog(app: &App, buf: &mut Buffer) {
         }
         Dialog::Input { title, text, .. } => (title.clone(), vec![line(format!("{text}▏"), theme::text())], None, format!("{} confirm · {close}", k("dialog.select.submit"))),
         Dialog::Aside { title, answer, scroll } => {
-            let (text, style) = match answer {
-                Ok(a) => (a.as_str(), theme::text()),
-                Err(e) => (e.as_str(), Style::fg(c().love)),
+            let to_lines = |w: usize| -> Vec<Line> {
+                match answer {
+                    Ok(a) => crate::markdown::render(a.trim_end(), w)
+                        .into_iter()
+                        .map(|spans| {
+                            if spans.is_empty() {
+                                line("", theme::text())
+                            } else {
+                                runs(spans.into_iter().map(|s| (s.text, s.style)).collect())
+                            }
+                        })
+                        .collect(),
+                    Err(e) => wrap(e, w).into_iter().map(|l| line(l, Style::fg(c().love))).collect(),
+                }
             };
-            let all = wrap(text, inner.max(1));
-            let end = all.len().saturating_sub(room);
-            dialog_max_scroll = Some(end);
-            let start = (*scroll).min(end);
-            let shown = all.into_iter().skip(start).take(room).map(|l| line(l, style)).collect();
-            (title.clone(), shown, None, format!("{} copy · ↑↓ scroll · {close}", k("aside.copy")))
+            let mut all = to_lines(inner.max(1));
+            if all.len() > room && inner > 1 {
+                all = to_lines(inner - 1);
+            }
+            scrolled = Some(*scroll);
+            (title.clone(), all, None, format!("{} copy · ↑↓ scroll · {close}", k("aside.copy")))
         }
         // A sign-in: what it said, then its question with the answer typed so far, masked when it is a secret.
         Dialog::Login(l) => {
@@ -1196,7 +1208,13 @@ fn dialog(app: &App, buf: &mut Buffer) {
         if !l.runs.is_empty() {
             let mut col = x + 2;
             for (t, st) in &l.runs {
-                let st = if on { style } else { st.on(c().surface) };
+                let st = if on {
+                    style
+                } else if st.bg == Color::Reset {
+                    st.on(c().surface)
+                } else {
+                    *st
+                };
                 col = buf.text(col, ly, (x + 2 + width).saturating_sub(col), t, st);
             }
             continue;
@@ -1449,7 +1467,8 @@ fn context_bar(app: &App) -> Option<(String, String, lykos_term::Color)> {
     } else {
         c().accent
     };
-    Some((cells, format!("{}%", p.round() as u64), colour))
+    let est = if u.context_estimated { "~" } else { "" };
+    Some((cells, format!("{est}{}%", p.round() as u64), colour))
 }
 
 /// Fixed-capacity UTF-8 buffer on the stack so per-frame footer figures allocate nothing (rule 10).
@@ -1653,9 +1672,10 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
 fn context_label(app: &App) -> Option<String> {
     let u = app.current()?.usage.as_ref()?;
     let tokens = u.context_tokens?;
-    let mut s = format!("{} tokens", group(tokens.round() as u64));
+    let est = if u.context_estimated { "~" } else { "" };
+    let mut s = format!("{est}{} tokens", group(tokens.round() as u64));
     if let Some(p) = u.context_percent {
-        s.push_str(&format!(" · {}% used", p.round() as u64));
+        s.push_str(&format!(" · {est}{}% used", p.round() as u64));
     }
     Some(s)
 }
@@ -1669,7 +1689,8 @@ pub(crate) fn usage_line(app: &App, room: usize) -> Option<String> {
     let hit = format!("⚡{}", percent(u.cache_hit_ratio));
     let triad = format!("↑{} {hit} ✎ {} ↓{}", tokens(t.fresh), tokens(t.cache_write), tokens(t.output));
     let ctx = context_label(app);
-    let ctx_short = u.context_percent.map(|p| format!("{}% ctx", p.round() as u64));
+    let est = if u.context_estimated { "~" } else { "" };
+    let ctx_short = u.context_percent.map(|p| format!("{est}{}% ctx", p.round() as u64));
     let cache = u.cache.as_ref().map(|c| format!("cache {} {}", percent(c.pct), c.status));
     let cost = Some(usd(u.run_usd));
     let badge = alert_badge(&u.alerts);
@@ -2655,6 +2676,38 @@ mod tests {
         draw_mini(&app, &mut buf, &[], 24);
         let s = screen(&buf);
         assert!(s.contains("12s") && s.contains("↓ ~100 tokens"), "mini mode shows elapsed time and streamed tokens:\n{s}");
+    }
+
+    #[test]
+    fn aside_dialog_renders_markdown_styled_and_copies_raw() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use std::time::Instant;
+
+        let raw = "# Heading\n\n- first item\n\n```rs\nlet x = 1;\n```";
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.dialog = Some(Dialog::Aside { title: "/btw explain".into(), answer: Ok(raw.into()), scroll: 0 });
+        let mut buf = Buffer::new(80, 24);
+        draw(&app, &mut buf);
+        let s = screen(&buf);
+        assert!(s.contains("Heading") && !s.contains("# Heading"), "heading renders without raw `# `:\n{s}");
+        assert!(s.contains("• first item") && !s.contains("- first item"), "list renders with bullet:\n{s}");
+        assert!(s.contains("let x = 1;") && !s.contains("```rs"), "code fence renders without raw backticks:\n{s}");
+
+        // Heading cell is styled bold (not plain body text).
+        let heading_cell = (0..buf.height)
+            .find_map(|y| {
+                let row: String = (0..buf.width).map(|x| buf.get(x, y).ch).collect();
+                let col = row.find("Heading")?;
+                let x = row[..col].chars().count() as u16;
+                Some(buf.get(x, y))
+            })
+            .expect("Heading cell found");
+        assert!(heading_cell.style.attr.has(Attr::BOLD), "heading should be bold: {:?}", heading_cell.style);
+
+        // `c` still copies the raw markdown text.
+        let out = app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), Instant::now(), 10);
+        assert_eq!(out, vec![crate::app::Action::Copy(raw.into())]);
     }
 }
 

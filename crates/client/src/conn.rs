@@ -1,7 +1,9 @@
 //! One connection to the engine server: newline-delimited JSON, after the handshake `lykos/server/wire.ts` runs.
 use std::fmt;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{json, Value};
@@ -15,6 +17,9 @@ type Stream = std::fs::File;
 #[cfg(unix)]
 type Stream = std::os::unix::net::UnixStream;
 
+/// Default timeout for the initial handshake so connecting to a stalled server cannot hang forever.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[derive(Debug)]
 pub enum Error {
     Io(io::Error),
@@ -24,6 +29,10 @@ pub enum Error {
     Auth(String),
     /// The server answered a request with an error.
     Server(String),
+    /// The server did not answer within the request timeout.
+    Timeout(String),
+    /// The caller cancelled the in-flight request.
+    Cancelled,
     Closed,
     Malformed(String),
 }
@@ -32,7 +41,8 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Io(e) => write!(f, "{e}"),
-            Error::Protocol(m) | Error::Auth(m) | Error::Server(m) => f.write_str(m),
+            Error::Protocol(m) | Error::Auth(m) | Error::Server(m) | Error::Timeout(m) => f.write_str(m),
+            Error::Cancelled => f.write_str("request cancelled"),
             Error::Closed => f.write_str("the engine server closed the connection"),
             Error::Malformed(m) => write!(f, "the engine server sent {m}"),
         }
@@ -87,9 +97,9 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 pub struct Conn {
-    reader: BufReader<Stream>,
+    reader: Stream,
     writer: Stream,
-    line: String,
+    buf: Vec<u8>,
 }
 
 impl Conn {
@@ -97,7 +107,7 @@ impl Conn {
     pub fn open(path: &Path, key: &[u8], client: &str, protocol: u32) -> Result<(Conn, Welcome)> {
         let stream = open(path)?;
         let writer = stream.try_clone()?;
-        let mut conn = Conn { reader: BufReader::with_capacity(1 << 16, stream), writer, line: String::new() };
+        let mut conn = Conn { reader: stream, writer, buf: Vec::with_capacity(4096) };
         let welcome = conn.handshake(key, client, protocol)?;
         Ok((conn, welcome))
     }
@@ -107,7 +117,7 @@ impl Conn {
         getrandom::fill(&mut nonce).map_err(|e| Error::Io(io::Error::other(e.to_string())))?;
         let nonce = hex(&nonce);
         self.send(&json!({ "type": "hello", "protocol": protocol, "client": client, "nonce": nonce }))?;
-        let challenge = self.recv()?.ok_or(Error::Closed)?;
+        let challenge = self.recv_with(Some(HANDSHAKE_TIMEOUT), None)?.ok_or(Error::Closed)?;
         refused(&challenge)?;
         let (Some(server_nonce), Some(server_proof)) = (challenge["nonce"].as_str(), challenge["proof"].as_str()) else {
             return Err(Error::Malformed("no challenge".into()));
@@ -117,7 +127,7 @@ impl Conn {
         }
         let auth = proof(key, "client", server_nonce);
         self.send(&json!({ "type": "auth", "proof": auth }))?;
-        let welcome = self.recv()?.ok_or(Error::Closed)?;
+        let welcome = self.recv_with(Some(HANDSHAKE_TIMEOUT), None)?.ok_or(Error::Closed)?;
         refused(&welcome)?;
         serde_json::from_value(welcome).map_err(|e| Error::Malformed(e.to_string()))
     }
@@ -130,19 +140,146 @@ impl Conn {
         Ok(())
     }
 
-    /// The next line, or None once the server closed the connection.
+    /// The next line, or None once the server closed the connection. Blocks indefinitely (for event streams).
     pub fn recv(&mut self) -> Result<Option<Value>> {
+        self.recv_with(None, None)
+    }
+
+    /// The next line, failing with `Error::Timeout` after `timeout` or `Error::Cancelled` when `cancel` is set.
+    pub fn recv_with(&mut self, timeout: Option<Duration>, cancel: Option<&AtomicBool>) -> Result<Option<Value>> {
+        let deadline = timeout.map(|d| Instant::now() + d);
+        let mut chunk = [0u8; 8192];
+        #[cfg(windows)]
+        let mut poll_step = Duration::from_millis(1);
         loop {
-            self.line.clear();
-            if self.reader.read_line(&mut self.line)? == 0 {
-                return Ok(None);
+            while let Some(line) = take_line(&mut self.buf) {
+                let s = String::from_utf8(line).map_err(|e| Error::Malformed(e.to_string()))?;
+                if s.trim().is_empty() {
+                    continue;
+                }
+                return serde_json::from_str(&s).map(Some).map_err(|e| Error::Malformed(e.to_string()));
             }
-            if self.line.trim().is_empty() {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err(Error::Cancelled);
+            }
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return Err(Error::Timeout("timed out waiting for the engine server".into()));
+            }
+            if timeout.is_none() && cancel.is_none() {
+                #[cfg(unix)]
+                let _ = self.reader.set_read_timeout(None);
+                let n = self.reader.read(&mut chunk)?;
+                if n == 0 {
+                    return finish_eof(&mut self.buf);
+                }
+                self.buf.extend_from_slice(&chunk[..n]);
                 continue;
             }
-            return serde_json::from_str(&self.line).map(Some).map_err(|e| Error::Malformed(e.to_string()));
+            #[cfg(windows)]
+            {
+                match peek_pipe(&self.reader)? {
+                    None => return finish_eof(&mut self.buf),
+                    Some(0) => {
+                        let wait = match deadline {
+                            Some(d) => poll_step.min(d.saturating_duration_since(Instant::now())),
+                            None => poll_step,
+                        };
+                        if !wait.is_zero() {
+                            std::thread::sleep(wait);
+                        }
+                        poll_step = (poll_step * 2).min(Duration::from_millis(10));
+                    }
+                    Some(avail) => {
+                        poll_step = Duration::from_millis(1);
+                        let want = (avail as usize).min(chunk.len());
+                        let n = self.reader.read(&mut chunk[..want])?;
+                        if n == 0 {
+                            return finish_eof(&mut self.buf);
+                        }
+                        self.buf.extend_from_slice(&chunk[..n]);
+                    }
+                }
+            }
+            #[cfg(unix)]
+            {
+                let mut slice = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+                if cancel.is_some() {
+                    let cap = Duration::from_millis(20);
+                    slice = Some(slice.map_or(cap, |s| s.min(cap)));
+                }
+                let slice = slice.unwrap_or(Duration::from_millis(20)).max(Duration::from_millis(1));
+                self.reader.set_read_timeout(Some(slice))?;
+                match self.reader.read(&mut chunk) {
+                    Ok(0) => return finish_eof(&mut self.buf),
+                    Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
+                    Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+                    Err(e) => return Err(Error::Io(e)),
+                }
+            }
         }
     }
+}
+
+fn take_line(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
+    let pos = buf.iter().position(|&b| b == b'\n')?;
+    let mut line: Vec<u8> = buf.drain(..=pos).collect();
+    line.pop();
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    Some(line)
+}
+
+fn finish_eof(buf: &mut Vec<u8>) -> Result<Option<Value>> {
+    if buf.is_empty() {
+        return Ok(None);
+    }
+    let rest = std::mem::take(buf);
+    let s = String::from_utf8(rest).map_err(|e| Error::Malformed(e.to_string()))?;
+    if s.trim().is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_str(&s).map(Some).map_err(|e| Error::Malformed(e.to_string()))
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn PeekNamedPipe(
+        hNamedPipe: *mut std::ffi::c_void,
+        lpBuffer: *mut std::ffi::c_void,
+        nBufferSize: u32,
+        lpBytesRead: *mut u32,
+        lpTotalBytesAvail: *mut u32,
+        lpBytesLeftThisMessage: *mut u32,
+    ) -> i32;
+}
+
+/// Checks how many bytes can be read from a Windows named pipe without blocking.
+/// Returns `Ok(None)` when the peer has closed the pipe (`ERROR_BROKEN_PIPE` / `ERROR_PIPE_NOT_CONNECTED`).
+#[cfg(windows)]
+fn peek_pipe(file: &std::fs::File) -> io::Result<Option<u32>> {
+    use std::os::windows::io::AsRawHandle;
+    let mut avail: u32 = 0;
+    // SAFETY: `file` owns a valid named-pipe handle and `avail` is a valid out-pointer; buffer is null with size 0.
+    let ok = unsafe {
+        PeekNamedPipe(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            &mut avail,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 {
+        return Ok(Some(avail));
+    }
+    let err = io::Error::last_os_error();
+    if matches!(err.raw_os_error(), Some(109 | 233)) {
+        return Ok(None);
+    }
+    Err(err)
 }
 
 fn refused(v: &Value) -> Result<()> {
@@ -164,5 +301,75 @@ mod tests {
         assert!(same("00ff", "00ff"));
         assert!(!same("00ff", "00fe"));
         assert!(!same("", ""));
+    }
+
+    #[cfg(windows)]
+    fn stalled_pair() -> (Conn, std::fs::File) {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::io::FromRawHandle;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateNamedPipeW(
+                lpName: *const u16,
+                dwOpenMode: u32,
+                dwPipeMode: u32,
+                nMaxInstances: u32,
+                nOutBufferSize: u32,
+                nInBufferSize: u32,
+                nDefaultTimeOut: u32,
+                lpSecurityAttributes: *mut std::ffi::c_void,
+            ) -> isize;
+            fn ConnectNamedPipe(hNamedPipe: isize, lpOverlapped: *mut std::ffi::c_void) -> i32;
+        }
+        let mut nonce = [0u8; 8];
+        getrandom::fill(&mut nonce).unwrap();
+        let name = format!(r"\\.\pipe\lykos-test-timeout-{}", hex(&nonce));
+        let wide: Vec<u16> = OsStr::new(&name).encode_wide().chain(std::iter::once(0)).collect();
+        // PIPE_ACCESS_DUPLEX (3), PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT (0)
+        let handle = unsafe { CreateNamedPipeW(wide.as_ptr(), 3, 0, 1, 4096, 4096, 0, std::ptr::null_mut()) };
+        assert_ne!(handle, -1, "CreateNamedPipeW failed: {}", io::Error::last_os_error());
+        let server_thread = std::thread::spawn(move || {
+            unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) };
+            // SAFETY: `handle` is a valid pipe handle owned by this thread.
+            unsafe { std::fs::File::from_raw_handle(handle as *mut std::ffi::c_void) }
+        });
+        let client_stream = open(Path::new(&name)).unwrap();
+        let writer = client_stream.try_clone().unwrap();
+        let server = server_thread.join().unwrap();
+        (Conn { reader: client_stream, writer, buf: Vec::new() }, server)
+    }
+
+    #[cfg(unix)]
+    fn stalled_pair() -> (Conn, std::os::unix::net::UnixStream) {
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let writer = a.try_clone().unwrap();
+        (Conn { reader: a, writer, buf: Vec::new() }, b)
+    }
+
+    #[test]
+    fn recv_with_times_out_and_cancels_on_a_stalled_pipe() {
+        let (mut conn, mut server) = stalled_pair();
+        let t0 = Instant::now();
+        let err = conn.recv_with(Some(Duration::from_millis(80)), None).unwrap_err();
+        assert!(matches!(err, Error::Timeout(_)), "expected Timeout, got {err:?}");
+        assert!(t0.elapsed() < Duration::from_secs(2), "timeout returned promptly");
+
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let trigger = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let t1 = Instant::now();
+        let err = conn.recv_with(Some(Duration::from_secs(5)), Some(&cancel)).unwrap_err();
+        trigger.join().unwrap();
+        assert!(matches!(err, Error::Cancelled), "expected Cancelled, got {err:?}");
+        assert!(t1.elapsed() < Duration::from_secs(2), "cancel returned promptly");
+
+        server.write_all(b"{\"id\":1,\"result\":{\"ok\":true}}\n").unwrap();
+        server.flush().unwrap();
+        let v = conn.recv_with(Some(Duration::from_secs(1)), None).unwrap().unwrap();
+        assert_eq!(v["result"]["ok"], true);
     }
 }

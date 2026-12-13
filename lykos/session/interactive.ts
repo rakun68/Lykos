@@ -46,6 +46,7 @@
 // session with exact, scripted timing, with no network call and no real
 // terminal.
 
+import type { ExtensionUIContext } from "@lykos/coding-agent";
 import { sessionRoleModel } from "../config/roles.js";
 import { startContainment, type Containment } from "../containment/containment.js";
 import { collectPathRules } from "../gate/path-rules.js";
@@ -186,13 +187,18 @@ export interface InteractiveSession extends RewindableSession {
   ): Promise<{ output: string; exitCode: number | undefined }>;
   getLastAssistantText?(): string | undefined;
   /** The model in use; its `thinkingLevelMap` names Engine's levels as the person sees them (`config/model-efforts.ts`). */
-  readonly model?: { provider: string; id: string; thinkingLevelMap?: ThinkingLevelMap } | undefined;
+  readonly model?: { provider: string; id: string; contextWindow?: number; thinkingLevelMap?: ThinkingLevelMap } | undefined;
   /** T-2026-09-02 item 6: Engine's reasoning-effort control. Absent on the fake session `interactive.test.ts` drives, which is why every caller is optional-chained. */
   readonly thinkingLevel?: string;
   setThinkingLevel?(level: string, options?: { persist?: boolean }): void;
   getAvailableThinkingLevels?(): string[];
   supportsThinking?(): boolean;
   getContextUsage?(): { tokens: number | null; contextWindow: number; percent: number | null } | undefined;
+  /** Engine's extension runner, when present: surfaces bind `notify` here so extension notices reach the user (CMP-8). */
+  readonly extensionRunner?: {
+    getUIContext(): ExtensionUIContext;
+    setUIContext(uiContext?: ExtensionUIContext, mode?: "tui" | "rpc" | "json" | "print"): void;
+  };
   /** Every configured tool with its schema: what `/context` sizes the tools from. */
   getAllTools?(): ContextTool[];
   /** The conversation so far: what `/context` sizes the messages from before Engine has a total. */
@@ -902,9 +908,9 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
       compacting = false;
     }
     if (compactionAborted) return;
-    const made = asked.method !== undefined ? opts.compactionRecords?.().slice(seen) : undefined;
+    const made = opts.compactionRecords?.().slice(seen);
     const last = made?.[made.length - 1];
-    if (last !== undefined) {
+    if (asked.method !== undefined && last !== undefined) {
       const figures =
         last.tokens_before !== null && last.tokens_after !== null
           ? `, about ${last.tokens_before} to ${last.tokens_after} tokens (an estimate)`
@@ -914,9 +920,14 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           ? `compacted by ${last.method ?? asked.method}${figures}`
           : `lykos: /compact ${asked.method} did not compact (${last.result}${last.error !== undefined ? `: ${last.error}` : ""})`,
       );
+    } else if (last?.method === "shake" && last.result === "ok") {
+      // CMP-7: a plain `/compact` that ended in a shake succeeded by cancelling Engine's compaction;
+      // do not report Engine's cancellation as an error.
     } else if (failure !== undefined) {
       report(`lykos: compact: ${failure.message}`);
     }
+    // CMP-5: refresh the HUD immediately after manual `/compact` on surfaces that do not emit usage on `compaction_end`.
+    if (ui) ui.writeHud(state, session.sessionId);
   }
 
   async function handleOwned(

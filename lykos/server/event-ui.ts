@@ -6,12 +6,12 @@
 import type { ApprovalRequest } from "../gate/approval.js";
 import type { InteractiveSession } from "../session/interactive.js";
 import { effortLabel } from "../config/model-efforts.js";
-import { deriveHud, previewResult, toolSummary, type AgentUi, type AgentUiOptions, type StreamEvent } from "../surface/s0.js";
+import { bindExtensionNotify, deriveHud, previewResult, toolSummary, type AgentUi, type AgentUiOptions, type StreamEvent } from "../surface/s0.js";
 import { extractDiff, type ConversationView } from "../surface/renderers/conversation.js";
 import { renderJson } from "../surface/renderers/json.js";
 import type { EventData, SessionStatus, UsageData } from "./protocol.js";
 import { headTokens } from "../session/context-breakdown.js";
-import { compactionSummary } from "../session/live-capture.js";
+import { resolveCompactionEnd } from "../session/live-capture.js";
 import { ReplyClock, replyModel } from "../session/reply-clock.js";
 
 /** A tool's output is shown, not stored, here: the transcript keeps all of it. */
@@ -90,6 +90,9 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
 
   // The head's estimate, worked out again only when the prompt or the tool set changes.
   let head: { key: string; tokens: number } | undefined;
+  // CMP-6: post-compaction token estimate from Engine's `estimatedTokensAfter` (or a shake record),
+  // kept until the next model response supplies provider-measured context usage.
+  let postCompactionEstimate: { tokens: number; fromShake: boolean } | null = null;
   const headNow = (): number | null => {
     if (!session.getAllTools) return null;
     const active = session.getActiveToolNames();
@@ -115,13 +118,28 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
       live: { contextUsage, thinkingLevel: effort(), model: state.currentModel ?? model },
     });
     view.hud = vm;
-    const gauge = vm.context.parent;
+    const contextWindow =
+      contextUsage?.contextWindow !== undefined && contextUsage.contextWindow > 0
+        ? contextUsage.contextWindow
+        : session.model?.contextWindow !== undefined && session.model.contextWindow > 0
+          ? session.model.contextWindow
+          : null;
+    const hasRealUsage = contextUsage?.tokens !== null && contextUsage?.tokens !== undefined;
+    const useEstimate = postCompactionEstimate !== null && (postCompactionEstimate.fromShake || !hasRealUsage);
+    if (!useEstimate && hasRealUsage) postCompactionEstimate = null;
+    const contextTokens = useEstimate ? postCompactionEstimate!.tokens : (contextUsage?.tokens ?? null);
+    const contextPercent = useEstimate
+      ? contextWindow !== null
+        ? (contextTokens! / contextWindow) * 100
+        : null
+      : (contextUsage?.percent ?? null);
     const data: UsageData = {
       model: vm.session.model ?? state.currentModel ?? model,
       effort: effort() ?? null,
-      contextTokens: contextUsage?.tokens ?? gauge?.usedTokens ?? null,
-      contextWindow: contextUsage?.contextWindow ?? gauge?.totalTokens ?? null,
-      contextPercent: contextUsage?.percent ?? (gauge?.pct !== null && gauge?.pct !== undefined ? gauge.pct * 100 : null),
+      contextTokens,
+      contextWindow,
+      contextPercent,
+      ...(useEstimate ? { contextEstimated: true } : {}),
       headTokens: headNow(),
       runUsd: vm.cost.runUsd,
       todayUsd: vm.cost.todayUsd,
@@ -140,7 +158,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
     return vm;
   };
 
-  return {
+  const ui: AgentUi = {
     view,
     get streamed() {
       return streamed;
@@ -172,6 +190,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
       return `${req.kind}: ${req.summary}`;
     },
     attach(source, getState) {
+      let compactionRecordsBefore = 0;
       return source.subscribe((ev: StreamEvent) => {
         const took = clock.observe(ev.type, ev.assistantMessageEvent?.type);
         switch (ev.type) {
@@ -253,6 +272,8 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
             break;
           }
           case "turn_end":
+            // A completed model turn supersedes any post-compaction estimate (CMP-6).
+            postCompactionEstimate = null;
             // The context and cost move with every model call, not only when the run ends.
             try {
               usage(getState(), session.sessionId);
@@ -261,18 +282,31 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
             }
             break;
           case "compaction_start":
+            compactionRecordsBefore = opts.compactionRecords?.().length ?? 0;
             hooks.emit({ type: "compaction", phase: "start" });
             break;
           case "compaction_end": {
             const end = ev as { aborted?: boolean; result?: unknown; errorMessage?: string };
-            const summary = end.aborted === true ? undefined : compactionSummary(end.result);
+            const resolved = resolveCompactionEnd(end, opts.compactionRecords?.().slice(compactionRecordsBefore) ?? []);
+            if (resolved.estimatedTokensAfter !== undefined) {
+              postCompactionEstimate = {
+                tokens: resolved.estimatedTokensAfter,
+                fromShake: resolved.fromShake === true,
+              };
+            }
             hooks.emit({
               type: "compaction",
               phase: "end",
-              ...(end.aborted === true ? { aborted: true } : {}),
-              ...(end.errorMessage !== undefined ? { error: end.errorMessage } : {}),
-              ...(summary !== undefined ? { summary } : {}),
+              ...(resolved.aborted ? { aborted: true } : {}),
+              ...(resolved.error !== undefined ? { error: resolved.error } : {}),
+              ...(resolved.summary !== undefined ? { summary: resolved.summary } : {}),
             });
+            // CMP-5: emit usage immediately after every compaction end so context %, tokens and cost update right away.
+            try {
+              usage(getState(), session.sessionId);
+            } catch {
+              // A later turn_end or writeHud draws it again.
+            }
             break;
           }
           default:
@@ -284,4 +318,6 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
       return view.hud ? renderJson(view.hud) : "{}";
     },
   };
+  bindExtensionNotify(session, ui);
+  return ui;
 }

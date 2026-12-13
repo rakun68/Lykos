@@ -42,6 +42,9 @@ pub struct UsageData {
     pub context_tokens: Option<f64>,
     pub context_window: Option<f64>,
     pub context_percent: Option<f64>,
+    /// True when `context_tokens`/`context_percent` is Engine's post-compaction estimate rather than provider-measured (CMP-6).
+    #[serde(default)]
+    pub context_estimated: bool,
     /// The system prompt and tool schemas, estimated: what the context holds before a message.
     #[serde(default)]
     pub head_tokens: Option<f64>,
