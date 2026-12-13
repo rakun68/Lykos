@@ -425,6 +425,23 @@ pub enum EventData {
         #[serde(default)]
         summary: Option<String>,
     },
+    /// A transient provider failure entered (`phase` "start") or left ("end") retry backoff (LIVE-3 / GAP-15).
+    #[serde(rename = "retry", rename_all = "camelCase")]
+    Retry {
+        phase: String,
+        #[serde(default)]
+        attempt: u64,
+        #[serde(default)]
+        max_attempts: u64,
+        #[serde(default)]
+        delay_ms: u64,
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default)]
+        success: Option<bool>,
+        #[serde(default)]
+        error: Option<String>,
+    },
     /// A slash command's answer, shown out of the conversation (#58 follow-up).
     #[serde(rename = "report")]
     Report {

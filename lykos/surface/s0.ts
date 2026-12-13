@@ -54,6 +54,13 @@ export interface StreamEvent {
   args?: unknown;
   result?: unknown;
   isError?: boolean;
+  /** Retry backoff fields from Engine's auto_retry_* and summarization_retry_* events (LIVE-3). */
+  attempt?: number;
+  maxAttempts?: number;
+  delayMs?: number;
+  errorMessage?: string;
+  success?: boolean;
+  finalError?: string;
 }
 
 export interface Subscribable {

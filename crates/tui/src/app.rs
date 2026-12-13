@@ -489,6 +489,8 @@ pub struct App {
     now: Instant,
     /// Per-session turn clock and streamed token count (LIVE-1), keyed by session id so background tabs keep their own.
     turn_live: BTreeMap<String, TurnLive>,
+    /// Per-session start instant of the active retry backoff countdown (LIVE-3).
+    retry_started: BTreeMap<String, Instant>,
 }
 
 /// One palette row: an action (`id`), or a slash command (`slash`, with `id` empty).
@@ -649,6 +651,7 @@ impl App {
             cancelling_compaction: None,
             now: Instant::now(),
             turn_live: BTreeMap::new(),
+            retry_started: BTreeMap::new(),
         }
     }
 
@@ -904,7 +907,20 @@ impl App {
 
     pub fn animating(&self) -> bool {
         self.running() || self.status() == Some(SessionStatus::Starting) || matches!(self.dialog, Some(Dialog::Login(_))) || self.armed.is_some() || self.leader.is_some() || self.exit_armed.is_some() || !self.toasts.is_empty() || self.asides > 0 || self.link == Link::Connecting || matches!(self.dialog, Some(Dialog::Output { .. }))
-            || self.current().is_some_and(|s| !s.foreground.is_empty())
+            || self.current().is_some_and(|s| !s.foreground.is_empty() || s.retry.is_some())
+    }
+
+    /// Live retry backoff label for the footer (LIVE-3 / GAP-15), counting down seconds from `delay_ms`.
+    pub fn retry_label(&self) -> Option<String> {
+        let id = self.session.as_deref()?;
+        let retry = self.store.sessions.get(id)?.retry.as_ref()?;
+        let elapsed_ms = self.retry_started.get(id).map_or(0, |t| self.now.saturating_duration_since(*t).as_millis() as u64);
+        let rem_secs = retry.delay_ms.saturating_sub(elapsed_ms).div_ceil(1000);
+        if retry.reason.is_empty() {
+            Some(format!("retrying in {rem_secs}s (attempt {}/{})", retry.attempt, retry.max_attempts))
+        } else {
+            Some(format!("retrying in {rem_secs}s (attempt {}/{}): {}", retry.attempt, retry.max_attempts, retry.reason))
+        }
     }
 
     /// Elapsed time of the current session's active turn (or compaction), from the injected/frame clock.
@@ -1159,6 +1175,7 @@ impl App {
             self.opened.remove(&id);
             self.existing.remove(&id);
             self.turn_live.remove(&id);
+            self.retry_started.remove(&id);
         }
     }
 
@@ -1184,6 +1201,14 @@ impl App {
         match data {
             EventData::TranscriptReset => {
                 self.turn_live.remove(session_id);
+                self.retry_started.remove(session_id);
+            }
+            EventData::Retry { phase, .. } if !replaying => {
+                if phase == "start" {
+                    self.retry_started.insert(session_id.to_string(), now);
+                } else {
+                    self.retry_started.remove(session_id);
+                }
             }
             EventData::SessionStatus { session } => match session.status {
                 SessionStatus::Running | SessionStatus::Waiting => {
@@ -1201,6 +1226,7 @@ impl App {
                 }
                 SessionStatus::Starting | SessionStatus::Closed => {
                     self.turn_live.remove(session_id);
+                    self.retry_started.remove(session_id);
                 }
             },
             EventData::Compaction { phase, .. } if !replaying => {
@@ -1216,6 +1242,7 @@ impl App {
                 }
             }
             EventData::MessageDelta { text, output_tokens } | EventData::ThinkingDelta { text, output_tokens } if !replaying => {
+                self.retry_started.remove(session_id);
                 if let Some(t) = self.turn_live.get_mut(session_id) {
                     if !t.settled {
                         t.stream_chars = t.stream_chars.saturating_add(text.chars().count() as u64);
@@ -1226,9 +1253,13 @@ impl App {
                 }
             }
             EventData::TurnEnd => {
+                self.retry_started.remove(session_id);
                 if !compacting {
                     self.turn_live.remove(session_id);
                 }
+            }
+            EventData::ToolStart { .. } => {
+                self.retry_started.remove(session_id);
             }
             _ => {}
         }

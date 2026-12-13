@@ -1577,7 +1577,12 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
             for s in transcript::shimmer("Compacting...", app.tick, accent, c().text, app.prefs.animations) {
                 col = buf.text(col, y, word_end.saturating_sub(col), &s.text, s.style);
             }
-            if let Some(elapsed) = app.turn_elapsed().map(|d| fmt_elapsed(d.as_secs())) {
+            if let Some(retry) = app.retry_label() {
+                let avail = left_end.saturating_sub(col + hint_w + 1);
+                if avail > 0 {
+                    col = buf.text(col + 1, y, avail, &retry, Style::fg(c().gold));
+                }
+            } else if let Some(elapsed) = app.turn_elapsed().map(|d| fmt_elapsed(d.as_secs())) {
                 let avail = left_end.saturating_sub(col + hint_w) as usize;
                 if 1 + elapsed.as_str().width() <= avail {
                     col = buf.text(col + 1, y, left_end.saturating_sub(col + 1), elapsed.as_str(), theme::muted());
@@ -1612,32 +1617,51 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
             let avail = left_end.saturating_sub(col + hint_w) as usize;
             let elapsed = app.turn_elapsed().map(|d| fmt_elapsed(d.as_secs()));
             let stream_tokens = app.turn_stream_tokens().map(|(n, est)| fmt_stream_tokens(n, est));
-            let phase = app.current().map_or_else(|| "waiting for the model".into(), crate::transcript::phase);
-            // Progressive width gating: elapsed first (always compact), then phase, then streamed tokens.
-            let mut used = 0usize;
-            let show_elapsed = elapsed.as_ref().is_some_and(|e| 1 + e.as_str().width() <= avail);
-            if show_elapsed {
-                used += 1 + elapsed.as_ref().unwrap().as_str().width();
-            }
-            let show_phase = used + 1 + phase.width() <= avail;
-            if show_phase {
-                used += 1 + phase.width();
-            }
-            let tok_sep = if show_elapsed { 3 } else { 1 };
-            let show_tokens = stream_tokens.as_ref().is_some_and(|t| used + tok_sep + t.as_str().width() <= avail);
-            if show_phase {
-                col = buf.text(col + 1, y, left_end.saturating_sub(col + 1), &phase, theme::muted());
-            }
-            if let Some(e) = elapsed.as_ref().filter(|_| show_elapsed) {
-                col = buf.text(col + 1, y, left_end.saturating_sub(col + 1), e.as_str(), theme::muted());
-            }
-            if let Some(t) = stream_tokens.as_ref().filter(|_| show_tokens) {
+            let retry = app.retry_label();
+            let phase = retry
+                .clone()
+                .unwrap_or_else(|| app.current().map_or_else(|| "waiting for the model".into(), crate::transcript::phase));
+            if retry.is_some() {
+                // LIVE-3: retry backoff takes priority over phase/tokens and truncates to fit rather than disappearing.
+                let mut rem_avail = avail;
+                let show_elapsed = elapsed.as_ref().is_some_and(|e| 1 + e.as_str().width() + 12 <= rem_avail);
                 if show_elapsed {
-                    col = buf.text(col, y, left_end.saturating_sub(col), " · ", theme::muted());
-                } else {
-                    col += 1;
+                    rem_avail = rem_avail.saturating_sub(1 + elapsed.as_ref().unwrap().as_str().width());
                 }
-                col = buf.text(col, y, left_end.saturating_sub(col), t.as_str(), theme::muted());
+                if rem_avail > 1 {
+                    let max_w = (rem_avail - 1) as u16;
+                    col = buf.text(col + 1, y, max_w, &phase, Style::fg(c().gold));
+                }
+                if let Some(e) = elapsed.as_ref().filter(|_| show_elapsed) {
+                    col = buf.text(col + 1, y, left_end.saturating_sub(col + 1), e.as_str(), theme::muted());
+                }
+            } else {
+                // Progressive width gating: elapsed first (always compact), then phase, then streamed tokens.
+                let mut used = 0usize;
+                let show_elapsed = elapsed.as_ref().is_some_and(|e| 1 + e.as_str().width() <= avail);
+                if show_elapsed {
+                    used += 1 + elapsed.as_ref().unwrap().as_str().width();
+                }
+                let show_phase = used + 1 + phase.width() <= avail;
+                if show_phase {
+                    used += 1 + phase.width();
+                }
+                let tok_sep = if show_elapsed { 3 } else { 1 };
+                let show_tokens = stream_tokens.as_ref().is_some_and(|t| used + tok_sep + t.as_str().width() <= avail);
+                if show_phase {
+                    col = buf.text(col + 1, y, left_end.saturating_sub(col + 1), &phase, theme::muted());
+                }
+                if let Some(e) = elapsed.as_ref().filter(|_| show_elapsed) {
+                    col = buf.text(col + 1, y, left_end.saturating_sub(col + 1), e.as_str(), theme::muted());
+                }
+                if let Some(t) = stream_tokens.as_ref().filter(|_| show_tokens) {
+                    if show_elapsed {
+                        col = buf.text(col, y, left_end.saturating_sub(col), " · ", theme::muted());
+                    } else {
+                        col += 1;
+                    }
+                    col = buf.text(col, y, left_end.saturating_sub(col), t.as_str(), theme::muted());
+                }
             }
             col = buf.text(col + 1, y, left_end.saturating_sub(col + 1), "esc", if armed_style { Style::fg(c().gold) } else { theme::text() });
             buf.text(col, y, left_end.saturating_sub(col), rest, if armed_style { Style::fg(c().gold) } else { theme::muted() });
@@ -2708,6 +2732,71 @@ mod tests {
         // `c` still copies the raw markdown text.
         let out = app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), Instant::now(), 10);
         assert_eq!(out, vec![crate::app::Action::Copy(raw.into())]);
+    }
+
+    #[test]
+    fn live3_retry_backoff_shows_countdown_in_footer_and_clears_on_end() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut app = App::new("C:/work".into());
+        app.connected();
+        app.started("s1".into());
+        app.on_event_at(
+            &Event { event: String::new(), session: "s1".into(), seq: 1, from: None, data: EventData::SessionStatus { session: status_summary("s1", SessionStatus::Running) } },
+            t0,
+        );
+        app.on_event_at(
+            &Event {
+                event: String::new(),
+                session: "s1".into(),
+                seq: 2,
+                from: None,
+                data: EventData::Retry {
+                    phase: "start".into(),
+                    attempt: 1,
+                    max_attempts: 3,
+                    delay_ms: 5000,
+                    reason: Some("429 rate limit".into()),
+                    success: None,
+                    error: None,
+                },
+            },
+            t0,
+        );
+        let footer = |app: &App| {
+            let mut buf = Buffer::new(140, 24);
+            draw(app, &mut buf);
+            screen(&buf).lines().last().unwrap().to_string()
+        };
+        let f0 = footer(&app);
+        assert!(f0.contains("retrying in 5s (attempt 1/3): 429 rate limit"), "initial retry countdown: {f0:?}");
+
+        // 3 seconds later: countdown ticks down to 2s.
+        app.on_tick(t0 + Duration::from_secs(3));
+        let f3 = footer(&app);
+        assert!(f3.contains("retrying in 2s (attempt 1/3): 429 rate limit"), "countdown after 3s: {f3:?}");
+
+        // Retry ends: returns to normal phase.
+        app.on_event_at(
+            &Event {
+                event: String::new(),
+                session: "s1".into(),
+                seq: 3,
+                from: None,
+                data: EventData::Retry {
+                    phase: "end".into(),
+                    attempt: 1,
+                    max_attempts: 0,
+                    delay_ms: 0,
+                    reason: None,
+                    success: Some(true),
+                    error: None,
+                },
+            },
+            t0 + Duration::from_secs(5),
+        );
+        let fend = footer(&app);
+        assert!(!fend.contains("retrying in"), "retry cleared after end: {fend:?}");
     }
 }
 

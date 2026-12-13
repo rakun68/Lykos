@@ -483,4 +483,34 @@ describe("the status line during a run", () => {
     assert.equal(todayVals[1], 1.25, "without a new model call, today.json is served from cache");
     assert.ok(todayVals[2]! >= 9.99, `after a new model call, today.json refreshes (got ${todayVals[2]})`);
   });
+
+  it("LIVE-3: forwards auto_retry_start and auto_retry_end as retry protocol events with a short reason", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-event-ui-live3-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const session = { getContextUsage: () => undefined, systemPrompt: "", sessionId: "s1" } as unknown as InteractiveSession;
+    const opts = { header: { model: "p/m" }, ledgerPath: join(dir, "ledger.db"), config: { budget: {} }, startedUtc: new Date().toISOString() } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    const ui = createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+    let listener: ((ev: StreamEvent) => void) | undefined;
+    ui.attach({ subscribe: (l) => ((listener = l), () => {}) }, () => ({}) as unknown as Parameters<AgentUi["writeHud"]>[0]);
+
+    listener?.({
+      type: "auto_retry_start",
+      attempt: 1,
+      maxAttempts: 3,
+      delayMs: 5000,
+      errorMessage: "Error: 429 rate limit exceeded\nsecond line detail",
+    } as StreamEvent);
+    listener?.({
+      type: "auto_retry_end",
+      attempt: 1,
+      success: true,
+    } as StreamEvent);
+
+    const retries = events.filter((e) => (e as { type: string }).type === "retry");
+    assert.deepEqual(retries, [
+      { type: "retry", phase: "start", attempt: 1, maxAttempts: 3, delayMs: 5000, reason: "429 rate limit exceeded" },
+      { type: "retry", phase: "end", attempt: 1, success: true },
+    ]);
+  });
 });

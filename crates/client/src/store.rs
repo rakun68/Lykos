@@ -46,6 +46,15 @@ pub enum Item {
     ReplyEnd { model: Option<String>, duration_ms: Option<u64> },
 }
 
+/// Active provider retry backoff state (LIVE-3 / GAP-15).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RetryInfo {
+    pub attempt: u64,
+    pub max_attempts: u64,
+    pub delay_ms: u64,
+    pub reason: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     pub summary: SessionSummary,
@@ -72,6 +81,8 @@ pub struct Session {
     pub replay_end: usize,
     /// True while a `/compact` sent mid-turn is queued to run when the turn ends.
     pub compaction_queued: bool,
+    /// Active retry backoff, if the session is waiting to retry a failed provider call (LIVE-3).
+    pub retry: Option<RetryInfo>,
     /// True while an assistant message is streaming into the last item.
     open_assistant: bool,
     open_thinking: bool,
@@ -79,7 +90,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(summary: SessionSummary) -> Self {
-        Session { summary, items: Vec::new(), usage: None, requests: Vec::new(), commands: Vec::new(), last_seq: 0, tool_ends: 0, changed: Vec::new(), jobs: Vec::new(), foreground: Vec::new(), resets: 0, replaying: false, replay_end: 0, compaction_queued: false, open_assistant: false, open_thinking: false }
+        Session { summary, items: Vec::new(), usage: None, requests: Vec::new(), commands: Vec::new(), last_seq: 0, tool_ends: 0, changed: Vec::new(), jobs: Vec::new(), foreground: Vec::new(), resets: 0, replaying: false, replay_end: 0, compaction_queued: false, retry: None, open_assistant: false, open_thinking: false }
     }
 
     /// Item `i` changed in place.
@@ -116,6 +127,7 @@ impl Session {
                 self.summary = session.clone();
                 if session.status == SessionStatus::Closed {
                     self.compaction_queued = false;
+                    self.retry = None;
                 }
             }
             EventData::MessageUser { text } => {
@@ -125,6 +137,7 @@ impl Session {
             // A follow-up typed while a reply or a thought streams waits below it: the block goes on growing above it.
             EventData::MessageFollowup { text } => self.items.push(Item::Followup(text.clone())),
             EventData::MessageDelta { text, .. } => {
+                self.retry = None;
                 self.open_thinking = false;
                 match streaming(&mut self.items) {
                     Some(Item::Assistant(s)) if self.open_assistant => s.push_str(text),
@@ -135,6 +148,7 @@ impl Session {
                 }
             }
             EventData::ThinkingDelta { text, .. } => {
+                self.retry = None;
                 self.open_assistant = false;
                 match streaming(&mut self.items) {
                     Some(Item::Thinking(s, _)) if self.open_thinking => s.push_str(text),
@@ -156,7 +170,10 @@ impl Session {
                 }
                 self.open_thinking = false;
             }
-            EventData::TurnEnd => self.close_stream(),
+            EventData::TurnEnd => {
+                self.retry = None;
+                self.close_stream();
+            }
             EventData::TranscriptReset => {
                 self.items.clear();
                 self.requests.clear();
@@ -165,6 +182,7 @@ impl Session {
                 self.resets += 1;
                 self.replaying = true;
                 self.compaction_queued = false;
+                self.retry = None;
                 self.close_stream();
                 // A fork or a rebuild ended the session the footer and the jobs list were about: its successor, starting,
                 // says its own. An undo in place is the same session, whose usage and jobs go on.
@@ -188,6 +206,7 @@ impl Session {
                 }
             }
             EventData::ToolStart { tool_id, name, summary, parent_id, .. } => {
+                self.retry = None;
                 if let Some(pid) = parent_id {
                     if let Some((i, children)) = self.items.iter_mut().enumerate().rev().find_map(|(i, it)| match it {
                         Item::Tool { id, children, .. } if id == pid => Some((i, children)),
@@ -280,6 +299,18 @@ impl Session {
                         self.close_stream();
                         self.items.push(Item::Compaction { running: false, summary: s.clone(), failed });
                     }
+                }
+            }
+            EventData::Retry { phase, attempt, max_attempts, delay_ms, reason, .. } => {
+                if phase == "start" {
+                    self.retry = Some(RetryInfo {
+                        attempt: *attempt,
+                        max_attempts: *max_attempts,
+                        delay_ms: *delay_ms,
+                        reason: reason.clone().unwrap_or_default(),
+                    });
+                } else {
+                    self.retry = None;
                 }
             }
             EventData::Usage { usage } => self.usage = Some(usage.clone()),

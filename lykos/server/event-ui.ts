@@ -19,6 +19,16 @@ import type { TodaySnapshot } from "../surface/types.js";
 /** A tool's output is shown, not stored, here: the transcript keeps all of it. */
 const PREVIEW_MAX = 8 * 1024;
 const SHELL_TOOLS = new Set(["bash", "powershell", "shell"]);
+const RETRY_REASON_MAX = 48;
+
+/** Condenses a provider error into a single short phrase for the retry footer (LIVE-3). */
+export function shortRetryReason(raw: string | undefined): string {
+  const firstLine = (raw ?? "").split(/\r?\n/, 1)[0] ?? "";
+  const cleaned = firstLine.replace(/^(?:Error|APIError|ProviderError):\s*/i, "").replace(/\s+/g, " ").trim();
+  if (cleaned.length === 0) return "provider error";
+  if (cleaned.length <= RETRY_REASON_MAX) return cleaned;
+  return `${cleaned.slice(0, RETRY_REASON_MAX - 1).trimEnd()}…`;
+}
 
 /** A tool call's end as the TUI draws it: its output's head (or tail for shell commands) and, for a succeeded edit, its diff. */
 export function toolEndData(
@@ -350,6 +360,30 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
             }
             break;
           }
+          case "auto_retry_start":
+          case "summarization_retry_scheduled":
+            hooks.emit({
+              type: "retry",
+              phase: "start",
+              attempt: typeof ev.attempt === "number" ? ev.attempt : 1,
+              maxAttempts: typeof ev.maxAttempts === "number" ? ev.maxAttempts : 1,
+              delayMs: typeof ev.delayMs === "number" && Number.isFinite(ev.delayMs) ? Math.max(0, Math.round(ev.delayMs)) : 0,
+              reason: shortRetryReason(ev.errorMessage),
+            });
+            break;
+          case "auto_retry_end":
+            hooks.emit({
+              type: "retry",
+              phase: "end",
+              attempt: typeof ev.attempt === "number" ? ev.attempt : 0,
+              success: ev.success === true,
+              ...(ev.finalError !== undefined ? { error: shortRetryReason(ev.finalError) } : {}),
+            });
+            break;
+          case "summarization_retry_attempt_start":
+          case "summarization_retry_finished":
+            hooks.emit({ type: "retry", phase: "end", attempt: 0, success: true });
+            break;
           default:
             break;
         }
