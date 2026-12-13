@@ -230,6 +230,11 @@ export class LiveRewind {
     return [...this.earlier, ...this.prompts].map(({ text, turn }) => ({ text, turn }));
   }
 
+  /** True when a redo has pending undos to restore. */
+  canRedo(): boolean {
+    return this.undosBefore !== undefined || this.undos.length > 0;
+  }
+
   /**
    * Rewinds to before prompt `index` (0-based, as `points()` lists them). Nothing is deleted.
    * `note` is a summarize's instructions to the summarizer.

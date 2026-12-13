@@ -930,6 +930,38 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     if (ui) ui.writeHud(state, session.sessionId);
   }
 
+  /**
+   * P24 T319 (D16) / BFR-11: with running background jobs, ask once, stop them (recorded stopped), then proceed.
+   * Uses `lineSource.ask` when available (TUI question dialog), falling back to a `(y/N)` line prompt.
+   */
+  async function confirmStopRunningJobs(action: string, say: (text: string) => void): Promise<boolean> {
+    if (opts.jobs === undefined) return true;
+    const running = opts.jobs.list().filter((j) => j.status === "running");
+    if (running.length === 0) return true;
+    const question = `Stop ${running.length} running job${running.length === 1 ? "" : "s"} and ${action}?`;
+    let answer: string | null;
+    if (lineSource.ask !== undefined) {
+      answer = await lineSource.ask({
+        title: question,
+        detail: running.map((j) => `${j.id}: ${j.command}`).join("\n"),
+        options: [
+          { value: "y", label: `Stop jobs and ${action}` },
+          { value: "n", label: "Cancel" },
+        ],
+      });
+    } else {
+      chrome(`${question} (y/N)`);
+      answer = await nextLine();
+      consumeLine();
+    }
+    if (!/^y(es)?$/i.test((answer ?? "").trim())) {
+      say(`${action} cancelled; nothing was changed`);
+      return false;
+    }
+    await opts.jobs.stopAll();
+    return true;
+  }
+
   async function handleOwned(
     parsed: Exclude<ReturnType<typeof parseInteractiveInput>, { kind: "prompt" } | { kind: "empty" } | { kind: "continue" }>,
   ): Promise<"exit" | "ok"> {
@@ -974,6 +1006,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           say("lykos: /fork cannot run while a turn is in flight");
           return "ok";
         }
+        if (!(await confirmStopRunningJobs("fork", say))) return "ok";
         forkRequested = true;
         say("leaving this session and continuing in a fork of it — this one is kept as it is");
         return "exit";
@@ -989,6 +1022,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           say("lykos: that prompt is not in this session's conversation; nothing was changed");
           return "ok";
         }
+        if (!(await confirmStopRunningJobs("fork", say))) return "ok";
         forkRequested = true;
         forkAt = { turn: point.turn, inputText: point.text };
         say("leaving this session and continuing in a fork of it from before that prompt — this one is kept as it is");
@@ -1080,20 +1114,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           say("lykos: nothing to rewind yet — no prompt has been sent in this session");
           return "ok";
         }
-        // P24 T319 (D16): with running jobs, ask once, stop them (recorded cancelled), then restore.
-        if (opts.jobs !== undefined) {
-          const running = opts.jobs.list().filter((j) => j.status === "running");
-          if (running.length > 0) {
-            chrome(`Stop ${running.length} running job${running.length === 1 ? "" : "s"} and rewind? (y/N)`);
-            const answer = ((await nextLine()) ?? "").trim();
-            consumeLine();
-            if (!/^y(es)?$/i.test(answer)) {
-              say("rewind cancelled; nothing was changed");
-              return "ok";
-            }
-            await opts.jobs.stopAll();
-          }
-        }
+        if (!(await confirmStopRunningJobs("rewind", say))) return "ok";
         const choice = await (opts.pickRewind ?? pickOnLines)(points);
         if (choice === undefined) {
           say("rewind cancelled; nothing was changed");
@@ -1124,6 +1145,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           say("lykos: that prompt is not in this session's conversation; nothing was changed");
           return "ok";
         }
+        if (!(await confirmStopRunningJobs("revert", say))) return "ok";
         const report = await opts.rewind.rewind(session, index, "both", opts.recorder);
         if (report.ok && report.rebuild !== true) ui?.conversationReplaced?.();
         say(report.lines.join("\n"));
@@ -1145,6 +1167,8 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           say(`lykos: /${parsed.kind} cannot run while a turn is in flight`);
           return "ok";
         }
+        const hasWork = parsed.kind === "undo" ? opts.rewind.points().length > 0 : opts.rewind.canRedo();
+        if (hasWork && !(await confirmStopRunningJobs(parsed.kind, say))) return "ok";
         const report =
           parsed.kind === "undo" ? await opts.rewind.undo(session, opts.recorder) : await opts.rewind.redo(session, opts.recorder);
         if (report.ok && report.rebuild !== true) ui?.conversationReplaced?.();
