@@ -2991,6 +2991,9 @@ impl App {
             }
         }
         for id in self.keymap.matches(&key, false) {
+            if id == "session.interrupt" && key.code == KeyCode::Esc && key.modifiers.is_empty() {
+                return self.escape(now);
+            }
             if let Some(out) = self.run(id, now, page) {
                 return out;
             }
@@ -3093,10 +3096,15 @@ impl App {
                 }
                 self.exit_armed = Some(now);
                 let key = self.keymap.first("app.exit");
-                self.toast(ToastKind::Warning, format!("Press {key} again to exit"));
+                let msg = if self.running_sessions() > 0 {
+                    format!("Turn still running — press {key} again to exit (turn keeps running on server)")
+                } else {
+                    format!("Press {key} again to exit")
+                };
+                self.toast(ToastKind::Warning, msg);
                 return Some(Vec::new());
             }
-            "session.interrupt" => return Some(self.escape(now)),
+            "session.interrupt" => return self.interrupt_now(),
             "session.page.up" => self.on_scroll(true, page),
             "session.page.down" => self.on_scroll(false, page),
             "session.line.up" => self.on_scroll(true, 1),
@@ -4027,6 +4035,54 @@ impl App {
             if direction < 0 {
                 self.editor.buffer_home(false);
             }
+        }
+    }
+
+    /// Immediate interrupt (Ctrl+C or command palette): interrupts a running turn or cancels compaction on one press.
+    /// Returns `None` when nothing is running so shared keys (Ctrl+C) fall through to `prompt.clear` / `app.exit`.
+    fn interrupt_now(&mut self) -> Option<Vec<Action>> {
+        let id = self.session.clone()?;
+        if self.compacting() || self.compaction_queued() {
+            if self.cancelling_compaction.as_deref() == Some(id.as_str()) {
+                return Some(Vec::new());
+            }
+            self.cancelling_compaction = Some(id.clone());
+            self.armed = None;
+            self.exit_armed = None;
+            return Some(vec![Action::Interrupt { session: id }]);
+        }
+        if !matches!(self.status(), Some(SessionStatus::Running | SessionStatus::Waiting)) {
+            return None;
+        }
+        self.armed = None;
+        self.exit_armed = None;
+        Some(vec![Action::Interrupt { session: id }])
+    }
+
+    /// Open sessions in this TUI that still have a turn or compaction running.
+    pub fn running_sessions(&self) -> usize {
+        self.store
+            .sessions
+            .iter()
+            .filter(|(id, s)| {
+                (self.tabs.open.contains(id) || self.session.as_deref() == Some(id.as_str()))
+                    && (matches!(s.summary.status, SessionStatus::Running | SessionStatus::Waiting)
+                        || s.is_compacting()
+                        || s.compaction_queued)
+            })
+            .count()
+    }
+
+    /// Plain-text notice printed after leaving the terminal when quitting while a turn still runs on the server.
+    pub fn exit_running_notice(&self) -> Option<String> {
+        let n = self.running_sessions();
+        if n == 0 {
+            return None;
+        }
+        if n == 1 {
+            Some("Note: 1 turn is still running on the engine server (reopen `lykos` to watch or stop it).".into())
+        } else {
+            Some(format!("Note: {n} turns are still running on the engine server (reopen `lykos` to watch or stop them)."))
         }
     }
 
@@ -6213,5 +6269,44 @@ two
         // Now Esc arms turn interrupt as usual.
         assert_eq!(app.on_key(key(KeyCode::Esc), t + Duration::from_millis(100), 10), vec![]);
         assert!(app.armed.is_some());
+    }
+
+    #[test]
+    fn ctrl_c_interrupts_running_turn_before_clearing_or_quitting() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        // Even with typed text in the composer, Ctrl+C interrupts the running turn immediately.
+        typed(&mut app, "draft");
+        assert_eq!(press(&mut app, ctrl('c')), vec![Action::Interrupt { session: "s1".into() }]);
+        assert!(app.exit_armed.is_none(), "Ctrl+C while running must not arm exit");
+        assert_eq!(app.editor.text(), "draft", "interrupting preserves draft text");
+
+        // With an empty composer while running, Ctrl+C still interrupts rather than arming exit or quitting.
+        app.editor.set("");
+        assert_eq!(press(&mut app, ctrl('c')), vec![Action::Interrupt { session: "s1".into() }]);
+        assert!(app.exit_armed.is_none());
+
+        // Quitting via Ctrl+D while a turn runs warns in the toast and surfaces an exit notice.
+        assert_eq!(press(&mut app, ctrl('d')), vec![]);
+        assert!(app.exit_armed.is_some());
+        assert!(
+            app.toasts.last().is_some_and(|t| t.text.contains("Turn still running") && t.text.contains("keeps running on server")),
+            "expected running-turn warning toast, got {:?}",
+            app.toasts.last()
+        );
+        assert!(app.exit_running_notice().is_some_and(|n| n.contains("1 turn is still running")));
+        assert_eq!(press(&mut app, ctrl('d')), vec![Action::Quit]);
+
+        // Once idle, Ctrl+C clears the composer, then arms exit, then quits with no running-turn notice.
+        app.exit_armed = None;
+        status(&mut app, 3, SessionStatus::Idle);
+        assert!(app.exit_running_notice().is_none());
+        typed(&mut app, "draft");
+        assert_eq!(press(&mut app, ctrl('c')), vec![]);
+        assert_eq!(app.editor.text(), "");
+        assert!(app.exit_armed.is_none());
+        assert_eq!(press(&mut app, ctrl('c')), vec![]);
+        assert!(app.exit_armed.is_some());
+        assert_eq!(press(&mut app, ctrl('c')), vec![Action::Quit]);
     }
 }

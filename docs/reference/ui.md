@@ -202,8 +202,8 @@ deletes), `/stash pop`.
 | `Shift+Enter`, `Ctrl+Enter`, `Alt+Enter`, `Ctrl+J` | New line |
 | `Ctrl+X` then, within 2 s, `Enter` / `E` / `I` / `Q` | Queue the prompt / open `$VISUAL` or `$EDITOR` / the images / the queue |
 | `Esc`, then `Esc` within 5 s | Interrupt the running turn |
-| `Ctrl+C` | Copy the selection; else clear the prompt; on an empty prompt, quit |
-| `Ctrl+D` | Delete forward; on an empty prompt, quit |
+| `Ctrl+C` | Copy the selection; else interrupt the running turn; else clear the prompt; on an empty prompt at idle, press twice within 2 s to quit |
+| `Ctrl+D` | Delete forward; on an empty prompt, press twice within 2 s to quit (warns if a turn is still running on the server) |
 | `Left`, `Right`, `Ctrl+B`, `Ctrl+F`; with `Shift` to select | Move a character |
 | `Up`, `Down` | Move a row; at the first row, the start, then the previous prompt (`Down` mirrors) |
 | `Ctrl+Up`, `Ctrl+Down` | Previous, next prompt |
@@ -244,8 +244,8 @@ tui:
 The last layer to name an action wins. A key reads `ctrl+`, `alt+`, `shift+`, `super+` before a key
 name (`return`, `escape`, `pageup`, `a`, `-`). An unknown action or a key that does not parse is
 skipped, and the TUI says so in a notice. Where two actions share a key, the first that applies
-runs: `Ctrl+C` copies a selection, else clears the prompt, else asks for a second press within 2 s and then quits
-(#58). `Ctrl+A` selects the whole input on Windows; `Home` is the line's start there.
+runs: `Ctrl+C` copies a selection, else interrupts a running turn, else clears the prompt, else asks for a second press within 2 s and then quits
+(#58). Quitting while a turn still runs warns in the toast and prints a notice after leaving the screen so a running turn is never left unannounced. `Ctrl+A` selects the whole input on Windows; `Home` is the line's start there.
 
 `Ctrl+P` opens the palette over the dimmed screen: a search box, then every action of the App, Session, Agent,
 System, Prompt and Input groups and every slash command in a Commands group, each under its group's heading, with its

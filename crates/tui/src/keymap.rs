@@ -43,15 +43,15 @@ pub fn in_palette(group: &str) -> bool {
 pub const LEADER_DEFAULT: &str = "ctrl+x";
 
 /// Every action, in the order a key tries them: where two share a key, the first that applies wins (ctrl+c copies
-/// a selection, else clears the prompt, else exits).
+/// a selection, else interrupts a running turn, else clears the prompt, else exits).
 pub const DEFS: &[Def] = &[
     def("command.palette.show", "ctrl+p", "List available commands", "App"),
     def("help.show", "none", "Open help dialog", "App"),
     def("prompt.copy", "ctrl+c", "Copy the selection", "Prompt"),
     def("prompt.cut", "ctrl+x", "Cut the selection", "Prompt"),
+    def("session.interrupt", "escape,ctrl+c", "Interrupt current session", "Session"),
     def("prompt.clear", "ctrl+c", "Clear input field", "Prompt"),
     def("app.exit", "ctrl+c,ctrl+d", "Exit the application", "App"),
-    def("session.interrupt", "escape", "Interrupt current session", "Session"),
     def("permission.prompt.fullscreen", "ctrl+f", "Toggle the permission prompt full screen", "Permission"),
     def("session.page.up", "pageup,ctrl+alt+b", "Scroll messages up by one page", "Session"),
     def("session.page.down", "pagedown,ctrl+alt+f", "Scroll messages down by one page", "Session"),
@@ -502,7 +502,7 @@ mod tests {
     #[test]
     fn keys_parse_as_events_match() {
         let k = Keymap::default();
-        assert_eq!(k.matches(&ev(KeyCode::Char('c'), KeyModifiers::CONTROL), false), ["prompt.copy", "prompt.clear", "app.exit"]);
+        assert_eq!(k.matches(&ev(KeyCode::Char('c'), KeyModifiers::CONTROL), false), ["prompt.copy", "session.interrupt", "prompt.clear", "app.exit"]);
         // A terminal sends ctrl+shift+a as an upper-case letter.
         assert_eq!(k.matches(&ev(KeyCode::Char('A'), KeyModifiers::CONTROL | KeyModifiers::SHIFT), false), ["input.select.line.home"]);
         assert_eq!(k.matches(&ev(KeyCode::Enter, KeyModifiers::NONE), true), ["prompt.queue"]);
@@ -527,7 +527,7 @@ mod tests {
         }));
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(problems.iter().any(|p| p.contains("unknown keybind nope.action")));
-        assert_eq!(k.matches(&ev(KeyCode::Char('c'), KeyModifiers::CONTROL), false), ["prompt.copy", "prompt.clear"], "exit unbound");
+        assert_eq!(k.matches(&ev(KeyCode::Char('c'), KeyModifiers::CONTROL), false), ["prompt.copy", "session.interrupt", "prompt.clear"], "exit unbound");
         assert_eq!(k.keys("app.exit"), "");
         assert_eq!(k.keys("input.undo"), "ctrl+z, alt+u");
         assert_eq!(k.keys("session.aside"), "ctrl+o j");
