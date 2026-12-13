@@ -5609,6 +5609,40 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_a_tool_or_its_more_lines_row_toggles_full_output() {
+        let mut app = idle();
+        app.prefs.verbosity = crate::transcript::Verbosity::Medium;
+        let out = (1..=8).map(|n| format!("out-{n}")).collect::<Vec<_>>().join("\n");
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into() });
+        event(&mut app, "s1", 3, EventData::ToolStart { tool_id: "t1".into(), name: "bash".into(), summary: "seq 8".into(), args: Value::Null, parent_id: None });
+        event(&mut app, "s1", 4, EventData::ToolEnd { tool_id: "t1".into(), name: "bash".into(), ok: true, preview: Some(out), diff: None, parent_id: None, duration_ms: None });
+        event(&mut app, "s1", 5, EventData::MessageDelta { text: "done".into() });
+        let before: String = draw(&app).cells.iter().map(|c| c.ch).collect();
+        assert!(before.contains("… +5 lines") && before.contains("out-8") && !before.contains("out-1"), "{before}");
+
+        let f = app.frame.get().unwrap();
+        let lay = app.laid.borrow().clone().unwrap();
+        let more_row = (0..lay.total).find(|&r| lay.row(r).is_some_and(|x| x.text == "… +5 lines")).expect("truncation row");
+        let click = |app: &mut App, r: usize| {
+            let f = app.frame.get().unwrap();
+            let pos = (f.x + 5, f.y + (r - f.top) as u16);
+            let m = |kind| MouseEvent { kind, column: pos.0, row: pos.1, modifiers: KeyModifiers::NONE };
+            app.on_mouse(m(MouseEventKind::Down(MouseButton::Left)), Instant::now());
+            app.on_mouse(m(MouseEventKind::Up(MouseButton::Left)), Instant::now());
+        };
+        let _ = f;
+        click(&mut app, more_row);
+        let expanded: String = draw(&app).cells.iter().map(|c| c.ch).collect();
+        assert!(expanded.contains("out-1") && expanded.contains("out-8") && !expanded.contains("… +5 lines"), "{expanded}");
+
+        let lay = app.laid.borrow().clone().unwrap();
+        let tool_row = (0..lay.total).find(|&r| lay.row(r).is_some_and(|x| x.text == "$ bash seq 8")).expect("tool header row");
+        click(&mut app, tool_row);
+        let collapsed: String = draw(&app).cells.iter().map(|c| c.ch).collect();
+        assert!(collapsed.contains("… +5 lines") && !collapsed.contains("out-1"), "{collapsed}");
+    }
+
+    #[test]
     fn the_timeline_jumps_to_a_prompt_and_copy_export_and_the_worktrees_ask_the_server() {
         let mut app = idle();
         event(&mut app, "s1", 2, EventData::MessageUser { text: "first prompt".into() });

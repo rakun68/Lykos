@@ -173,6 +173,20 @@ pub fn background(kind: Kind) -> (Style, Style) {
     }
 }
 
+/// The marker and foreground colour for one line of a diff, shared by the diff viewer and inline transcript diffs.
+pub fn sign(kind: Kind) -> (char, lykos_term::Color) {
+    match kind {
+        Kind::Add => ('+', c().pine),
+        Kind::Del => ('-', c().love),
+        Kind::Ctx => (' ', c().muted),
+    }
+}
+
+/// The style of a hunk header (`@@ ... @@`), shared by the diff viewer and inline transcript diffs.
+pub fn header_style() -> Style {
+    Style::fg(c().accent).on(c().surface)
+}
+
 fn paint_half(buf: &mut Buffer, x: u16, y: u16, width: u16, digits: usize, half: Option<&Half>) {
     let kind = half.map_or(Kind::Ctx, |h| h.kind);
     let (bg, gutter_bg) = background(kind);
@@ -190,11 +204,7 @@ fn paint_half(buf: &mut Buffer, x: u16, y: u16, width: u16, digits: usize, half:
             col -= 1;
         }
     }
-    let (sign, fg) = match kind {
-        Kind::Add => ('+', c().pine),
-        Kind::Del => ('-', c().love),
-        Kind::Ctx => (' ', c().muted),
-    };
+    let (sign, fg) = sign(kind);
     if h.no > 0 && g + 1 < width {
         buf.set(x + g - 2, y, Cell { ch: sign, style: Style::fg(fg).on(gutter_bg.bg) });
     }
@@ -208,7 +218,7 @@ pub fn paint(buf: &mut Buffer, x: u16, y: u16, width: u16, digits: usize, row: &
     match row {
         Row::Header(h) => {
             buf.fill(x, y, width, 1, Style::default().on(c().surface));
-            buf.text(x + 1, y, width.saturating_sub(1), h, Style::fg(c().accent).on(c().surface));
+            buf.text(x + 1, y, width.saturating_sub(1), h, header_style());
         }
         Row::Unified(h) => paint_half(buf, x, y, width, digits, Some(h)),
         Row::Split(a, b) => {

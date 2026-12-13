@@ -160,7 +160,8 @@ names the file.
 - **Session screen:** the transcript in one bordered box titled with the session's title, newest at
   the bottom, and the prompt box under it. User messages sit on a raised background behind a bar;
   tool calls show an icon (`→` read, `←` write or edit, `✱` search, `%` web, `$` shell, `⚙` other;
-  a spinner while running, `✗` on failure).
+  a spinner while running, `✗` on failure) and, once finished, a collapsed output body (shell tail,
+  coloured inline diff, or error text) that expands on click.
 - **Prompt box:** a bar in the accent colour (gold while a turn runs), the input, then the model and
   the thinking effort (`model · effort`, the effort in bold gold). Under it, the footer: the spinner
   and `esc interrupt` (`esc again to interrupt` once armed) while a turn runs, else the workspace;
@@ -459,6 +460,22 @@ The transcript (#44) follows OpenCode's `routes/session/grouping/` and `message-
   one activity line (`3 commands, 1 edit, 2 thoughts, 4 reads`). Medium shows each call, grouping
   only adjacent thoughts (while thinking is hidden) and adjacent reads and searches (while grouping
   is on); high opens those groups. A click on a group's line opens or closes it.
+- **Tool output:** under each finished tool call (shown directly at medium/high verbosity, or inside
+  an opened activity group at low), a collapsed body, with line limits that follow Claude Code's:
+  - **Shell (`bash`, `powershell`, `shell`):** the last 3 lines of output in muted text (4 when only
+    1 line would be hidden), with `… +N lines` above
+    when truncated. The engine server caps shell previews at the last 8 KiB (`event-ui.ts`) so the
+    tail survives large command output.
+  - **Edits and writes (`edit`, `write`, `patch`, `ast_edit`, or any tool with a diff):** an inline
+    diff coloured with the diff viewer's palette (`diff.rs`), cut to 10 lines (11 when 1 would remain) with `… +N lines` below.
+  - **Failed tools:** the error text in the error colour, cut to 10 lines (11 when 1 would remain; tail for shell errors, head for other tools)
+    with `… +N lines`.
+  - **Other tools (`read`, `grep`, `glob`, …):** no body by default; clicking a call that carries a
+    preview toggles its full output.
+  Clicking any expandable tool row (or its `… +N lines` row) toggles its full body through the same
+  opened-state map groups use. ANSI escape sequences and control characters are stripped and tabs
+  expanded (`editor::sanitize`), collapsed output is cut before wrapping so huge outputs render a
+  bounded number of rows, and rendered bodies cache with their transcript block.
 - **Message actions:** a double click or a `Ctrl`+click on a prompt opens OpenCode's message dialog:
   Revert (code and conversation back to before it, the prompt back in the box), Copy, and Fork (a copy of
   the session cut before it, the prompt in its box). The session finds the prompt by its text
