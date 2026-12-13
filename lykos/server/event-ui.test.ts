@@ -48,6 +48,8 @@ describe("the status line during a run", () => {
     listener?.({ type: "compaction_end", reason: "manual", aborted: false, result: { summary: "## Goal" } } as unknown as StreamEvent);
     listener?.({ type: "compaction_end", reason: "manual", aborted: true, result: undefined } as unknown as StreamEvent);
     listener?.({ type: "compaction_end", reason: "manual", aborted: false, result: undefined, errorMessage: "Compaction failed: x" } as unknown as StreamEvent);
+    ui.writeCompactionQueued?.(true);
+    ui.writeCompactionQueued?.(false);
     assert.deepEqual(
       events.filter((e) => e.type === "compaction"),
       [
@@ -55,6 +57,8 @@ describe("the status line during a run", () => {
         { type: "compaction", phase: "end", summary: "## Goal" },
         { type: "compaction", phase: "end", aborted: true },
         { type: "compaction", phase: "end", error: "Compaction failed: x" },
+        { type: "compaction", phase: "queued" },
+        { type: "compaction", phase: "dequeued" },
       ],
     );
   });

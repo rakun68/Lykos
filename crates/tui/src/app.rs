@@ -461,6 +461,8 @@ pub struct App {
     pub last_mouse: Option<(u16, u16)>,
     /// What a starting session said before it closed: the toast its failed start shows.
     start_error: Option<String>,
+    /// Session id for which a compaction cancel (running or queued) is in flight, so rapid Esc does not double-send.
+    cancelling_compaction: Option<String>,
 }
 
 /// One palette row: an action (`id`), or a slash command (`slash`, with `id` empty).
@@ -617,6 +619,7 @@ impl App {
             mouse_skip: None,
             last_mouse: None,
             start_error: None,
+            cancelling_compaction: None,
         }
     }
 
@@ -849,8 +852,19 @@ impl App {
         self.current().map(|s| s.summary.status)
     }
 
+    pub fn compacting(&self) -> bool {
+        self.current().is_some_and(Session::is_compacting)
+    }
+
+    pub fn compaction_queued(&self) -> bool {
+        self.current().is_some_and(|s| s.compaction_queued)
+    }
+
     pub fn running(&self) -> bool {
-        matches!(self.status(), Some(SessionStatus::Running | SessionStatus::Waiting)) || self.starting || (!self.queue.is_empty() && self.session.is_some())
+        matches!(self.status(), Some(SessionStatus::Running | SessionStatus::Waiting))
+            || self.compacting()
+            || self.starting
+            || (!self.queue.is_empty() && self.session.is_some())
     }
 
     /// Whether the screen changes with time alone: a spinner, or an armed key that will lapse.
@@ -1175,7 +1189,17 @@ impl App {
                 return Vec::new();
             }
         }
-        if Some(&event.session) != self.session.as_ref() && self.queue_owner.as_ref() == Some(&event.session) && matches!(event.data, EventData::SessionStatus { .. }) {
+        if matches!(event.data, EventData::Compaction { .. })
+            || matches!(&event.data, EventData::SessionStatus { session } if session.status == SessionStatus::Closed)
+        {
+            if self.cancelling_compaction.as_deref() == Some(event.session.as_str()) {
+                self.cancelling_compaction = None;
+            }
+        }
+        if Some(&event.session) != self.session.as_ref()
+            && self.queue_owner.as_ref() == Some(&event.session)
+            && matches!(event.data, EventData::SessionStatus { .. } | EventData::Compaction { .. })
+        {
             return self.flush();
         }
         if Some(&event.session) == self.session.as_ref() {
@@ -1417,6 +1441,10 @@ impl App {
     pub(crate) fn command(&mut self, text: String) -> Vec<Action> {
         match self.live() {
             Some(session) => {
+                if (text == "/compact" || text.starts_with("/compact ")) && self.compacting() {
+                    self.toast(ToastKind::Info, "Compaction is already running".into());
+                    return Vec::new();
+                }
                 self.reporting = text.starts_with('/').then(|| (text.split_whitespace().next().unwrap_or("").to_string(), Instant::now()));
                 vec![Action::Prompt { session, text }]
             }
@@ -2475,8 +2503,8 @@ impl App {
         }
         // The queue goes to the session it was typed for, whichever tab is shown.
         if let Some(owner) = self.queue_owner.clone() {
-            match self.store.sessions.get(&owner).map(|s| s.summary.status) {
-                Some(SessionStatus::Idle) => {
+            match self.store.sessions.get(&owner).map(|s| (s.summary.status, s.is_compacting())) {
+                Some((SessionStatus::Idle, false)) => {
                     let text = self.queue.remove(0);
                     if self.queue.is_empty() {
                         self.queue_owner = None;
@@ -2484,7 +2512,7 @@ impl App {
                     return vec![Action::Prompt { session: owner, text }];
                 }
                 // Closed: what was queued for it comes back to the prompt rather than going to another session.
-                Some(SessionStatus::Closed) => {
+                Some((SessionStatus::Closed, _)) => {
                     let text = self.queue.drain(..).collect::<Vec<_>>().join("
 ");
                     self.queue_owner = None;
@@ -2509,7 +2537,7 @@ impl App {
             self.opening = false;
             return vec![Action::Start { model: self.next_model.clone() }];
         };
-        if self.status() != Some(SessionStatus::Idle) {
+        if self.status() != Some(SessionStatus::Idle) || self.compacting() {
             return Vec::new();
         }
         let text = self.queue.remove(0);
@@ -3802,6 +3830,14 @@ impl App {
 
     fn escape(&mut self, now: Instant) -> Vec<Action> {
         let Some(id) = self.session.clone() else { return Vec::new() };
+        if self.compacting() || self.compaction_queued() {
+            if self.cancelling_compaction.as_deref() == Some(id.as_str()) {
+                return Vec::new();
+            }
+            self.cancelling_compaction = Some(id.clone());
+            self.armed = None;
+            return vec![Action::Interrupt { session: id }];
+        }
         if !matches!(self.status(), Some(SessionStatus::Running | SessionStatus::Waiting)) {
             return Vec::new();
         }
@@ -3848,7 +3884,7 @@ impl App {
         // A command's answer comes back as a report: it shows here only while this is what was asked.
         self.reporting = text.starts_with('/').then(|| (text.split_whitespace().next().unwrap_or("").to_string(), Instant::now()));
         if let (Some(id), Some(SessionStatus::Idle | SessionStatus::Running | SessionStatus::Waiting)) = (self.session.clone(), self.status()) {
-            if self.link == Link::Ready {
+            if self.link == Link::Ready && !self.compacting() {
                 return vec![Action::Prompt { session: id, text }];
             }
         }
@@ -5797,5 +5833,86 @@ two
         report(&mut app, 13, "thinking hidden");
         assert_eq!(said(&app), Some("thinking hidden"));
         assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn idle_compaction_animates_queues_prompts_and_esc_cancels_without_arming_exit() {
+        let mut app = idle();
+        let t = Instant::now();
+        app.on_event(&Event {
+            event: "e".into(),
+            session: "s1".into(),
+            seq: 2,
+            from: None,
+            data: EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None },
+        });
+        assert!(app.running(), "busy while compacting at idle");
+        assert!(app.animating(), "spinner ticks while compacting at idle");
+
+        // Footer shows compacting and esc cancel.
+        let mut buf = lykos_term::Buffer::new(80, 20);
+        crate::view::draw(&app, &mut buf);
+        let s = (0..20).map(|y| (0..80).map(|x| buf.get(x, y).ch).collect::<String>()).collect::<Vec<_>>().join("\n");
+        assert!(s.contains("Compacting") && s.contains("esc cancel"), "footer while compacting:\n{s}");
+
+        // A prompt typed while compacting waits visibly in the queue until compaction ends.
+        typed(&mut app, "next task");
+        assert_eq!(app.on_key(key(KeyCode::Enter), t, 10), vec![], "waits for compaction");
+        assert_eq!(app.queue, ["next task"]);
+
+        // Esc cancels compaction immediately without arming double-Esc or exit.
+        assert_eq!(app.on_key(key(KeyCode::Esc), t, 10), vec![Action::Interrupt { session: "s1".into() }]);
+        assert!(app.armed.is_none(), "did not arm turn interrupt");
+        assert!(app.exit_armed.is_none(), "did not arm exit");
+        // A second rapid Esc before compaction_end arrives does not send another interrupt.
+        assert_eq!(app.on_key(key(KeyCode::Esc), t + Duration::from_millis(50), 10), vec![]);
+
+        // When compaction ends, the queued prompt flushes.
+        let flushed = app.on_event(&Event {
+            event: "e".into(),
+            session: "s1".into(),
+            seq: 3,
+            from: None,
+            data: EventData::Compaction { phase: "end".into(), aborted: true, error: None, summary: None },
+        });
+        assert_eq!(flushed, vec![Action::Prompt { session: "s1".into(), text: "next task".into() }]);
+        assert!(!app.running());
+    }
+
+    #[test]
+    fn esc_on_a_queued_compaction_drops_it_without_arming_interrupt() {
+        let mut app = idle();
+        let t = Instant::now();
+        status(&mut app, 2, SessionStatus::Running);
+        app.on_event(&Event {
+            event: "e".into(),
+            session: "s1".into(),
+            seq: 3,
+            from: None,
+            data: EventData::Compaction { phase: "queued".into(), aborted: false, error: None, summary: None },
+        });
+
+        let mut buf = lykos_term::Buffer::new(100, 20);
+        crate::view::draw(&app, &mut buf);
+        let s = (0..20).map(|y| (0..100).map(|x| buf.get(x, y).ch).collect::<String>()).collect::<Vec<_>>().join("\n");
+        assert!(s.contains("esc cancel compact"), "footer shows queued compact cancel:\n{s}");
+
+        // Single Esc drops the queued compaction; neither armed nor exit_armed is set.
+        assert_eq!(app.on_key(key(KeyCode::Esc), t, 10), vec![Action::Interrupt { session: "s1".into() }]);
+        assert!(app.armed.is_none());
+        assert!(app.exit_armed.is_none());
+        // A rapid second Esc before `dequeued` does not abort the running turn.
+        assert_eq!(app.on_key(key(KeyCode::Esc), t + Duration::from_millis(50), 10), vec![]);
+
+        app.on_event(&Event {
+            event: "e".into(),
+            session: "s1".into(),
+            seq: 4,
+            from: None,
+            data: EventData::Compaction { phase: "dequeued".into(), aborted: false, error: None, summary: None },
+        });
+        // Now Esc arms turn interrupt as usual.
+        assert_eq!(app.on_key(key(KeyCode::Esc), t + Duration::from_millis(100), 10), vec![]);
+        assert!(app.armed.is_some());
     }
 }

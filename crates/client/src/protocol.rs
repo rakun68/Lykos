@@ -401,8 +401,9 @@ pub enum EventData {
     TranscriptReplayed,
     #[serde(rename = "system")]
     System { text: String },
-    /// A compaction began (`phase` "start") or ended; an end carries the summary the model is sent in place of what
-    /// it cut, or why it has none.
+    /// A compaction was queued for turn end (`phase` "queued"), dropped from that queue ("dequeued"), began
+    /// ("start") or ended ("end"); an end carries the summary the model is sent in place of what it cut, or why it
+    /// has none.
     #[serde(rename = "compaction")]
     Compaction {
         phase: String,

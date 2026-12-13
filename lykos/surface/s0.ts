@@ -391,6 +391,8 @@ export interface AgentUi {
   writeReport?(command: string, text: string, context?: ContextBreakdown): void;
   /** T124: display a queued follow-up without pretending it is a new turn. */
   writeFollowup?(text: string): void;
+  /** Optional: a `/compact` arrived mid-turn and waits for the turn to end (`queued: true`), or left the queue (`queued: false`). */
+  writeCompactionQueued?(queued: boolean): void;
   writeHud(state: StandaloneSessionState, sessionId: string): ViewModel;
   renderApproval(req: ApprovalRequest): string;
   attach(session: Subscribable, getState: () => StandaloneSessionState): () => void;

@@ -23,4 +23,26 @@ describe("PR 88 audit: an archived reply keeps its model and time (findings 38, 
       { type: "message.end" },
     ]);
   });
+
+  it("ends an interrupted compaction in a finished archive, while leaving completed and cancelled ones alone", () => {
+    const out: EventData[] = [];
+    const events = new TranscriptEvents((d) => out.push(d));
+    const records: TranscriptRecord[] = [
+      { ...at, kind: "compaction", phase: "start" } as TranscriptRecord,
+      { ...at, kind: "compaction", phase: "end", summary: "## Goal" } as TranscriptRecord,
+      { ...at, kind: "compaction", phase: "start" } as TranscriptRecord,
+      { ...at, kind: "compaction", phase: "end", aborted: true } as TranscriptRecord,
+      { ...at, kind: "compaction", phase: "start" } as TranscriptRecord,
+    ];
+    for (const r of records) events.record(r);
+    events.endInterrupted(records);
+    assert.deepEqual(out, [
+      { type: "compaction", phase: "start" },
+      { type: "compaction", phase: "end", summary: "## Goal" },
+      { type: "compaction", phase: "start" },
+      { type: "compaction", phase: "end", aborted: true },
+      { type: "compaction", phase: "start" },
+      { type: "compaction", phase: "end", error: "Compaction did not finish" },
+    ]);
+  });
 });

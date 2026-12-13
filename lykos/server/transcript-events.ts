@@ -42,6 +42,8 @@ export class TranscriptEvents {
   private readonly args = new Map<string, unknown>();
   /** Each open tool call's start time and parent, for the end's duration and nesting. */
   private readonly starts = new Map<string, { at: number | undefined; parentId: string | undefined }>();
+  /** Compaction starts without a matching end yet; closed by `endInterrupted` for finished archives. */
+  private openCompactions = 0;
 
   constructor(private readonly emit: (data: EventData) => void) {}
 
@@ -60,6 +62,10 @@ export class TranscriptEvents {
       this.starts.delete(id);
       this.args.delete(id);
       this.emit({ type: "tool.end", toolId: id, name, ok: false, preview: INTERRUPTED_OUTCOME, ...(parentId !== undefined ? { parentId } : {}) });
+    }
+    while (this.openCompactions > 0) {
+      this.openCompactions -= 1;
+      this.emit({ type: "compaction", phase: "end", error: "Compaction did not finish" });
     }
   }
 
@@ -124,6 +130,8 @@ export class TranscriptEvents {
         return;
       }
       case "compaction":
+        if (r.phase === "start") this.openCompactions += 1;
+        else if (r.phase === "end" && this.openCompactions > 0) this.openCompactions -= 1;
         this.emit({
           type: "compaction",
           phase: r.phase,

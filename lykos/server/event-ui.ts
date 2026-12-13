@@ -131,6 +131,9 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
     writeFollowup(text) {
       hooks.emit({ type: "message.followup", text });
     },
+    writeCompactionQueued(queued) {
+      hooks.emit({ type: "compaction", phase: queued ? "queued" : "dequeued" });
+    },
     writeHud: usage,
     renderApproval(req: ApprovalRequest) {
       return `${req.kind}: ${req.summary}`;

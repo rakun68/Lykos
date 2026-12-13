@@ -1484,6 +1484,20 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
                 col = buf.text(col, y, left_w.saturating_sub(col - x - 1), &s.text, s.style);
             }
         }
+        Link::Ready if app.compacting() => {
+            let accent = Style::fg(c().accent);
+            let left_end = x + 1 + left_w;
+            let mut col = buf.text(x + 1, y, left_w, &spinner(app).to_string(), accent);
+            col += 1;
+            let rest = " cancel";
+            let hint_w = 1 + 3 + rest.len() as u16;
+            let word_end = left_end.saturating_sub(hint_w);
+            for s in transcript::shimmer("Compacting...", app.tick, accent, c().text, app.prefs.animations) {
+                col = buf.text(col, y, word_end.saturating_sub(col), &s.text, s.style);
+            }
+            col = buf.text(col + 1, y, left_end.saturating_sub(col + 1), "esc", theme::text());
+            buf.text(col, y, left_end.saturating_sub(col), rest, theme::muted());
+        }
         Link::Ready if app.running() => {
             let accent = Style::fg(c().accent);
             let left_end = x + 1 + left_w;
@@ -1492,7 +1506,15 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
             let turn = app.current().map_or(0, |s| crate::transcript::turn_of(&s.items, s.items.len().saturating_sub(1)));
             col += 1;
             // Reserve room for `esc interrupt` so neither the word nor the phase pushes it into the usage line.
-            let rest = if app.armed.is_some() { " again to interrupt" } else { " interrupt" };
+            let queued_compact = app.compaction_queued();
+            let rest = if queued_compact {
+                " cancel compact"
+            } else if app.armed.is_some() {
+                " again to interrupt"
+            } else {
+                " interrupt"
+            };
+            let armed_style = !queued_compact && app.armed.is_some();
             let hint_w = 1 + 3 + rest.len() as u16;
             let word_end = left_end.saturating_sub(hint_w);
             for s in transcript::shimmer(&format!("{}...", crate::transcript::busy_word(turn)), app.tick, accent, c().text, app.prefs.animations) {
@@ -1503,8 +1525,8 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
             if phase_room > 0 {
                 col = buf.text(col + 1, y, phase_room, &phase, theme::muted());
             }
-            col = buf.text(col + 1, y, left_end.saturating_sub(col + 1), "esc", if app.armed.is_some() { Style::fg(c().gold) } else { theme::text() });
-            buf.text(col, y, left_end.saturating_sub(col), rest, if app.armed.is_some() { Style::fg(c().gold) } else { theme::muted() });
+            col = buf.text(col + 1, y, left_end.saturating_sub(col + 1), "esc", if armed_style { Style::fg(c().gold) } else { theme::text() });
+            buf.text(col, y, left_end.saturating_sub(col), rest, if armed_style { Style::fg(c().gold) } else { theme::muted() });
         }
         Link::Ready => {
             let (text, style) = if app.leader.is_some() {

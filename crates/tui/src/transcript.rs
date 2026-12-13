@@ -73,6 +73,9 @@ pub fn busy_word(turn: usize) -> &'static str {
 /// What a running session waits on: any running tool in the current turn (including parallel ones), an open
 /// thought, an open reply, or the model.
 pub fn phase(session: &Session) -> String {
+    if session.is_compacting() {
+        return "compacting".into();
+    }
     for item in session.items.iter().rev() {
         match item {
             Item::Tool { state: ToolState::Running, name, children, .. } => {
@@ -301,6 +304,7 @@ struct Ctx<'a> {
     /// it, and the block above it still grows.
     end: usize,
     running: bool,
+    closed: bool,
     open_thinking: bool,
     look: Look,
     width: usize,
@@ -326,6 +330,7 @@ impl Ctx<'_> {
         match &self.items[i] {
             Item::Thinking(..) => !self.done(i),
             Item::Tool { state, .. } => *state == ToolState::Running,
+            Item::Compaction { running, .. } => *running && !self.closed,
             _ => false,
         }
     }
@@ -611,7 +616,7 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
         Item::Compaction { running, summary, failed } => {
             let style = compaction_style();
             let header = match (running, failed, summary) {
-                (true, ..) if ctx.running => format!("{} Compacting…", ctx.spinner()),
+                (true, ..) if !ctx.closed => format!("{} Compacting…", ctx.spinner()),
                 (true, ..) => "Compaction did not finish".to_string(),
                 (false, Some(why), _) if why == "cancelled" => "Compaction cancelled".to_string(),
                 (false, Some(why), _) => why.clone(),
@@ -803,12 +808,13 @@ fn opened_sig(ctx: &Ctx, node: &Node) -> u64 {
 pub fn layout(cache: &RefCell<Cache>, session: &Session, look: Look, width: usize, tick: u64, opened: Option<&BTreeMap<GroupId, bool>>) -> Layout {
     let items = &session.items;
     let running = matches!(session.summary.status, SessionStatus::Running | SessionStatus::Waiting | SessionStatus::Starting);
+    let closed = session.summary.status == SessionStatus::Closed;
     let end = if session.is_writing() || session.is_thinking() {
         items.iter().rposition(|i| !matches!(i, Item::Followup(_))).map_or(items.len(), |i| i + 1)
     } else {
         items.len()
     };
-    let ctx = Ctx { items, end, running, open_thinking: session.is_thinking(), look, width, tick, opened };
+    let ctx = Ctx { items, end, running, closed, open_thinking: session.is_thinking(), look, width, tick, opened };
     let mut cache = cache.borrow_mut();
     let opened_hash = opened.map_or(0, |o| o.iter().fold(17u64, |h, ((i, k), on)| h.wrapping_mul(1_000_003) ^ ((*i as u64) << 3 | (*k as u64) << 1 | u64::from(*on))));
     let same = cache.key.session == session.summary.id && cache.key.width == width && cache.key.look == Some(look) && cache.key.theme == theme::version();
@@ -1218,5 +1224,74 @@ fix the wrap".into()) });
             }
         }
         theme::set("sky");
+    }
+
+    #[test]
+    fn idle_compaction_spins_until_end_or_session_close() {
+        use lykos_client::EventData;
+        let mut store = lykos_client::Store::default();
+        let make_summary = |status| SessionSummary {
+            id: "s1".into(),
+            cwd: "/w".into(),
+            status,
+            model: "m".into(),
+            title: None,
+            started_at: String::new(),
+            origin: "tui".into(),
+            ledger_session_id: None,
+            specialist: None,
+            effort: None,
+        };
+        let mut seq = 0u64;
+        let mut push = |store: &mut lykos_client::Store, data: EventData| {
+            seq += 1;
+            assert!(store.apply(&lykos_client::Event { event: "e".into(), session: "s1".into(), seq, from: None, data }));
+        };
+        push(&mut store, EventData::SessionStatus { session: make_summary(SessionStatus::Idle) });
+        push(&mut store, EventData::MessageUser { text: "go".into() });
+        push(&mut store, EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None });
+
+        let cache = RefCell::new(Cache::default());
+        let t0 = text(&layout(&cache, &store.sessions["s1"], Look::default(), 60, 0, None));
+        let t1 = text(&layout(&cache, &store.sessions["s1"], Look::default(), 60, 1, None));
+        assert_eq!(t0.last().map(String::as_str), Some("⠋ Compacting…"), "idle compaction shows spinner: {t0:?}");
+        assert_eq!(t1.last().map(String::as_str), Some("⠙ Compacting…"), "spinner ticks across frames: {t1:?}");
+
+        // Once the session ends without an end event, it reads "Compaction did not finish".
+        push(&mut store, EventData::SessionStatus { session: make_summary(SessionStatus::Closed) });
+        let closed = text(&layout(&cache, &store.sessions["s1"], Look::default(), 60, 2, None));
+        assert_eq!(closed.last().map(String::as_str), Some("Compaction did not finish"), "{closed:?}");
+    }
+
+    #[test]
+    fn replayed_interrupted_compaction_shows_did_not_finish() {
+        use lykos_client::EventData;
+        let mut store = lykos_client::Store::default();
+        let summary = SessionSummary {
+            id: "s1".into(),
+            cwd: "/w".into(),
+            status: SessionStatus::Idle,
+            model: "m".into(),
+            title: None,
+            started_at: String::new(),
+            origin: "tui".into(),
+            ledger_session_id: None,
+            specialist: None,
+            effort: None,
+        };
+        let mut seq = 0u64;
+        let mut push = |store: &mut lykos_client::Store, data: EventData| {
+            seq += 1;
+            assert!(store.apply(&lykos_client::Event { event: "e".into(), session: "s1".into(), seq, from: None, data }));
+        };
+        push(&mut store, EventData::SessionStatus { session: summary });
+        push(&mut store, EventData::TranscriptReset);
+        push(&mut store, EventData::MessageUser { text: "go".into() });
+        push(&mut store, EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None });
+        push(&mut store, EventData::TranscriptReplayed);
+
+        let cache = RefCell::new(Cache::default());
+        let rows = text(&layout(&cache, &store.sessions["s1"], Look::default(), 60, 0, None));
+        assert_eq!(rows, ["go", "Compaction did not finish"]);
     }
 }

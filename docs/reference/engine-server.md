@@ -96,7 +96,7 @@ from what the server kept: the server builds no second queue for it.
 `data.type`: `session.status` (with the whole `SessionSummary`), `message.user`, `message.followup`,
 `message.delta`, `thinking.delta`, `thinking.end` (`{durationMs?}`: the block's time from its start), `message.end`
 (`{model?, durationMs?}`: the `provider/model` that wrote the reply and its turn's time so far), `tool.start`, `tool.end` (preview capped at 8 KB,
-`diff?` for a file change), `request`, `request.resolved`, `usage`, `system` (a notice line), `compaction` (`{phase, aborted?, error?, summary?}`: an end carries
+`diff?` for a file change), `request`, `request.resolved`, `usage`, `system` (a notice line), `compaction` (`{phase, aborted?, error?, summary?}`: `phase` is `queued` or `dequeued` when `/compact` waits for a running turn to end, `start` when compaction begins, or `end`, which carries
 the summary the model is sent in place of what it cut), `turn.end`, `transcript.reset` (a fork or a rewind continued in
 a successor, or an undo or a rewind in place: drop what the tab shows, the history follows), `transcript.replayed` (the
 history a reset announced has all been sent: what follows is new) and `commands` (the slash commands the session runs, `{name, description, source}`,
