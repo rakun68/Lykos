@@ -35,7 +35,8 @@ export function activeBranch(records: readonly TranscriptRecord[]): TranscriptRe
   /** The branch as it stood before each undo since the last prompt. */
   const beforeUndo: TranscriptRecord[][] = [];
   for (const record of records) {
-    if (record.kind === "user_message") beforeUndo.length = 0;
+    // BFR-16: automatic job-wake turns are not user prompts, so they do not end a pending redo chain (matching live LiveRewind).
+    if (record.kind === "user_message" && record.automatic !== true) beforeUndo.length = 0;
     if (record.kind === "redo") {
       const back = beforeUndo.length - record.undos;
       if (record.undos > 0 && back >= 0) {
@@ -68,7 +69,7 @@ export function activeBranch(records: readonly TranscriptRecord[]): TranscriptRe
 export function pendingUndos(records: readonly TranscriptRecord[]): PendingUndos | undefined {
   let chain: Array<Extract<TranscriptRecord, { kind: "rewind" }>> = [];
   for (const r of records) {
-    if (r.kind === "user_message" || r.kind === "redo") chain = [];
+    if ((r.kind === "user_message" && r.automatic !== true) || r.kind === "redo") chain = [];
     else if (r.kind === "rewind") chain = r.undo === true ? [...chain, r] : [];
   }
   if (chain.length === 0) return undefined;
@@ -98,7 +99,10 @@ export function promptStarting(branch: readonly TranscriptRecord[], turn: number
   for (let i = branch.length - 1; i >= 0; i -= 1) {
     const r = branch[i]!;
     if (r.kind !== "turn_start" || r.turn !== turn) continue;
-    for (let j = i - 1; j >= 0; j -= 1) if (branch[j]!.kind === "user_message") return j;
+    for (let j = i - 1; j >= 0; j -= 1) {
+      const prev = branch[j]!;
+      if (prev.kind === "user_message" && prev.automatic !== true) return j;
+    }
     return undefined;
   }
   return undefined;
