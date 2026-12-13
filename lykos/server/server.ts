@@ -689,7 +689,16 @@ export class EngineServer {
     const ended = (): void => {
       for (const settle of live.asides.values()) settle({ kind: "aside", id: "", error: "the session ended" });
       live.asides.clear();
+      const held = live.held;
       live.held = undefined;
+      // BFR-12: if the session ended before becoming ready while holding prompts (e.g. a refused resume),
+      // hand them back to the client before closing so they return to the composer instead of being lost.
+      if (held !== undefined && !held.some((m) => m.kind === "close")) {
+        const prompts = held
+          .filter((m): m is Extract<ToChild, { kind: "prompt" }> => m.kind === "prompt" && m.text.trim() !== "")
+          .map((m) => m.text);
+        if (prompts.length > 0) this.emit(live, { type: "prompt.set", text: prompts.join("\n") });
+      }
       if (resume !== undefined) this.resuming.delete(resume);
       this.sessions.delete(id);
       if (live.summary.status !== "closed") this.setStatus(live, "closed");

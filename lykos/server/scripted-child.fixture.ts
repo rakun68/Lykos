@@ -26,6 +26,10 @@ process.once("disconnect", () => {
 process.on("message", (msg: ToChild) => {
   switch (msg.kind) {
     case "start":
+      if (process.env.LYKOS_TEST_REFUSE_START) {
+        send({ kind: "exit", ok: false, message: process.env.LYKOS_TEST_REFUSE_START });
+        process.exit(1);
+      }
       // A resume keeps the ledger session; the ledger it writes is said, so a test can see which.
       ledgerSessionId = msg.params.resume ?? "ledger-1";
       jobs = new JobRegistry({ cwd: msg.params.cwd });

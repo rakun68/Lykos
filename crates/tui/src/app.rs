@@ -1284,6 +1284,10 @@ impl App {
             if never_ran && session.status == SessionStatus::Closed {
                 let why = self.start_error.take().unwrap_or_else(|| "The session could not start".into());
                 self.toast(ToastKind::Error, why);
+                // BFR-12: a refused resume that returned a held prompt while another tab was active must not drop it.
+                if let Some(text) = self.drafts.remove(&event.session) {
+                    self.put_back(&text);
+                }
                 let next = self.tabs.close(&event.session);
                 self.tabs.forget_closed(&event.session);
                 if self.session.as_ref() == Some(&event.session) {
@@ -5291,6 +5295,35 @@ mod tests {
         assert!(app.tabs.open.is_empty());
         assert_eq!(app.session, None);
         assert!(app.toasts.iter().any(|t| t.text.contains("unknown model")));
+    }
+
+    #[test]
+    fn a_refused_resume_returns_the_typed_prompt_to_the_composer_with_the_reason() {
+        // Active tab case: opened from the list (Idle), prompt triggers Starting, refusal sends System + PromptSet + Closed.
+        let mut app = App::new("/w".into());
+        app.connected();
+        event(&mut app, "s1", 1, summary("s1", Some("L1"), SessionStatus::Idle));
+        app.started("s1".into());
+        event(&mut app, "s1", 2, summary("s1", Some("L1"), SessionStatus::Starting));
+        event(&mut app, "s1", 3, EventData::System { text: "the session could not start: claimed elsewhere".into() });
+        event(&mut app, "s1", 4, EventData::PromptSet { text: "keep this long prompt".into() });
+        event(&mut app, "s1", 5, summary("s1", Some("L1"), SessionStatus::Closed));
+        assert_eq!(app.editor.text(), "keep this long prompt");
+        assert!(app.toasts.iter().any(|t| t.text.contains("claimed elsewhere")));
+
+        // Background tab case: user switched to s2 while s1 was starting; s1's refused prompt still lands in the composer.
+        let mut bg = App::new("/w".into());
+        bg.connected();
+        event(&mut bg, "s1", 1, summary("s1", Some("L1"), SessionStatus::Idle));
+        bg.started("s1".into());
+        event(&mut bg, "s2", 1, summary("s2", Some("L2"), SessionStatus::Idle));
+        bg.started("s2".into());
+        event(&mut bg, "s1", 2, summary("s1", Some("L1"), SessionStatus::Starting));
+        event(&mut bg, "s1", 3, EventData::System { text: "the session could not start: claimed elsewhere".into() });
+        event(&mut bg, "s1", 4, EventData::PromptSet { text: "background prompt".into() });
+        event(&mut bg, "s1", 5, summary("s1", Some("L1"), SessionStatus::Closed));
+        assert_eq!(bg.editor.text(), "background prompt");
+        assert!(bg.toasts.iter().any(|t| t.text.contains("claimed elsewhere")));
     }
 
     /// A session's status as the server sends it: in `cwd`, as the server spelled it.

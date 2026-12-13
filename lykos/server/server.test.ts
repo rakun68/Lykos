@@ -958,4 +958,39 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       rmSync(cwd, { recursive: true, force: true });
     }
   });
+
+  it("returns held prompts via prompt.set when a shelved session's resume is refused (BFR-12)", async () => {
+    const { server, key } = setup(60, true, undefined, { LYKOS_TEST_REFUSE_START: "claimed by another process" });
+    await server.listen();
+    const cwd = project();
+    try {
+      const dir = join(cwd, ".lykos", "sessions", "s1");
+      const records = [
+        { kind: "user_message", text: "earlier prompt", turn_index: 0, ts_utc: "2026-09-01T00:00:00.000Z" },
+        { kind: "assistant_message", text: "earlier reply", turn_index: 1, ts_utc: "2026-09-01T00:00:01.000Z" },
+      ];
+      writeFileSync(join(dir, "transcript.jsonl"), records.map((r) => JSON.stringify(r)).join("\n") + "\n");
+      const c = await connectEngine(server.address, key);
+      const seen: Event[] = [];
+      c.onEvent((e) => seen.push(e));
+      await c.request("subscribe");
+      const opened = await c.request<SessionSummary>("session.start", { cwd, resume: "s1" });
+      assert.equal(opened.status, "idle");
+      await c.request("session.prompt", { session: opened.id, text: "keep this long prompt" });
+      for (let i = 0; i < 200 && !seen.some((e) => e.session === opened.id && e.data.type === "session.status" && e.data.session.status === "closed"); i += 1) {
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      const mine = seen.filter((e) => e.session === opened.id);
+      const returned = mine.find((e) => e.data.type === "prompt.set");
+      const closed = mine.find((e) => e.data.type === "session.status" && e.data.session.status === "closed");
+      const reason = mine.find((e) => e.data.type === "system" && e.data.text.includes("claimed by another process"));
+      assert.ok(reason, "refusal reason was emitted");
+      assert.ok(returned?.data.type === "prompt.set" && returned.data.text === "keep this long prompt", `held prompt returned via prompt.set; got ${JSON.stringify(mine.map((e) => e.data))}`);
+      assert.ok(closed && returned.seq < closed.seq, "prompt.set arrives before closed");
+      c.close();
+    } finally {
+      await server.stop("test");
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
 });
