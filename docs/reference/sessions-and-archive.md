@@ -197,7 +197,8 @@ checkpoint (the current tree checkpointed first, `before redo`), the conversatio
 leaf back, since the undone entries are still in Engine's tree. It writes a `redo` event (`undos`,
 `checkpoint`, `safety_checkpoint`, `redone_turns`), and the active branch is again what it was
 before the first undo. A prompt sent after an undo ends the chain and `/redo` refuses, as OpenCode's
-does; so does any other rewind. A chain from before a resume is read from the transcript: the redo
+does; so does any other rewind. Automatic background-job wake turns (`automatic: true`) are never
+undo or rewind points and do not end a pending redo chain, both live and after a resume. A chain from before a resume is read from the transcript: the redo
 is written and the session rebuilt from it, as a rewind past a resume is. `lykos show` prints an
 undo as `undo` and a redo as `redo`.
 

@@ -230,6 +230,11 @@ export class LiveRewind {
     return [...this.earlier, ...this.prompts].map(({ text, turn }) => ({ text, turn }));
   }
 
+  /** True when a redo has pending undos to restore. */
+  canRedo(): boolean {
+    return this.undosBefore !== undefined || this.undos.length > 0;
+  }
+
   /**
    * Rewinds to before prompt `index` (0-based, as `points()` lists them). Nothing is deleted.
    * `note` is a summarize's instructions to the summarizer.
@@ -537,7 +542,7 @@ export function earlierPrompts(branch: readonly TranscriptRecord[]): EarlierProm
   const out: EarlierPrompt[] = [];
   let pending: string | undefined;
   branch.forEach((r, i) => {
-    if (r.kind === "user_message") pending = r.typed ?? r.text;
+    if (r.kind === "user_message") pending = r.automatic === true ? undefined : (r.typed ?? r.text);
     else if (r.kind === "turn_start" && pending !== undefined) {
       if (latest.get(r.turn) === i) out.push({ text: pending, turn: r.turn, ...(r.checkpoint !== undefined ? { checkpoint: r.checkpoint } : {}) });
       pending = undefined;
