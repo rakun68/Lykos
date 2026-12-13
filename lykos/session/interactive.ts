@@ -187,7 +187,7 @@ export interface InteractiveSession extends RewindableSession {
   ): Promise<{ output: string; exitCode: number | undefined }>;
   getLastAssistantText?(): string | undefined;
   /** The model in use; its `thinkingLevelMap` names Engine's levels as the person sees them (`config/model-efforts.ts`). */
-  readonly model?: { provider: string; id: string; thinkingLevelMap?: ThinkingLevelMap } | undefined;
+  readonly model?: { provider: string; id: string; contextWindow?: number; thinkingLevelMap?: ThinkingLevelMap } | undefined;
   /** T-2026-09-02 item 6: Engine's reasoning-effort control. Absent on the fake session `interactive.test.ts` drives, which is why every caller is optional-chained. */
   readonly thinkingLevel?: string;
   setThinkingLevel?(level: string, options?: { persist?: boolean }): void;
@@ -926,6 +926,8 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     } else if (failure !== undefined) {
       report(`lykos: compact: ${failure.message}`);
     }
+    // CMP-5: refresh the HUD immediately after manual `/compact` on surfaces that do not emit usage on `compaction_end`.
+    if (ui) ui.writeHud(state, session.sessionId);
   }
 
   async function handleOwned(

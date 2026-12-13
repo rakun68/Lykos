@@ -237,9 +237,10 @@ fn rows(app: &App, s: &Session, width: usize, bg: Color) -> Vec<Row> {
     if tokens.is_some() || cost.is_some() {
         out.push(row("Context", text.bold()));
         if let Some(t) = tokens {
-            out.push(row(format!("{} tokens", crate::view::group(t.round() as u64)), muted));
+            let est = if u.is_some_and(|u| u.context_estimated) { "~" } else { "" };
+            out.push(row(format!("{est}{} tokens", crate::view::group(t.round() as u64)), muted));
             if let Some(pc) = u.and_then(|u| u.context_percent) {
-                out.push(row(format!("{}% used", pc.round() as u64), muted));
+                out.push(row(format!("{est}{}% used", pc.round() as u64), muted));
             }
         }
         if let Some(c) = cost {
@@ -526,5 +527,31 @@ mod tests {
         assert!(s.contains("▶ Todo (2 remaining)") && !s.contains("write the sidebar"), "{s}");
         app.open_diff();
         assert_eq!(place(&app, 160), None);
+    }
+
+    #[test]
+    fn post_compaction_estimated_context_is_marked_with_tilde_in_sidebar_and_bar() {
+        let mut app = session();
+        app.on_event(&Event {
+            event: String::new(),
+            session: "s1".into(),
+            seq: 8,
+            from: None,
+            data: EventData::Usage {
+                usage: UsageData {
+                    context_tokens: Some(15000.0),
+                    context_window: Some(100000.0),
+                    context_percent: Some(15.0),
+                    context_estimated: true,
+                    head_tokens: Some(2000.0),
+                    run_usd: Some(0.5),
+                    ..Default::default()
+                },
+            },
+        });
+        let s = screen(&app, 160, 30);
+        assert!(s.contains("~15,000 tokens"), "sidebar marks estimated tokens: {s}");
+        assert!(s.contains("~15% used"), "sidebar marks estimated percent: {s}");
+        assert!(s.contains("~15%"), "context bar marks estimated percent: {s}");
     }
 }

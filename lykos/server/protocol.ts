@@ -182,6 +182,8 @@ export interface UsageData {
   contextTokens: number | null;
   contextWindow: number | null;
   contextPercent: number | null;
+  /** True when `contextTokens`/`contextPercent` is Engine's post-compaction estimate rather than provider-measured (CMP-6). */
+  contextEstimated?: boolean;
   /** The system prompt and tool schemas, estimated at 4 characters a token: what the context holds before a message. */
   headTokens: number | null;
   runUsd: number | null;

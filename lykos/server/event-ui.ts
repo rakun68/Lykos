@@ -90,6 +90,9 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
 
   // The head's estimate, worked out again only when the prompt or the tool set changes.
   let head: { key: string; tokens: number } | undefined;
+  // CMP-6: post-compaction token estimate from Engine's `estimatedTokensAfter` (or a shake record),
+  // kept until the next model response supplies provider-measured context usage.
+  let postCompactionEstimate: { tokens: number; fromShake: boolean } | null = null;
   const headNow = (): number | null => {
     if (!session.getAllTools) return null;
     const active = session.getActiveToolNames();
@@ -115,13 +118,28 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
       live: { contextUsage, thinkingLevel: effort(), model: state.currentModel ?? model },
     });
     view.hud = vm;
-    const gauge = vm.context.parent;
+    const contextWindow =
+      contextUsage?.contextWindow !== undefined && contextUsage.contextWindow > 0
+        ? contextUsage.contextWindow
+        : session.model?.contextWindow !== undefined && session.model.contextWindow > 0
+          ? session.model.contextWindow
+          : null;
+    const hasRealUsage = contextUsage?.tokens !== null && contextUsage?.tokens !== undefined;
+    const useEstimate = postCompactionEstimate !== null && (postCompactionEstimate.fromShake || !hasRealUsage);
+    if (!useEstimate && hasRealUsage) postCompactionEstimate = null;
+    const contextTokens = useEstimate ? postCompactionEstimate!.tokens : (contextUsage?.tokens ?? null);
+    const contextPercent = useEstimate
+      ? contextWindow !== null
+        ? (contextTokens! / contextWindow) * 100
+        : null
+      : (contextUsage?.percent ?? null);
     const data: UsageData = {
       model: vm.session.model ?? state.currentModel ?? model,
       effort: effort() ?? null,
-      contextTokens: contextUsage?.tokens ?? gauge?.usedTokens ?? null,
-      contextWindow: contextUsage?.contextWindow ?? gauge?.totalTokens ?? null,
-      contextPercent: contextUsage?.percent ?? (gauge?.pct !== null && gauge?.pct !== undefined ? gauge.pct * 100 : null),
+      contextTokens,
+      contextWindow,
+      contextPercent,
+      ...(useEstimate ? { contextEstimated: true } : {}),
       headTokens: headNow(),
       runUsd: vm.cost.runUsd,
       todayUsd: vm.cost.todayUsd,
@@ -254,6 +272,8 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
             break;
           }
           case "turn_end":
+            // A completed model turn supersedes any post-compaction estimate (CMP-6).
+            postCompactionEstimate = null;
             // The context and cost move with every model call, not only when the run ends.
             try {
               usage(getState(), session.sessionId);
@@ -268,6 +288,12 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
           case "compaction_end": {
             const end = ev as { aborted?: boolean; result?: unknown; errorMessage?: string };
             const resolved = resolveCompactionEnd(end, opts.compactionRecords?.().slice(compactionRecordsBefore) ?? []);
+            if (resolved.estimatedTokensAfter !== undefined) {
+              postCompactionEstimate = {
+                tokens: resolved.estimatedTokensAfter,
+                fromShake: resolved.fromShake === true,
+              };
+            }
             hooks.emit({
               type: "compaction",
               phase: "end",
@@ -275,6 +301,12 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
               ...(resolved.error !== undefined ? { error: resolved.error } : {}),
               ...(resolved.summary !== undefined ? { summary: resolved.summary } : {}),
             });
+            // CMP-5: emit usage immediately after every compaction end so context %, tokens and cost update right away.
+            try {
+              usage(getState(), session.sessionId);
+            } catch {
+              // A later turn_end or writeHud draws it again.
+            }
             break;
           }
           default:
