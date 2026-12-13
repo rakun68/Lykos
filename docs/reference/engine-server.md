@@ -96,8 +96,8 @@ from what the server kept: the server builds no second queue for it.
 `data.type`: `session.status` (with the whole `SessionSummary`), `message.user`, `message.followup`,
 `message.delta` (`{text, outputTokens?}`: optional `outputTokens` is the provider's cumulative mid-stream output token count for the current turn when the provider updates `usage.output` during streaming; folded runs keep the latest value), `thinking.delta` (`{text, outputTokens?}`), `thinking.end` (`{durationMs?}`: the block's time from its start), `message.end`
 (`{model?, durationMs?}`: the `provider/model` that wrote the reply and its turn's time so far), `tool.start`, `tool.end` (preview capped at 8 KB,
-`diff?` for a file change), `request`, `request.resolved`, `usage`, `system` (a notice line), `compaction` (`{phase, aborted?, error?, summary?}`: `phase` is `queued` or `dequeued` when `/compact` waits for a running turn to end, `start` when compaction begins, or `end`, which carries
-the summary the model is sent in place of what it cut), `turn.end`, `transcript.reset` (a fork or a rewind continued in
+`diff?` for a file change), `request`, `request.resolved`, `usage` (emitted at every `turn_end`, every `compaction` `end`, and HUD refresh), `system` (a notice line, including extension `ctx.ui.notify` messages), `compaction` (`{phase, aborted?, error?, summary?}`: `phase` is `queued` or `dequeued` when `/compact` waits for a running turn to end, `start` when compaction begins, or `end`, which carries
+the summary the model is sent in place of what it cut, or the shake summary when `self-compact` shook out old tool results), `turn.end`, `transcript.reset` (a fork or a rewind continued in
 a successor, or an undo or a rewind in place: drop what the tab shows, the history follows), `transcript.replayed` (the
 history a reset announced has all been sent: what follows is new) and `commands` (the slash commands the session runs, `{name, description, source}`,
 sent once it has booted: what a client completes `/` from) and `prompt.set` (`{text}`: a prompt an undo or a
@@ -110,9 +110,9 @@ does not know as `Unknown`.
 `starting`, `idle`, `running`, `waiting` (a request is open) or `closed`. `title` is the first
 prompt. `origin` is who started it: `tui`, or for a watched session its owner, `mcp` or `run`.
 
-`UsageData` (the `usage` event): `{model, effort, contextTokens, contextWindow, contextPercent, runUsd,
+`UsageData` (the `usage` event): `{model, effort, contextTokens, contextWindow, contextPercent, contextEstimated?, runUsd,
 todayUsd, cacheHitRatio, calls, tokens, cache, alerts, outcome}`, read from Engine and the ledger as the old
-TUI's HUD reads them (`deriveHud`). `tokens` is `{fresh, cacheRead, cacheWrite, output, reasoning}`;
+TUI's HUD reads them (`deriveHud`). `contextEstimated` is `true` right after a compaction when `contextTokens` and `contextPercent` come from Engine's `estimatedTokensAfter` (or a shake record's estimate) until the next measured turn. `tokens` is `{fresh, cacheRead, cacheWrite, output, reasoning}`;
 `cache` is the model in use's provider-backed reading, `{model, cachedTokens, writtenTokens, ageSeconds,
 pct, status}` or null; `alerts` is `[{id, severity, message, remedy}]`; `outcome` is `{value, source,
 verified}` or null, `verified` only for a verification command or a human. A client formats them and

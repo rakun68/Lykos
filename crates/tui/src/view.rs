@@ -895,7 +895,8 @@ fn dialog(app: &App, buf: &mut Buffer) {
                         row("Theme", theme::c().name.to_string()),
                     ];
                     // The context window as the prompt box shows it, with the tokens behind the percent.
-                    let tokens = usage.context_tokens.map(|t| format!(" · {} tokens", group(t.round() as u64))).unwrap_or_default();
+                    let est = if usage.context_estimated { "~" } else { "" };
+                    let tokens = usage.context_tokens.map(|t| format!(" · {est}{} tokens", group(t.round() as u64))).unwrap_or_default();
                     // Before the first answer: the bar from the system prompt and tools, estimated; with no reading at
                     // all, an empty bar.
                     let tokens = if tokens.is_empty() { usage.head_tokens.map(|t| format!(" · ~{} tokens before a message", group(t.round() as u64))).unwrap_or_default() } else { tokens };
@@ -1466,7 +1467,8 @@ fn context_bar(app: &App) -> Option<(String, String, lykos_term::Color)> {
     } else {
         c().accent
     };
-    Some((cells, format!("{}%", p.round() as u64), colour))
+    let est = if u.context_estimated { "~" } else { "" };
+    Some((cells, format!("{est}{}%", p.round() as u64), colour))
 }
 
 /// Fixed-capacity UTF-8 buffer on the stack so per-frame footer figures allocate nothing (rule 10).
@@ -1670,9 +1672,10 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
 fn context_label(app: &App) -> Option<String> {
     let u = app.current()?.usage.as_ref()?;
     let tokens = u.context_tokens?;
-    let mut s = format!("{} tokens", group(tokens.round() as u64));
+    let est = if u.context_estimated { "~" } else { "" };
+    let mut s = format!("{est}{} tokens", group(tokens.round() as u64));
     if let Some(p) = u.context_percent {
-        s.push_str(&format!(" · {}% used", p.round() as u64));
+        s.push_str(&format!(" · {est}{}% used", p.round() as u64));
     }
     Some(s)
 }
@@ -1686,7 +1689,8 @@ pub(crate) fn usage_line(app: &App, room: usize) -> Option<String> {
     let hit = format!("⚡{}", percent(u.cache_hit_ratio));
     let triad = format!("↑{} {hit} ✎ {} ↓{}", tokens(t.fresh), tokens(t.cache_write), tokens(t.output));
     let ctx = context_label(app);
-    let ctx_short = u.context_percent.map(|p| format!("{}% ctx", p.round() as u64));
+    let est = if u.context_estimated { "~" } else { "" };
+    let ctx_short = u.context_percent.map(|p| format!("{est}{}% ctx", p.round() as u64));
     let cache = u.cache.as_ref().map(|c| format!("cache {} {}", percent(c.pct), c.status));
     let cost = Some(usd(u.run_usd));
     let badge = alert_badge(&u.alerts);

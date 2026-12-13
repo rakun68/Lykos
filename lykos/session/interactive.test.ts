@@ -1490,6 +1490,87 @@ describe("runInteractiveLoop (CMP-3 / CMP-4: compaction queueing and cancel)", (
     });
   });
 
+  it("CMP-7: plain /compact that ends in a successful shake does not print Compaction cancelled", async () => {
+    await withTempWorkspace(async (dir) => {
+      const records: Array<{
+        kind: "compaction";
+        id: string;
+        trigger: "manual";
+        strategy: "self-compact";
+        model: string;
+        tier: string;
+        context_window: number;
+        tokens_before: number;
+        tokens_after: number;
+        result: "ok";
+        attempt: number;
+        ts: string;
+        method: "shake";
+        fell_through: [];
+        input_tokens: null;
+        output_tokens: null;
+        cache_read_tokens: null;
+        cache_write_tokens: null;
+        cost_usd: null;
+      }> = [];
+      const session = new FakeSession();
+      session.compact = async () => {
+        records.push({
+          kind: "compaction",
+          id: "c-shake",
+          trigger: "manual",
+          strategy: "self-compact",
+          model: "p/m",
+          tier: "100k",
+          context_window: 100_000,
+          tokens_before: 80_000,
+          tokens_after: 50_000,
+          result: "ok",
+          attempt: 1,
+          ts: new Date().toISOString(),
+          method: "shake",
+          fell_through: [],
+          input_tokens: null,
+          output_tokens: null,
+          cache_read_tokens: null,
+          cache_write_tokens: null,
+          cost_usd: null,
+        });
+        throw new Error("Compaction cancelled");
+      };
+      const lineSource = new ScriptedLineSource();
+      const reports: string[] = [];
+      const ui = {
+        ...fakeUi(),
+        writeReport(_cmd: string, text: string) {
+          reports.push(text);
+        },
+      };
+      const run = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "deepseek/deepseek-v4-flash",
+        ui,
+        compactionRecords: () => records,
+      });
+
+      await lineSource.onWaiting();
+      lineSource.push("/compact");
+      await lineSource.onWaiting();
+      lineSource.push("/exit");
+      await run;
+
+      assert.equal(
+        reports.some((r) => r.includes("Compaction cancelled")),
+        false,
+        `successful shake should not report Compaction cancelled; got: ${JSON.stringify(reports)}`,
+      );
+    });
+  });
+
   it("interrupt() during post-run auto-compaction calls abortCompaction without aborting the turn", async () => {
     await withTempWorkspace(async (dir) => {
       const session = new FakeSession();
