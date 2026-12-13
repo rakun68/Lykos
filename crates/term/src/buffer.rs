@@ -1,4 +1,34 @@
-use unicode_width::UnicodeWidthChar;
+use std::collections::BTreeMap;
+
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+/// Display width of one grapheme cluster in terminal columns (0, 1, or 2).
+/// Control clusters have width 0 so they are skipped by the buffer and counted as 0 by wrapping and hit-testing.
+#[inline]
+pub fn grapheme_width(g: &str) -> usize {
+    let mut chars = g.chars();
+    let Some(first) = chars.next() else { return 0 };
+    if chars.next().is_none() {
+        if first.is_ascii() {
+            return usize::from(!first.is_ascii_control());
+        }
+        return first.width().unwrap_or(0);
+    }
+    if first.is_control() {
+        return 0;
+    }
+    UnicodeWidthStr::width(g).min(2)
+}
+
+/// Display width of `s` in terminal columns, matching [`Buffer::text`] exactly.
+#[inline]
+pub fn display_width(s: &str) -> usize {
+    if s.is_ascii() {
+        return s.bytes().filter(|b| !b.is_ascii_control()).count();
+    }
+    s.graphemes(true).map(grapheme_width).sum()
+}
 
 /// A colour: the terminal's default, one of the 256 indexed colours, or 24-bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -75,6 +105,9 @@ pub struct Buffer {
     pub width: u16,
     pub height: u16,
     pub cells: Vec<Cell>,
+    /// Multi-codepoint grapheme clusters (combining marks, VS16, ZWJ/skin-tone emoji), keyed by cell index.
+    /// Empty for frames with only single-codepoint cells, keeping `Cell` small and `Copy`.
+    pub(crate) clusters: BTreeMap<usize, Box<str>>,
     /// A hint from the painter: rows `top..top + rows` show what the frame before showed `by` rows lower (up when
     /// positive). The terminal scrolls them in place and writes only what then differs.
     pub scroll: Option<Scroll>,
@@ -89,17 +122,32 @@ pub struct Scroll {
 
 impl Buffer {
     pub fn new(width: u16, height: u16) -> Buffer {
-        Buffer { width, height, cells: vec![Cell::default(); width as usize * height as usize], scroll: None }
+        Buffer { width, height, cells: vec![Cell::default(); width as usize * height as usize], clusters: BTreeMap::new(), scroll: None }
     }
 
     pub fn clear(&mut self) {
         self.cells.fill(Cell::default());
+        self.clusters.clear();
         self.scroll = None;
     }
 
     #[inline]
     fn index(&self, x: u16, y: u16) -> usize {
         y as usize * self.width as usize + x as usize
+    }
+
+    #[inline]
+    pub(crate) fn has_clusters(&self) -> bool {
+        !self.clusters.is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn cluster(&self, idx: usize) -> Option<&str> {
+        if self.clusters.is_empty() {
+            None
+        } else {
+            self.clusters.get(&idx).map(|s| &**s)
+        }
     }
 
     pub fn get(&self, x: u16, y: u16) -> &Cell {
@@ -109,38 +157,76 @@ impl Buffer {
     pub fn set(&mut self, x: u16, y: u16, cell: Cell) {
         if x < self.width && y < self.height {
             let i = self.index(x, y);
+            if !self.clusters.is_empty() && self.cells[i].ch != cell.ch {
+                self.clusters.remove(&i);
+            }
             self.cells[i] = cell;
         }
     }
 
     /// Fill a rectangle's background with `style`.
     pub fn fill(&mut self, x: u16, y: u16, w: u16, h: u16, style: Style) {
+        let has_clusters = !self.clusters.is_empty();
         for row in y..y.saturating_add(h).min(self.height) {
             for col in x..x.saturating_add(w).min(self.width) {
-                self.set(col, row, Cell { ch: ' ', style });
+                let i = self.index(col, row);
+                if has_clusters {
+                    self.clusters.remove(&i);
+                }
+                self.cells[i] = Cell { ch: ' ', style };
             }
         }
     }
 
     /// Write `text` from `(x, y)`, clipped at `x + max` columns. Returns the column after the last cell written.
-    /// Control characters are skipped; a wide character that would not fit is not drawn.
+    /// Control characters are skipped; each grapheme cluster is one cell group, and a wide cluster that would not fit
+    /// is not drawn.
     pub fn text(&mut self, x: u16, y: u16, max: u16, text: &str, style: Style) -> u16 {
         if y >= self.height {
             return x;
         }
         let end = x.saturating_add(max).min(self.width);
         let mut col = x;
-        for ch in text.chars() {
-            let w = match ch.width() {
-                Some(w) if w > 0 => w as u16,
-                _ => continue,
-            };
+        if text.is_ascii() {
+            let has_clusters = !self.clusters.is_empty();
+            for b in text.bytes() {
+                if b.is_ascii_control() {
+                    continue;
+                }
+                if col >= end {
+                    break;
+                }
+                let i = self.index(col, y);
+                if has_clusters {
+                    self.clusters.remove(&i);
+                }
+                self.cells[i] = Cell { ch: b as char, style };
+                col += 1;
+            }
+            return col;
+        }
+        for g in text.graphemes(true) {
+            let w = grapheme_width(g) as u16;
+            if w == 0 {
+                continue;
+            }
             if col + w > end {
                 break;
             }
-            self.set(col, y, Cell { ch, style });
+            let first = g.chars().next().unwrap();
+            let i = self.index(col, y);
+            self.cells[i] = Cell { ch: first, style };
+            if g.len() > first.len_utf8() {
+                self.clusters.insert(i, g.into());
+            } else if !self.clusters.is_empty() {
+                self.clusters.remove(&i);
+            }
             if w == 2 {
-                self.set(col + 1, y, Cell { ch: '\0', style });
+                let i1 = i + 1;
+                if !self.clusters.is_empty() {
+                    self.clusters.remove(&i1);
+                }
+                self.cells[i1] = Cell { ch: '\0', style };
             }
             col += w;
         }

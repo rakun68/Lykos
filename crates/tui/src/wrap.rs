@@ -1,5 +1,6 @@
 //! Text into rows of a given display width: at spaces where it can, mid-word where a word is wider than the row.
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use lykos_term::{display_width, grapheme_width};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// The rows `text` takes at `width` columns. Every `\n` starts a row; an empty text is one empty row.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
@@ -7,14 +8,14 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut rows = Vec::new();
     for line in text.split('\n') {
         let line = line.trim_end_matches('\r');
-        if line.width() <= width {
+        if display_width(line) <= width {
             rows.push(line.to_string());
             continue;
         }
         let mut row = String::new();
         let mut used = 0;
         for word in split_keep_spaces(line) {
-            let w = word.width();
+            let w = display_width(word);
             if used + w <= width {
                 row.push_str(word);
                 used += w;
@@ -32,13 +33,13 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
                 used = w;
                 continue;
             }
-            for ch in word.chars() {
-                let cw = ch.width().unwrap_or(0);
-                if used + cw > width {
+            for g in word.graphemes(true) {
+                let cw = grapheme_width(g);
+                if used + cw > width && used > 0 {
                     rows.push(std::mem::take(&mut row));
                     used = 0;
                 }
-                row.push(ch);
+                row.push_str(g);
                 used += cw;
             }
         }
@@ -77,5 +78,12 @@ mod tests {
     #[test]
     fn counts_wide_characters_as_two() {
         assert_eq!(wrap("漢字漢字", 4), vec!["漢字", "漢字"]);
+    }
+
+    #[test]
+    fn wraps_grapheme_clusters_whole_and_matches_buffer_width() {
+        assert_eq!(wrap("👨\u{200d}👩\u{200d}👧👍🏽", 2), vec!["👨\u{200d}👩\u{200d}👧", "👍🏽"]);
+        assert_eq!(wrap("e\u{301}e\u{301}e\u{301}", 2), vec!["e\u{301}e\u{301}", "e\u{301}"]);
+        assert_eq!(wrap("❤\u{fe0f}ab", 3), vec!["❤\u{fe0f}a", "b"]);
     }
 }

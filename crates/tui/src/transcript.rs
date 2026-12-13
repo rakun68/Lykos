@@ -198,7 +198,7 @@ impl Row {
     pub fn link_at(&self, col: usize) -> Option<&str> {
         let mut at = self.indent as usize;
         for s in &self.spans {
-            let w = unicode_width::UnicodeWidthStr::width(s.text.as_str());
+            let w = lykos_term::display_width(&s.text);
             if (at..at + w).contains(&col) {
                 return s.link.as_deref();
             }

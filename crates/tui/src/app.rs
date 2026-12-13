@@ -754,11 +754,12 @@ impl App {
             let (from, to) = (if r == r0 { c0 } else { 0 }, if r == r1 { c1 + 1 } else { usize::MAX });
             let mut line = String::new();
             let mut col = row.indent as usize;
-            for ch in row.text.chars() {
-                if col >= from && col < to {
-                    line.push(ch);
+            for g in unicode_segmentation::UnicodeSegmentation::graphemes(row.text.as_str(), true) {
+                let w = lykos_term::grapheme_width(g);
+                if w > 0 && col + w > from && col < to {
+                    line.push_str(g);
                 }
-                col += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                col += w;
             }
             out.push(line.trim_end().to_string());
         }
