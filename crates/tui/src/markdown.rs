@@ -1134,9 +1134,9 @@ fn table(rows: &[Vec<String>], aligns: &[Align], width: usize, l: &Look, out: &m
     let min_sum: usize = min_w.iter().sum();
     // Keep 1-space cell padding when it fits; drop padding if needed; fall back to stacked cards if even
     // minimal columns + borders exceed `width`.
-    let pad = if min_sum + 3 * n + 1 <= width {
+    let pad = if min_sum + 3 * n < width {
         1
-    } else if min_sum + n + 1 <= width {
+    } else if min_sum + n < width {
         0
     } else {
         table_stacked(&drawn, n, width, l, out);
@@ -1229,8 +1229,8 @@ fn table_stacked(drawn: &[Vec<Vec<Span>>], n: usize, width: usize, l: &Look, out
             }
         }
     } else {
-        for k in 0..n {
-            push_wrapped_cell(&drawn[0][k], out);
+        for cell in drawn[0].iter().take(n) {
+            push_wrapped_cell(cell, out);
         }
     }
     out.push(border("└", "┘"));
@@ -1816,7 +1816,7 @@ mod tests {
     #[test]
     fn wide_tables_keep_all_borders_inside_the_pane() {
         let cols_12 = (1..=12).map(|k| format!("c{k}")).collect::<Vec<_>>().join(" | ");
-        let rule_12 = vec!["---"; 12].join("|");
+        let rule_12 = ["---"; 12].join("|");
         let vals_12 = (1..=12).map(|k| format!("val{k}")).collect::<Vec<_>>().join(" | ");
         let md12 = format!("| {cols_12} |\n|{rule_12}|\n| {vals_12} |");
         let p12 = plain(&render(&md12, 54));
@@ -1827,7 +1827,7 @@ mod tests {
 
         // 20 columns at width 30: even 1-char columns + borders exceed 30, so it falls back to stacked cards inside borders.
         let cols_20 = (1..=20).map(|k| format!("h{k}")).collect::<Vec<_>>().join(" | ");
-        let rule_20 = vec!["---"; 20].join("|");
+        let rule_20 = ["---"; 20].join("|");
         let vals_20 = (1..=20).map(|k| format!("v{k}")).collect::<Vec<_>>().join(" | ");
         let md20 = format!("| {cols_20} |\n|{rule_20}|\n| {vals_20} |");
         let p20 = plain(&render(&md20, 30));
