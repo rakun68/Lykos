@@ -453,4 +453,31 @@ describe("T212: bash and powershell path gating through authorize", () => {
     });
     assert.equal(r3, "allow");
   });
+
+  it("TerminalApprovalGate names the remembered pattern when always is set, and omits [a] when nothing can be stored", async () => {
+    let outWith = "";
+    const gateWith = new TerminalApprovalGate(
+      async () => "n\n",
+      { write: (c) => { outWith += c; } },
+    );
+    await gateWith.request({
+      kind: "bash",
+      summary: "run command",
+      detail: "npm test",
+      always: { scope: "project", patterns: ["npm test"] },
+    });
+    assert.match(outWith, /\[a\] Yes, and don't ask again for: npm test/);
+
+    let outWithout = "";
+    const gateWithout = new TerminalApprovalGate(
+      async () => "n\n",
+      { write: (c) => { outWithout += c; } },
+    );
+    await gateWithout.request({
+      kind: "bash",
+      summary: "run command",
+      detail: "rm -rf build",
+    });
+    assert.doesNotMatch(outWithout, /\[a\]/);
+  });
 });

@@ -42,9 +42,37 @@ describe("Manual", () => {
     assert.equal(decideForMode("manual", { kind: "bash", command: "git status" }, NO_ALLOWLIST).verdict, "allow");
   });
 
-  it("ignores the allowlist entirely", () => {
+  it("allows a remembered bash pattern without asking", () => {
     const allow = new Set(["npm test"]);
-    assert.equal(decideForMode("manual", { kind: "bash", command: "npm test" }, allow).verdict, "ask");
+    assert.equal(decideForMode("manual", { kind: "bash", command: "npm test" }, allow).verdict, "allow");
+    assert.equal(decideForMode("manual", { kind: "bash", command: "npm test -- --watch" }, allow).verdict, "allow");
+  });
+
+  it("still asks for a destructive command even when its head is in the allowlist", () => {
+    const allow = new Set(["rm", "rm -rf"]);
+    const d = decideForMode("manual", { kind: "bash", command: "rm -rf build" }, allow);
+    assert.equal(d.verdict, "ask");
+    assert.equal(d.offerAlways, false);
+    assert.deepEqual(d.patterns, []);
+  });
+
+  it("offers no always option for an opaque bash command or non-rememberable tool kind", () => {
+    const opaque = decideForMode("manual", { kind: "bash", command: 'node -e "1"' }, NO_ALLOWLIST);
+    assert.equal(opaque.verdict, "ask");
+    assert.equal(opaque.offerAlways, false);
+    assert.deepEqual(opaque.patterns, []);
+
+    for (const action of [
+      { kind: "powershell" } as const,
+      { kind: "github" } as const,
+      { kind: "eval" } as const,
+      { kind: "extension" } as const,
+    ]) {
+      const d = decideForMode("manual", action, NO_ALLOWLIST);
+      assert.equal(d.verdict, "ask", action.kind);
+      assert.equal(d.offerAlways, false, action.kind);
+      assert.deepEqual(d.patterns, [], action.kind);
+    }
   });
 });
 
@@ -67,6 +95,15 @@ describe("Accept Edits", () => {
     assert.equal(decideForMode("accept-edits", { kind: "bash", command: "rm file.txt" }, NO_ALLOWLIST).verdict, "ask");
     assert.equal(decideForMode("accept-edits", { kind: "bash", command: "git clean -fd" }, NO_ALLOWLIST).verdict, "ask");
     assert.equal(decideForMode("accept-edits", { kind: "bash", command: "npm test" }, NO_ALLOWLIST).verdict, "ask");
+  });
+
+  it("allows a remembered bash pattern without asking, and still refuses to allowlist destructive commands", () => {
+    const allow = new Set(["npm test", "rm"]);
+    assert.equal(decideForMode("accept-edits", { kind: "bash", command: "npm test" }, allow).verdict, "allow");
+    assert.equal(decideForMode("accept-edits", { kind: "bash", command: "npm test -- --watch" }, allow).verdict, "allow");
+    const dest = decideForMode("accept-edits", { kind: "bash", command: "rm -rf build" }, allow);
+    assert.equal(dest.verdict, "ask");
+    assert.equal(dest.offerAlways, false);
   });
 });
 

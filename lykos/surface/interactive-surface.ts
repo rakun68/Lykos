@@ -259,6 +259,9 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
         modeGate.setAllowlist(loadPermissions(projectId, permissionsOpts).allow);
         ui?.writeSystem(`remembered for this project: ${patterns.join(", ")}`);
       },
+      onRememberSessionEdits: () => {
+        ui?.writeSystem("allowing all edits for this session");
+      },
     });
     modeGate.verifyCommand = policy.enabled && policy.command ? policy.command : undefined;
     modeGate.setAllowlist(loadPermissions(projectId, permissionsOpts).allow);

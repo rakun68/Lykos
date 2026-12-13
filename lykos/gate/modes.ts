@@ -117,14 +117,46 @@ export type GatedAction =
 
 export type ModeVerdict = "allow" | "deny" | "ask";
 
+/**
+ * What answering `a` ("always") will actually remember, if anything.
+ * Computed once by `decideForMode` / `ModeGate`, acted on by `ModeGate`, and formatted by `alwaysOption`
+ * so the prompt label, note, and gate action can never disagree.
+ */
+export type AlwaysRemember =
+  | { scope: "project"; patterns: readonly string[] }
+  | { scope: "session"; kind: "edits" };
+
+export interface AlwaysOption {
+  label: string;
+  note: string;
+}
+
+/** The prompt button label and explanatory note for what `a` will remember, or `undefined` when nothing can be stored. */
+export function alwaysOption(always: AlwaysRemember | undefined): AlwaysOption | undefined {
+  if (always === undefined) return undefined;
+  if (always.scope === "project") {
+    if (always.patterns.length === 0) return undefined;
+    return {
+      label: `Yes, and don't ask again for: ${always.patterns.join(", ")}`,
+      note: "Remembered for this project.",
+    };
+  }
+  return {
+    label: "Yes, allow all edits this session",
+    note: "Allows every write and edit for the rest of this session.",
+  };
+}
+
 export interface ModeDecision {
   verdict: ModeVerdict;
   /** Present on every `deny`, and written into the tool result so the model learns the rule instead of retrying it. Always names the mode responsible, and the CLASS of action rather than the tool. */
   reason?: string;
-  /** Whether the approval prompt should offer "always allow". False for destructive actions — see `command-safety.ts`. */
+  /** Whether the approval prompt should offer "always allow". True only when `always` is defined (something real will be remembered). */
   offerAlways?: boolean;
-  /** The patterns "always" would store. Empty unless `offerAlways`. */
+  /** The patterns "always" would store. Empty unless `always?.scope === "project"`. */
   patterns?: string[];
+  /** What answering "always" will remember, if anything. Present iff `offerAlways` is true. */
+  always?: AlwaysRemember | undefined;
   /**
    * The command's three-value risk, absent for write/edit.
    */
@@ -191,27 +223,43 @@ const ACCEPT_EDITS_COMMANDS: ReadonlySet<string> = new Set(["mkdir", "touch", "m
 /**
  * The whole policy, in one pure function.
  *
- * `allowed` is the project's persisted allowlist (see `permissions.ts`).
- * Only Auto consults it: Manual ignores it by definition, and Accept Edits
- * approves its defined set and asks for everything else.
+ * `allowed` is the project's persisted bash allowlist (see `permissions.ts`).
+ * A remembered approval the user explicitly gave is the user's answer, not the mode's,
+ * so every mode that asks (Manual, Accept Edits, Auto) consults it; `isAllowlisted`
+ * still refuses destructive commands and opaque segments. `opts.allowEdits` is the
+ * session-only in-memory grant for writes and edits.
  */
 export function decideForMode(
   mode: InteractionMode,
   action: GatedAction,
   allowed: ReadonlySet<string>,
-  opts?: { readOnly?: boolean | undefined; verifyCommand?: string | undefined },
+  opts?: { readOnly?: boolean | undefined; verifyCommand?: string | undefined; allowEdits?: boolean | undefined },
 ): ModeDecision {
-  const label = MODE_INFO[mode].label;
-
   // T107.2: the policy branches on the TIER from here down.
   const tier = tierForAction(action);
 
   const risk: Partial<Pick<ModeDecision, "risk">> =
     action.kind === "bash" ? { risk: classifyCommandRisk(action.command) } : {};
-  const patterns = action.kind === "bash" ? patternsFor(action.command) : [];
-  // Never offer to remember a destructive action, however it was reached.
-  const offerAlways = tier !== "destructive";
-  const ask: ModeDecision = { verdict: "ask", offerAlways, patterns, tier, ...risk };
+  const rawPatterns = action.kind === "bash" ? patternsFor(action.command) : [];
+  // Only offer "always" when something real can be stored: non-destructive bash with patterns, or write/edit.
+  let always: AlwaysRemember | undefined;
+  if (tier !== "destructive") {
+    if (action.kind === "bash" && rawPatterns.length > 0) {
+      always = { scope: "project", patterns: rawPatterns };
+    } else if (action.kind === "write" || action.kind === "edit") {
+      always = { scope: "session", kind: "edits" };
+    }
+  }
+  const offerAlways = always !== undefined;
+  const patterns = always?.scope === "project" ? [...always.patterns] : [];
+  const ask: ModeDecision = {
+    verdict: "ask",
+    offerAlways,
+    patterns,
+    ...(always !== undefined ? { always } : {}),
+    tier,
+    ...risk,
+  };
 
   // T214 (ADR-0043): read_only is a ceiling no mode lifts. Non-read actions are
   // denied outright with a reason naming read-only; reads and read-only bash run.
@@ -227,12 +275,20 @@ export function decideForMode(
 
   switch (mode) {
     case "manual":
-      // Manual allows read-tier actions and asks for everything else (ADR-0041).
+      // Manual allows read-tier actions and asks for everything else (ADR-0041),
+      // honouring explicit user-remembered approvals (session edits or project bash patterns).
       if (tier === "read") return { verdict: "allow", tier, ...risk };
+      if (opts?.allowEdits && (action.kind === "write" || action.kind === "edit")) {
+        return { verdict: "allow", tier, ...risk };
+      }
+      if (action.kind === "bash" && isAllowlisted(action.command, allowed)) {
+        return { verdict: "allow", tier, ...risk };
+      }
       return ask;
 
     case "accept-edits":
-      // Accept Edits allows read tier, file writes/edits, and common file commands (mkdir, touch, mv, cp).
+      // Accept Edits allows read tier, file writes/edits, and common file commands (mkdir, touch, mv, cp),
+      // plus remembered project bash patterns.
       if (tier === "read" || action.kind === "write" || action.kind === "edit") {
         return { verdict: "allow", tier, ...risk };
       }
@@ -250,6 +306,9 @@ export function decideForMode(
             return classifyCommandRisk(seg) === "read-only";
           });
           if (allAllowed) return { verdict: "allow", tier, ...risk };
+        }
+        if (isAllowlisted(action.command, allowed)) {
+          return { verdict: "allow", tier, ...risk };
         }
       }
       return ask;

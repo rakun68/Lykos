@@ -112,14 +112,16 @@ The approval prompt pauses the session loop when a tool request requires human c
 
 | Mode | Reads | Writes / Edits | Safe Bash (`npm test`) | Destructive Bash (`rm -rf`) |
 |---|---|---|---|---|
-| **Manual** | Silent allow | Always prompts | Always prompts | Always prompts |
-| **Accept Edits** | Silent allow | Silent allow (reads, writes, edits, mkdir, touch, mv, cp) | Prompts (file removals, other commands) | Always prompts |
+| **Manual** | Silent allow | Prompts (silent once allowed for this session) | Prompts (silent for remembered patterns) | Always prompts (un-allowlistable) |
+| **Accept Edits** | Silent allow | Silent allow (reads, writes, edits, mkdir, touch, mv, cp) | Prompts (file removals, other commands; silent for remembered patterns) | Always prompts (un-allowlistable) |
 | **Auto** | Silent allow | Silent allow | Silent allow for read-only commands, session verification command (ADR-0057), and remembered patterns; prompts once for ordinary work | Always prompts (un-allowlistable) |
+
+A remembered approval the user explicitly gave is the user's answer, not the mode's, so it applies in every mode that asks (Manual, Accept Edits and Auto).
 
 When prompted, answers are:
 - `y` (or `yes`): Allow this single execution.
 - `n` (or `no`): Deny execution.
-- `a` (or `always`): Allow and remember the command pattern (`npm test`) for this project session. Destructive commands cannot be allowlisted; `a` on one allows it once.
+- `a` (or `always`): Offered only when something can be remembered, and labelled with what it stores. For a non-destructive bash command with allowlist patterns (`npm test`), remembers those patterns for this project in `~/.lykos/permissions.json` across every mode that asks. For a write or edit, allows all writes and edits for the rest of this session only (in memory, never persisted). Omitted for destructive commands, opaque commands with no pattern, path-rule asks, and other tool kinds.
 - `f` (or `folder`): Allow and remember the file's folder as an extra directory for this project.
 
 A path rule's ask (a file outside the project, T210) asks in every mode, Auto included, and never
