@@ -378,6 +378,10 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> Vec<Action> {
         Msg::Input(TermEvent::Mouse(m)) => app.on_mouse(m, Instant::now()),
         Msg::Input(_) => Vec::new(),
         Msg::Server(Update::Event(e)) => app.on_event(&e),
+        Msg::Server(Update::Malformed(m)) => {
+            app.toast(app::ToastKind::Error, m);
+            Vec::new()
+        }
         Msg::Server(Update::Disconnected(m)) => {
             app.link = Link::Lost(format!("lost the engine server ({m}); reconnecting"));
             Vec::new()

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::address::{engine_dir, engine_path, read_key};
@@ -186,6 +187,8 @@ fn broken(e: &Error) -> bool {
 #[derive(Debug)]
 pub enum Update {
     Event(Event),
+    /// A known event whose payload failed to deserialise was skipped so the stream does not loop.
+    Malformed(String),
     /// The events connection dropped; the thread is reconnecting.
     Disconnected(String),
     /// Resubscribed; the replay of what was missed follows as ordinary events.
@@ -229,19 +232,7 @@ fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, mut sink: impl
             }
             first = false;
             backoff = Duration::from_millis(50);
-            loop {
-                let Some(v) = conn.recv()? else { return Err(Error::Closed) };
-                if v.get("event").is_none() {
-                    continue;
-                }
-                let event: Event = serde_json::from_value(v).map_err(|e| Error::Malformed(e.to_string()))?;
-                if !record_seen(&mut seen.lock().unwrap(), &event) {
-                    continue;
-                }
-                if !sink(Update::Event(event)) || stop.load(Ordering::Relaxed) {
-                    return Ok(());
-                }
-            }
+            follow_stream(|| conn.recv(), &seen, &mut sink, &stop)
         })();
         match result {
             Ok(()) => return,
@@ -258,6 +249,58 @@ fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, mut sink: impl
             }
         }
     }
+}
+
+fn follow_stream(
+    mut recv: impl FnMut() -> Result<Option<Value>>,
+    seen: &Mutex<BTreeMap<String, u64>>,
+    sink: &mut impl FnMut(Update) -> bool,
+    stop: &AtomicBool,
+) -> Result<()> {
+    loop {
+        let Some(v) = recv()? else { return Err(Error::Closed) };
+        if v.get("event").is_none() {
+            continue;
+        }
+        match Event::deserialize(&v) {
+            Ok(event) => {
+                if !record_seen(&mut seen.lock().unwrap(), &event) {
+                    continue;
+                }
+                if !sink(Update::Event(event)) || stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+            }
+            Err(err) => {
+                // A known event whose payload does not match this client's schema must not trigger an endless
+                // reconnect-and-replay loop: advance its seq with an `Unknown` placeholder so later events still
+                // apply cleanly, and surface a notice once.
+                if let Some(placeholder) = malformed_placeholder(&v) {
+                    if !record_seen(&mut seen.lock().unwrap(), &placeholder) {
+                        continue;
+                    }
+                    let notice = format!("skipped malformed {} event #{}: {err}", placeholder.event, placeholder.seq);
+                    if !sink(Update::Event(placeholder)) || !sink(Update::Malformed(notice)) || stop.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                } else {
+                    let name = v.get("event").and_then(Value::as_str).unwrap_or("unknown");
+                    let notice = format!("skipped malformed {name} event: {err}");
+                    if !sink(Update::Malformed(notice)) || stop.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn malformed_placeholder(v: &Value) -> Option<Event> {
+    let event = v.get("event")?.as_str()?.to_string();
+    let session = v.get("session")?.as_str()?.to_string();
+    let seq = v.get("seq")?.as_u64()?;
+    let from = v.get("from").and_then(Value::as_u64);
+    Some(Event { event, session, seq, from, data: EventData::Unknown })
 }
 
 /// Advances the last seen seq for `event.session`, returning false for an older duplicate. Drops the entry once
@@ -301,5 +344,76 @@ mod tests {
         assert!(!record_seen(&mut seen, &ev(1, EventData::MessageDelta { text: "dup".into(), output_tokens: None })));
         assert!(record_seen(&mut seen, &ev(2, EventData::SessionStatus { session: summary(SessionStatus::Closed) })));
         assert!(!seen.contains_key("s1"), "closed session leaves the sequence map");
+    }
+
+    #[test]
+    fn malformed_known_event_is_skipped_without_reconnecting() {
+        use crate::store::{Item, Store};
+        let mut incoming = vec![
+            // seq 1: valid session.status
+            json!({
+                "event": "session.status",
+                "session": "s1",
+                "seq": 1,
+                "data": {
+                    "type": "session.status",
+                    "session": {
+                        "id": "s1",
+                        "cwd": "/w",
+                        "status": "running",
+                        "model": "m",
+                        "title": null,
+                        "startedAt": "2026-12-14T00:00:00Z",
+                        "origin": "tui",
+                        "ledgerSessionId": null
+                    }
+                }
+            }),
+            // seq 2: known event type `session.status` with missing required field `startedAt`
+            json!({
+                "event": "session.status",
+                "session": "s1",
+                "seq": 2,
+                "data": {
+                    "type": "session.status",
+                    "session": {
+                        "id": "s1",
+                        "cwd": "/w",
+                        "status": "running",
+                        "model": "m",
+                        "title": null,
+                        "origin": "tui",
+                        "ledgerSessionId": null
+                    }
+                }
+            }),
+            // seq 3: valid message.delta after the malformed event
+            json!({
+                "event": "message.delta",
+                "session": "s1",
+                "seq": 3,
+                "data": { "type": "message.delta", "text": "hello after malformed" }
+            }),
+        ]
+        .into_iter();
+        let seen = Mutex::new(BTreeMap::new());
+        let stop = AtomicBool::new(false);
+        let mut updates = Vec::new();
+        let res = follow_stream(|| Ok(incoming.next()), &seen, &mut |u| {
+            updates.push(u);
+            true
+        }, &stop);
+        // Must reach EOF (Error::Closed), never Error::Malformed (which would trigger an infinite reconnect loop).
+        assert!(matches!(res, Err(Error::Closed)), "expected clean EOF, got {res:?}");
+        assert_eq!(seen.lock().unwrap().get("s1"), Some(&3), "seq must advance past malformed event to 3");
+        let mut store = Store::default();
+        for u in &updates {
+            if let Update::Event(e) = u {
+                assert!(store.apply(e), "event seq {} should apply cleanly", e.seq);
+            }
+        }
+        assert_eq!(store.sessions["s1"].items, vec![Item::Assistant("hello after malformed".into())]);
+        let malformed_notices: Vec<_> = updates.iter().filter(|u| matches!(u, Update::Malformed(_))).collect();
+        assert_eq!(malformed_notices.len(), 1, "should surface one malformed-event notice");
     }
 }

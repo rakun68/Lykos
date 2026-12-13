@@ -86,7 +86,7 @@ fn starts_reuses_resyncs_and_refuses_an_old_protocol() {
         |u| match u {
             Update::Disconnected(_) => down = true,
             Update::Reconnected => up = true,
-            Update::Event(_) => {}
+            Update::Event(_) | Update::Malformed(_) => {}
         },
         |s| idle_after(s, 2),
     );
