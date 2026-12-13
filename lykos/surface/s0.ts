@@ -257,7 +257,8 @@ export function runFromSessionState(opts: {
         prefixChanged: false,
       }
     : null;
-  const costUsd = state.usage.calls.reduce((s, c) => s + (c.costUsd ?? 0), 0);
+  const prior = state.priorUsage;
+  const costUsd = (prior?.costUsd ?? 0) + state.usage.calls.reduce((s, c) => s + (c.costUsd ?? 0), 0);
   return {
     sessionId: opts.sessionId,
     brief: null,
@@ -268,12 +269,12 @@ export function runFromSessionState(opts: {
     outcomeSource: null,
     totals: {
       costUsd,
-      input: state.usage.input,
-      output: state.usage.output,
-      cacheRead: state.usage.cacheRead,
-      cacheWrite: state.usage.cacheWrite,
-      reasoning: state.usage.reasoning,
-      calls: state.usage.calls.length,
+      input: (prior?.input ?? 0) + state.usage.input,
+      output: (prior?.output ?? 0) + state.usage.output,
+      cacheRead: (prior?.cacheRead ?? 0) + state.usage.cacheRead,
+      cacheWrite: (prior?.cacheWrite ?? 0) + state.usage.cacheWrite,
+      reasoning: (prior?.reasoning ?? 0) + state.usage.reasoning,
+      calls: (prior?.calls ?? 0) + state.usage.calls.length,
     },
     lastCall,
     ...(state.currentModel !== undefined ? { currentModel: state.currentModel } : {}),

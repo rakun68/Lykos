@@ -420,6 +420,9 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
   const unsubUi = session.subscribe
     ? ui.attach({ subscribe: (fn) => session.subscribe!((ev) => fn(ev as import("./s0.js").StreamEvent)) }, () => state)
     : undefined;
+  // BFR-10: send initial usage/HUD as soon as the session is live, so a fresh, resumed, forked or rebuilt
+  // session populates the footer immediately instead of waiting for the first turn to end.
+  if (input.createUi !== undefined) ui.writeHud(state, session.sessionId);
 
   // Avoid re-injecting duplicate specialist/mode boilerplate when already stated in
   // the replayed transcript or already included inside `booted.specialistMessage`.

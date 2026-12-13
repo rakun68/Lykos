@@ -700,4 +700,74 @@ describe("a real session on the engine server", () => {
       await server.stop("test");
     }
   });
+
+  it("emits usage at boot after /fork (with zero totals) and after resume (seeded from the ledger's earlier calls) (BFR-10, LIVE-5)", async () => {
+    const w = world();
+    model.script.set("pooled-key", [{ kind: "ok", text: "alpha" }]);
+    const address = engineAddress(w.dir);
+    const logs: string[] = [];
+    const server = new EngineServer({ address, idleSeconds: 60, env: w.env, log: (l) => logs.push(l), trust: async () => "flag" });
+    await server.listen();
+    try {
+      const c = await connectEngine(address, readOrCreateKey(address));
+      const events: Event[] = [];
+      c.onEvent((e) => events.push(e));
+      const until = async (pred: (e: Event) => boolean, what: string, timeoutMs = 60_000): Promise<Event> => {
+        const deadline = Date.now() + timeoutMs;
+        for (;;) {
+          const hit = events.find(pred);
+          if (hit) return hit;
+          if (Date.now() > deadline) throw new Error(`no ${what} in ${JSON.stringify(events.map((e) => e.data), null, 1)}\n${logs.slice(-40).join("\n")}`);
+          await new Promise((r) => setTimeout(r, 150));
+        }
+      };
+      await c.request("subscribe");
+      const s = await c.request<SessionSummary>("session.start", { cwd: w.workspace, model: `${PROVIDER}/m1` });
+      const mine = (e: Event) => e.session === s.id;
+      const firstBoot = await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "idle", "boot");
+      const origLedgerId = firstBoot.data.type === "session.status" ? firstBoot.data.session.ledgerSessionId : null;
+      assert.ok(origLedgerId, "original session has ledger id");
+
+      // Run one turn so the original session records a call in the ledger.
+      await c.request("session.prompt", { session: s.id, text: "Say alpha." });
+      const turn = await until((e) => mine(e) && e.data.type === "turn.end", "turn.end");
+      const turnUsage = await until((e) => mine(e) && e.seq > turn.seq && e.data.type === "usage", "turn usage");
+      assert.ok(turnUsage.data.type === "usage");
+      const origCalls = turnUsage.data.usage.calls;
+      const origTokens = turnUsage.data.usage.tokens.fresh + turnUsage.data.usage.tokens.output;
+      assert.ok(origCalls >= 1, "original session recorded at least one call");
+      assert.ok(origTokens > 0, "original session recorded tokens");
+
+      // /fork: BFR-10 usage arrives immediately at boot (before any turn); LIVE-5 fork starts its own totals at zero.
+      await c.request("session.prompt", { session: s.id, text: "/fork" });
+      const reset = await until((e) => mine(e) && e.data.type === "transcript.reset", "transcript.reset");
+      await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "session.status" && e.data.session.status === "idle", "fork boot");
+      const forkUsage = await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "usage", "fork boot usage", 5_000);
+      assert.ok(forkUsage.data.type === "usage");
+      assert.equal(forkUsage.data.usage.calls, 0, "a fork starts its own call count at zero");
+      assert.equal(forkUsage.data.usage.runUsd, 0, "a fork starts its own cost at zero");
+
+      await c.request("session.close", { session: s.id });
+      await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed", "fork closed");
+
+      // Resume the original session and wake it: BFR-10 usage arrives at boot; LIVE-5 totals include its earlier calls.
+      const resumed = await c.request<SessionSummary>("session.start", { cwd: w.workspace, resume: origLedgerId });
+      const mineResumed = (e: Event) => e.session === resumed.id;
+      await c.request("session.options", { session: resumed.id, wake: true });
+      const resumedUsage = await until((e) => mineResumed(e) && e.data.type === "usage", "resumed boot usage", 15_000);
+      assert.ok(resumedUsage.data.type === "usage");
+      assert.equal(resumedUsage.data.usage.calls, origCalls, "resumed session restores prior call count from ledger");
+      assert.equal(
+        resumedUsage.data.usage.tokens.fresh + resumedUsage.data.usage.tokens.output,
+        origTokens,
+        "resumed session restores prior token counts from ledger",
+      );
+
+      await c.request("session.close", { session: resumed.id });
+      await until((e) => mineResumed(e) && e.data.type === "session.status" && e.data.session.status === "closed", "resumed closed");
+      c.close();
+    } finally {
+      await server.stop("test");
+    }
+  });
 });

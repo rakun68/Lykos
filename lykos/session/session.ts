@@ -553,9 +553,22 @@ function newUsage(): UsageAccumulator {
   };
 }
 
+/** Totals already recorded in the ledger for a resumed session, read once at boot (LIVE-5). */
+export interface PriorSessionUsage {
+  costUsd: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  reasoning: number;
+  calls: number;
+}
+
 /** Mutated in place by `subscribeStandaloneUsage()`'s event listener; read by both callers at any point, not just at the end. */
 export interface StandaloneSessionState {
   usage: UsageAccumulator;
+  /** Earlier calls of this session already in the ledger (resumed sessions only; never re-ingested). */
+  priorUsage?: PriorSessionUsage;
   toolCalls: DelegateToolCall[];
   turns: number;
   lastText: string;
