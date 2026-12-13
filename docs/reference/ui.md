@@ -362,7 +362,7 @@ command, so it takes effect on the next request.
 | `F2`, `Shift+F2` | | Next, previous recently used model |
 | `Ctrl+T` | `/effort` | Next thinking effort, wrapping; `/effort` lists them. Sends `/effort level` |
 | `Ctrl+X A`, `F3`, `Shift+F3` | `/agents`, `/specialist` | The primary specialists; `F3` / `Shift+F3` next, previous. Sends `/specialist name` |
-| `Shift+Tab` | `/mode`, `/permissions` | Cycle the project's permission mode (`Manual` → `Accept Edits` → `Auto` → `Full Access`), shown in the footer badge |
+| `Shift+Tab` | `/mode`, `/permissions` | Cycle the project's permission mode (`Manual` → `Accept Edits` → `Auto`), shown in the footer badge. Full Access is never reached by the key: it takes `/permissions`, and the key goes from it back to Manual |
 | | `/themes` | The themes, previewed under the cursor; `Esc` puts back the one open before |
 | | `/connect`, `/login` | The providers; a browser sign-in and an API key each open a popup of their own, with no session |
 | `Ctrl+X S` | `/status` | Engine server, session, model, effort, specialist, theme, context |

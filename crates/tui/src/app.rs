@@ -2621,14 +2621,18 @@ impl App {
         self.switch_specialist(names[next as usize].clone())
     }
 
-    /// `lykos.mode.cycle`: `Shift+Tab`, cycling the project's permission mode (`manual -> accept-edits -> auto -> full-access`).
+    /// `lykos.mode.cycle`: `Shift+Tab`, cycling the project's permission mode (`manual -> accept-edits -> auto`).
+    /// Full access is never reached by a key: as in Claude Code, where the cycle includes the bypass mode only when
+    /// the session was started with it, it takes `/permissions`. From full access the cycle goes back to manual.
     fn cycle_mode(&mut self) -> Vec<Action> {
-        const MODES: [&str; 4] = ["manual", "accept-edits", "auto", "full-access"];
+        const MODES: [&str; 3] = ["manual", "accept-edits", "auto"];
         let Some(cur) = self.mode_now() else {
             return if self.link == Link::Ready { vec![self.mode_call()] } else { Vec::new() };
         };
-        let i = MODES.iter().position(|m| *m == cur).unwrap_or(0);
-        let next = MODES[(i + 1) % MODES.len()];
+        let next = match MODES.iter().position(|m| *m == cur) {
+            Some(i) => MODES[(i + 1) % MODES.len()],
+            None => MODES[0],
+        };
         let dir = self.work_dir();
         self.mode = Some((dir, next.to_string()));
         self.set_permission(format!("mode {next}"))
@@ -6342,12 +6346,12 @@ two
         assert!(matches!(&out[..], [Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode auto"));
 
         let out = press(&mut app, shift_tab);
-        assert_eq!(app.mode_now(), Some("full-access"));
-        assert!(matches!(&out[..], [Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode full-access"));
-
-        let out = press(&mut app, shift_tab);
-        assert_eq!(app.mode_now(), Some("manual"));
+        assert_eq!(app.mode_now(), Some("manual"), "full access is never reached by Shift+Tab");
         assert!(matches!(&out[..], [Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode manual"));
+
+        app.on_reply(Then::Mode("/w".into()), Ok(json!({ "mode": "full-access" })));
+        press(&mut app, shift_tab);
+        assert_eq!(app.mode_now(), Some("manual"), "from full access the cycle goes back to manual");
 
         // Specialist cycling is now on F3 / Shift+F3.
         assert_eq!(sent(&press(&mut app, key(KeyCode::F(3)))), ["/specialist plan"]);

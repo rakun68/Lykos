@@ -17,8 +17,8 @@ import { RISK_TIER_LABEL, tierForCommandRisk, tierForTool, type RiskTier } from 
 export type InteractionMode = "manual" | "accept-edits" | "auto" | "full-access";
 
 /**
- * Permission mode cycle order (`lykos.mode.cycle`, default `Shift+Tab` in the TUI):
- * manual -> accept-edits -> auto -> full-access.
+ * The permission modes, least to most permissive. `lykos.mode.cycle` (default `Shift+Tab` in the TUI) cycles
+ * manual -> accept-edits -> auto; full-access is set only through `/permissions`.
  */
 export const INTERACTION_MODES = ["manual", "accept-edits", "auto", "full-access"] as const;
 
