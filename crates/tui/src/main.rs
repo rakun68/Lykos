@@ -345,6 +345,9 @@ fn run(args: Args) -> io::Result<()> {
         exit_splash(&mut term, &app);
     }
     drop(guard);
+    if let Some(note) = app.exit_running_notice() {
+        let _ = writeln!(io::stderr(), "{note}");
+    }
     Ok(())
 }
 

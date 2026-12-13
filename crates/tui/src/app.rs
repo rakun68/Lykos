@@ -2116,8 +2116,11 @@ impl App {
                 }
             }
             // Never a made-up Manual with empty lists: the popup says the settings could not be read or saved.
-            Then::Permissions(_) => {
+            Then::Permissions(dir) => {
                 self.permissions_error = Some(e.to_string());
+                if self.mode.as_ref().is_some_and(|(d, _)| same_dir(d, dir)) {
+                    self.mode = self.permissions.as_ref().map(|p| (dir.clone(), p.mode.clone()));
+                }
                 self.toast(ToastKind::Error, format!("Permissions: {e}"));
             }
             Then::History | Then::Navigate(_) => {
@@ -2607,7 +2610,7 @@ impl App {
         self.command(format!("/effort {}", efforts[next]))
     }
 
-    /// `agent.cycle`: the old TUI's Shift+Tab, through the primary specialists.
+    /// `agent.cycle`: `F3` / `Shift+F3`, through the primary specialists.
     fn cycle_specialist(&mut self, direction: isize) -> Vec<Action> {
         let Some(o) = self.offered() else { return vec![self.preview_call()] };
         let names: Vec<String> = o.specialists.iter().map(|s| s.name.clone()).collect();
@@ -2621,6 +2624,23 @@ impl App {
             None => 0,
         };
         self.switch_specialist(names[next as usize].clone())
+    }
+
+    /// `lykos.mode.cycle`: `Shift+Tab`, cycling the project's permission mode (`manual -> accept-edits -> auto`).
+    /// Full access is never reached by a key: as in Claude Code, where the cycle includes the bypass mode only when
+    /// the session was started with it, it takes `/permissions`. From full access the cycle goes back to manual.
+    fn cycle_mode(&mut self) -> Vec<Action> {
+        const MODES: [&str; 3] = ["manual", "accept-edits", "auto"];
+        let Some(cur) = self.mode_now() else {
+            return if self.link == Link::Ready { vec![self.mode_call()] } else { Vec::new() };
+        };
+        let next = match MODES.iter().position(|m| *m == cur) {
+            Some(i) => MODES[(i + 1) % MODES.len()],
+            None => MODES[0],
+        };
+        let dir = self.work_dir();
+        self.mode = Some((dir, next.to_string()));
+        self.set_permission(format!("mode {next}"))
     }
 
     /// `theme.switch_mode`: the light or dark palette paired with this one.
@@ -2996,6 +3016,9 @@ impl App {
             }
         }
         for id in self.keymap.matches(&key, false) {
+            if id == "session.interrupt" && key.code == KeyCode::Esc && key.modifiers.is_empty() {
+                return self.escape(now);
+            }
             if let Some(out) = self.run(id, now, page) {
                 return out;
             }
@@ -3098,10 +3121,15 @@ impl App {
                 }
                 self.exit_armed = Some(now);
                 let key = self.keymap.first("app.exit");
-                self.toast(ToastKind::Warning, format!("Press {key} again to exit"));
+                let msg = if self.running_sessions() > 0 {
+                    format!("Turn still running — press {key} again to exit (turn keeps running on server)")
+                } else {
+                    format!("Press {key} again to exit")
+                };
+                self.toast(ToastKind::Warning, msg);
                 return Some(Vec::new());
             }
-            "session.interrupt" => return Some(self.escape(now)),
+            "session.interrupt" => return self.interrupt_now(),
             "session.page.up" => self.on_scroll(true, page),
             "session.page.down" => self.on_scroll(false, page),
             "session.line.up" => self.on_scroll(true, 1),
@@ -3136,6 +3164,7 @@ impl App {
             "provider.connect" => return Some(self.open_list(List::Providers)),
             "app.server.restart" => return Some(self.restart_server()),
             "lykos.mode" => return Some(self.command("/mode".into())),
+            "lykos.mode.cycle" => return Some(self.cycle_mode()),
             "lykos.permissions" => return Some(self.open_permissions()),
             "lykos.output_style" => return Some(self.command("/output-style".into())),
             "lykos.codemode" => return Some(self.command("/codemode".into())),
@@ -4035,6 +4064,54 @@ impl App {
         }
     }
 
+    /// Immediate interrupt (Ctrl+C or command palette): interrupts a running turn or cancels compaction on one press.
+    /// Returns `None` when nothing is running so shared keys (Ctrl+C) fall through to `prompt.clear` / `app.exit`.
+    fn interrupt_now(&mut self) -> Option<Vec<Action>> {
+        let id = self.session.clone()?;
+        if self.compacting() || self.compaction_queued() {
+            if self.cancelling_compaction.as_deref() == Some(id.as_str()) {
+                return Some(Vec::new());
+            }
+            self.cancelling_compaction = Some(id.clone());
+            self.armed = None;
+            self.exit_armed = None;
+            return Some(vec![Action::Interrupt { session: id }]);
+        }
+        if !matches!(self.status(), Some(SessionStatus::Running | SessionStatus::Waiting)) {
+            return None;
+        }
+        self.armed = None;
+        self.exit_armed = None;
+        Some(vec![Action::Interrupt { session: id }])
+    }
+
+    /// Open sessions in this TUI that still have a turn or compaction running.
+    pub fn running_sessions(&self) -> usize {
+        self.store
+            .sessions
+            .iter()
+            .filter(|(id, s)| {
+                (self.tabs.open.contains(id) || self.session.as_deref() == Some(id.as_str()))
+                    && (matches!(s.summary.status, SessionStatus::Running | SessionStatus::Waiting)
+                        || s.is_compacting()
+                        || s.compaction_queued)
+            })
+            .count()
+    }
+
+    /// Plain-text notice printed after leaving the terminal when quitting while a turn still runs on the server.
+    pub fn exit_running_notice(&self) -> Option<String> {
+        let n = self.running_sessions();
+        if n == 0 {
+            return None;
+        }
+        if n == 1 {
+            Some("Note: 1 turn is still running on the engine server (reopen `lykos` to watch or stop it).".into())
+        } else {
+            Some(format!("Note: {n} turns are still running on the engine server (reopen `lykos` to watch or stop them)."))
+        }
+    }
+
     fn escape(&mut self, now: Instant) -> Vec<Action> {
         let Some(id) = self.session.clone() else { return Vec::new() };
         if self.compacting() || self.compaction_queued() {
@@ -4888,12 +4965,12 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_t_cycles_effort_shift_tab_the_specialist_and_f2_the_recent_models() {
+    fn ctrl_t_cycles_effort_f3_the_specialist_and_f2_the_recent_models() {
         let mut app = with_options();
         assert_eq!(sent(&press(&mut app, ctrl('t'))), ["/effort high"]);
         assert_eq!(sent(&press(&mut app, ctrl('t'))), ["/effort off"], "past the last, the first");
-        assert_eq!(sent(&press(&mut app, KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))), ["/specialist plan"]);
-        assert_eq!(sent(&press(&mut app, KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))), ["/specialist build"]);
+        assert_eq!(sent(&press(&mut app, key(KeyCode::F(3)))), ["/specialist plan"]);
+        assert_eq!(sent(&press(&mut app, key(KeyCode::F(3)))), ["/specialist build"]);
         assert!(press(&mut app, key(KeyCode::F(2))).is_empty(), "no recent models, nothing to cycle");
         app.prefs.recent = vec!["p/a".into(), "q/c".into(), "gone/x".into()];
         assert_eq!(sent(&press(&mut app, key(KeyCode::F(2)))), ["/model q/c"], "a model no longer listed is skipped");
@@ -6247,5 +6324,71 @@ two
         // Now Esc arms turn interrupt as usual.
         assert_eq!(app.on_key(key(KeyCode::Esc), t + Duration::from_millis(100), 10), vec![]);
         assert!(app.armed.is_some());
+    }
+
+    #[test]
+    fn ctrl_c_interrupts_running_turn_before_clearing_or_quitting() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        // Even with typed text in the composer, Ctrl+C interrupts the running turn immediately.
+        typed(&mut app, "draft");
+        assert_eq!(press(&mut app, ctrl('c')), vec![Action::Interrupt { session: "s1".into() }]);
+        assert!(app.exit_armed.is_none(), "Ctrl+C while running must not arm exit");
+        assert_eq!(app.editor.text(), "draft", "interrupting preserves draft text");
+
+        // With an empty composer while running, Ctrl+C still interrupts rather than arming exit or quitting.
+        app.editor.set("");
+        assert_eq!(press(&mut app, ctrl('c')), vec![Action::Interrupt { session: "s1".into() }]);
+        assert!(app.exit_armed.is_none());
+
+        // Quitting via Ctrl+D while a turn runs warns in the toast and surfaces an exit notice.
+        assert_eq!(press(&mut app, ctrl('d')), vec![]);
+        assert!(app.exit_armed.is_some());
+        assert!(
+            app.toasts.last().is_some_and(|t| t.text.contains("Turn still running") && t.text.contains("keeps running on server")),
+            "expected running-turn warning toast, got {:?}",
+            app.toasts.last()
+        );
+        assert!(app.exit_running_notice().is_some_and(|n| n.contains("1 turn is still running")));
+        assert_eq!(press(&mut app, ctrl('d')), vec![Action::Quit]);
+
+        // Once idle, Ctrl+C clears the composer, then arms exit, then quits with no running-turn notice.
+        app.exit_armed = None;
+        status(&mut app, 3, SessionStatus::Idle);
+        assert!(app.exit_running_notice().is_none());
+        typed(&mut app, "draft");
+        assert_eq!(press(&mut app, ctrl('c')), vec![]);
+        assert_eq!(app.editor.text(), "");
+        assert!(app.exit_armed.is_none());
+        assert_eq!(press(&mut app, ctrl('c')), vec![]);
+        assert!(app.exit_armed.is_some());
+        assert_eq!(press(&mut app, ctrl('c')), vec![Action::Quit]);
+    }
+
+    #[test]
+    fn shift_tab_cycles_permission_mode_and_f3_cycles_specialist() {
+        let mut app = with_options();
+        app.on_reply(Then::Mode("/w".into()), Ok(json!({ "mode": "manual" })));
+        let shift_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
+
+        let out = press(&mut app, shift_tab);
+        assert_eq!(app.mode_now(), Some("accept-edits"));
+        assert!(matches!(&out[..], [Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode accept-edits"));
+
+        let out = press(&mut app, shift_tab);
+        assert_eq!(app.mode_now(), Some("auto"));
+        assert!(matches!(&out[..], [Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode auto"));
+
+        let out = press(&mut app, shift_tab);
+        assert_eq!(app.mode_now(), Some("manual"), "full access is never reached by Shift+Tab");
+        assert!(matches!(&out[..], [Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode manual"));
+
+        app.on_reply(Then::Mode("/w".into()), Ok(json!({ "mode": "full-access" })));
+        press(&mut app, shift_tab);
+        assert_eq!(app.mode_now(), Some("manual"), "from full access the cycle goes back to manual");
+
+        // Specialist cycling is now on F3 / Shift+F3.
+        assert_eq!(sent(&press(&mut app, key(KeyCode::F(3)))), ["/specialist plan"]);
+        assert_eq!(sent(&press(&mut app, KeyEvent::new(KeyCode::F(3), KeyModifiers::SHIFT))), ["/specialist build"]);
     }
 }

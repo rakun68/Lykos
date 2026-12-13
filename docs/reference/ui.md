@@ -204,8 +204,8 @@ deletes), `/stash pop`.
 | `Shift+Enter`, `Ctrl+Enter`, `Alt+Enter`, `Ctrl+J` | New line |
 | `Ctrl+X` then, within 2 s, `Enter` / `E` / `I` / `Q` | Queue the prompt / open `$VISUAL` or `$EDITOR` / the images / the queue |
 | `Esc`, then `Esc` within 5 s | Interrupt the running turn |
-| `Ctrl+C` | Copy the selection; else clear the prompt; on an empty prompt, quit |
-| `Ctrl+D` | Delete forward; on an empty prompt, quit |
+| `Ctrl+C` | Copy the selection; else interrupt the running turn; else clear the prompt; on an empty prompt at idle, press twice within 2 s to quit |
+| `Ctrl+D` | Delete forward; on an empty prompt, press twice within 2 s to quit (warns if a turn is still running on the server) |
 | `Left`, `Right`, `Ctrl+B`, `Ctrl+F`; with `Shift` to select | Move a character |
 | `Up`, `Down` | Move a row; at the first row, the start, then the previous prompt (`Down` mirrors) |
 | `Ctrl+Up`, `Ctrl+Down` | Previous, next prompt |
@@ -246,8 +246,8 @@ tui:
 The last layer to name an action wins. A key reads `ctrl+`, `alt+`, `shift+`, `super+` before a key
 name (`return`, `escape`, `pageup`, `a`, `-`). An unknown action or a key that does not parse is
 skipped, and the TUI says so in a notice. Where two actions share a key, the first that applies
-runs: `Ctrl+C` copies a selection, else clears the prompt, else asks for a second press within 2 s and then quits
-(#58). `Ctrl+A` selects the whole input on Windows; `Home` is the line's start there.
+runs: `Ctrl+C` copies a selection, else interrupts a running turn, else clears the prompt, else asks for a second press within 2 s and then quits
+(#58). Quitting while a turn still runs warns in the toast and prints a notice after leaving the screen so a running turn is never left unannounced. `Ctrl+A` selects the whole input on Windows; `Home` is the line's start there.
 
 `Ctrl+P` opens the palette over the dimmed screen: a search box, then every action of the App, Session, Agent,
 System, Prompt and Input groups and every slash command in a Commands group, each under its group's heading, with its
@@ -363,7 +363,8 @@ command, so it takes effect on the next request.
 | `Ctrl+X M` | `/model` | The models shown: Favorites, Recent, then a section for each connected provider ending in `Select models…`; `Ctrl+F` favorites the row, `Ctrl+A` the providers, `Ctrl+U` usage. Sends `/model provider/id`, then `/effort` when the picker set one; with no session open, the next session starts on it |
 | `F2`, `Shift+F2` | | Next, previous recently used model |
 | `Ctrl+T` | `/effort` | Next thinking effort, wrapping; `/effort` lists them. Sends `/effort level` |
-| `Ctrl+X A`, `Shift+Tab` | `/agents`, `/specialist` | The primary specialists; `Shift+Tab` the next. Sends `/specialist name` |
+| `Ctrl+X A`, `F3`, `Shift+F3` | `/agents`, `/specialist` | The primary specialists; `F3` / `Shift+F3` next, previous. Sends `/specialist name` |
+| `Shift+Tab` | `/mode`, `/permissions` | Cycle the project's permission mode (`Manual` → `Accept Edits` → `Auto`), shown in the footer badge. Full Access is never reached by the key: it takes `/permissions`, and the key goes from it back to Manual |
 | | `/themes` | The themes, previewed under the cursor; `Esc` puts back the one open before |
 | | `/connect`, `/login` | The providers; a browser sign-in and an API key each open a popup of their own, with no session |
 | `Ctrl+X S` | `/status` | Engine server, session, model, effort, specialist, theme, context |

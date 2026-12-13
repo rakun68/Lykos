@@ -17,7 +17,8 @@ import { RISK_TIER_LABEL, tierForCommandRisk, tierForTool, type RiskTier } from 
 export type InteractionMode = "manual" | "accept-edits" | "auto" | "full-access";
 
 /**
- * Cycle order for `Shift+Tab`: manual -> accept-edits -> auto -> full-access.
+ * The permission modes, least to most permissive. `lykos.mode.cycle` (default `Shift+Tab` in the TUI) cycles
+ * manual -> accept-edits -> auto; full-access is set only through `/permissions`.
  */
 export const INTERACTION_MODES = ["manual", "accept-edits", "auto", "full-access"] as const;
 
@@ -77,7 +78,7 @@ export function parseInteractionMode(value: string): ParseInteractionModeResult 
 
 /**
  * Does a session in this mode write? Read-only-ness is no longer a mode (ADR-0041);
- * all three modes write (they differ in what they approve without asking).
+ * all four modes write (they differ in what they approve without asking).
  * Kept for callers until fully retired.
  */
 export function modeWrites(_mode: InteractionMode): boolean {
