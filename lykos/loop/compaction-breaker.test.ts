@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { SettingsManager, shouldCompact } from "@lykos/coding-agent";
-import type { CompactionRecord } from "./self-compact.js";
+import { NO_MODEL_CALL, type CompactionRecord } from "./self-compact.js";
 import {
   attachAutoCompactionBreaker,
   AUTO_COMPACT_MAX_CONSECUTIVE_FAILURES,
@@ -101,11 +101,7 @@ describe("CMP-10: auto-compaction circuit breaker", () => {
       ts: new Date().toISOString(),
       method: "shake",
       fell_through: [],
-      input_tokens: null,
-      output_tokens: null,
-      cache_read_tokens: null,
-      cache_write_tokens: null,
-      cost_usd: null,
+      ...NO_MODEL_CALL,
     });
     session.emit({ type: "compaction_end", reason: "threshold", aborted: true, result: undefined });
     assert.equal(breaker.consecutiveFailures, 0);
