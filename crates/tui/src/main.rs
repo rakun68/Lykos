@@ -246,17 +246,25 @@ fn run(args: Args) -> io::Result<()> {
         };
         let mut actions = Vec::new();
         let mut quit = false;
+        let mut dirty = false;
         for msg in first.into_iter().chain(std::iter::from_fn(|| rx.try_recv().ok())) {
             if let Msg::Input(TermEvent::Resize(w, h)) = msg {
                 term.resize(w, h);
+                dirty = true;
                 continue;
             }
             app.input_cols = view::input_cols(&app, term.screen().0);
-            actions.extend(handle(&mut app, msg, term.size().1 as usize));
+            let (changed, acts) = handle(&mut app, msg, term.size().1 as usize);
+            dirty |= changed;
+            actions.extend(acts);
         }
         if app.animating() && last_tick.elapsed() >= TICK {
             actions.extend(app.on_tick(Instant::now()));
             last_tick = Instant::now();
+            dirty = true;
+        }
+        if !actions.is_empty() {
+            dirty = true;
         }
         for a in actions {
             match a {
@@ -323,6 +331,9 @@ fn run(args: Args) -> io::Result<()> {
             set_title(&mut term, &want);
             title = want;
         }
+        if !dirty {
+            continue;
+        }
         frame(&mut term, &app, &mut mini)?;
     }
     if !title.is_empty() {
@@ -377,40 +388,40 @@ fn exit_splash(term: &mut Terminal<io::Stdout>, app: &App) {
     let _ = w.flush();
 }
 
-fn handle(app: &mut App, msg: Msg, height: usize) -> Vec<Action> {
+fn handle(app: &mut App, msg: Msg, height: usize) -> (bool, Vec<Action>) {
     match msg {
-        Msg::Input(TermEvent::Key(k)) => app.on_key(k, Instant::now(), (height / 2).max(1)),
-        Msg::Input(TermEvent::Paste(text)) => app.on_paste(&text),
-        Msg::Paste { text, after, full } => app.on_paste_read(&text, after, full),
-        Msg::Input(TermEvent::Mouse(m)) => app.on_mouse(m, Instant::now()),
-        Msg::Input(_) => Vec::new(),
-        Msg::Server(Update::Event(e)) => app.on_event(&e),
+        Msg::Input(TermEvent::Key(k)) => app.on_key_changed(k, Instant::now(), (height / 2).max(1)),
+        Msg::Input(TermEvent::Paste(text)) => (true, app.on_paste(&text)),
+        Msg::Paste { text, after, full } => (true, app.on_paste_read(&text, after, full)),
+        Msg::Input(TermEvent::Mouse(m)) => app.on_mouse_changed(m, Instant::now()),
+        Msg::Input(_) => (false, Vec::new()),
+        Msg::Server(Update::Event(e)) => (true, app.on_event(&e)),
         Msg::Server(Update::Malformed(m)) => {
             app.toast(app::ToastKind::Error, m);
-            Vec::new()
+            (true, Vec::new())
         }
         Msg::Server(Update::Disconnected(m)) => {
             app.link = Link::Lost(format!("lost the engine server ({m}); reconnecting"));
-            Vec::new()
+            (true, Vec::new())
         }
-        Msg::Server(Update::Reconnected) | Msg::Connected => app.connected(),
+        Msg::Server(Update::Reconnected) | Msg::Connected => (true, app.connected()),
         Msg::Stale => {
             app.stale_server();
-            Vec::new()
+            (true, Vec::new())
         }
         Msg::ConnectFailed(m) => {
             app.link = Link::Failed(format!("cannot reach the engine server: {m}"));
-            Vec::new()
+            (true, Vec::new())
         }
-        Msg::Started(id) => app.started(id),
+        Msg::Started(id) => (true, app.started(id)),
         Msg::Failed(m, text) => {
             app.failed(m, text);
-            Vec::new()
+            (true, Vec::new())
         }
-        Msg::Files(dir, files) => app.on_files(dir, files),
+        Msg::Files(dir, files) => (true, app.on_files(dir, files)),
         Msg::Aside(question, answer) => {
             app.on_aside(question, answer);
-            Vec::new()
+            (true, Vec::new())
         }
         Msg::Keybinds(result) => {
             if let Ok(v) = &result {
@@ -421,7 +432,7 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> Vec<Action> {
                 }
             }
             app.on_config(result);
-            Vec::new()
+            (true, Vec::new())
         }
         Msg::Options(result) => {
             if let Err(e) = &result {
@@ -430,7 +441,7 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> Vec<Action> {
                 }
             }
             app.on_options(result);
-            Vec::new()
+            (true, Vec::new())
         }
         Msg::Reply(then, result) => {
             if let Err(e) = &result {
@@ -438,15 +449,15 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> Vec<Action> {
                     app.toast(app::ToastKind::Error, e.clone());
                 }
             }
-            app.on_reply(then, result)
+            (true, app.on_reply(then, result))
         }
         Msg::Term(id, Some(bytes)) => {
             app.terms.output(id, &bytes);
-            Vec::new()
+            (true, Vec::new())
         }
         Msg::Term(id, None) => {
             app.terms.exited(id);
-            Vec::new()
+            (true, Vec::new())
         }
     }
 }
@@ -996,12 +1007,35 @@ mod tests {
     #[test]
     fn request_timeout_surfaces_as_error_toast() {
         let mut app = App::new("/w".into());
-        handle(&mut app, Msg::Failed("request 'session.prompt' timed out after 30s".into(), Some("hello".into())), 24);
+        let (dirty, _) = handle(&mut app, Msg::Failed("request 'session.prompt' timed out after 30s".into(), Some("hello".into())), 24);
+        assert!(dirty);
         assert!(
             app.toasts.iter().any(|t| t.kind == app::ToastKind::Error && t.text.contains("timed out")),
             "timeout must surface as an error toast: {:?}",
             app.toasts
         );
         assert_eq!(app.editor.text(), "hello", "timed-out prompt is restored to the editor");
+    }
+
+    #[test]
+    fn noop_inputs_do_not_request_a_redraw() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
+        let mut app = App::new("/w".into());
+        let mut draws = 0usize;
+        // Windows key release changes nothing -> 0 draws.
+        draws += usize::from(handle(&mut app, Msg::Input(TermEvent::Key(KeyEvent::new_with_kind(KeyCode::Char('a'), KeyModifiers::NONE, KeyEventKind::Release))), 24).0);
+        // Mouse motion across non-link areas changes nothing -> 0 draws.
+        for col in 0..30 {
+            draws += usize::from(handle(&mut app, Msg::Input(TermEvent::Mouse(MouseEvent { kind: MouseEventKind::Moved, column: col, row: 5, modifiers: KeyModifiers::NONE })), 24).0);
+        }
+        // Focus events change nothing -> 0 draws.
+        draws += usize::from(handle(&mut app, Msg::Input(TermEvent::FocusGained), 24).0);
+        draws += usize::from(handle(&mut app, Msg::Input(TermEvent::FocusLost), 24).0);
+        assert_eq!(draws, 0, "no-op inputs must not trigger any redraw");
+
+        // A real key press DOES request a redraw.
+        draws += usize::from(handle(&mut app, Msg::Input(TermEvent::Key(KeyEvent::new_with_kind(KeyCode::Char('a'), KeyModifiers::NONE, KeyEventKind::Press))), 24).0);
+        assert_eq!(draws, 1, "a key press must trigger a redraw");
+        assert_eq!(app.editor.text(), "a");
     }
 }

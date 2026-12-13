@@ -2831,6 +2831,43 @@ impl App {
         Vec::new()
     }
 
+    /// Mouse event handler that also reports whether any visible state changed (TUI-7).
+    pub fn on_mouse_changed(&mut self, m: MouseEvent, now: Instant) -> (bool, Vec<Action>) {
+        match m.kind {
+            crossterm::event::MouseEventKind::Moved => {
+                let old_hover = self.hover.clone();
+                let old_dialog = self.dialog.as_ref().and_then(dialog_selected);
+                let old_menu = self.menu.as_ref().map(|m| (m.selected, m.pinned));
+                let old_req = self.req.selected;
+                let old_skip = self.mouse_skip;
+                let actions = self.on_mouse(m, now);
+                let changed = !actions.is_empty()
+                    || self.hover != old_hover
+                    || self.dialog.as_ref().and_then(dialog_selected) != old_dialog
+                    || self.menu.as_ref().map(|m| (m.selected, m.pinned)) != old_menu
+                    || self.req.selected != old_req
+                    || self.mouse_skip != old_skip;
+                (changed, actions)
+            }
+            crossterm::event::MouseEventKind::Drag(_) | crossterm::event::MouseEventKind::Up(_)
+                if self.selection.is_none() && self.clicks.is_none() && self.dialog.is_none() =>
+            {
+                let actions = self.on_mouse(m, now);
+                let changed = !actions.is_empty() || self.selection.is_some() || self.clicks.is_some();
+                (changed, actions)
+            }
+            _ => (true, self.on_mouse(m, now)),
+        }
+    }
+
+    /// Key event handler that also reports whether any visible state changed (TUI-7).
+    pub fn on_key_changed(&mut self, key: KeyEvent, now: Instant, page: usize) -> (bool, Vec<Action>) {
+        if key.kind == KeyEventKind::Release {
+            return (false, Vec::new());
+        }
+        (true, self.on_key(key, now, page))
+    }
+
     /// Keys, as OpenCode binds them by default (`config/keybind.ts`), then the old TUI's that do not collide.
     pub fn on_key(&mut self, key: KeyEvent, now: Instant, page: usize) -> Vec<Action> {
         self.now = now;
@@ -4112,6 +4149,25 @@ pub fn utc_date(secs: i64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn dialog_selected(d: &Dialog) -> Option<usize> {
+    match d {
+        Dialog::Queue { selected }
+        | Dialog::Stash { selected }
+        | Dialog::Message { selected, .. }
+        | Dialog::Palette { selected, .. }
+        | Dialog::Skills { selected, .. }
+        | Dialog::Sessions { selected, .. }
+        | Dialog::Timeline { selected, .. }
+        | Dialog::Worktrees { selected, .. }
+        | Dialog::Permissions { selected, .. }
+        | Dialog::Accounts { selected, .. }
+        | Dialog::ModelPicker { selected, .. }
+        | Dialog::List { selected, .. } => Some(*selected),
+        Dialog::Provider(f) => Some(f.focus),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
