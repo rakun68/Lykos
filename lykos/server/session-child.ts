@@ -43,7 +43,7 @@ export type ToChild =
 /** What a session child sends the server. */
 export type FromChild =
   | { kind: "event"; data: EventData }
-  | { kind: "status"; status: SessionStatus; ledgerSessionId?: string; model?: string }
+  | { kind: "status"; status: SessionStatus; ledgerSessionId?: string; model?: string; title?: string | null }
   | { kind: "aside"; id: string; answer?: string; model?: string; error?: string }
   | { kind: "options"; id: string; options?: SessionOptions; error?: string }
   | { kind: "job"; id: string; result?: unknown; error?: string }
@@ -393,7 +393,13 @@ export async function runSessionChild(
         options = listOptions;
         ledgerSessionId = session.sessionId;
         releaseGit();
-        send({ kind: "status", status: "idle", ledgerSessionId: session.sessionId, model: opts.header.model });
+        send({
+          kind: "status",
+          status: "idle",
+          ledgerSessionId: session.sessionId,
+          model: opts.header.model,
+          ...(input.resume?.fork !== undefined ? { title: input.resume.fork.title ?? null } : {}),
+        });
         // The surface registered this session's skills and extension commands before it made the UI.
         emit({ type: "commands", commands: slashCandidates("/skill:").map((c) => ({ name: c.name, description: c.description, source: c.source })) });
         const ui = createEventUi(opts, session, { emit, status });

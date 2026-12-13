@@ -53,7 +53,7 @@ on the address cannot pose as the server. Each step has a 5 s deadline.
 | `server.shutdown` | | `{stopping: true}`; every connection is closed, every session child told to close |
 | `server.disconnect` | | `{closed}`: closes every connection except this one (tests drive reconnection with it) |
 | `sessions.list` | | `SessionSummary[]` |
-| `session.start` | `{cwd, model?, mode?, autoApprove?, trust?, origin?, resume?, fork?}` | `SessionSummary`. An untrusted workspace is refused unless `trust: true`. `resume` (a ledger session id) continues it as `lykos resume` does, `fork` as `lykos resume --fork`; a preflight that would need agreement (a rebuild cost, a moved working tree) is agreed to, so a resume asks nothing. A resume of a ledger session already open, or being opened, is refused |
+| `session.start` | `{cwd, model?, mode?, autoApprove?, trust?, origin?, resume?, fork?}` | `SessionSummary`. An untrusted workspace is refused unless `trust: true`. `resume` (a ledger session id or unique prefix; an ambiguous prefix is refused listing matches) continues it as `lykos resume` does, `fork` as `lykos resume --fork`; a preflight that would need agreement (a rebuild cost, a moved working tree) is agreed to, so a resume asks nothing. A resume of a ledger session already open, or being opened, is refused |
 | `session.prompt` | `{session, text}` | `{ok: true}` |
 | `session.interrupt` | `{session}` | `{ok: true}` |
 | `session.answer` | `{session, requestId, answer}` | `{ok: true}`: answers an approval or a question |
@@ -100,8 +100,8 @@ from what the server kept: the server builds no second queue for it.
 the summary the model is sent in place of what it cut, or the shake summary when `self-compact` shook out old tool results), `turn.end`, `transcript.reset` (a fork or a rewind continued in
 a successor, or an undo or a rewind in place: drop what the tab shows, the history follows), `transcript.replayed` (the
 history a reset announced has all been sent: what follows is new) and `commands` (the slash commands the session runs, `{name, description, source}`,
-sent once it has booted: what a client completes `/` from) and `prompt.set` (`{text}`: a prompt an undo or a
-rewind put back, for the client's prompt) and `jobs` (`{jobs: [{id, command, status, startedAt, exitCode?}], foreground: [{id, command}]}`, whole, whenever a job or a running shell call starts or ends). The types
+sent once it has booted: what a client completes `/` from) and `prompt.set` (`{text}`: a prompt an undo, a
+rewind, or a refused resume put back, for the client's prompt) and `jobs` (`{jobs: [{id, command, status, startedAt, exitCode?}], foreground: [{id, command}]}`, whole, whenever a job or a running shell call starts or ends). The types
 are `lykos/server/protocol.ts`; `crates/client/src/protocol.rs` mirrors them, and reads a type it
 does not know as `Unknown`.
 

@@ -151,6 +151,27 @@ describe("createAgentUi — streaming and HUD", () => {
     assert.notEqual(run.totals.cacheRead, run.totals.input);
   });
 
+  it("runFromSessionState includes priorUsage seeded from the ledger on resume (LIVE-5)", () => {
+    const state = freshState();
+    state.priorUsage = {
+      calls: 4,
+      costUsd: 0.25,
+      input: 1000,
+      output: 200,
+      cacheRead: 3000,
+      cacheWrite: 100,
+      reasoning: 50,
+    };
+    const run = runFromSessionState({ sessionId: "s", startedUtc: "2026-08-31T00:00:00Z", state });
+    assert.equal(run.totals.calls, 5);
+    assert.ok(run.totals.costUsd !== null && Math.abs(run.totals.costUsd - 0.26) < 1e-9, `expected 0.26, got ${run.totals.costUsd}`);
+    assert.equal(run.totals.input, 2000);
+    assert.equal(run.totals.output, 400);
+    assert.equal(run.totals.cacheRead, 12000);
+    assert.equal(run.totals.cacheWrite, 600);
+    assert.equal(run.totals.reasoning, 50);
+  });
+
   it("previewResult unwraps Engine content text blocks instead of stringifying raw JSON", () => {
     assert.equal(
       previewResult({ content: [{ type: "text", text: "line 1\nline 2" }], details: { exitCode: 0 } }),

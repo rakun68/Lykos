@@ -42,7 +42,7 @@ import { runPermissionsCommand } from "../gate/permissions-command.js";
 import { workspaceDiff, type DiffMode } from "../git/diff.js";
 import { createNamedWorktree, listNamedWorktrees, removeNamedWorktree } from "../git/worktree.js";
 import { resolveProject } from "../session/identity.js";
-import { type HistoryRow, archiveHistorySession, exportHistorySession, historyRows, historyRowsYielding, ledgerFor, projectRoot, renameHistorySession } from "./history.js";
+import { type HistoryRow, archiveHistorySession, exportHistorySession, historyRows, historyRowsYielding, ledgerFor, projectRoot, renameHistorySession, resolveResumeId } from "./history.js";
 import { engineAddress, ensureEngineDir, readOrCreateKey, type EngineAddress } from "./address.js";
 import type { ChildStartParams, FromChild, ToChild } from "./session-child.js";
 import type { DelegatedWatch } from "./watch.js";
@@ -634,7 +634,10 @@ export class EngineServer {
     if (this.stopping) throw new Error("the server is stopping");
     if (typeof params.cwd !== "string" || params.cwd === "") throw new Error("session.start needs cwd");
     const cwd = resolvePath(params.cwd);
-    const resume = typeof params.resume === "string" && params.resume !== "" && params.fork !== true ? params.resume : undefined;
+    const ledgerPath = ledgerPathOverride ?? ledgerFor(cwd);
+    const rawResume = typeof params.resume === "string" && params.resume !== "" ? params.resume : undefined;
+    const resolvedResume = rawResume !== undefined ? resolveResumeId(ledgerPath, rawResume) : undefined;
+    const resume = resolvedResume !== undefined && params.fork !== true ? resolvedResume : undefined;
     if (resume !== undefined) {
       const open = [...this.sessions.values()].find((s) => s.summary.ledgerSessionId === resume);
       if (open !== undefined || this.resuming.has(resume)) throw new Error(`session ${resume} is already open${open !== undefined ? ` (${open.summary.id})` : ""}`);
@@ -663,7 +666,6 @@ export class EngineServer {
       // A resume names its ledger session from the start, so a client finds its tab while the session still starts.
       ledgerSessionId: resume ?? null,
     };
-    const ledgerPath = ledgerPathOverride ?? ledgerFor(cwd);
     let exited!: () => void;
     const live: LiveSession = {
       summary,
@@ -678,7 +680,7 @@ export class EngineServer {
       cwd,
       trustSource,
       ledgerPath,
-      ...(typeof params.resume === "string" && params.resume !== "" ? { resume: params.resume } : {}),
+      ...(resolvedResume !== undefined ? { resume: resolvedResume } : {}),
       ...(params.fork === true ? { fork: true } : {}),
       ...(typeof params.model === "string" && params.model !== "" ? { model: params.model } : {}),
       ...(typeof params.mode === "string" ? { mode: params.mode as InteractionMode } : {}),
@@ -687,7 +689,16 @@ export class EngineServer {
     const ended = (): void => {
       for (const settle of live.asides.values()) settle({ kind: "aside", id: "", error: "the session ended" });
       live.asides.clear();
+      const held = live.held;
       live.held = undefined;
+      // BFR-12: if the session ended before becoming ready while holding prompts (e.g. a refused resume),
+      // hand them back to the client before closing so they return to the composer instead of being lost.
+      if (held !== undefined && !held.some((m) => m.kind === "close")) {
+        const prompts = held
+          .filter((m): m is Extract<ToChild, { kind: "prompt" }> => m.kind === "prompt" && m.text.trim() !== "")
+          .map((m) => m.text);
+        if (prompts.length > 0) this.emit(live, { type: "prompt.set", text: prompts.join("\n") });
+      }
       if (resume !== undefined) this.resuming.delete(resume);
       this.sessions.delete(id);
       if (live.summary.status !== "closed") this.setStatus(live, "closed");
@@ -862,9 +873,13 @@ export class EngineServer {
         return;
       case "status":
         if (msg.ledgerSessionId !== undefined) {
-          // A fork is a new ledger session, named by the first prompt typed into it (its row's brief), not by the
-          // parent's first prompt the tab was named after: it is named afresh. A rewind's rebuild keeps its id and name.
-          if (s.summary.ledgerSessionId !== null && s.summary.ledgerSessionId !== msg.ledgerSessionId) s.summary.title = null;
+          // BFR-9: a fork carries a title derived from its parent's title so tab and session list agree.
+          // A rewind's rebuild keeps its id and name; an untitled ledger switch resets the title to null.
+          if (msg.title !== undefined) {
+            s.summary.title = msg.title;
+          } else if (s.summary.ledgerSessionId !== null && s.summary.ledgerSessionId !== msg.ledgerSessionId) {
+            s.summary.title = null;
+          }
           s.summary.ledgerSessionId = msg.ledgerSessionId;
           this.resuming.delete(msg.ledgerSessionId);
         }

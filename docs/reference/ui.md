@@ -171,8 +171,10 @@ names the file.
   `ceil(chars / 4)` over streamed `message.delta` and `thinking.delta` Unicode characters and always
   marked with `~`), and `esc interrupt` (`esc again to interrupt` once armed, `esc cancel` while
   compacting), else the workspace; on the right, the live usage line (`N tokens · P% used`, triad and
-  cost) from the last `usage` event, which replaces the live stream count at turn end. Mini mode
-  (`--mini`) shares the same footer line.
+  cost) from the last `usage` event, which replaces the live stream count at turn end. A session emits
+  its initial `usage` event as soon as it is live (after boot, resume, fork or rebuild); a resumed
+  session's cost, tokens and call count include its earlier calls from the ledger (read once at boot),
+  while a fork starts its own totals at zero. Mini mode (`--mini`) shares the same footer line.
 
 - **Completion:** `/` at the start of the prompt lists the TUI's own commands, then the session's
   (from its `commands` event); `@` at the start or after a space lists the workspace's files

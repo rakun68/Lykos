@@ -115,6 +115,7 @@ import {
   startLiveCapture,
   subscribeStandaloneUsage,
   type BootedStandaloneSession,
+  type PriorSessionUsage,
   type StandaloneSessionState,
 } from "./session.js";
 import {
@@ -1859,7 +1860,7 @@ export interface ResumePlan {
    * `sessionId` is the fork's own, minted with the plan: a session continuing a plan boots with
    * `fork?.sessionId ?? fromSessionId`.
    */
-  fork?: { sessionId: string; turn?: number; records: readonly TranscriptRecord[] };
+  fork?: { sessionId: string; turn?: number; records: readonly TranscriptRecord[]; title?: string };
   /**
    * T264: the turn this process starts at, one past the highest in the transcript it continues, so a turn
    * number names one turn across the session's processes. Absent, it starts at 0, as before T264.
@@ -2343,6 +2344,46 @@ function interactiveIngestOpts(opts: InteractiveIngestInput): IngestOpts {
 }
 
 /**
+ * LIVE-5: reads a resumed session's earlier call totals from the ledger once at boot,
+ * so live session cost, tokens and call counts continue where the earlier process left off.
+ */
+export function loadPriorSessionUsage(ledger: Ledger, sessionId: string): PriorSessionUsage | undefined {
+  const row = ledger.db
+    .prepare(
+      `SELECT COUNT(*) AS calls,
+              COALESCE(SUM(cost_usd), 0) AS cost_usd,
+              COALESCE(SUM(input_tokens), 0) AS input_tokens,
+              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+              COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+              COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens
+         FROM calls
+        WHERE session_id = ?`,
+    )
+    .get(sessionId) as
+    | {
+        calls: number;
+        cost_usd: number;
+        input_tokens: number;
+        output_tokens: number;
+        cache_read_tokens: number;
+        cache_write_tokens: number;
+        reasoning_tokens: number;
+      }
+    | undefined;
+  if (!row || row.calls <= 0) return undefined;
+  return {
+    calls: row.calls,
+    costUsd: row.cost_usd,
+    input: row.input_tokens,
+    output: row.output_tokens,
+    cacheRead: row.cache_read_tokens,
+    cacheWrite: row.cache_write_tokens,
+    reasoning: row.reasoning_tokens,
+  };
+}
+
+/**
  * T238: the interactive session's row, written once capture has started and before anything runs, so a
  * session killed before its ingest is a row that can be found and resumed.
  */
@@ -2380,6 +2421,12 @@ export async function writeInteractiveBootRow(
       own: opts.session.sessionId,
       ...(ingestOpts.liveTranscript !== undefined ? { ownTranscript: ingestOpts.liveTranscript } : {}),
     });
+    // LIVE-5: a resumed session's totals include its earlier calls from the ledger (read once at boot).
+    // A fork starts its own totals at zero.
+    if (opts.resume !== undefined && opts.resume.fork === undefined) {
+      const prior = loadPriorSessionUsage(ledger, opts.session.sessionId);
+      if (prior !== undefined) opts.state.priorUsage = prior;
+    }
     const sessionId = opts.session.sessionId;
     opts.state.onCall = (call) => appendCallJournal(opts.ledgerPath, sessionId, call);
   } finally {

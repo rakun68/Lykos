@@ -358,6 +358,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       : {}),
   });
 
+  const sessionLabel = input.label ?? input.resume?.fork?.title;
   await writeInteractiveBootRow({
     booted,
     session,
@@ -367,7 +368,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     config,
     cwd,
     ledgerPath,
-    ...(input.label !== undefined ? { label: input.label } : {}),
+    ...(sessionLabel !== undefined ? { label: sessionLabel } : {}),
     ...(recorder !== undefined ? { recorder } : {}),
     ...(input.resume !== undefined ? { resume: input.resume } : {}),
     ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
@@ -422,6 +423,9 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
   const unsubUi = session.subscribe
     ? ui.attach({ subscribe: (fn) => session.subscribe!((ev) => fn(ev as import("./s0.js").StreamEvent)) }, () => state)
     : undefined;
+  // BFR-10: send initial usage/HUD as soon as the session is live, so a fresh, resumed, forked or rebuilt
+  // session populates the footer immediately instead of waiting for the first turn to end.
+  if (input.createUi !== undefined) ui.writeHud(state, session.sessionId);
 
   // Avoid re-injecting duplicate specialist/mode boilerplate when already stated in
   // the replayed transcript or already included inside `booted.specialistMessage`.
@@ -618,7 +622,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     config,
     cwd,
     ledgerPath,
-    label: input.label,
+    label: sessionLabel,
     askOutcome: input.askOutcome,
     ...(input.trustSource !== undefined ? { trustSource: input.trustSource } : {}),
     ...(input.resume !== undefined ? { resume: input.resume } : {}),

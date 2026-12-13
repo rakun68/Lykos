@@ -109,6 +109,21 @@ export interface ResumeOptions {
 
 export type { LaunchInput, LaunchResult };
 
+const FORK_TITLE_SUFFIX = /^(.*)\s+\(fork #(\d+)\)$/;
+
+/** Names a fork from its parent's title, matching OpenCode's `(fork #N)` convention (BFR-9). */
+export function forkTitle(parentTitle: string | null | undefined): string | undefined {
+  const trimmed = parentTitle?.trim();
+  if (!trimmed) return undefined;
+  const match = FORK_TITLE_SUFFIX.exec(trimmed);
+  if (match) {
+    const base = match[1]!.trim();
+    const next = Number(match[2]) + 1;
+    return base ? `${base} (fork #${next})` : undefined;
+  }
+  return `${trimmed} (fork #1)`;
+}
+
 /**
  * Resolves a session id or unique prefix, the same way `lykos show` does.
  * Kept here rather than shared because the failure messages differ: `show`
@@ -339,13 +354,21 @@ async function resumeOnce(
     }
 
     const identity = ledger.db
-      .prepare(`SELECT task_id, project_id, model, execution_shape, parent_session_id FROM sessions WHERE id = ?`)
+      .prepare(
+        `SELECT s.task_id, s.project_id, s.model, s.execution_shape, s.parent_session_id,
+                s.brief, t.brief AS task_brief
+           FROM sessions s
+           LEFT JOIN tasks t ON t.id = s.task_id
+          WHERE s.id = ?`,
+      )
       .get(sessionId) as {
       task_id: string | null;
       project_id: string | null;
       model: string | null;
       execution_shape: string | null;
       parent_session_id: string | null;
+      brief: string | null;
+      task_brief: string | null;
     };
     // The full path (`provider/model`) when one was recorded: the row's bare id can resolve to another provider.
     const recordedModel = sessionModelPath(ledger, sessionId) ?? qualifiedModel(ledger, sessionId, identity?.model ?? null, readSessionMeta(ledgerPath, sessionId)?.model);
@@ -401,10 +424,13 @@ async function resumeOnce(
     if (opts?.inputText !== undefined) plan.inputText = opts.inputText;
     if (opts?.fork === true) {
       // T266: the parent's task is kept, so the task's cost sums both sessions.
+      // BFR-9: title the fork from its parent's title so the tab and session list agree.
+      const title = forkTitle(identity.brief ?? identity.task_brief);
       plan.fork = {
         sessionId: randomUUID(),
         ...(pre.branch?.turn !== undefined ? { turn: pre.branch.turn } : {}),
         records: pre.branch?.records ?? [],
+        ...(title !== undefined ? { title } : {}),
       };
     }
     // A substitute model is always the caller's explicit choice — the
