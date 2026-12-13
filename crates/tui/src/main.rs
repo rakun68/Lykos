@@ -209,16 +209,20 @@ fn run(args: Args) -> io::Result<()> {
     })?;
     let (act_tx, act_rx) = mpsc::channel::<Action>();
     let opts = Options::from_env("lykos-tui")?;
+    let cancel = Arc::new(AtomicBool::new(false));
     let side = (opts.clone(), tx.clone(), args.cwd.clone());
     let term_tx = std::sync::Mutex::new(tx.clone());
     // Interrupts and answers go on a connection of their own: one slow request on the main worker (a session waking
     // for its options, a job call) must never hold the way out of a turn or the answer to another tab's approval.
     let (urgent_tx, urgent_rx) = mpsc::channel::<Action>();
     {
-        let (opts, tx) = (opts.clone(), tx.clone());
-        thread::Builder::new().name("lykos-urgent".into()).spawn(move || urgent(opts, urgent_rx, tx))?;
+        let (opts, tx, cancel) = (opts.clone(), tx.clone(), cancel.clone());
+        thread::Builder::new().name("lykos-urgent".into()).spawn(move || urgent(opts, urgent_rx, tx, cancel))?;
     }
-    thread::Builder::new().name("lykos-requests".into()).spawn(move || requests(opts, args, act_rx, tx))?;
+    {
+        let cancel = cancel.clone();
+        thread::Builder::new().name("lykos-requests".into()).spawn(move || requests(opts, args, act_rx, tx, cancel))?;
+    }
 
     let sink: terminal::Sink = Arc::new(move |id, data| {
         if let Ok(t) = term_tx.lock() {
@@ -242,21 +246,32 @@ fn run(args: Args) -> io::Result<()> {
         };
         let mut actions = Vec::new();
         let mut quit = false;
+        let mut dirty = false;
         for msg in first.into_iter().chain(std::iter::from_fn(|| rx.try_recv().ok())) {
             if let Msg::Input(TermEvent::Resize(w, h)) = msg {
                 term.resize(w, h);
+                dirty = true;
                 continue;
             }
             app.input_cols = view::input_cols(&app, term.screen().0);
-            actions.extend(handle(&mut app, msg, term.size().1 as usize));
+            let (changed, acts) = handle(&mut app, msg, term.size().1 as usize);
+            dirty |= changed;
+            actions.extend(acts);
         }
         if app.animating() && last_tick.elapsed() >= TICK {
             actions.extend(app.on_tick(Instant::now()));
             last_tick = Instant::now();
+            dirty = true;
+        }
+        if !actions.is_empty() {
+            dirty = true;
         }
         for a in actions {
             match a {
-                Action::Quit => quit = true,
+                Action::Quit => {
+                    cancel.store(true, Ordering::Relaxed);
+                    quit = true;
+                }
                 Action::Copy(text) => copy(&mut term, &text),
                 Action::OpenUrl(url) => open_url(&url),
                 Action::ListFiles(dir) => {
@@ -316,6 +331,9 @@ fn run(args: Args) -> io::Result<()> {
             set_title(&mut term, &want);
             title = want;
         }
+        if !dirty {
+            continue;
+        }
         frame(&mut term, &app, &mut mini)?;
     }
     if !title.is_empty() {
@@ -370,56 +388,76 @@ fn exit_splash(term: &mut Terminal<io::Stdout>, app: &App) {
     let _ = w.flush();
 }
 
-fn handle(app: &mut App, msg: Msg, height: usize) -> Vec<Action> {
+fn handle(app: &mut App, msg: Msg, height: usize) -> (bool, Vec<Action>) {
     match msg {
-        Msg::Input(TermEvent::Key(k)) => app.on_key(k, Instant::now(), (height / 2).max(1)),
-        Msg::Input(TermEvent::Paste(text)) => app.on_paste(&text),
-        Msg::Paste { text, after, full } => app.on_paste_read(&text, after, full),
-        Msg::Input(TermEvent::Mouse(m)) => app.on_mouse(m, Instant::now()),
-        Msg::Input(_) => Vec::new(),
-        Msg::Server(Update::Event(e)) => app.on_event(&e),
+        Msg::Input(TermEvent::Key(k)) => app.on_key_changed(k, Instant::now(), (height / 2).max(1)),
+        Msg::Input(TermEvent::Paste(text)) => (true, app.on_paste(&text)),
+        Msg::Paste { text, after, full } => (true, app.on_paste_read(&text, after, full)),
+        Msg::Input(TermEvent::Mouse(m)) => app.on_mouse_changed(m, Instant::now()),
+        Msg::Input(_) => (false, Vec::new()),
+        Msg::Server(Update::Event(e)) => (true, app.on_event(&e)),
+        Msg::Server(Update::Malformed(m)) => {
+            app.toast(app::ToastKind::Error, m);
+            (true, Vec::new())
+        }
         Msg::Server(Update::Disconnected(m)) => {
             app.link = Link::Lost(format!("lost the engine server ({m}); reconnecting"));
-            Vec::new()
+            (true, Vec::new())
         }
-        Msg::Server(Update::Reconnected) | Msg::Connected => app.connected(),
+        Msg::Server(Update::Reconnected) | Msg::Connected => (true, app.connected()),
         Msg::Stale => {
             app.stale_server();
-            Vec::new()
+            (true, Vec::new())
         }
         Msg::ConnectFailed(m) => {
             app.link = Link::Failed(format!("cannot reach the engine server: {m}"));
-            Vec::new()
+            (true, Vec::new())
         }
-        Msg::Started(id) => app.started(id),
+        Msg::Started(id) => (true, app.started(id)),
         Msg::Failed(m, text) => {
             app.failed(m, text);
-            Vec::new()
+            (true, Vec::new())
         }
-        Msg::Files(dir, files) => app.on_files(dir, files),
+        Msg::Files(dir, files) => (true, app.on_files(dir, files)),
         Msg::Aside(session, question, answer) => {
             app.on_aside(session, question, answer);
-            Vec::new()
+            (true, Vec::new())
         }
         Msg::Keybinds(result) => {
             if let Ok(v) = &result {
                 remember_settings(&app.cwd, v);
+            } else if let Err(e) = &result {
+                if e.contains("timed out") {
+                    app.toast(app::ToastKind::Error, e.clone());
+                }
             }
             app.on_config(result);
-            Vec::new()
+            (true, Vec::new())
         }
         Msg::Options(result) => {
+            if let Err(e) = &result {
+                if e.contains("timed out") {
+                    app.toast(app::ToastKind::Error, e.clone());
+                }
+            }
             app.on_options(result);
-            Vec::new()
+            (true, Vec::new())
         }
-        Msg::Reply(then, result) => app.on_reply(then, result),
+        Msg::Reply(then, result) => {
+            if let Err(e) = &result {
+                if e.contains("timed out") {
+                    app.toast(app::ToastKind::Error, e.clone());
+                }
+            }
+            (true, app.on_reply(then, result))
+        }
         Msg::Term(id, Some(bytes)) => {
             app.terms.output(id, &bytes);
-            Vec::new()
+            (true, Vec::new())
         }
         Msg::Term(id, None) => {
             app.terms.exited(id);
-            Vec::new()
+            (true, Vec::new())
         }
     }
 }
@@ -580,8 +618,10 @@ fn external_editor(input: &Input, text: &str) -> (Option<String>, Option<String>
         thread::sleep(Duration::from_millis(5));
     }
     lykos_term::suspend();
-    let mut parts = cmd.split_whitespace();
-    let status = std::process::Command::new(parts.next().unwrap_or_default()).args(parts).arg(&path).status();
+    let status = match parse_editor_command(&cmd, cfg!(windows)) {
+        Some((prog, args)) => std::process::Command::new(resolve_editor_program(prog)).args(args).arg(&path).status(),
+        None => Err(io::Error::new(io::ErrorKind::InvalidInput, "empty editor command")),
+    };
     let _ = lykos_term::resume();
     input.pause.store(false, Ordering::SeqCst);
     let result = match status {
@@ -595,7 +635,8 @@ fn external_editor(input: &Input, text: &str) -> (Option<String>, Option<String>
 
 /// Interrupts and answers, on their own connection, made at the first one (the request thread has started the server
 /// by then).
-fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>) {
+fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>, cancel: Arc<AtomicBool>) {
+    let timeout = opts.request_timeout;
     let mut client: Option<Client> = None;
     for action in actions {
         let (method, params) = match &action {
@@ -604,9 +645,9 @@ fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>) {
             _ => continue,
         };
         let res = match client.as_mut() {
-            Some(c) => c.request(method, params),
+            Some(c) => c.request_with(method, params, timeout, Some(&cancel)),
             None => Client::connect(opts.clone()).and_then(|mut c| {
-                let r = c.request(method, params);
+                let r = c.request_with(method, params, timeout, Some(&cancel));
                 client = Some(c);
                 r
             }),
@@ -620,7 +661,8 @@ fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>) {
 }
 
 /// The request thread: connects (starting a server when none runs), follows events, then sends each action.
-fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg>) {
+fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg>, cancel: Arc<AtomicBool>) {
+    let timeout = opts.request_timeout;
     let mut client = match Client::connect(opts) {
         Ok(c) => c,
         Err(e) => {
@@ -635,7 +677,7 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
     if client.welcome.stale {
         let _ = tx.send(Msg::Stale);
     }
-    let keybinds = client.request("config.keybinds", json!({ "cwd": args.cwd })).map_err(|e| e.to_string());
+    let keybinds = client.request_with("config.keybinds", json!({ "cwd": args.cwd }), timeout, Some(&cancel)).map_err(|e| e.to_string());
     let _ = tx.send(Msg::Keybinds(keybinds));
     let mut trust = args.trust;
     for action in actions {
@@ -648,20 +690,20 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
                 if trust {
                     p["trust"] = Value::Bool(true);
                 }
-                client.request("session.start", p).map(|v| Msg::Started(v["id"].as_str().unwrap_or_default().to_string()))
+                client.request_with("session.start", p, timeout, Some(&cancel)).map(|v| Msg::Started(v["id"].as_str().unwrap_or_default().to_string()))
             }
-            Action::Prompt { session, text } => client.request("session.prompt", json!({ "session": session, "text": text })).map(|_| Msg::Connected),
-            Action::Interrupt { session } => client.request("session.interrupt", json!({ "session": session })).map(|_| Msg::Connected),
-            Action::Answer { session, request_id, answer } => client.request("session.answer", json!({ "session": session, "requestId": request_id, "answer": answer })).map(|_| Msg::Connected),
+            Action::Prompt { session, text } => client.request_with("session.prompt", json!({ "session": session, "text": text }), timeout, Some(&cancel)).map(|_| Msg::Connected),
+            Action::Interrupt { session } => client.request_with("session.interrupt", json!({ "session": session }), timeout, Some(&cancel)).map(|_| Msg::Connected),
+            Action::Answer { session, request_id, answer } => client.request_with("session.answer", json!({ "session": session, "requestId": request_id, "answer": answer }), timeout, Some(&cancel)).map(|_| Msg::Connected),
             Action::Options { session, wake } => Ok(Msg::Options(
-                client.request("session.options", json!({ "session": session, "wake": wake })).map_err(|e| e.to_string()).and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())),
+                client.request_with("session.options", json!({ "session": session, "wake": wake }), timeout, Some(&cancel)).map_err(|e| e.to_string()).and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())),
             )),
             Action::Call { method, params, then } => {
                 let mut params = params.clone();
                 if *method == "session.start" && trust {
                     params["trust"] = Value::Bool(true);
                 }
-                let res = client.request(method, params).map_err(|e| e.to_string());
+                let res = client.request_with(method, params, timeout, Some(&cancel)).map_err(|e| e.to_string());
                 if *method == "workspace.trust" && res.is_ok() {
                     trust = true;
                 }
@@ -787,5 +829,213 @@ fn bench(app: &mut App, term: &mut Terminal<io::Stdout>) {
     if let Ok(path) = std::env::var("BENCH_OUT") {
         let text: Vec<String> = times.iter().map(|t| t.to_string()).collect();
         let _ = std::fs::write(path, text.join("\n"));
+    }
+}
+
+/// Splits `$VISUAL` / `$EDITOR` into `(program, args)` respecting quotes and platform escaping.
+fn parse_editor_command(cmd: &str, windows: bool) -> Option<(String, Vec<String>)> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if windows && !trimmed.contains(['"', '\'']) && std::path::Path::new(trimmed).is_file() {
+        return Some((trimmed.to_string(), Vec::new()));
+    }
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = trimmed.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if ch == '\'' {
+                    quote = None;
+                } else {
+                    cur.push(ch);
+                }
+            }
+            Some('"') => {
+                if ch == '"' {
+                    quote = None;
+                } else if ch == '\\' {
+                    if windows {
+                        // Windows rules: 2n backslashes before `"` -> n backslashes + end quote;
+                        // 2n+1 backslashes before `"` -> n backslashes + literal `"`; else literal.
+                        let mut slashes = 1usize;
+                        while chars.peek() == Some(&'\\') {
+                            chars.next();
+                            slashes += 1;
+                        }
+                        if chars.peek() == Some(&'"') {
+                            for _ in 0..slashes / 2 {
+                                cur.push('\\');
+                            }
+                            if slashes % 2 == 1 {
+                                chars.next();
+                                cur.push('"');
+                            }
+                        } else {
+                            for _ in 0..slashes {
+                                cur.push('\\');
+                            }
+                        }
+                    } else if let Some(&next) = chars.peek() {
+                        if matches!(next, '"' | '\\' | '$' | '`') {
+                            cur.push(chars.next().unwrap());
+                        } else {
+                            cur.push('\\');
+                        }
+                    } else {
+                        cur.push('\\');
+                    }
+                } else {
+                    cur.push(ch);
+                }
+            }
+            Some(_) => unreachable!(),
+            None => match ch {
+                c if c.is_whitespace() => {
+                    if in_token {
+                        args.push(std::mem::take(&mut cur));
+                        in_token = false;
+                    }
+                }
+                '\'' | '"' => {
+                    quote = Some(ch);
+                    in_token = true;
+                }
+                '\\' if !windows => {
+                    in_token = true;
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    } else {
+                        cur.push('\\');
+                    }
+                }
+                '\\' if windows => {
+                    in_token = true;
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                        cur.push('"');
+                    } else {
+                        cur.push('\\');
+                    }
+                }
+                _ => {
+                    in_token = true;
+                    cur.push(ch);
+                }
+            },
+        }
+    }
+    if in_token {
+        args.push(cur);
+    }
+    let mut it = args.into_iter();
+    let prog = it.next()?;
+    Some((prog, it.collect()))
+}
+
+/// On Windows, `CreateProcess` does not resolve `.cmd`/`.bat` shims (like VS Code's `code.cmd`) when the
+/// extension is omitted. Resolve an extensionless program to `.cmd`/`.bat` when no `.exe` matches.
+fn resolve_editor_program(prog: String) -> String {
+    #[cfg(windows)]
+    {
+        let p = std::path::Path::new(&prog);
+        if p.extension().is_none() {
+            if prog.contains(['\\', '/']) {
+                if !std::path::Path::new(&format!("{prog}.exe")).is_file() {
+                    for ext in ["cmd", "bat"] {
+                        let cand = format!("{prog}.{ext}");
+                        if std::path::Path::new(&cand).is_file() {
+                            return cand;
+                        }
+                    }
+                }
+            } else if let Some(path_var) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&path_var) {
+                    if dir.join(format!("{prog}.exe")).is_file() {
+                        return prog;
+                    }
+                    for ext in ["cmd", "bat"] {
+                        let cand = dir.join(format!("{prog}.{ext}"));
+                        if cand.is_file() {
+                            return cand.to_string_lossy().into_owned();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    prog
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_editor_command_respects_quotes_and_windows_paths() {
+        assert_eq!(
+            parse_editor_command(r#""C:\Program Files\Microsoft VS Code\bin\code.exe" --wait"#, true),
+            Some((r"C:\Program Files\Microsoft VS Code\bin\code.exe".into(), vec!["--wait".into()])),
+        );
+        assert_eq!(
+            parse_editor_command("vim -c 'set tw=80'", true),
+            Some(("vim".into(), vec!["-c".into(), "set tw=80".into()])),
+        );
+        assert_eq!(
+            parse_editor_command("vim -c 'set tw=80'", false),
+            Some(("vim".into(), vec!["-c".into(), "set tw=80".into()])),
+        );
+        assert_eq!(
+            parse_editor_command(r#"code --goto "my file.rs""#, false),
+            Some(("code".into(), vec!["--goto".into(), "my file.rs".into()])),
+        );
+        assert_eq!(
+            parse_editor_command(r"my\ editor --wait", false),
+            Some(("my editor".into(), vec!["--wait".into()])),
+        );
+        assert_eq!(
+            parse_editor_command(r"C:\tools\vim.exe -u NONE", true),
+            Some((r"C:\tools\vim.exe".into(), vec!["-u".into(), "NONE".into()])),
+        );
+        assert_eq!(parse_editor_command("   ", true), None);
+    }
+
+    #[test]
+    fn request_timeout_surfaces_as_error_toast() {
+        let mut app = App::new("/w".into());
+        let (dirty, _) = handle(&mut app, Msg::Failed("request 'session.prompt' timed out after 30s".into(), Some("hello".into())), 24);
+        assert!(dirty);
+        assert!(
+            app.toasts.iter().any(|t| t.kind == app::ToastKind::Error && t.text.contains("timed out")),
+            "timeout must surface as an error toast: {:?}",
+            app.toasts
+        );
+        assert_eq!(app.editor.text(), "hello", "timed-out prompt is restored to the editor");
+    }
+
+    #[test]
+    fn noop_inputs_do_not_request_a_redraw() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
+        let mut app = App::new("/w".into());
+        let mut draws = 0usize;
+        // Windows key release changes nothing -> 0 draws.
+        draws += usize::from(handle(&mut app, Msg::Input(TermEvent::Key(KeyEvent::new_with_kind(KeyCode::Char('a'), KeyModifiers::NONE, KeyEventKind::Release))), 24).0);
+        // Mouse motion across non-link areas changes nothing -> 0 draws.
+        for col in 0..30 {
+            draws += usize::from(handle(&mut app, Msg::Input(TermEvent::Mouse(MouseEvent { kind: MouseEventKind::Moved, column: col, row: 5, modifiers: KeyModifiers::NONE })), 24).0);
+        }
+        // Focus events change nothing -> 0 draws.
+        draws += usize::from(handle(&mut app, Msg::Input(TermEvent::FocusGained), 24).0);
+        draws += usize::from(handle(&mut app, Msg::Input(TermEvent::FocusLost), 24).0);
+        assert_eq!(draws, 0, "no-op inputs must not trigger any redraw");
+
+        // A real key press DOES request a redraw.
+        draws += usize::from(handle(&mut app, Msg::Input(TermEvent::Key(KeyEvent::new_with_kind(KeyCode::Char('a'), KeyModifiers::NONE, KeyEventKind::Press))), 24).0);
+        assert_eq!(draws, 1, "a key press must trigger a redraw");
+        assert_eq!(app.editor.text(), "a");
     }
 }

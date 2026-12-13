@@ -80,80 +80,182 @@ fn with(s: Style, attr: Attr) -> Style {
     Style { attr: s.attr.with(attr), ..s }
 }
 
-/// `text`'s rows at `width` columns.
-pub fn render(text: &str, width: usize) -> Vec<Vec<Span>> {
+#[cfg(test)]
+thread_local! {
+    static PARSED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub fn reset_parsed_bytes() {
+    PARSED_BYTES.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub fn parsed_bytes() -> usize {
+    PARSED_BYTES.with(|c| c.get())
+}
+
+/// Result of rendering a streaming markdown slice: the prefix whose blocks are closed and won't change as more
+/// text arrives, plus the still-open tail.
+pub struct StreamingRender {
+    /// Byte length in the input `text` of the settled prefix (always at a char boundary after `\n`, or 0).
+    pub settled_bytes: usize,
+    pub settled: Vec<Vec<Span>>,
+    pub open: Vec<Vec<Span>>,
+}
+
+struct LineSlice<'a> {
+    raw: std::borrow::Cow<'a, str>,
+    end_after_nl: usize,
+    has_nl: bool,
+}
+
+fn split_lines(text: &str) -> Vec<LineSlice<'_>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (idx, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            let line_end = if idx > start && text.as_bytes()[idx - 1] == b'\r' { idx - 1 } else { idx };
+            let slice = &text[start..line_end];
+            let raw = if slice.contains('\t') { slice.replace('\t', "    ").into() } else { slice.into() };
+            out.push(LineSlice { raw, end_after_nl: idx + 1, has_nl: true });
+            start = idx + 1;
+        }
+    }
+    let slice = &text[start..];
+    let raw = if slice.contains('\t') { slice.replace('\t', "    ").into() } else { slice.into() };
+    out.push(LineSlice { raw, end_after_nl: text.len(), has_nl: false });
+    out
+}
+
+/// Renders `text` at `width` columns, splitting closed prefix blocks from the still-open tail so a streaming
+/// reply can cache the settled prefix and re-parse only the open tail on later deltas.
+pub fn render_streaming(text: &str, width: usize) -> StreamingRender {
+    #[cfg(test)]
+    PARSED_BYTES.with(|c| c.set(c.get() + text.len()));
     let width = width.max(8);
     let l = look();
-    // A reply streams in and is laid out again each frame: copy it only when there is something to replace.
-    let text: std::borrow::Cow<str> = if text.contains(['\r', '\t']) { text.replace("\r\n", "\n").replace('\t', "    ").into() } else { text.into() };
-    let lines: Vec<&str> = text.split('\n').collect();
-    let mut out: Vec<Vec<Span>> = Vec::new();
+    let lines = split_lines(text);
+    let n = lines.len();
+    let mut settled: Vec<Vec<Span>> = Vec::new();
+    let mut open: Vec<Vec<Span>> = Vec::new();
+    let mut settled_bytes = 0usize;
+    let mut still_settling = true;
     let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
+    while i < n {
+        let line: &str = &lines[i].raw;
         let t = line.trim_start();
         let lead = line.len() - t.len();
         // A fenced code block, to its closing fence or the end (a block still streaming).
         if let Some((fence, lang)) = fence_open(t) {
-            let mut body = Vec::new();
+            let mut body: Vec<&str> = Vec::new();
+            let mut closed_at: Option<usize> = None;
             i += 1;
-            while i < lines.len() {
-                let u = lines[i].trim();
+            while i < n {
+                let u = lines[i].raw.trim();
                 if u.starts_with(&fence) && u.chars().all(|ch| fence.starts_with(ch)) {
+                    closed_at = Some(i);
                     i += 1;
                     break;
                 }
-                body.push(strip_lead(lines[i], lead));
+                body.push(strip_lead(&lines[i].raw, lead));
                 i += 1;
             }
-            code_block(&body, &lang, width, &l, &mut out);
+            let block_settled = still_settling && closed_at.is_some_and(|k| lines[k].has_nl);
+            if block_settled {
+                settled_bytes = lines[closed_at.unwrap()].end_after_nl;
+                code_block(&body, &lang, width, &l, &mut settled);
+            } else {
+                still_settling = false;
+                code_block(&body, &lang, width, &l, &mut open);
+            }
             continue;
         }
         // Display math: `$$ … $$` or `\[ … \]`, on one line or several.
         if let Some(close) = if t.starts_with("$$") { Some("$$") } else if t.starts_with("\\[") { Some("\\]") } else { None } {
             let after = &t[2..];
             let mut body = String::new();
+            let mut closed_at: Option<usize> = None;
             if let Some(end) = after.find(close) {
                 body.push_str(&after[..end]);
+                closed_at = Some(i);
                 i += 1;
             } else {
                 body.push_str(after);
                 i += 1;
-                while i < lines.len() {
-                    if let Some(end) = lines[i].find(close) {
+                while i < n {
+                    if let Some(end) = lines[i].raw.find(close) {
                         body.push('\n');
-                        body.push_str(&lines[i][..end]);
+                        body.push_str(&lines[i].raw[..end]);
+                        closed_at = Some(i);
                         i += 1;
                         break;
                     }
                     body.push('\n');
-                    body.push_str(lines[i]);
+                    body.push_str(&lines[i].raw);
                     i += 1;
                 }
             }
-            math_block(&body, width, &l, &mut out);
+            let block_settled = still_settling && closed_at.is_some_and(|k| lines[k].has_nl);
+            if block_settled {
+                settled_bytes = lines[closed_at.unwrap()].end_after_nl;
+                math_block(&body, width, &l, &mut settled);
+            } else {
+                still_settling = false;
+                math_block(&body, width, &l, &mut open);
+            }
             continue;
         }
         // A table: a row of cells, then a row of dashes.
-        if t.contains('|') && lines.get(i + 1).is_some_and(|n| is_table_rule(n)) {
+        if t.contains('|') && lines.get(i + 1).is_some_and(|next| is_table_rule(&next.raw)) {
             let mut rows = vec![cells(t)];
-            let aligns: Vec<Align> = cells(lines[i + 1].trim()).iter().map(|c| align_of(c)).collect();
+            let aligns: Vec<Align> = cells(lines[i + 1].raw.trim()).iter().map(|c| align_of(c)).collect();
             i += 2;
-            while i < lines.len() && lines[i].contains('|') && !lines[i].trim().is_empty() {
-                rows.push(cells(lines[i].trim()));
+            while i < n && lines[i].raw.contains('|') && !lines[i].raw.trim().is_empty() {
+                rows.push(cells(lines[i].raw.trim()));
                 i += 1;
             }
-            table(&rows, &aligns, width, &l, &mut out);
+            // A table is settled once a complete non-table line follows it (so no new row can extend it).
+            let block_settled = still_settling && i + 1 < n;
+            if block_settled {
+                settled_bytes = lines[i - 1].end_after_nl;
+                table(&rows, &aligns, width, &l, &mut settled);
+            } else {
+                still_settling = false;
+                table(&rows, &aligns, width, &l, &mut open);
+            }
             continue;
         }
+        let line_idx = i;
         i += 1;
         if t.is_empty() {
-            out.push(Vec::new());
+            if still_settling && lines[line_idx].has_nl {
+                settled_bytes = lines[line_idx].end_after_nl;
+                settled.push(Vec::new());
+            } else {
+                still_settling = false;
+                open.push(Vec::new());
+            }
             continue;
         }
-        block_line(line, width, &l, &mut out);
+        // A line containing `|` could become a table header if the next line (still streaming) turns out to be a rule.
+        let line_settled = still_settling && lines[line_idx].has_nl && (!line.contains('|') || line_idx + 2 < n);
+        if line_settled {
+            settled_bytes = lines[line_idx].end_after_nl;
+            block_line(line, width, &l, &mut settled);
+        } else {
+            still_settling = false;
+            block_line(line, width, &l, &mut open);
+        }
     }
-    out
+    StreamingRender { settled_bytes, settled, open }
+}
+
+/// `text`'s rows at `width` columns.
+pub fn render(text: &str, width: usize) -> Vec<Vec<Span>> {
+    let mut r = render_streaming(text, width);
+    r.settled.extend(r.open);
+    r.settled
 }
 
 /// One line that is not part of a code block, a formula or a table.

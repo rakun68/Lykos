@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::address::{engine_dir, engine_path, read_key};
@@ -25,6 +26,8 @@ pub struct Options {
     pub protocol: u32,
     /// How long a started server has to begin listening.
     pub start_timeout: Duration,
+    /// How long a single RPC request waits for its answer before timing out.
+    pub request_timeout: Duration,
 }
 
 impl Options {
@@ -41,7 +44,14 @@ impl Options {
                     vec!["lykos".into(), "serve".into()]
                 }
             });
-        Ok(Options { dir: engine_dir()?, serve, name: name.into(), protocol: PROTOCOL_VERSION, start_timeout: Duration::from_secs(20) })
+        Ok(Options {
+            dir: engine_dir()?,
+            serve,
+            name: name.into(),
+            protocol: PROTOCOL_VERSION,
+            start_timeout: Duration::from_secs(20),
+            request_timeout: Duration::from_secs(30),
+        })
     }
 }
 
@@ -103,7 +113,7 @@ pub fn connect_or_start(opts: &Options) -> Result<(Conn, Welcome, bool)> {
 
 pub struct Client {
     opts: Options,
-    conn: Conn,
+    conn: Option<Conn>,
     pub welcome: Welcome,
     pub started: bool,
     next_id: u64,
@@ -112,30 +122,41 @@ pub struct Client {
 impl Client {
     pub fn connect(opts: Options) -> Result<Client> {
         let (conn, welcome, started) = connect_or_start(&opts)?;
-        Ok(Client { opts, conn, welcome, started, next_id: 1 })
+        Ok(Client { opts, conn: Some(conn), welcome, started, next_id: 1 })
     }
 
-    /// One request and its response. The request connection never subscribes, so nothing else arrives on it.
+    /// One request and its response, bounded by `opts.request_timeout`. The request connection never subscribes, so
+    /// nothing else arrives on it.
     ///
     /// A connection that broke (the server restarted, or exited idle and a new one started) is replaced: a request
     /// whose write failed never reached the server and is sent again on the new connection. One whose write went
-    /// through and whose answer was lost is not resent, since it may have run: the caller sees the error, and the
-    /// next request goes out on a new connection.
+    /// through and whose answer was lost, timed out or cancelled is not resent, since it may have run: the caller
+    /// sees the error, the old connection is dropped, and the next request opens a fresh one.
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.request_with(method, params, self.opts.request_timeout, None)
+    }
+
+    /// One request with an explicit timeout and optional cancellation flag.
+    pub fn request_with(&mut self, method: &str, params: Value, timeout: Duration, cancel: Option<&AtomicBool>) -> Result<Value> {
+        if self.conn.is_none() {
+            self.reconnect()?;
+        }
         let id = self.next_id;
         self.next_id += 1;
         let msg = json!({ "id": id, "method": method, "params": params });
-        if let Err(e) = self.conn.send(&msg) {
+        if let Err(e) = self.conn.as_mut().expect("connected above").send(&msg) {
             if !broken(&e) {
                 return Err(e);
             }
             self.reconnect()?;
-            self.conn.send(&msg)?;
+            self.conn.as_mut().expect("reconnected above").send(&msg)?;
         }
-        match self.answer(id) {
+        let timeout = (!unbounded(method)).then_some(timeout);
+        match self.answer(id, method, timeout, cancel) {
             Err(e) if broken(&e) => {
-                // Best effort: if no server answers now, the next request tries again.
-                let _ = self.reconnect();
+                // Drop the connection so a late answer on it cannot desynchronise the next request, without
+                // blocking the caller on a reconnect attempt right now.
+                self.conn = None;
                 Err(e)
             }
             other => other,
@@ -144,15 +165,27 @@ impl Client {
 
     fn reconnect(&mut self) -> Result<()> {
         let (conn, welcome, started) = connect_or_start(&self.opts)?;
-        self.conn = conn;
+        self.conn = Some(conn);
         self.welcome = welcome;
         self.started |= started;
         Ok(())
     }
 
-    fn answer(&mut self, id: u64) -> Result<Value> {
+    /// Waits for answer `id`; `timeout` `None` waits as long as the server takes (see `unbounded`).
+    fn answer(&mut self, id: u64, method: &str, timeout: Option<Duration>, cancel: Option<&AtomicBool>) -> Result<Value> {
+        let deadline = timeout.map(|t| Instant::now() + t);
         loop {
-            let v = self.conn.recv()?.ok_or(Error::Closed)?;
+            let remaining = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+            if remaining.is_some_and(|r| r.is_zero()) {
+                return Err(Error::Timeout(timeout_message(method, timeout.unwrap_or_default())));
+            }
+            let conn = self.conn.as_mut().ok_or(Error::Closed)?;
+            let v = match conn.recv_with(remaining, cancel) {
+                Ok(Some(v)) => v,
+                Ok(None) => return Err(Error::Closed),
+                Err(Error::Timeout(_)) => return Err(Error::Timeout(timeout_message(method, timeout.unwrap_or_default()))),
+                Err(e) => return Err(e),
+            };
             if v["id"].as_u64() != Some(id) {
                 continue;
             }
@@ -177,15 +210,32 @@ impl Client {
     }
 }
 
-/// Whether an error means the connection is gone, as opposed to the server refusing the request.
+/// Requests whose answer waits on work that may rightly take minutes: a model call (`session.aside`), booting or
+/// resuming a session (`session.start`), git worktree operations. They get no timeout; cutting one off would report
+/// a failure for work the server still finishes.
+fn unbounded(method: &str) -> bool {
+    matches!(method, "session.aside" | "session.start" | "worktree.create" | "worktree.remove" | "session.export" | "provider.login")
+}
+
+fn timeout_message(method: &str, timeout: Duration) -> String {
+    if timeout.as_secs() >= 1 {
+        format!("request '{method}' timed out after {}s", timeout.as_secs())
+    } else {
+        format!("request '{method}' timed out after {}ms", timeout.as_millis())
+    }
+}
+
+/// Whether an error means the connection is gone or out of sync, as opposed to the server refusing the request.
 fn broken(e: &Error) -> bool {
-    matches!(e, Error::Io(_) | Error::Closed)
+    matches!(e, Error::Io(_) | Error::Closed | Error::Timeout(_) | Error::Cancelled)
 }
 
 /// What the event thread hands the UI.
 #[derive(Debug)]
 pub enum Update {
     Event(Event),
+    /// A known event whose payload failed to deserialise was skipped so the stream does not loop.
+    Malformed(String),
     /// The events connection dropped; the thread is reconnecting.
     Disconnected(String),
     /// Resubscribed; the replay of what was missed follows as ordinary events.
@@ -229,19 +279,7 @@ fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, mut sink: impl
             }
             first = false;
             backoff = Duration::from_millis(50);
-            loop {
-                let Some(v) = conn.recv()? else { return Err(Error::Closed) };
-                if v.get("event").is_none() {
-                    continue;
-                }
-                let event: Event = serde_json::from_value(v).map_err(|e| Error::Malformed(e.to_string()))?;
-                if !record_seen(&mut seen.lock().unwrap(), &event) {
-                    continue;
-                }
-                if !sink(Update::Event(event)) || stop.load(Ordering::Relaxed) {
-                    return Ok(());
-                }
-            }
+            follow_stream(|| conn.recv(), &seen, &mut sink, &stop)
         })();
         match result {
             Ok(()) => return,
@@ -258,6 +296,58 @@ fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, mut sink: impl
             }
         }
     }
+}
+
+fn follow_stream(
+    mut recv: impl FnMut() -> Result<Option<Value>>,
+    seen: &Mutex<BTreeMap<String, u64>>,
+    sink: &mut impl FnMut(Update) -> bool,
+    stop: &AtomicBool,
+) -> Result<()> {
+    loop {
+        let Some(v) = recv()? else { return Err(Error::Closed) };
+        if v.get("event").is_none() {
+            continue;
+        }
+        match Event::deserialize(&v) {
+            Ok(event) => {
+                if !record_seen(&mut seen.lock().unwrap(), &event) {
+                    continue;
+                }
+                if !sink(Update::Event(event)) || stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+            }
+            Err(err) => {
+                // A known event whose payload does not match this client's schema must not trigger an endless
+                // reconnect-and-replay loop: advance its seq with an `Unknown` placeholder so later events still
+                // apply cleanly, and surface a notice once.
+                if let Some(placeholder) = malformed_placeholder(&v) {
+                    if !record_seen(&mut seen.lock().unwrap(), &placeholder) {
+                        continue;
+                    }
+                    let notice = format!("skipped malformed {} event #{}: {err}", placeholder.event, placeholder.seq);
+                    if !sink(Update::Event(placeholder)) || !sink(Update::Malformed(notice)) || stop.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                } else {
+                    let name = v.get("event").and_then(Value::as_str).unwrap_or("unknown");
+                    let notice = format!("skipped malformed {name} event: {err}");
+                    if !sink(Update::Malformed(notice)) || stop.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn malformed_placeholder(v: &Value) -> Option<Event> {
+    let event = v.get("event")?.as_str()?.to_string();
+    let session = v.get("session")?.as_str()?.to_string();
+    let seq = v.get("seq")?.as_u64()?;
+    let from = v.get("from").and_then(Value::as_u64);
+    Some(Event { event, session, seq, from, data: EventData::Unknown })
 }
 
 /// Advances the last seen seq for `event.session`, returning false for an older duplicate. Drops the entry once
@@ -301,5 +391,85 @@ mod tests {
         assert!(!record_seen(&mut seen, &ev(1, EventData::MessageDelta { text: "dup".into(), output_tokens: None })));
         assert!(record_seen(&mut seen, &ev(2, EventData::SessionStatus { session: summary(SessionStatus::Closed) })));
         assert!(!seen.contains_key("s1"), "closed session leaves the sequence map");
+    }
+
+    #[test]
+    fn model_calls_and_session_boots_have_no_request_timeout() {
+        assert!(unbounded("session.aside"));
+        assert!(unbounded("session.start"));
+        assert!(unbounded("worktree.create"));
+        assert!(!unbounded("session.prompt"));
+        assert!(!unbounded("session.options"));
+    }
+
+    #[test]
+    fn malformed_known_event_is_skipped_without_reconnecting() {
+        use crate::store::{Item, Store};
+        let mut incoming = vec![
+            // seq 1: valid session.status
+            json!({
+                "event": "session.status",
+                "session": "s1",
+                "seq": 1,
+                "data": {
+                    "type": "session.status",
+                    "session": {
+                        "id": "s1",
+                        "cwd": "/w",
+                        "status": "running",
+                        "model": "m",
+                        "title": null,
+                        "startedAt": "2026-12-14T00:00:00Z",
+                        "origin": "tui",
+                        "ledgerSessionId": null
+                    }
+                }
+            }),
+            // seq 2: known event type `session.status` with missing required field `startedAt`
+            json!({
+                "event": "session.status",
+                "session": "s1",
+                "seq": 2,
+                "data": {
+                    "type": "session.status",
+                    "session": {
+                        "id": "s1",
+                        "cwd": "/w",
+                        "status": "running",
+                        "model": "m",
+                        "title": null,
+                        "origin": "tui",
+                        "ledgerSessionId": null
+                    }
+                }
+            }),
+            // seq 3: valid message.delta after the malformed event
+            json!({
+                "event": "message.delta",
+                "session": "s1",
+                "seq": 3,
+                "data": { "type": "message.delta", "text": "hello after malformed" }
+            }),
+        ]
+        .into_iter();
+        let seen = Mutex::new(BTreeMap::new());
+        let stop = AtomicBool::new(false);
+        let mut updates = Vec::new();
+        let res = follow_stream(|| Ok(incoming.next()), &seen, &mut |u| {
+            updates.push(u);
+            true
+        }, &stop);
+        // Must reach EOF (Error::Closed), never Error::Malformed (which would trigger an infinite reconnect loop).
+        assert!(matches!(res, Err(Error::Closed)), "expected clean EOF, got {res:?}");
+        assert_eq!(seen.lock().unwrap().get("s1"), Some(&3), "seq must advance past malformed event to 3");
+        let mut store = Store::default();
+        for u in &updates {
+            if let Update::Event(e) = u {
+                assert!(store.apply(e), "event seq {} should apply cleanly", e.seq);
+            }
+        }
+        assert_eq!(store.sessions["s1"].items, vec![Item::Assistant("hello after malformed".into())]);
+        let malformed_notices: Vec<_> = updates.iter().filter(|u| matches!(u, Update::Malformed(_))).collect();
+        assert_eq!(malformed_notices.len(), 1, "should surface one malformed-event notice");
     }
 }
