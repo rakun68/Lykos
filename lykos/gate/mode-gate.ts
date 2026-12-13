@@ -39,6 +39,10 @@ export class ModeGate implements ApprovalGate {
     private readonly opts: ModeGateOptions = {},
   ) {}
 
+  get asksHuman(): boolean {
+    return this.asker.asksHuman === true;
+  }
+
   get mode(): InteractionMode {
     return this.current;
   }
@@ -94,5 +98,16 @@ export class ModeGate implements ApprovalGate {
       this.opts.onRememberSessionEdits?.();
     }
     return "allow-always";
+  }
+
+  denialReason(req: ApprovalRequest): string | undefined {
+    const decision = this.decide(req);
+    if (decision.verdict === "deny") {
+      return (
+        decision.reason ??
+        `lykos: this ${req.kind} (${req.summary}) on ${req.detail} is refused by the current interaction mode.`
+      );
+    }
+    return this.asker.denialReason?.(req);
   }
 }

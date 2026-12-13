@@ -121,7 +121,7 @@ A remembered approval the user explicitly gave is the user's answer, not the mod
 
 When prompted, answers are:
 - `y` (or `yes`): Allow this single execution.
-- `n` (or `no`): Deny execution.
+- `n` (or `no`, or `Esc` in `lykos-tui`): Deny execution, stop the current turn (and a subagent's run too), and return control to the user; the tool result tells the model the user denied it and to wait for instructions. A denial by a rule or mode (not a person) does not stop the turn.
 - `a` (or `always`): Offered only when something can be remembered, and labelled with what it stores. For a non-destructive bash command with allowlist patterns (`npm test`), remembers those patterns for this project in `~/.lykos/permissions.json` across every mode that asks. For a write or edit, allows all writes and edits for the rest of this session only (in memory, never persisted). Omitted for destructive commands, opaque commands with no pattern, path-rule asks, and other tool kinds.
 - `f` (or `folder`): Offered only for real-path requests whose folder will be remembered (omitted for bash, powershell, commits, network reads, eval, extensions, and protected paths). Allows the call and remembers the named folder as an extra directory for this project.
 
@@ -558,7 +558,7 @@ Where the transcript and mini mode differ from OpenCode on purpose:
   do: `$ command` for a shell call, `← Edit path` with the patch for a write or edit (split past 120
   columns, wrapped while diff wrapping is on), `→ Read path`, or `⚙ title`. The decisions the gate
   offers are buttons; `←` `→` (`h` `l`) move, `↑` `↓` scroll the body, `Enter` confirms, `Esc` denies
-  (or leaves full screen), `Ctrl+F` shows the
+  and stops the turn (or leaves full screen), `Ctrl+F` shows the
   request full screen. A standing decision (allow always, allow for a folder) replaces the body with
   what it will keep allowing. `y`, `a`, `f` and `n` still answer directly. The answer goes to the
   gate unchanged, so each decision behaves and is recorded as it is in the line TUI.
