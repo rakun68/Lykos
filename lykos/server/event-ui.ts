@@ -16,8 +16,9 @@ import { ReplyClock, replyModel } from "../session/reply-clock.js";
 
 /** A tool's output is shown, not stored, here: the transcript keeps all of it. */
 const PREVIEW_MAX = 8 * 1024;
+const SHELL_TOOLS = new Set(["bash", "powershell", "shell"]);
 
-/** A tool call's end as the TUI draws it: its output's head and, for an edit, its diff. */
+/** A tool call's end as the TUI draws it: its output's head (or tail for shell commands) and, for a succeeded edit, its diff. */
 export function toolEndData(
   toolId: string,
   name: string,
@@ -26,9 +27,14 @@ export function toolEndData(
   isError: boolean,
   extra?: { parentId?: string; durationMs?: number },
 ): EventData {
-  const diff = extractDiff(name, args, result);
+  const diff = isError ? undefined : extractDiff(name, args, result);
   const full = previewResult(result);
-  const preview = full !== undefined && full.length > PREVIEW_MAX ? `${full.slice(0, PREVIEW_MAX)}\n… ${full.length - PREVIEW_MAX} more characters in the transcript` : full;
+  const preview =
+    full !== undefined && full.length > PREVIEW_MAX
+      ? SHELL_TOOLS.has(name)
+        ? `… ${full.length - PREVIEW_MAX} earlier characters in the transcript\n${full.slice(-PREVIEW_MAX)}`
+        : `${full.slice(0, PREVIEW_MAX)}\n… ${full.length - PREVIEW_MAX} more characters in the transcript`
+      : full;
   return {
     type: "tool.end",
     toolId,
@@ -49,6 +55,7 @@ export interface EventUiHooks {
 export function createEventUi(opts: AgentUiOptions, session: InteractiveSession, hooks: EventUiHooks): AgentUi {
   const view: ConversationView = { blocks: [], hud: null, toolsCollapsed: true, thinkingCollapsed: false };
   const toolNames = new Map<string, string>();
+  const toolArgs = new Map<string, unknown>();
   const toolParents = new Map<string, string>();
   const toolStarts = new Map<string, number>();
   let streamed = false;
@@ -174,6 +181,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
             const name = ev.toolName ?? "tool";
             const toolId = ev.toolCallId ?? `tool-${++toolSeq}`;
             toolNames.set(toolId, name);
+            if (ev.args !== undefined) toolArgs.set(toolId, ev.args);
             toolStarts.set(toolId, Date.now());
             if (ev.parentToolCallId !== undefined) toolParents.set(toolId, ev.parentToolCallId);
             hooks.emit({
@@ -189,14 +197,16 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
           case "tool_execution_end": {
             const toolId = ev.toolCallId ?? [...toolNames.keys()].reverse().find((id) => toolNames.get(id) === ev.toolName) ?? `tool-${toolSeq}`;
             const name = toolNames.get(toolId) ?? ev.toolName ?? "tool";
+            const args = ev.args ?? toolArgs.get(toolId);
             const parentId = ev.parentToolCallId ?? toolParents.get(toolId);
             const startedAt = toolStarts.get(toolId);
             const durationMs = startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : undefined;
             toolNames.delete(toolId);
+            toolArgs.delete(toolId);
             toolParents.delete(toolId);
             toolStarts.delete(toolId);
             hooks.emit(
-              toolEndData(toolId, name, ev.args, ev.result, ev.isError === true, {
+              toolEndData(toolId, name, args, ev.result, ev.isError === true, {
                 ...(parentId !== undefined ? { parentId } : {}),
                 ...(durationMs !== undefined ? { durationMs } : {}),
               }),

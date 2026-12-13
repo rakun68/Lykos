@@ -201,6 +201,25 @@ describe("renderS0 — conversation blocks", () => {
     assert.equal(diff.lines.filter((l) => l.kind === "del").length, 1);
   });
 
+  it("extractDiff prefers unified details.patch over line-numbered details.diff", () => {
+    const diff = extractDiff(
+      "edit",
+      { path: "a.ts" },
+      {
+        details: {
+          diff: "-1 old\n+1 new",
+          patch: "--- a.ts\n+++ a.ts\n@@ -1,1 +1,1 @@\n-old\n+new\n",
+        },
+      },
+    );
+    assert.ok(diff);
+    assert.deepEqual(diff.lines, [
+      { kind: "hunk", text: "@@ -1,1 +1,1 @@" },
+      { kind: "del", text: "old" },
+      { kind: "add", text: "new" },
+    ]);
+  });
+
   it("parseUnifiedDiff ignores file headers", () => {
     const d = parseUnifiedDiff("a.ts", "--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-x\n+y\n");
     assert.equal(d.lines.filter((l) => l.kind === "hunk").length, 1);

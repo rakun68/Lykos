@@ -403,6 +403,19 @@ export interface AgentUi {
 export function previewResult(result: unknown): string | undefined {
   if (result === undefined || result === null) return undefined;
   if (typeof result === "string") return result;
+  if (typeof result === "object") {
+    const content = (result as { content?: unknown }).content;
+    if (Array.isArray(content)) {
+      const parts: string[] = [];
+      for (const block of content) {
+        if (block === null || typeof block !== "object") continue;
+        const b = block as { type?: unknown; text?: unknown; mimeType?: unknown };
+        if (b.type === "text" && typeof b.text === "string") parts.push(b.text);
+        else if (b.type === "image") parts.push(`[image${typeof b.mimeType === "string" ? ` ${b.mimeType}` : ""}]`);
+      }
+      return parts.length > 0 ? parts.join("\n") : undefined;
+    }
+  }
   try {
     return JSON.stringify(result);
   } catch {
