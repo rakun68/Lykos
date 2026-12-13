@@ -9,7 +9,7 @@
  */
 import { readFileSync } from "node:fs";
 import { createTwoFilesPatch } from "diff";
-import { folderOfPath, projectIdForCwd, TerminalApprovalGate, type ApprovalRequest } from "../gate/approval.js";
+import { projectIdForCwd, TerminalApprovalGate, type ApprovalRequest } from "../gate/approval.js";
 import { holdGitAnswers, resolveProject } from "../session/identity.js";
 import { alwaysOption, type InteractionMode } from "../gate/modes.js";
 import { resolveApprovalGate } from "../session/session.js";
@@ -139,7 +139,7 @@ class QueuedLines implements LineSource {
 
 /** The approval decisions `TerminalApprovalGate` reads, per request shape; the gate's own prompt lists the same. */
 export function approvalOptions(
-  req: Pick<ApprovalRequest, "kind" | "detail" | "pathAsk" | "always">,
+  req: Pick<ApprovalRequest, "kind" | "detail" | "pathAsk" | "always" | "folder">,
 ): RequestData["options"] {
   if ((req.kind === "bash" && req.pathAsk !== undefined) || req.pathAsk?.protected) {
     return [
@@ -151,7 +151,9 @@ export function approvalOptions(
   return [
     { value: "y", label: "Allow once" },
     ...(always !== undefined ? [{ value: "a", label: always.label, note: always.note }] : []),
-    { value: "f", label: "Allow this folder", note: `This will allow every ${req.kind} in ${folderOfPath(req.detail)} for this project.` },
+    ...(req.folder !== undefined
+      ? [{ value: "f", label: "Allow this folder", note: `This will allow every ${req.kind} in ${req.folder} for this project.` }]
+      : []),
     { value: "n", label: "Deny" },
   ];
 }

@@ -95,15 +95,17 @@ export function confineToWorkspace(tool: ToolDefinition, cwd: string, gate?: App
         if (gate === undefined) {
           throw new ApprovalDeniedError(`lykos: ${target} is outside the allowed folders and there is no one to ask.`);
         }
+        const folder = folderOfPath(target);
         const decision = await gate.request({
           kind: "read",
           summary: `${tool.name} ${given}`,
           detail: target,
           pathAsk: { rule: verdict.rule ?? "outside the project directory" },
+          folder,
         });
         if (decision === "allow-folder") {
           try {
-            rememberExtraDir(projectIdForCwd(cwd), folderOfPath(target));
+            rememberExtraDir(projectIdForCwd(cwd), folder);
           } catch {
             // Best effort: this call was allowed; the next one may ask again.
           }
