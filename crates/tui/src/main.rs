@@ -580,8 +580,10 @@ fn external_editor(input: &Input, text: &str) -> (Option<String>, Option<String>
         thread::sleep(Duration::from_millis(5));
     }
     lykos_term::suspend();
-    let mut parts = cmd.split_whitespace();
-    let status = std::process::Command::new(parts.next().unwrap_or_default()).args(parts).arg(&path).status();
+    let status = match parse_editor_command(&cmd, cfg!(windows)) {
+        Some((prog, args)) => std::process::Command::new(resolve_editor_program(prog)).args(args).arg(&path).status(),
+        None => Err(io::Error::new(io::ErrorKind::InvalidInput, "empty editor command")),
+    };
     let _ = lykos_term::resume();
     input.pause.store(false, Ordering::SeqCst);
     let result = match status {
@@ -787,5 +789,178 @@ fn bench(app: &mut App, term: &mut Terminal<io::Stdout>) {
     if let Ok(path) = std::env::var("BENCH_OUT") {
         let text: Vec<String> = times.iter().map(|t| t.to_string()).collect();
         let _ = std::fs::write(path, text.join("\n"));
+    }
+}
+
+/// Splits `$VISUAL` / `$EDITOR` into `(program, args)` respecting quotes and platform escaping.
+fn parse_editor_command(cmd: &str, windows: bool) -> Option<(String, Vec<String>)> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if windows && !trimmed.contains(['"', '\'']) && std::path::Path::new(trimmed).is_file() {
+        return Some((trimmed.to_string(), Vec::new()));
+    }
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = trimmed.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if ch == '\'' {
+                    quote = None;
+                } else {
+                    cur.push(ch);
+                }
+            }
+            Some('"') => {
+                if ch == '"' {
+                    quote = None;
+                } else if ch == '\\' {
+                    if windows {
+                        // Windows rules: 2n backslashes before `"` -> n backslashes + end quote;
+                        // 2n+1 backslashes before `"` -> n backslashes + literal `"`; else literal.
+                        let mut slashes = 1usize;
+                        while chars.peek() == Some(&'\\') {
+                            chars.next();
+                            slashes += 1;
+                        }
+                        if chars.peek() == Some(&'"') {
+                            for _ in 0..slashes / 2 {
+                                cur.push('\\');
+                            }
+                            if slashes % 2 == 1 {
+                                chars.next();
+                                cur.push('"');
+                            }
+                        } else {
+                            for _ in 0..slashes {
+                                cur.push('\\');
+                            }
+                        }
+                    } else if let Some(&next) = chars.peek() {
+                        if matches!(next, '"' | '\\' | '$' | '`') {
+                            cur.push(chars.next().unwrap());
+                        } else {
+                            cur.push('\\');
+                        }
+                    } else {
+                        cur.push('\\');
+                    }
+                } else {
+                    cur.push(ch);
+                }
+            }
+            Some(_) => unreachable!(),
+            None => match ch {
+                c if c.is_whitespace() => {
+                    if in_token {
+                        args.push(std::mem::take(&mut cur));
+                        in_token = false;
+                    }
+                }
+                '\'' | '"' => {
+                    quote = Some(ch);
+                    in_token = true;
+                }
+                '\\' if !windows => {
+                    in_token = true;
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    } else {
+                        cur.push('\\');
+                    }
+                }
+                '\\' if windows => {
+                    in_token = true;
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                        cur.push('"');
+                    } else {
+                        cur.push('\\');
+                    }
+                }
+                _ => {
+                    in_token = true;
+                    cur.push(ch);
+                }
+            },
+        }
+    }
+    if in_token {
+        args.push(cur);
+    }
+    let mut it = args.into_iter();
+    let prog = it.next()?;
+    Some((prog, it.collect()))
+}
+
+/// On Windows, `CreateProcess` does not resolve `.cmd`/`.bat` shims (like VS Code's `code.cmd`) when the
+/// extension is omitted. Resolve an extensionless program to `.cmd`/`.bat` when no `.exe` matches.
+fn resolve_editor_program(prog: String) -> String {
+    #[cfg(windows)]
+    {
+        let p = std::path::Path::new(&prog);
+        if p.extension().is_none() {
+            if prog.contains(['\\', '/']) {
+                if !std::path::Path::new(&format!("{prog}.exe")).is_file() {
+                    for ext in ["cmd", "bat"] {
+                        let cand = format!("{prog}.{ext}");
+                        if std::path::Path::new(&cand).is_file() {
+                            return cand;
+                        }
+                    }
+                }
+            } else if let Some(path_var) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&path_var) {
+                    if dir.join(format!("{prog}.exe")).is_file() {
+                        return prog;
+                    }
+                    for ext in ["cmd", "bat"] {
+                        let cand = dir.join(format!("{prog}.{ext}"));
+                        if cand.is_file() {
+                            return cand.to_string_lossy().into_owned();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    prog
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_editor_command_respects_quotes_and_windows_paths() {
+        assert_eq!(
+            parse_editor_command(r#""C:\Program Files\Microsoft VS Code\bin\code.exe" --wait"#, true),
+            Some((r"C:\Program Files\Microsoft VS Code\bin\code.exe".into(), vec!["--wait".into()])),
+        );
+        assert_eq!(
+            parse_editor_command("vim -c 'set tw=80'", true),
+            Some(("vim".into(), vec!["-c".into(), "set tw=80".into()])),
+        );
+        assert_eq!(
+            parse_editor_command("vim -c 'set tw=80'", false),
+            Some(("vim".into(), vec!["-c".into(), "set tw=80".into()])),
+        );
+        assert_eq!(
+            parse_editor_command(r#"code --goto "my file.rs""#, false),
+            Some(("code".into(), vec!["--goto".into(), "my file.rs".into()])),
+        );
+        assert_eq!(
+            parse_editor_command(r"my\ editor --wait", false),
+            Some(("my editor".into(), vec!["--wait".into()])),
+        );
+        assert_eq!(
+            parse_editor_command(r"C:\tools\vim.exe -u NONE", true),
+            Some((r"C:\tools\vim.exe".into(), vec!["-u".into(), "NONE".into()])),
+        );
+        assert_eq!(parse_editor_command("   ", true), None);
     }
 }
