@@ -1347,13 +1347,18 @@ mod tests {
         assert_eq!(text(&layout(&cache, &s, look, 60, 0, None))[1], "⋯ Running command…");
         items[1] = tool("bash", ToolState::Ok);
         items.push(Item::Assistant("ok".into()));
-        let s = session(items, SessionStatus::Running);
+        let mut s = session(items, SessionStatus::Running);
         let a = layout(&cache, &s, look, 60, 0, None);
         let b = layout(&cache, &s, look, 60, 0, None);
         assert!(Rc::ptr_eq(a.block(1).0, b.block(1).0), "a finished run is laid out once");
-        assert!(!Rc::ptr_eq(a.block(2).0, b.block(2).0), "the last item may still stream");
+        assert!(Rc::ptr_eq(a.block(2).0, b.block(2).0), "unchanged streaming tail is reused across ticks");
         assert_eq!(a.item_row(2), Some(a.block(2).1));
-        drop((a, b));
+        if let Item::Assistant(t) = &mut s.items[2] {
+            t.push_str(" more");
+        }
+        let c = layout(&cache, &s, look, 60, 1, None);
+        assert!(!Rc::ptr_eq(a.block(2).0, c.block(2).0), "a new delta re-lays out the streaming tail");
+        drop((a, b, c));
         assert_eq!(cache.borrow().head_items, 2, "the settled run holds the prompt and the run");
         // A click on a group in the settled run lays it out again.
         let s = session(vec![Item::User("go".into()), tool("bash", ToolState::Ok), Item::Assistant("ok".into())], SessionStatus::Idle);

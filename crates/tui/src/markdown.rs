@@ -81,16 +81,18 @@ fn with(s: Style, attr: Attr) -> Style {
 }
 
 #[cfg(test)]
-static PARSED_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static PARSED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 pub fn reset_parsed_bytes() {
-    PARSED_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
+    PARSED_BYTES.with(|c| c.set(0));
 }
 
 #[cfg(test)]
 pub fn parsed_bytes() -> usize {
-    PARSED_BYTES.load(std::sync::atomic::Ordering::Relaxed)
+    PARSED_BYTES.with(|c| c.get())
 }
 
 /// Result of rendering a streaming markdown slice: the prefix whose blocks are closed and won't change as more
@@ -130,7 +132,7 @@ fn split_lines(text: &str) -> Vec<LineSlice<'_>> {
 /// reply can cache the settled prefix and re-parse only the open tail on later deltas.
 pub fn render_streaming(text: &str, width: usize) -> StreamingRender {
     #[cfg(test)]
-    PARSED_BYTES.fetch_add(text.len(), std::sync::atomic::Ordering::Relaxed);
+    PARSED_BYTES.with(|c| c.set(c.get() + text.len()));
     let width = width.max(8);
     let l = look();
     let lines = split_lines(text);
