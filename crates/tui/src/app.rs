@@ -1112,6 +1112,9 @@ impl App {
         if message.contains("untrusted workspace") {
             self.dialog = Some(Dialog::Trust { cwd: self.cwd.clone() });
         }
+        if message.contains("timed out") {
+            self.toast(ToastKind::Error, message.clone());
+        }
         self.notice = Some(message);
     }
 

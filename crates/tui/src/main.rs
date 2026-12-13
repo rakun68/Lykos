@@ -209,16 +209,20 @@ fn run(args: Args) -> io::Result<()> {
     })?;
     let (act_tx, act_rx) = mpsc::channel::<Action>();
     let opts = Options::from_env("lykos-tui")?;
+    let cancel = Arc::new(AtomicBool::new(false));
     let side = (opts.clone(), tx.clone(), args.cwd.clone());
     let term_tx = std::sync::Mutex::new(tx.clone());
     // Interrupts and answers go on a connection of their own: one slow request on the main worker (a session waking
     // for its options, a job call) must never hold the way out of a turn or the answer to another tab's approval.
     let (urgent_tx, urgent_rx) = mpsc::channel::<Action>();
     {
-        let (opts, tx) = (opts.clone(), tx.clone());
-        thread::Builder::new().name("lykos-urgent".into()).spawn(move || urgent(opts, urgent_rx, tx))?;
+        let (opts, tx, cancel) = (opts.clone(), tx.clone(), cancel.clone());
+        thread::Builder::new().name("lykos-urgent".into()).spawn(move || urgent(opts, urgent_rx, tx, cancel))?;
     }
-    thread::Builder::new().name("lykos-requests".into()).spawn(move || requests(opts, args, act_rx, tx))?;
+    {
+        let cancel = cancel.clone();
+        thread::Builder::new().name("lykos-requests".into()).spawn(move || requests(opts, args, act_rx, tx, cancel))?;
+    }
 
     let sink: terminal::Sink = Arc::new(move |id, data| {
         if let Ok(t) = term_tx.lock() {
@@ -256,7 +260,10 @@ fn run(args: Args) -> io::Result<()> {
         }
         for a in actions {
             match a {
-                Action::Quit => quit = true,
+                Action::Quit => {
+                    cancel.store(true, Ordering::Relaxed);
+                    quit = true;
+                }
                 Action::Copy(text) => copy(&mut term, &text),
                 Action::OpenUrl(url) => open_url(&url),
                 Action::ListFiles(dir) => {
@@ -408,15 +415,31 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> Vec<Action> {
         Msg::Keybinds(result) => {
             if let Ok(v) = &result {
                 remember_settings(&app.cwd, v);
+            } else if let Err(e) = &result {
+                if e.contains("timed out") {
+                    app.toast(app::ToastKind::Error, e.clone());
+                }
             }
             app.on_config(result);
             Vec::new()
         }
         Msg::Options(result) => {
+            if let Err(e) = &result {
+                if e.contains("timed out") {
+                    app.toast(app::ToastKind::Error, e.clone());
+                }
+            }
             app.on_options(result);
             Vec::new()
         }
-        Msg::Reply(then, result) => app.on_reply(then, result),
+        Msg::Reply(then, result) => {
+            if let Err(e) = &result {
+                if e.contains("timed out") {
+                    app.toast(app::ToastKind::Error, e.clone());
+                }
+            }
+            app.on_reply(then, result)
+        }
         Msg::Term(id, Some(bytes)) => {
             app.terms.output(id, &bytes);
             Vec::new()
@@ -601,7 +624,8 @@ fn external_editor(input: &Input, text: &str) -> (Option<String>, Option<String>
 
 /// Interrupts and answers, on their own connection, made at the first one (the request thread has started the server
 /// by then).
-fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>) {
+fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>, cancel: Arc<AtomicBool>) {
+    let timeout = opts.request_timeout;
     let mut client: Option<Client> = None;
     for action in actions {
         let (method, params) = match &action {
@@ -610,9 +634,9 @@ fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>) {
             _ => continue,
         };
         let res = match client.as_mut() {
-            Some(c) => c.request(method, params),
+            Some(c) => c.request_with(method, params, timeout, Some(&cancel)),
             None => Client::connect(opts.clone()).and_then(|mut c| {
-                let r = c.request(method, params);
+                let r = c.request_with(method, params, timeout, Some(&cancel));
                 client = Some(c);
                 r
             }),
@@ -626,7 +650,8 @@ fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>) {
 }
 
 /// The request thread: connects (starting a server when none runs), follows events, then sends each action.
-fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg>) {
+fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg>, cancel: Arc<AtomicBool>) {
+    let timeout = opts.request_timeout;
     let mut client = match Client::connect(opts) {
         Ok(c) => c,
         Err(e) => {
@@ -641,7 +666,7 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
     if client.welcome.stale {
         let _ = tx.send(Msg::Stale);
     }
-    let keybinds = client.request("config.keybinds", json!({ "cwd": args.cwd })).map_err(|e| e.to_string());
+    let keybinds = client.request_with("config.keybinds", json!({ "cwd": args.cwd }), timeout, Some(&cancel)).map_err(|e| e.to_string());
     let _ = tx.send(Msg::Keybinds(keybinds));
     let mut trust = args.trust;
     for action in actions {
@@ -654,20 +679,20 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
                 if trust {
                     p["trust"] = Value::Bool(true);
                 }
-                client.request("session.start", p).map(|v| Msg::Started(v["id"].as_str().unwrap_or_default().to_string()))
+                client.request_with("session.start", p, timeout, Some(&cancel)).map(|v| Msg::Started(v["id"].as_str().unwrap_or_default().to_string()))
             }
-            Action::Prompt { session, text } => client.request("session.prompt", json!({ "session": session, "text": text })).map(|_| Msg::Connected),
-            Action::Interrupt { session } => client.request("session.interrupt", json!({ "session": session })).map(|_| Msg::Connected),
-            Action::Answer { session, request_id, answer } => client.request("session.answer", json!({ "session": session, "requestId": request_id, "answer": answer })).map(|_| Msg::Connected),
+            Action::Prompt { session, text } => client.request_with("session.prompt", json!({ "session": session, "text": text }), timeout, Some(&cancel)).map(|_| Msg::Connected),
+            Action::Interrupt { session } => client.request_with("session.interrupt", json!({ "session": session }), timeout, Some(&cancel)).map(|_| Msg::Connected),
+            Action::Answer { session, request_id, answer } => client.request_with("session.answer", json!({ "session": session, "requestId": request_id, "answer": answer }), timeout, Some(&cancel)).map(|_| Msg::Connected),
             Action::Options { session, wake } => Ok(Msg::Options(
-                client.request("session.options", json!({ "session": session, "wake": wake })).map_err(|e| e.to_string()).and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())),
+                client.request_with("session.options", json!({ "session": session, "wake": wake }), timeout, Some(&cancel)).map_err(|e| e.to_string()).and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())),
             )),
             Action::Call { method, params, then } => {
                 let mut params = params.clone();
                 if *method == "session.start" && trust {
                     params["trust"] = Value::Bool(true);
                 }
-                let res = client.request(method, params).map_err(|e| e.to_string());
+                let res = client.request_with(method, params, timeout, Some(&cancel)).map_err(|e| e.to_string());
                 if *method == "workspace.trust" && res.is_ok() {
                     trust = true;
                 }
@@ -966,5 +991,17 @@ mod tests {
             Some((r"C:\tools\vim.exe".into(), vec!["-u".into(), "NONE".into()])),
         );
         assert_eq!(parse_editor_command("   ", true), None);
+    }
+
+    #[test]
+    fn request_timeout_surfaces_as_error_toast() {
+        let mut app = App::new("/w".into());
+        handle(&mut app, Msg::Failed("request 'session.prompt' timed out after 30s".into(), Some("hello".into())), 24);
+        assert!(
+            app.toasts.iter().any(|t| t.kind == app::ToastKind::Error && t.text.contains("timed out")),
+            "timeout must surface as an error toast: {:?}",
+            app.toasts
+        );
+        assert_eq!(app.editor.text(), "hello", "timed-out prompt is restored to the editor");
     }
 }

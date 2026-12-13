@@ -26,6 +26,8 @@ pub struct Options {
     pub protocol: u32,
     /// How long a started server has to begin listening.
     pub start_timeout: Duration,
+    /// How long a single RPC request waits for its answer before timing out.
+    pub request_timeout: Duration,
 }
 
 impl Options {
@@ -42,7 +44,14 @@ impl Options {
                     vec!["lykos".into(), "serve".into()]
                 }
             });
-        Ok(Options { dir: engine_dir()?, serve, name: name.into(), protocol: PROTOCOL_VERSION, start_timeout: Duration::from_secs(20) })
+        Ok(Options {
+            dir: engine_dir()?,
+            serve,
+            name: name.into(),
+            protocol: PROTOCOL_VERSION,
+            start_timeout: Duration::from_secs(20),
+            request_timeout: Duration::from_secs(30),
+        })
     }
 }
 
@@ -104,7 +113,7 @@ pub fn connect_or_start(opts: &Options) -> Result<(Conn, Welcome, bool)> {
 
 pub struct Client {
     opts: Options,
-    conn: Conn,
+    conn: Option<Conn>,
     pub welcome: Welcome,
     pub started: bool,
     next_id: u64,
@@ -113,30 +122,40 @@ pub struct Client {
 impl Client {
     pub fn connect(opts: Options) -> Result<Client> {
         let (conn, welcome, started) = connect_or_start(&opts)?;
-        Ok(Client { opts, conn, welcome, started, next_id: 1 })
+        Ok(Client { opts, conn: Some(conn), welcome, started, next_id: 1 })
     }
 
-    /// One request and its response. The request connection never subscribes, so nothing else arrives on it.
+    /// One request and its response, bounded by `opts.request_timeout`. The request connection never subscribes, so
+    /// nothing else arrives on it.
     ///
     /// A connection that broke (the server restarted, or exited idle and a new one started) is replaced: a request
     /// whose write failed never reached the server and is sent again on the new connection. One whose write went
-    /// through and whose answer was lost is not resent, since it may have run: the caller sees the error, and the
-    /// next request goes out on a new connection.
+    /// through and whose answer was lost, timed out or cancelled is not resent, since it may have run: the caller
+    /// sees the error, the old connection is dropped, and the next request opens a fresh one.
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.request_with(method, params, self.opts.request_timeout, None)
+    }
+
+    /// One request with an explicit timeout and optional cancellation flag.
+    pub fn request_with(&mut self, method: &str, params: Value, timeout: Duration, cancel: Option<&AtomicBool>) -> Result<Value> {
+        if self.conn.is_none() {
+            self.reconnect()?;
+        }
         let id = self.next_id;
         self.next_id += 1;
         let msg = json!({ "id": id, "method": method, "params": params });
-        if let Err(e) = self.conn.send(&msg) {
+        if let Err(e) = self.conn.as_mut().expect("connected above").send(&msg) {
             if !broken(&e) {
                 return Err(e);
             }
             self.reconnect()?;
-            self.conn.send(&msg)?;
+            self.conn.as_mut().expect("reconnected above").send(&msg)?;
         }
-        match self.answer(id) {
+        match self.answer(id, method, timeout, cancel) {
             Err(e) if broken(&e) => {
-                // Best effort: if no server answers now, the next request tries again.
-                let _ = self.reconnect();
+                // Drop the connection so a late answer on it cannot desynchronise the next request, without
+                // blocking the caller on a reconnect attempt right now.
+                self.conn = None;
                 Err(e)
             }
             other => other,
@@ -145,15 +164,26 @@ impl Client {
 
     fn reconnect(&mut self) -> Result<()> {
         let (conn, welcome, started) = connect_or_start(&self.opts)?;
-        self.conn = conn;
+        self.conn = Some(conn);
         self.welcome = welcome;
         self.started |= started;
         Ok(())
     }
 
-    fn answer(&mut self, id: u64) -> Result<Value> {
+    fn answer(&mut self, id: u64, method: &str, timeout: Duration, cancel: Option<&AtomicBool>) -> Result<Value> {
+        let deadline = Instant::now() + timeout;
         loop {
-            let v = self.conn.recv()?.ok_or(Error::Closed)?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(Error::Timeout(timeout_message(method, timeout)));
+            }
+            let conn = self.conn.as_mut().ok_or(Error::Closed)?;
+            let v = match conn.recv_with(Some(remaining), cancel) {
+                Ok(Some(v)) => v,
+                Ok(None) => return Err(Error::Closed),
+                Err(Error::Timeout(_)) => return Err(Error::Timeout(timeout_message(method, timeout))),
+                Err(e) => return Err(e),
+            };
             if v["id"].as_u64() != Some(id) {
                 continue;
             }
@@ -178,9 +208,17 @@ impl Client {
     }
 }
 
-/// Whether an error means the connection is gone, as opposed to the server refusing the request.
+fn timeout_message(method: &str, timeout: Duration) -> String {
+    if timeout.as_secs() >= 1 {
+        format!("request '{method}' timed out after {}s", timeout.as_secs())
+    } else {
+        format!("request '{method}' timed out after {}ms", timeout.as_millis())
+    }
+}
+
+/// Whether an error means the connection is gone or out of sync, as opposed to the server refusing the request.
 fn broken(e: &Error) -> bool {
-    matches!(e, Error::Io(_) | Error::Closed)
+    matches!(e, Error::Io(_) | Error::Closed | Error::Timeout(_) | Error::Cancelled)
 }
 
 /// What the event thread hands the UI.
