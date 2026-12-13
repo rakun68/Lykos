@@ -151,6 +151,7 @@ impl Client {
             self.reconnect()?;
             self.conn.as_mut().expect("reconnected above").send(&msg)?;
         }
+        let timeout = (!unbounded(method)).then_some(timeout);
         match self.answer(id, method, timeout, cancel) {
             Err(e) if broken(&e) => {
                 // Drop the connection so a late answer on it cannot desynchronise the next request, without
@@ -170,18 +171,19 @@ impl Client {
         Ok(())
     }
 
-    fn answer(&mut self, id: u64, method: &str, timeout: Duration, cancel: Option<&AtomicBool>) -> Result<Value> {
-        let deadline = Instant::now() + timeout;
+    /// Waits for answer `id`; `timeout` `None` waits as long as the server takes (see `unbounded`).
+    fn answer(&mut self, id: u64, method: &str, timeout: Option<Duration>, cancel: Option<&AtomicBool>) -> Result<Value> {
+        let deadline = timeout.map(|t| Instant::now() + t);
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(Error::Timeout(timeout_message(method, timeout)));
+            let remaining = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+            if remaining.is_some_and(|r| r.is_zero()) {
+                return Err(Error::Timeout(timeout_message(method, timeout.unwrap_or_default())));
             }
             let conn = self.conn.as_mut().ok_or(Error::Closed)?;
-            let v = match conn.recv_with(Some(remaining), cancel) {
+            let v = match conn.recv_with(remaining, cancel) {
                 Ok(Some(v)) => v,
                 Ok(None) => return Err(Error::Closed),
-                Err(Error::Timeout(_)) => return Err(Error::Timeout(timeout_message(method, timeout))),
+                Err(Error::Timeout(_)) => return Err(Error::Timeout(timeout_message(method, timeout.unwrap_or_default()))),
                 Err(e) => return Err(e),
             };
             if v["id"].as_u64() != Some(id) {
@@ -206,6 +208,13 @@ impl Client {
     pub fn subscribe_with(&self, after: BTreeMap<String, u64>, sink: impl FnMut(Update) -> bool + Send + 'static) {
         follow_in_thread(self.opts.clone(), after, sink);
     }
+}
+
+/// Requests whose answer waits on work that may rightly take minutes: a model call (`session.aside`), booting or
+/// resuming a session (`session.start`), git worktree operations. They get no timeout; cutting one off would report
+/// a failure for work the server still finishes.
+fn unbounded(method: &str) -> bool {
+    matches!(method, "session.aside" | "session.start" | "worktree.create" | "worktree.remove" | "session.export" | "provider.login")
 }
 
 fn timeout_message(method: &str, timeout: Duration) -> String {
@@ -382,6 +391,15 @@ mod tests {
         assert!(!record_seen(&mut seen, &ev(1, EventData::MessageDelta { text: "dup".into(), output_tokens: None })));
         assert!(record_seen(&mut seen, &ev(2, EventData::SessionStatus { session: summary(SessionStatus::Closed) })));
         assert!(!seen.contains_key("s1"), "closed session leaves the sequence map");
+    }
+
+    #[test]
+    fn model_calls_and_session_boots_have_no_request_timeout() {
+        assert!(unbounded("session.aside"));
+        assert!(unbounded("session.start"));
+        assert!(unbounded("worktree.create"));
+        assert!(!unbounded("session.prompt"));
+        assert!(!unbounded("session.options"));
     }
 
     #[test]
