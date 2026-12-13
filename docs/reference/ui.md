@@ -361,7 +361,8 @@ command, so it takes effect on the next request.
 | `Ctrl+X M` | `/model` | The models shown: Favorites, Recent, then a section for each connected provider ending in `Select models…`; `Ctrl+F` favorites the row, `Ctrl+A` the providers, `Ctrl+U` usage. Sends `/model provider/id`, then `/effort` when the picker set one; with no session open, the next session starts on it |
 | `F2`, `Shift+F2` | | Next, previous recently used model |
 | `Ctrl+T` | `/effort` | Next thinking effort, wrapping; `/effort` lists them. Sends `/effort level` |
-| `Ctrl+X A`, `Shift+Tab` | `/agents`, `/specialist` | The primary specialists; `Shift+Tab` the next. Sends `/specialist name` |
+| `Ctrl+X A`, `F3`, `Shift+F3` | `/agents`, `/specialist` | The primary specialists; `F3` / `Shift+F3` next, previous. Sends `/specialist name` |
+| `Shift+Tab` | `/mode`, `/permissions` | Cycle the project's permission mode (`Manual` → `Accept Edits` → `Auto` → `Full Access`), shown in the footer badge |
 | | `/themes` | The themes, previewed under the cursor; `Esc` puts back the one open before |
 | | `/connect`, `/login` | The providers; a browser sign-in and an API key each open a popup of their own, with no session |
 | `Ctrl+X S` | `/status` | Engine server, session, model, effort, specialist, theme, context |

@@ -2111,8 +2111,11 @@ impl App {
                 }
             }
             // Never a made-up Manual with empty lists: the popup says the settings could not be read or saved.
-            Then::Permissions(_) => {
+            Then::Permissions(dir) => {
                 self.permissions_error = Some(e.to_string());
+                if self.mode.as_ref().is_some_and(|(d, _)| same_dir(d, dir)) {
+                    self.mode = self.permissions.as_ref().map(|p| (dir.clone(), p.mode.clone()));
+                }
                 self.toast(ToastKind::Error, format!("Permissions: {e}"));
             }
             Then::History | Then::Navigate(_) => {
@@ -2602,7 +2605,7 @@ impl App {
         self.command(format!("/effort {}", efforts[next]))
     }
 
-    /// `agent.cycle`: the old TUI's Shift+Tab, through the primary specialists.
+    /// `agent.cycle`: `F3` / `Shift+F3`, through the primary specialists.
     fn cycle_specialist(&mut self, direction: isize) -> Vec<Action> {
         let Some(o) = self.offered() else { return vec![self.preview_call()] };
         let names: Vec<String> = o.specialists.iter().map(|s| s.name.clone()).collect();
@@ -2616,6 +2619,19 @@ impl App {
             None => 0,
         };
         self.switch_specialist(names[next as usize].clone())
+    }
+
+    /// `lykos.mode.cycle`: `Shift+Tab`, cycling the project's permission mode (`manual -> accept-edits -> auto -> full-access`).
+    fn cycle_mode(&mut self) -> Vec<Action> {
+        const MODES: [&str; 4] = ["manual", "accept-edits", "auto", "full-access"];
+        let Some(cur) = self.mode_now() else {
+            return if self.link == Link::Ready { vec![self.mode_call()] } else { Vec::new() };
+        };
+        let i = MODES.iter().position(|m| *m == cur).unwrap_or(0);
+        let next = MODES[(i + 1) % MODES.len()];
+        let dir = self.work_dir();
+        self.mode = Some((dir, next.to_string()));
+        self.set_permission(format!("mode {next}"))
     }
 
     /// `theme.switch_mode`: the light or dark palette paired with this one.
@@ -3139,6 +3155,7 @@ impl App {
             "provider.connect" => return Some(self.open_list(List::Providers)),
             "app.server.restart" => return Some(self.restart_server()),
             "lykos.mode" => return Some(self.command("/mode".into())),
+            "lykos.mode.cycle" => return Some(self.cycle_mode()),
             "lykos.permissions" => return Some(self.open_permissions()),
             "lykos.output_style" => return Some(self.command("/output-style".into())),
             "lykos.codemode" => return Some(self.command("/codemode".into())),
@@ -4939,12 +4956,12 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_t_cycles_effort_shift_tab_the_specialist_and_f2_the_recent_models() {
+    fn ctrl_t_cycles_effort_f3_the_specialist_and_f2_the_recent_models() {
         let mut app = with_options();
         assert_eq!(sent(&press(&mut app, ctrl('t'))), ["/effort high"]);
         assert_eq!(sent(&press(&mut app, ctrl('t'))), ["/effort off"], "past the last, the first");
-        assert_eq!(sent(&press(&mut app, KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))), ["/specialist plan"]);
-        assert_eq!(sent(&press(&mut app, KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))), ["/specialist build"]);
+        assert_eq!(sent(&press(&mut app, key(KeyCode::F(3)))), ["/specialist plan"]);
+        assert_eq!(sent(&press(&mut app, key(KeyCode::F(3)))), ["/specialist build"]);
         assert!(press(&mut app, key(KeyCode::F(2))).is_empty(), "no recent models, nothing to cycle");
         app.prefs.recent = vec!["p/a".into(), "q/c".into(), "gone/x".into()];
         assert_eq!(sent(&press(&mut app, key(KeyCode::F(2)))), ["/model q/c"], "a model no longer listed is skipped");
@@ -6308,5 +6325,32 @@ two
         assert_eq!(press(&mut app, ctrl('c')), vec![]);
         assert!(app.exit_armed.is_some());
         assert_eq!(press(&mut app, ctrl('c')), vec![Action::Quit]);
+    }
+
+    #[test]
+    fn shift_tab_cycles_permission_mode_and_f3_cycles_specialist() {
+        let mut app = with_options();
+        app.on_reply(Then::Mode("/w".into()), Ok(json!({ "mode": "manual" })));
+        let shift_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
+
+        let out = press(&mut app, shift_tab);
+        assert_eq!(app.mode_now(), Some("accept-edits"));
+        assert!(matches!(&out[..], [Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode accept-edits"));
+
+        let out = press(&mut app, shift_tab);
+        assert_eq!(app.mode_now(), Some("auto"));
+        assert!(matches!(&out[..], [Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode auto"));
+
+        let out = press(&mut app, shift_tab);
+        assert_eq!(app.mode_now(), Some("full-access"));
+        assert!(matches!(&out[..], [Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode full-access"));
+
+        let out = press(&mut app, shift_tab);
+        assert_eq!(app.mode_now(), Some("manual"));
+        assert!(matches!(&out[..], [Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode manual"));
+
+        // Specialist cycling is now on F3 / Shift+F3.
+        assert_eq!(sent(&press(&mut app, key(KeyCode::F(3)))), ["/specialist plan"]);
+        assert_eq!(sent(&press(&mut app, KeyEvent::new(KeyCode::F(3), KeyModifiers::SHIFT))), ["/specialist build"]);
     }
 }

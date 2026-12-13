@@ -156,14 +156,15 @@ pub const DEFS: &[Def] = &[
     def("variant.cycle", "ctrl+t", "Cycle thinking effort", "Agent"),
     def("variant.list", "none", "List thinking effort levels", "Agent"),
     def("agent.list", "<leader>a", "List specialists", "Agent"),
-    def("agent.cycle", "shift+tab", "Next specialist", "Agent"),
-    def("agent.cycle.reverse", "none", "Previous specialist", "Agent"),
+    def("agent.cycle", "f3", "Next specialist", "Agent"),
+    def("agent.cycle.reverse", "shift+f3", "Previous specialist", "Agent"),
     def("usage.show", "none", "View usage", "Agent"),
     def("mcp.list", "none", "List MCP servers", "Agent"),
     def("provider.connect", "none", "Connect a provider", "Agent"),
     // P5 #53: the old TUI's slash commands with no OpenCode action; each sends the command, and the session's
     // answer shows as its system lines. `/login` is `provider.connect`, `/specialist` is `agent.list`.
     def("lykos.mode", "none", "Show interaction mode", "Agent"),
+    def("lykos.mode.cycle", "shift+tab", "Cycle permission mode", "Agent"),
     def("lykos.permissions", "none", "Manage permissions", "Agent"),
     def("lykos.output_style", "none", "List output styles", "Agent"),
     def("lykos.codemode", "none", "Show Code Mode", "Agent"),
