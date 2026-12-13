@@ -2,7 +2,7 @@
 //! event goes in, and out come the requests to make (`Action`), which `main` sends. Behaviour follows OpenCode's
 //! TUI at `4332e24` (`packages/tui/src`), read from source; each place says which file.
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -197,6 +197,13 @@ pub enum Dialog {
     Trust { cwd: String },
 }
 
+/// A `/btw` answer held until its session is shown and no other dialog is open.
+#[derive(Clone, Debug, PartialEq)]
+struct PendingAside {
+    title: String,
+    answer: Result<String, String>,
+}
+
 /// Persisted permission settings for the current project (`permissions.get` / `permissions.set`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PermissionsState {
@@ -374,6 +381,8 @@ pub struct App {
     pub leader: Option<Instant>,
     /// Side questions waiting on an answer.
     pub asides: usize,
+    /// `/btw` answers held until their session is shown and no other dialog is open, per session (FIFO).
+    pending_asides: BTreeMap<String, VecDeque<PendingAside>>,
     /// The workspace's files, once listed; `Some(empty)` while listing.
     pub files: Option<Vec<String>>,
     /// The directory `files` lists: the shown session's, which a switch to another project or worktree changes.
@@ -582,6 +591,7 @@ impl App {
             armed: None,
             leader: None,
             asides: 0,
+            pending_asides: BTreeMap::new(),
             files: None,
             files_dir: None,
             input_cols: 80,
@@ -997,6 +1007,7 @@ impl App {
         if let Some(text) = held {
             self.put_back(&text);
         }
+        self.flush_pending_aside();
         let mut out: Vec<Action> = self.live().map(|session| vec![Action::Options { session, wake: false }]).unwrap_or_default();
         // A tab on another project shows that project's mode.
         out.extend(self.mode_refresh());
@@ -1141,6 +1152,7 @@ impl App {
         for id in gone {
             self.store.sessions.remove(&id);
             self.drafts.remove(&id);
+            self.pending_asides.remove(&id);
             self.opened.remove(&id);
             self.existing.remove(&id);
             self.turn_live.remove(&id);
@@ -1380,9 +1392,40 @@ impl App {
         }
     }
 
-    pub fn on_aside(&mut self, question: String, answer: Result<String, String>) {
+    pub fn on_aside(&mut self, session: String, question: String, answer: Result<String, String>) {
         self.asides = self.asides.saturating_sub(1);
-        self.dialog = Some(Dialog::Aside { title: format!("/btw {}", first_line(&question)), answer, scroll: 0 });
+        let title = format!("/btw {}", first_line(&question));
+        let shown = self.session.as_deref() == Some(session.as_str());
+        if shown && self.dialog.is_none() {
+            self.dialog = Some(Dialog::Aside { title, answer, scroll: 0 });
+            return;
+        }
+        self.pending_asides.entry(session.clone()).or_default().push_back(PendingAside { title, answer });
+        if shown {
+            self.toast(ToastKind::Info, "/btw answer ready".into());
+        } else {
+            self.tabs.finished(&session, self.session.as_deref());
+        }
+    }
+
+    /// Opens the next held `/btw` answer for the active session, if no dialog is open.
+    pub(crate) fn flush_pending_aside(&mut self) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let Some(session) = self.session.as_deref() else { return };
+        let next = self.pending_asides.get_mut(session).and_then(VecDeque::pop_front);
+        if self.pending_asides.get(session).is_some_and(VecDeque::is_empty) {
+            self.pending_asides.remove(session);
+        }
+        if let Some(PendingAside { title, answer }) = next {
+            self.dialog = Some(Dialog::Aside { title, answer, scroll: 0 });
+        }
+    }
+
+    /// Whether `session` has a `/btw` answer waiting to be shown.
+    pub fn has_pending_aside(&self, session: &str) -> bool {
+        self.pending_asides.get(session).is_some_and(|q| !q.is_empty())
     }
 
     /// A slash command this TUI sent answered: one line is a toast, more a popup; a second answer to the same command
@@ -1851,6 +1894,15 @@ impl App {
 
     /// An answer to `Action::Call`.
     pub fn on_reply(&mut self, then: Then, result: Result<Value, String>) -> Vec<Action> {
+        let had_dialog = self.dialog.is_some();
+        let out = self.handle_reply(then, result);
+        if had_dialog && self.dialog.is_none() {
+            self.flush_pending_aside();
+        }
+        out
+    }
+
+    fn handle_reply(&mut self, then: Then, result: Result<Value, String>) -> Vec<Action> {
         let v = match result {
             Ok(v) => v,
             Err(e) => {
@@ -2855,7 +2907,11 @@ impl App {
             }
         }
         if self.dialog.is_some() {
-            return self.dialog_key(&key, now, page);
+            let out = self.dialog_key(&key, now, page);
+            if self.dialog.is_none() {
+                self.flush_pending_aside();
+            }
+            return out;
         }
         // A focused terminal takes every key but the leader (`terminal-pane.tsx`).
         if self.terms.focused && self.terminal_shown() {
@@ -4633,10 +4689,54 @@ mod tests {
         assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Aside { session: "s1".into(), text: "why?".into() }]);
         assert_eq!(app.asides, 1);
         assert!(app.animating(), "the footer spins while it waits");
-        app.on_aside("why?".into(), Ok("because".into()));
+        app.on_aside("s1".into(), "why?".into(), Ok("because".into()));
         assert_eq!(press(&mut app, key(KeyCode::Char('c'))), vec![Action::Copy("because".into())]);
         press(&mut app, key(KeyCode::Esc));
         assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn btw_answer_does_not_replace_open_dialog_and_shows_when_it_closes() {
+        let mut app = idle();
+        typed(&mut app, "/btw why?");
+        press(&mut app, key(KeyCode::Enter));
+        let purpose = Purpose::Rename { id: "s1".into(), cwd: "/w".into(), all: None };
+        app.dialog = Some(Dialog::Input { title: "Rename session".into(), text: "half-typed".into(), purpose: purpose.clone() });
+        app.on_aside("s1".into(), "why?".into(), Ok("because".into()));
+        assert_eq!(
+            app.dialog,
+            Some(Dialog::Input { title: "Rename session".into(), text: "half-typed".into(), purpose }),
+            "open form dialog and typed text must stay intact"
+        );
+        assert_eq!(said(&app), Some("/btw answer ready"));
+        press(&mut app, key(KeyCode::Esc));
+        assert_eq!(
+            app.dialog,
+            Some(Dialog::Aside { title: "/btw why?".into(), answer: Ok("because".into()), scroll: 0 }),
+            "held aside answer opens once the dialog closes"
+        );
+    }
+
+    #[test]
+    fn btw_answer_for_background_session_waits_for_tab_switch() {
+        let mut app = idle();
+        typed(&mut app, "/btw from s1?");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Aside { session: "s1".into(), text: "from s1?".into() }]);
+        // Open and switch to a second tab s2.
+        app.started("s2".into());
+        assert_eq!(app.session.as_deref(), Some("s2"));
+        // Answer for s1 arrives while viewing s2.
+        app.on_aside("s1".into(), "from s1?".into(), Ok("for s1".into()));
+        assert!(app.dialog.is_none(), "background aside must not pop over current tab");
+        assert!(app.tabs.unread.contains("s1"), "background tab must be marked unread");
+        // Switch back to s1 (Alt+Up cycles to previous tab).
+        press(&mut app, KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+        assert_eq!(app.session.as_deref(), Some("s1"));
+        assert_eq!(
+            app.dialog,
+            Some(Dialog::Aside { title: "/btw from s1?".into(), answer: Ok("for s1".into()), scroll: 0 }),
+            "held aside opens when switching to its tab"
+        );
     }
 
     #[test]

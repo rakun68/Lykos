@@ -188,8 +188,10 @@ names the file.
 - **History:** the workspace's `.lykos/history.json`, the last 500 prompts, shared by every TUI in it.
 - **Stash:** `~/.lykos/tui/prompt-stash.jsonl` (or `$LYKOS_TUI_DIR`), the last 50.
 
-TUI commands: `/btw <question>` (asks aside: the answer opens in a dialog, `c` copies it, `Esc`
-closes; the transcript is untouched), `/editor`, `/images`, `/queue` (`Ctrl+U` takes a queued prompt
+TUI commands: `/btw <question>` (asks aside for the active session: the answer opens in a dialog
+without replacing any open dialog — held until it closes — and if another tab is shown, waits on
+its own tab marked unread until you switch back; `c` copies it, `Esc` closes; the transcript is
+untouched), `/editor`, `/images`, `/queue` (`Ctrl+U` takes a queued prompt
 back into the box, `Ctrl+D` deletes it), `/stash`, `/stash list` (`Enter` restores, `Ctrl+D`
 deletes), `/stash pop`.
 

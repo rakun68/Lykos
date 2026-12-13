@@ -397,7 +397,7 @@ fn tab_strip(app: &App, session: &Session, buf: &mut Buffer, x: u16, width: u16)
     let end = x + width;
     for (i, id) in app.tabs.open.iter().enumerate() {
         let shown = app.session.as_deref() == Some(id.as_str());
-        let mark = if app.tabs.unread.contains(id) { "• " } else { "" };
+        let mark = if app.tabs.unread.contains(id) || app.has_pending_aside(id) { "• " } else { "" };
         let title: String = first_line(&title_of(id)).chars().take(24).collect();
         let label = format!(" {mark}{} {title} ", i + 1);
         let style = if shown { Style::fg(c().accent).bold() } else { theme::subtle() };

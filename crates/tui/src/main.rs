@@ -60,8 +60,8 @@ enum Msg {
     /// A request failed; for a prompt, its text, to put back.
     Failed(String, Option<String>),
     Files(String, Vec<String>),
-    /// A side question and its answer.
-    Aside(String, Result<String, String>),
+    /// A side question's session, prompt, and answer.
+    Aside(String, String, Result<String, String>),
     /// `config.keybinds`' answer.
     Keybinds(Result<Value, String>),
     /// `session.options`' answer.
@@ -270,10 +270,10 @@ fn run(args: Args) -> io::Result<()> {
                     let (opts, tx) = (side.0.clone(), side.1.clone());
                     let _ = thread::Builder::new().name("lykos-aside".into()).spawn(move || {
                         let answer = Client::connect(opts)
-                            .and_then(|mut c| c.request("session.aside", json!({ "session": session, "text": text })))
+                            .and_then(|mut c| c.request("session.aside", json!({ "session": &session, "text": &text })))
                             .map(|v| v["answer"].as_str().unwrap_or_default().to_string())
                             .map_err(|e| e.to_string());
-                        let _ = tx.send(Msg::Aside(text, answer));
+                        let _ = tx.send(Msg::Aside(session, text, answer));
                     });
                 }
                 Action::Editor(text) => {
@@ -397,8 +397,8 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> Vec<Action> {
             Vec::new()
         }
         Msg::Files(dir, files) => app.on_files(dir, files),
-        Msg::Aside(question, answer) => {
-            app.on_aside(question, answer);
+        Msg::Aside(session, question, answer) => {
+            app.on_aside(session, question, answer);
             Vec::new()
         }
         Msg::Keybinds(result) => {
