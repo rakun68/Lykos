@@ -225,14 +225,33 @@ fn scroll(front: &mut Buffer, s: Scroll, origin: u16, out: &mut Vec<u8>) -> bool
         region.rotate_right(n * w);
         region[..n * w].fill(Cell::default());
     }
+    if front.has_clusters() {
+        let start = top * w;
+        let end = (top + rows) * w;
+        let shift = n * w;
+        let mut updated = std::collections::BTreeMap::new();
+        for (idx, g) in std::mem::take(&mut front.clusters) {
+            if idx < start || idx >= end {
+                updated.insert(idx, g);
+            } else if s.by > 0 {
+                if idx >= start + shift {
+                    updated.insert(idx - shift, g);
+                }
+            } else if idx + shift < end {
+                updated.insert(idx + shift, g);
+            }
+        }
+        front.clusters = updated;
+    }
     true
 }
 
 /// One row of `rows`, every cell, as `diff` writes a changed one, then the attributes reset.
 fn push_row(out: &mut Vec<u8>, rows: &Buffer, y: u16) {
     let w = rows.width as usize;
+    let base = y as usize * w;
     let mut style: Option<Style> = None;
-    for cell in &rows.cells[y as usize * w..(y as usize + 1) * w] {
+    for (x, cell) in rows.cells[base..base + w].iter().enumerate() {
         if cell.ch == '\0' {
             continue;
         }
@@ -240,7 +259,7 @@ fn push_row(out: &mut Vec<u8>, rows: &Buffer, y: u16) {
             push_style(out, style, cell.style);
             style = Some(cell.style);
         }
-        push_char(out, cell);
+        push_char(out, rows, base + x, cell);
     }
     out.extend_from_slice(b"\x1b[0m");
 }
@@ -253,10 +272,11 @@ fn diff(front: &Buffer, back: &Buffer, full: bool, origin: u16, out: &mut Vec<u8
     let mut style: Option<Style> = None;
     let mut at: Option<(u16, u16)> = None;
     let w = back.width as usize;
+    let any_clusters = front.has_clusters() || back.has_clusters();
     for y in 0..back.height {
         let row = y as usize * w;
         let (b_row, f_row) = (&back.cells[row..row + w], &front.cells[row..row + w]);
-        if !full && b_row == f_row {
+        if !full && !any_clusters && b_row == f_row {
             continue;
         }
         let mut x = 0;
@@ -266,8 +286,13 @@ fn diff(front: &Buffer, back: &Buffer, full: bool, origin: u16, out: &mut Vec<u8
                 x += 1;
                 continue;
             }
+            let idx = row + x;
             let wide = x + 1 < w && b_row[x + 1].ch == '\0';
-            if !full && *cell == f_row[x] && !(wide && b_row[x + 1] != f_row[x + 1]) {
+            if !full
+                && *cell == f_row[x]
+                && (!any_clusters || back.cluster(idx) == front.cluster(idx))
+                && !(wide && b_row[x + 1] != f_row[x + 1])
+            {
                 x += 1;
                 continue;
             }
@@ -276,7 +301,7 @@ fn diff(front: &Buffer, back: &Buffer, full: bool, origin: u16, out: &mut Vec<u8
             // A terminal may draw a symbol or an emoji (⚡, ⚠) one column wide where the buffer gave it two. The column
             // after it is cleared first, so one drawn narrow leaves no cell of the frame before; one drawn wide writes
             // over the space. The cell after it is placed with a move, never where the terminal's cursor happens to be.
-            let unsure = wide && !sure_wide(cell.ch);
+            let unsure = wide && (back.cluster(idx).is_some() || !sure_wide(cell.ch));
             if unsure || at != Some((x16, y)) {
                 push_move(out, x16 + u16::from(unsure), y + origin);
             }
@@ -288,7 +313,7 @@ fn diff(front: &Buffer, back: &Buffer, full: bool, origin: u16, out: &mut Vec<u8
                 out.push(b' ');
                 push_move(out, x16, y + origin);
             }
-            push_char(out, cell);
+            push_char(out, back, idx, cell);
             at = if unsure { None } else { Some((x16 + if wide { 2 } else { 1 }, y)) };
             x += 1;
         }
@@ -305,9 +330,13 @@ fn sure_wide(ch: char) -> bool {
     matches!(ch as u32, 0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xA000..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x20000..=0x3FFFD)
 }
 
-fn push_char(out: &mut Vec<u8>, cell: &Cell) {
-    let mut buf = [0u8; 4];
-    out.extend_from_slice(cell.ch.encode_utf8(&mut buf).as_bytes());
+fn push_char(out: &mut Vec<u8>, buf: &Buffer, idx: usize, cell: &Cell) {
+    if let Some(g) = buf.cluster(idx) {
+        out.extend_from_slice(g.as_bytes());
+        return;
+    }
+    let mut b = [0u8; 4];
+    out.extend_from_slice(cell.ch.encode_utf8(&mut b).as_bytes());
 }
 
 fn push_num(out: &mut Vec<u8>, n: u32) {
@@ -747,5 +776,31 @@ mod tests {
         assert!(t.pending.is_empty());
         let s = String::from_utf8(std::mem::take(t.writer())).unwrap();
         assert_eq!(s, "\x1b[?2026h\x1b[?25l\x1b[1;1Hnote\x1b[?2026l");
+    }
+
+    #[test]
+    fn grapheme_clusters_keep_combining_marks_and_draw_emoji_as_one_wide_cell() {
+        for (sample, want_cols) in [
+            ("e\u{301}", 1u16),
+            ("❤\u{fe0f}", 2),
+            ("👨\u{200d}👩\u{200d}👧", 2),
+            ("👍🏽", 2),
+            ("🇻🇳", 2),
+        ] {
+            let mut b = Buffer::new(20, 1);
+            let cols = b.text(0, 0, 20, sample, Style::default());
+            assert_eq!(cols, want_cols, "columns for {sample:?}");
+            if want_cols == 2 {
+                assert_eq!(b.get(1, 0).ch, '\0', "continuation cell for {sample:?}");
+            }
+            let mut t = Terminal::new(Vec::new(), 20, 1);
+            t.draw(|buf| {
+                buf.text(0, 0, 20, sample, Style::default());
+                None
+            })
+            .unwrap();
+            let out = String::from_utf8(std::mem::take(t.writer())).unwrap();
+            assert!(out.contains(sample), "terminal output must contain {sample:?}, got {out:?}");
+        }
     }
 }

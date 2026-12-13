@@ -2,8 +2,8 @@
 //! code, links (a click opens them), lists, quotes, rules, tables, code blocks with their syntax coloured, the inline
 //! HTML a model writes, and LaTeX: a formula keeps its background and loses its `$`, and what has a character of its
 //! own (`\pi`, `\leq`, `x^2`) is drawn as that character.
-use lykos_term::{Attr, Color, Style};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use lykos_term::{display_width, grapheme_width, Attr, Color, Style};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::theme::{c, mix};
 
@@ -128,9 +128,33 @@ fn split_lines(text: &str) -> Vec<LineSlice<'_>> {
     out
 }
 
+/// `text`'s rows at `width` columns.
+pub fn render(text: &str, width: usize) -> Vec<Vec<Span>> {
+    let mut r = render_inner(text, width).0;
+    r.settled.extend(r.open);
+    r.settled
+}
+
 /// Renders `text` at `width` columns, splitting closed prefix blocks from the still-open tail so a streaming
 /// reply can cache the settled prefix and re-parse only the open tail on later deltas.
 pub fn render_streaming(text: &str, width: usize) -> StreamingRender {
+    render_inner(text, width).0
+}
+
+/// For mini mode (TUI-23): if a streaming markdown reply ends in an open table or lines that may still become one,
+/// returns the row index in `render(raw.trim_end(), width)` from which rows must be held back until settled.
+pub fn streaming_table_hold(raw: &str, width: usize) -> Option<usize> {
+    let trimmed = raw.trim_end();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if raw[trimmed.len()..].bytes().filter(|&b| b == b'\n').count() >= 2 {
+        return None;
+    }
+    render_inner(trimmed, width).1
+}
+
+fn render_inner(text: &str, width: usize) -> (StreamingRender, Option<usize>) {
     #[cfg(test)]
     PARSED_BYTES.with(|c| c.set(c.get() + text.len()));
     let width = width.max(8);
@@ -141,6 +165,10 @@ pub fn render_streaming(text: &str, width: usize) -> StreamingRender {
     let mut open: Vec<Vec<Span>> = Vec::new();
     let mut settled_bytes = 0usize;
     let mut still_settling = true;
+    let mut active_table_row: Option<usize> = None;
+    // Last two non-empty plain lines: (line_index, start_row, has_pipe, rule_prefix).
+    let mut prev_line: Option<(usize, usize, bool, bool)> = None;
+    let mut last_line: Option<(usize, usize, bool, bool)> = None;
     let mut i = 0;
     while i < n {
         let line: &str = &lines[i].raw;
@@ -148,6 +176,9 @@ pub fn render_streaming(text: &str, width: usize) -> StreamingRender {
         let lead = line.len() - t.len();
         // A fenced code block, to its closing fence or the end (a block still streaming).
         if let Some((fence, lang)) = fence_open(t) {
+            active_table_row = None;
+            prev_line = None;
+            last_line = None;
             let mut body: Vec<&str> = Vec::new();
             let mut closed_at: Option<usize> = None;
             i += 1;
@@ -173,6 +204,9 @@ pub fn render_streaming(text: &str, width: usize) -> StreamingRender {
         }
         // Display math: `$$ … $$` or `\[ … \]`, on one line or several.
         if let Some(close) = if t.starts_with("$$") { Some("$$") } else if t.starts_with("\\[") { Some("\\]") } else { None } {
+            active_table_row = None;
+            prev_line = None;
+            last_line = None;
             let after = &t[2..];
             let mut body = String::new();
             let mut closed_at: Option<usize> = None;
@@ -208,6 +242,7 @@ pub fn render_streaming(text: &str, width: usize) -> StreamingRender {
         }
         // A table: a row of cells, then a row of dashes.
         if t.contains('|') && lines.get(i + 1).is_some_and(|next| is_table_rule(&next.raw)) {
+            let start_row = settled.len() + open.len();
             let mut rows = vec![cells(t)];
             let aligns: Vec<Align> = cells(lines[i + 1].raw.trim()).iter().map(|c| align_of(c)).collect();
             i += 2;
@@ -224,11 +259,17 @@ pub fn render_streaming(text: &str, width: usize) -> StreamingRender {
                 still_settling = false;
                 table(&rows, &aligns, width, &l, &mut open);
             }
+            active_table_row = (i == n).then_some(start_row);
+            prev_line = None;
+            last_line = None;
             continue;
         }
         let line_idx = i;
         i += 1;
+        active_table_row = None;
         if t.is_empty() {
+            prev_line = None;
+            last_line = None;
             if still_settling && lines[line_idx].has_nl {
                 settled_bytes = lines[line_idx].end_after_nl;
                 settled.push(Vec::new());
@@ -238,6 +279,12 @@ pub fn render_streaming(text: &str, width: usize) -> StreamingRender {
             }
             continue;
         }
+        let start_row = settled.len() + open.len();
+        let trimmed_line = t.trim();
+        let has_pipe = trimmed_line.contains('|');
+        let rule_prefix = !trimmed_line.is_empty() && trimmed_line.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '));
+        prev_line = last_line;
+        last_line = Some((line_idx, start_row, has_pipe, rule_prefix));
         // A line containing `|` could become a table header if the next line (still streaming) turns out to be a rule.
         let line_settled = still_settling && lines[line_idx].has_nl && (!line.contains('|') || line_idx + 2 < n);
         if line_settled {
@@ -248,14 +295,30 @@ pub fn render_streaming(text: &str, width: usize) -> StreamingRender {
             block_line(line, width, &l, &mut open);
         }
     }
-    StreamingRender { settled_bytes, settled, open }
-}
-
-/// `text`'s rows at `width` columns.
-pub fn render(text: &str, width: usize) -> Vec<Vec<Span>> {
-    let mut r = render_streaming(text, width);
-    r.settled.extend(r.open);
-    r.settled
+    let hold = if active_table_row.is_some() {
+        active_table_row
+    } else if let Some((li, lr, has_pipe, rule_prefix)) = last_line {
+        if li + 1 == n {
+            if let Some((pi, pr, prev_pipe, _)) = prev_line {
+                if pi + 1 == li && prev_pipe && rule_prefix {
+                    Some(pr)
+                } else if has_pipe {
+                    Some(lr)
+                } else {
+                    None
+                }
+            } else if has_pipe {
+                Some(lr)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    (StreamingRender { settled_bytes, settled, open }, hold)
 }
 
 /// One line that is not part of a code block, a formula or a table.
@@ -320,7 +383,7 @@ fn block_line(line: &str, width: usize, l: &Look, out: &mut Vec<Vec<Span>>) {
             body = r;
             text_style = with(Style::fg(c().muted), Attr::STRIKE);
         }
-        let w = head.iter().map(|s| s.text.width()).sum();
+        let w = head.iter().map(|s| display_width(&s.text)).sum();
         let mut spans = Vec::new();
         inline(body, text_style, &mut spans);
         wrap_into(out, head, vec![Span::new(" ".repeat(w), l.text)], spans, width);
@@ -873,7 +936,7 @@ fn math_block(tex: &str, width: usize, l: &Look, out: &mut Vec<Vec<Span>>) {
     let text = latex(tex);
     for line in text.lines().map(str::trim).filter(|x| !x.is_empty()) {
         for row in wrap_spans(&[Span::new(line, l.math)], width.saturating_sub(4)) {
-            let w: usize = row.iter().map(|s| s.text.width()).sum();
+            let w: usize = row.iter().map(|s| display_width(&s.text)).sum();
             let left = (width.saturating_sub(w)) / 2;
             let mut spans = vec![Span::new(" ".repeat(left), l.math)];
             spans.extend(row);
@@ -1156,21 +1219,48 @@ fn table(rows: &[Vec<String>], aligns: &[Align], width: usize, l: &Look, out: &m
                 .collect()
         })
         .collect();
-    let wid = |s: &Vec<Span>| s.iter().map(|x| x.text.width()).sum::<usize>();
-    let mut cols: Vec<usize> = (0..n).map(|k| drawn.iter().map(|r| wid(&r[k])).max().unwrap_or(0).max(1)).collect();
-    // Columns shrink, the widest first, until the table fits; a cell then wraps in its column.
-    let room = width.saturating_sub(3 * n + 1);
+    let wid = |s: &Vec<Span>| s.iter().map(|x| display_width(&x.text)).sum::<usize>();
+    let min_w: Vec<usize> = (0..n)
+        .map(|k| {
+            drawn
+                .iter()
+                .flat_map(|r| r[k].iter())
+                .flat_map(|s| s.text.graphemes(true))
+                .map(grapheme_width)
+                .max()
+                .unwrap_or(1)
+                .clamp(1, 2)
+        })
+        .collect();
+    let min_sum: usize = min_w.iter().sum();
+    // Keep 1-space cell padding when it fits; drop padding if needed; fall back to stacked cards if even
+    // minimal columns + borders exceed `width`.
+    let pad = if min_sum + 3 * n < width {
+        1
+    } else if min_sum + n < width {
+        0
+    } else {
+        table_stacked(&drawn, n, width, l, out);
+        return;
+    };
+    let mut cols: Vec<usize> = (0..n).map(|k| drawn.iter().map(|r| wid(&r[k])).max().unwrap_or(0).max(min_w[k])).collect();
+    let room = width.saturating_sub((1 + 2 * pad) * n + 1);
     while cols.iter().sum::<usize>() > room {
-        let (k, w) = cols.iter().enumerate().max_by_key(|(_, w)| **w).map(|(k, w)| (k, *w)).unwrap_or((0, 1));
-        if w <= 3 {
+        let Some((k, w)) = cols
+            .iter()
+            .enumerate()
+            .filter(|&(k, &w)| w > min_w[k])
+            .max_by_key(|&(_, &w)| w)
+            .map(|(k, &w)| (k, w))
+        else {
             break;
-        }
+        };
         cols[k] = w - 1;
     }
     let border = |left: &str, mid: &str, right: &str| {
         let mut s = left.to_string();
         for (k, w) in cols.iter().enumerate() {
-            s.push_str(&"─".repeat(w + 2));
+            s.push_str(&"─".repeat(w + 2 * pad));
             s.push_str(if k + 1 == n { right } else { mid });
         }
         vec![Span::new(s, l.rule)]
@@ -1190,9 +1280,13 @@ fn table(rows: &[Vec<String>], aligns: &[Align], width: usize, l: &Look, out: &m
                     Align::Right => (gap, 0),
                     Align::Center => (gap / 2, gap - gap / 2),
                 };
-                spans.push(Span::new(" ".repeat(before + 1), l.text));
+                if before + pad > 0 {
+                    spans.push(Span::new(" ".repeat(before + pad), l.text));
+                }
                 spans.extend(part);
-                spans.push(Span::new(" ".repeat(after + 1), l.text));
+                if after + pad > 0 {
+                    spans.push(Span::new(" ".repeat(after + pad), l.text));
+                }
                 spans.push(Span::new("│", l.rule));
             }
             out.push(spans);
@@ -1202,6 +1296,45 @@ fn table(rows: &[Vec<String>], aligns: &[Align], width: usize, l: &Look, out: &m
         }
     }
     out.push(border("└", "┴", "┘"));
+}
+
+/// Fallback when a table has too many columns for even 1-column cells plus borders to fit in `width`:
+/// one bordered card per data row, with each column wrapped as `header: value` inside `width`.
+fn table_stacked(drawn: &[Vec<Vec<Span>>], n: usize, width: usize, l: &Look, out: &mut Vec<Vec<Span>>) {
+    let inner = width.saturating_sub(4).max(2);
+    let wid = |s: &[Span]| s.iter().map(|x| display_width(&x.text)).sum::<usize>();
+    let border = |left: &str, right: &str| vec![Span::new(format!("{left}{}{right}", "─".repeat(inner + 2)), l.rule)];
+    let push_wrapped_cell = |spans: &[Span], out: &mut Vec<Vec<Span>>| {
+        for part in wrap_spans(spans, inner) {
+            let gap = inner.saturating_sub(wid(&part));
+            let mut row = vec![Span::new("│", l.rule), Span::new(" ", l.text)];
+            row.extend(part);
+            row.push(Span::new(" ".repeat(gap + 1), l.text));
+            row.push(Span::new("│", l.rule));
+            out.push(row);
+        }
+    };
+    out.push(border("┌", "┐"));
+    if drawn.len() > 1 {
+        for (idx, row) in drawn[1..].iter().enumerate() {
+            if idx > 0 {
+                out.push(border("├", "┤"));
+            }
+            for k in 0..n {
+                let mut line = drawn[0][k].clone();
+                if !line.is_empty() {
+                    line.push(Span::new(": ", l.rule));
+                }
+                line.extend(row[k].iter().cloned());
+                push_wrapped_cell(&line, out);
+            }
+        }
+    } else {
+        for cell in drawn[0].iter().take(n) {
+            push_wrapped_cell(cell, out);
+        }
+    }
+    out.push(border("└", "┘"));
 }
 
 // --- code -----------------------------------------------------------------------------------------------------------
@@ -1293,7 +1426,7 @@ fn code_block(body: &[&str], lang: &str, width: usize, l: &Look, out: &mut Vec<V
     let pad = Style::default().on(l.code_bg);
     if !lang.is_empty() {
         let label = format!(" {lang}");
-        let w = label.width();
+        let w = display_width(&label);
         out.push(vec![Span::new(label, Style { fg: c().muted, bg: l.code_bg, attr: Attr::ITALIC }), Span::new(" ".repeat(width.saturating_sub(w)), pad)]);
     }
     for line in body {
@@ -1308,7 +1441,7 @@ fn code_block(body: &[&str], lang: &str, width: usize, l: &Look, out: &mut Vec<V
             _ => pad,
         };
         for row in wrap_spans(&spans, width.saturating_sub(2)) {
-            let w: usize = row.iter().map(|s| s.text.width()).sum();
+            let w: usize = row.iter().map(|s| display_width(&s.text)).sum();
             let mut r = vec![Span::new(" ", pad)];
             r.extend(row);
             r.push(Span::new(" ".repeat(width.saturating_sub(w + 1)), pad));
@@ -1611,7 +1744,7 @@ fn css_code(line: &str, st: &mut CodeState, p: &Palette, out: &mut Vec<Span>) {
 // --- wrapping -------------------------------------------------------------------------------------------------------
 
 fn wrap_into(out: &mut Vec<Vec<Span>>, first: Vec<Span>, rest: Vec<Span>, spans: Vec<Span>, width: usize) {
-    let pw = first.iter().map(|s| s.text.width()).sum::<usize>().max(rest.iter().map(|s| s.text.width()).sum());
+    let pw = first.iter().map(|s| display_width(&s.text)).sum::<usize>().max(rest.iter().map(|s| display_width(&s.text)).sum());
     for (k, row) in wrap_spans(&spans, width.saturating_sub(pw).max(4)).into_iter().enumerate() {
         let mut r = if k == 0 { first.clone() } else { rest.clone() };
         r.extend(row);
@@ -1622,18 +1755,29 @@ fn wrap_into(out: &mut Vec<Vec<Span>>, first: Vec<Span>, rest: Vec<Span>, spans:
 /// `spans` in rows of `width` columns: at spaces where it can, mid-word where a word is wider than the row.
 pub fn wrap_spans(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
     let width = width.max(1);
-    let chars: Vec<(char, usize)> = spans.iter().enumerate().flat_map(|(k, s)| s.text.chars().map(move |c| (c, k))).collect();
-    let cw = |c: char| c.width().unwrap_or(0);
+    let mut clusters: Vec<(&str, usize, usize)> = Vec::with_capacity(spans.iter().map(|s| s.text.len()).sum());
+    for (k, s) in spans.iter().enumerate() {
+        if s.text.is_ascii() {
+            let bytes = s.text.as_bytes();
+            for (i, &b) in bytes.iter().enumerate() {
+                clusters.push((&s.text[i..i + 1], k, usize::from(!b.is_ascii_control())));
+            }
+        } else {
+            for g in s.text.graphemes(true) {
+                clusters.push((g, k, grapheme_width(g)));
+            }
+        }
+    }
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     let mut start = 0;
     let mut used = 0;
     let mut k = 0;
-    while k < chars.len() {
-        let space = chars[k].0 == ' ';
+    while k < clusters.len() {
+        let space = clusters[k].0 == " ";
         let mut e = k;
         let mut w = 0;
-        while e < chars.len() && (chars[e].0 == ' ') == space {
-            w += cw(chars[e].0);
+        while e < clusters.len() && (clusters[e].0 == " ") == space {
+            w += clusters[e].2;
             e += 1;
         }
         if used + w <= width {
@@ -1644,33 +1788,33 @@ pub fn wrap_spans(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
             used = 0;
         } else if used > 0 && w <= width {
             let mut end = k;
-            while end > start && chars[end - 1].0 == ' ' {
+            while end > start && clusters[end - 1].0 == " " {
                 end -= 1;
             }
             ranges.push((start, end));
             start = k;
             used = w;
         } else {
-            for (j, &(ch, _)) in chars.iter().enumerate().take(e).skip(k) {
-                if used + cw(ch) > width && used > 0 {
+            for (j, &(_, _, cw)) in clusters.iter().enumerate().take(e).skip(k) {
+                if used + cw > width && used > 0 {
                     ranges.push((start, j));
                     start = j;
                     used = 0;
                 }
-                used += cw(ch);
+                used += cw;
             }
         }
         k = e;
     }
-    ranges.push((start, chars.len()));
+    ranges.push((start, clusters.len()));
     ranges
         .into_iter()
         .map(|(a, b)| {
             let mut row: Vec<Span> = Vec::new();
-            for &(ch, s) in &chars[a..b] {
+            for &(g, s, _) in &clusters[a..b] {
                 match row.last_mut() {
-                    Some(last) if last.style == spans[s].style && last.link == spans[s].link => last.text.push(ch),
-                    _ => row.push(Span { text: ch.to_string(), style: spans[s].style, link: spans[s].link.clone() }),
+                    Some(last) if last.style == spans[s].style && last.link == spans[s].link => last.text.push_str(g),
+                    _ => row.push(Span { text: g.to_string(), style: spans[s].style, link: spans[s].link.clone() }),
                 }
             }
             row
@@ -1691,7 +1835,7 @@ mod tests {
         let removed = crate::diff::background(crate::diff::Kind::Del).0.bg;
         assert!(bgs("+new").iter().all(|b| *b == added), "{:?}", row("+new"));
         assert!(bgs("-old").iter().all(|b| *b == removed));
-        assert_eq!(row("+new").iter().map(|s| s.text.width()).sum::<usize>(), 30, "to the edge");
+        assert_eq!(row("+new").iter().map(|s| display_width(&s.text)).sum::<usize>(), 30, "to the edge");
         assert!(bgs("context").iter().all(|b| *b != added && *b != removed));
         assert!(bgs("+++ b/x").iter().all(|b| *b != added), "a file header is not a change");
     }
@@ -1762,7 +1906,7 @@ mod tests {
         let p = plain(&rows);
         assert_eq!(p[0].trim_end(), " rust");
         assert!(rows.iter().filter(|r| !r.is_empty()).all(|r| r.iter().all(|s| s.style.bg != Color::Reset)), "{p:?}");
-        assert!(p.iter().all(|r| r.width() == 50), "a code row fills its width");
+        assert!(p.iter().all(|r| display_width(r) == 50), "a code row fills its width");
         assert_ne!(find(&rows, "fn").style.fg, find(&rows, "\"hi\"").style.fg);
         assert_eq!(find(&rows, "// done").style.attr, Attr::ITALIC);
         assert_ne!(find(&rows, "color").style.fg, find(&rows, "#fff").style.fg);
@@ -1775,7 +1919,31 @@ mod tests {
         let p = plain(&rows);
         assert_eq!(p, vec!["┌───┬─────┐", "│ a │ bee │", "├───┼─────┤", "│ x │  y  │", "└───┴─────┘"]);
         let wide = render("| a | b |\n|---|---|\n| one two three four five six | seven eight nine ten |", 24);
-        assert!(plain(&wide).iter().all(|r| r.width() <= 24), "{:?}", plain(&wide));
+        assert!(plain(&wide).iter().all(|r| display_width(r) <= 24), "{:?}", plain(&wide));
+    }
+
+    #[test]
+    fn wide_tables_keep_all_borders_inside_the_pane() {
+        let cols_12 = (1..=12).map(|k| format!("c{k}")).collect::<Vec<_>>().join(" | ");
+        let rule_12 = ["---"; 12].join("|");
+        let vals_12 = (1..=12).map(|k| format!("val{k}")).collect::<Vec<_>>().join(" | ");
+        let md12 = format!("| {cols_12} |\n|{rule_12}|\n| {vals_12} |");
+        let p12 = plain(&render(&md12, 54));
+        assert!(p12.iter().all(|r| display_width(r) <= 54), "12 cols at width 54 overflowed: {p12:?}");
+        assert!(p12[0].starts_with('┌') && p12[0].ends_with('┐'), "top border intact: {:?}", p12[0]);
+        assert!(p12.last().unwrap().starts_with('└') && p12.last().unwrap().ends_with('┘'), "bottom border intact: {:?}", p12.last());
+        assert!(p12.iter().all(|r| r.ends_with('┐') || r.ends_with('│') || r.ends_with('┤') || r.ends_with('┘')), "{p12:?}");
+
+        // 20 columns at width 30: even 1-char columns + borders exceed 30, so it falls back to stacked cards inside borders.
+        let cols_20 = (1..=20).map(|k| format!("h{k}")).collect::<Vec<_>>().join(" | ");
+        let rule_20 = ["---"; 20].join("|");
+        let vals_20 = (1..=20).map(|k| format!("v{k}")).collect::<Vec<_>>().join(" | ");
+        let md20 = format!("| {cols_20} |\n|{rule_20}|\n| {vals_20} |");
+        let p20 = plain(&render(&md20, 30));
+        assert!(p20.iter().all(|r| display_width(r) <= 30), "20 cols at width 30 overflowed: {p20:?}");
+        assert!(p20.iter().all(|r| r.ends_with('┐') || r.ends_with('│') || r.ends_with('┤') || r.ends_with('┘')), "{p20:?}");
+        let joined = p20.join("\n");
+        assert!(joined.contains("h20") && joined.contains("v20"), "last column preserved: {joined}");
     }
 
     #[test]

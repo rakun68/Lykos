@@ -198,7 +198,7 @@ impl Row {
     pub fn link_at(&self, col: usize) -> Option<&str> {
         let mut at = self.indent as usize;
         for s in &self.spans {
-            let w = unicode_width::UnicodeWidthStr::width(s.text.as_str());
+            let w = lykos_term::display_width(&s.text);
             if (at..at + w).contains(&col) {
                 return s.link.as_deref();
             }
@@ -488,7 +488,8 @@ fn render(ctx: &Ctx, node: &Node, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                         rows.push(edge.clone());
                         for &i in &thoughts {
                             if let Item::Thinking(t, _) = &ctx.items[i] {
-                                for line in wrap(t.trim(), box_w) {
+                                let clean = crate::editor::sanitize(t.trim());
+                                for line in wrap(&clean, box_w) {
                                     rows.push(Row { indent: text_indent, text: line, style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() });
                                 }
                             }
@@ -512,7 +513,8 @@ fn thought_style() -> Style {
 }
 
 fn push_wrapped(rows: &mut Vec<Row>, indent: u16, text: &str, width: usize, style: Style) {
-    for line in wrap(text, width) {
+    let clean = crate::editor::sanitize(text);
+    for line in wrap(&clean, width) {
         rows.push(Row::plain(indent, line, style));
     }
 }
@@ -525,7 +527,8 @@ pub fn prompt_rows(text: &str, width: usize, user: bool, rows: &mut Vec<Row>) {
     let bar = Style::fg(if user { c().accent } else { c().muted }).on(c().surface);
     let edge = Row { indent: 0, text: String::new(), style: theme::text(), bar: Some(bar), bg: Some(user_bg), bg_inset: 0, spans: Vec::new() };
     rows.push(edge.clone());
-    for line in wrap(text, width.saturating_sub(3)) {
+    let clean = crate::editor::sanitize(text);
+    for line in wrap(&clean, width.saturating_sub(3)) {
         rows.push(Row { indent: 2, text: line, style: theme::text(), bar: Some(bar), bg: Some(user_bg), bg_inset: 0, spans: Vec::new() });
     }
     rows.push(edge);
@@ -621,8 +624,7 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                     ToolState::Error => ('✗', Style::fg(c().love)),
                 };
                 let head_row = rows.len();
-                let clean_summary = crate::editor::sanitize(summary);
-                push_wrapped(rows, indent + 3, &format!("{icon} {name} {clean_summary}"), w.saturating_sub(3), style);
+                push_wrapped(rows, indent + 3, &format!("{icon} {name} {summary}"), w.saturating_sub(3), style);
                 if *state != ToolState::Running {
                     let id = (i, Kind::Tool);
                     let open = ctx.expanded(id);
@@ -692,7 +694,8 @@ fn thought_box(ctx: &Ctx, text: &str, rows: &mut Vec<Row>) {
     let box_w = ctx.width.saturating_sub(text_indent as usize + 1);
     let edge = Row { indent: 0, text: String::new(), style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() };
     rows.push(edge.clone());
-    for line in wrap(text.trim(), box_w) {
+    let clean = crate::editor::sanitize(text.trim());
+    for line in wrap(&clean, box_w) {
         rows.push(Row { indent: text_indent, text: line, style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() });
     }
     rows.push(edge);
@@ -1837,6 +1840,28 @@ fix the wrap".into()) });
         let lb = layout(&cache, &s, medium, 80, 0, Some(&b));
         assert!(text(&la).contains(&"1".to_string()) && !text(&lb).contains(&"1".to_string()));
         assert!(!text(&la).contains(&"→ read a.rs".to_string()) && text(&lb).contains(&"→ read a.rs".to_string()));
+    }
+
+    #[test]
+    fn non_markdown_items_strip_ansi_escapes_and_expand_tabs() {
+        let s = session(
+            vec![
+                Item::User("u\t\x1b[32mhi\x1b[0m".into()),
+                Item::Thinking("t\t\x1b[33mnote\x1b[0m".into(), None),
+                Item::System("a\tb\x1b[31mred\x1b[0m".into()),
+                Item::Compaction { running: false, summary: None, failed: Some("err\t\x1b[31mbad\x1b[0m".into()) },
+            ],
+            SessionStatus::Idle,
+        );
+        let cache = RefCell::new(Cache::default());
+        let look = Look { show_thinking: true, verbosity: Verbosity::High, ..Look::default() };
+        let l = layout(&cache, &s, look, 80, 0, None);
+        let lines = text(&l);
+        assert!(lines.contains(&"u    hi".to_string()), "user prompt sanitized: {lines:?}");
+        assert!(lines.contains(&"t    note".to_string()), "thinking text sanitized: {lines:?}");
+        assert!(lines.contains(&"a    bred".to_string()), "system line sanitized: {lines:?}");
+        assert!(lines.contains(&"err    bad".to_string()), "compaction error sanitized: {lines:?}");
+        assert!(lines.iter().all(|r| !r.contains('\x1b') && !r.contains('\t') && !r.contains("[31m")), "{lines:?}");
     }
 
     #[test]
