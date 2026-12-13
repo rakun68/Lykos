@@ -418,6 +418,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
   };
   ui = input.createUi !== undefined ? input.createUi(uiOptions, session, aside, options) : createAgentUi(uiOptions);
   bindExtensionNotify(session, ui);
+  booted.compactionBreaker?.setOnTrip((notice) => ui?.writeSystem(notice));
   const unsubUi = session.subscribe
     ? ui.attach({ subscribe: (fn) => session.subscribe!((ev) => fn(ev as import("./s0.js").StreamEvent)) }, () => state)
     : undefined;

@@ -129,6 +129,7 @@ import {
   encodeContinuationPolicyEnv,
 } from "../loop/continuation.js";
 import { COMPACTION_METHODS, parseMethodOrder } from "../loop/compaction-chain.js";
+import { attachAutoCompactionBreaker, type AutoCompactionBreaker } from "../loop/compaction-breaker.js";
 import { resolveContextStrategy, type ResolvedContextStrategy } from "../loop/context-strategy.js";
 import {
   encodeSelfCompactPolicyEnv,
@@ -519,6 +520,8 @@ export interface BootedStandaloneSession {
    * Optional so a stubbed booted session need not carry it.
    */
   readonly commits?: CommitLog;
+  /** CMP-10: session-scoped circuit breaker that pauses automatic compaction after 3 consecutive failures. */
+  readonly compactionBreaker?: AutoCompactionBreaker;
   /**
    * T97.2: which declared extensions this session actually loaded on this
    * host, and which were declared but absent. The `missing` half is the one
@@ -1460,6 +1463,15 @@ ${note}
     }
   };
 
+  const readSelfCompactRecords = (): SelfCompactRecord[] => {
+    const manager = (session as { sessionManager?: { getEntries?: () => Array<{ type: string }> } }).sessionManager;
+    return selfCompactRecordsFromEntries(manager?.getEntries?.() ?? []);
+  };
+  // CMP-10: stop automatic compaction after 3 consecutive failures in a session; manual `/compact` still runs and resets on success.
+  const compactionBreaker = attachAutoCompactionBreaker(session, {
+    compactionRecords: () => readSelfCompactRecords().filter((r) => r.kind === "compaction"),
+  });
+
   harnessObservation.contextWindow = contextWindowOf(model);
 
   // T154: the drift baseline is the list the session was created with — the
@@ -1555,9 +1567,9 @@ ${note}
     outputDietEnabled,
     memoryHead,
     get selfCompactRecords(): SelfCompactRecord[] {
-      const manager = (session as { sessionManager?: { getEntries?: () => Array<{ type: string }> } }).sessionManager;
-      return selfCompactRecordsFromEntries(manager?.getEntries?.() ?? []);
+      return readSelfCompactRecords();
     },
+    compactionBreaker,
     get repoMap(): RepoMap {
       const manager = (session as { sessionManager?: { getEntries?: () => Array<{ type: string }> } }).sessionManager;
       return repoMapFromEntries(manager?.getEntries?.() ?? []);
