@@ -141,6 +141,13 @@ export interface ApprovalRequest {
    * Absent when nothing can be stored (destructive or opaque command, path-rule ask, other kinds, or no ModeGate).
    */
   always?: AlwaysRemember | undefined;
+  /**
+   * The directory that answering `f` ("allow this folder") will actually remember as an extra directory for this
+   * project. Set only when the request targets a real filesystem path and is not protected (so `authorize` or
+   * `confineToWorkspace` will call `rememberExtraDir`). Absent for bash, powershell, commits, network reads, eval,
+   * extensions, and protected paths.
+   */
+  folder?: string | undefined;
 }
 
 /** Protected paths a person allowed for this session, per gate: one gate is one session, so another session never inherits it. Never persisted. */
@@ -171,6 +178,12 @@ export interface DeniedAction {
 
 export interface ApprovalGate {
   request(req: ApprovalRequest): Promise<ApprovalDecision>;
+  /**
+   * Whether a `"deny"` returned by this gate (when `denialReason(req)` is undefined) came from a human at an
+   * interactive prompt, rather than a rule, mode, or non-interactive default (`DenyAllGate`). Human denials
+   * stop the current turn (and subagent run) and return control to the user.
+   */
+  readonly asksHuman?: boolean | undefined;
   /**
    * T161: the reason a refusal carries to the model, when it is not a human's
    * choice. Absent, a refusal reads as "the human declined". A gate that
@@ -384,6 +397,10 @@ export class PostureGate implements ApprovalGate {
     return this.inner.denialReason?.(req);
   }
 
+  get asksHuman(): boolean {
+    return this.inner.asksHuman === true;
+  }
+
   get pathRules(): PathRule[] | undefined {
     return this.inner.pathRules;
   }
@@ -409,6 +426,7 @@ export class PostureGate implements ApprovalGate {
  * stdin fight each other for lines.
  */
 export class TerminalApprovalGate implements ApprovalGate {
+  readonly asksHuman = true;
   /**
    * Serializes concurrent `request()` calls onto one shared `nextLine()`
    * read at a time — found alongside the full-screen surface's own version
@@ -468,10 +486,11 @@ export class TerminalApprovalGate implements ApprovalGate {
       } else {
         const always = alwaysOption(req.always);
         const alwaysHint = always !== undefined ? `   [a] ${always.label}` : "";
+        const folderHint = req.folder !== undefined ? `   [f] allow this folder` : "";
         this.output.write(
           `\nlykos approval — ${req.kind}: ${req.summary}\n` +
             `  ${req.detail}\n` +
-            `  [y] allow once   [n] deny (default)${alwaysHint}   [f] allow this folder\n`,
+            `  [y] allow once   [n] deny (default)${alwaysHint}${folderHint}\n`,
         );
       }
     }
@@ -486,10 +505,9 @@ export class TerminalApprovalGate implements ApprovalGate {
       return "deny";
     }
     if (line === "a" || line === "always") return "allow-always";
-    if (line === "f" || line === "folder") {
-      const folder = folderOfPath(req.detail);
+    if (req.folder !== undefined && (line === "f" || line === "folder")) {
       // Remembering is the caller's (`authorize`, the confine), which knows the project's cwd.
-      this.opts?.onRememberFolder?.(folder);
+      this.opts?.onRememberFolder?.(req.folder);
       return "allow-folder";
     }
     if (line === "y" || line === "yes") return "allow";
@@ -593,11 +611,15 @@ async function authorize(
   // `allow-always` here means exactly what `allow` means: this one may run.
   // The remembering already happened, inside the gate, where the mode and
   // the destructive-command check can both see it.
-  const sent = pathAsk === undefined ? req : { ...req, pathAsk };
+  const folder = opts.isPath && !isProtected ? folderOfPath(req.detail) : undefined;
+  const sent: ApprovalRequest = {
+    ...req,
+    ...(pathAsk !== undefined ? { pathAsk } : {}),
+    ...(folder !== undefined ? { folder } : {}),
+  };
   const decision = await gate.request(sent);
   if (decision === "allow-folder") {
-    if (opts.isPath && !isProtected) {
-      const folder = folderOfPath(req.detail);
+    if (folder !== undefined) {
       try {
         rememberExtraDir(projectIdForCwd(cwd), folder);
       } catch {
@@ -620,8 +642,7 @@ async function authorize(
   if (ruled !== undefined) throw new ApprovalDeniedError(ruled);
   throw new ApprovalDeniedError(
     `lykos: the human declined this ${req.kind} (${req.summary}) on ${req.detail}. ` +
-      `This is a choice, not a failure — the same call will be declined again. ` +
-      `Try a different approach, or ask what they would prefer.`,
+      `Stop what you are doing and wait for the user's instructions.`,
   );
 }
 

@@ -75,6 +75,7 @@ Commands are dispatched locally without incurring LLM turns:
 - `/skill:<name>`: Load and invoke a specific registered skill; `/<name>` too when no built-in owns the word (`/handoff`).
 - `/context`: What the context holds: the usage Engine measures, the system prompt, context files, skills and tools.
 - `/followup <text>`: Send `text` as the next prompt; typed while a turn runs, it is queued for after it.
+- `! <command>` / `!! <command>`: Run a shell command locally without starting a model turn and show its output in the transcript. `!` records the command and output in context once so the next prompt carries it (as Claude Code and Pi do); `!!` excludes it from context.
 
 ### 2.3 Completion of Slash Commands
 `lykos-tui` completes `/` from every slash command the session can run, sent as the `commands` event
@@ -120,9 +121,9 @@ A remembered approval the user explicitly gave is the user's answer, not the mod
 
 When prompted, answers are:
 - `y` (or `yes`): Allow this single execution.
-- `n` (or `no`): Deny execution.
+- `n` (or `no`, or `Esc` in `lykos-tui`): Deny execution, stop the current turn (and a subagent's run too), and return control to the user; the tool result tells the model the user denied it and to wait for instructions. A denial by a rule or mode (not a person) does not stop the turn.
 - `a` (or `always`): Offered only when something can be remembered, and labelled with what it stores. For a non-destructive bash command with allowlist patterns (`npm test`), remembers those patterns for this project in `~/.lykos/permissions.json` across every mode that asks. For a write or edit, allows all writes and edits for the rest of this session only (in memory, never persisted). Omitted for destructive commands, opaque commands with no pattern, path-rule asks, and other tool kinds.
-- `f` (or `folder`): Allow and remember the file's folder as an extra directory for this project.
+- `f` (or `folder`): Offered only for real-path requests whose folder will be remembered (omitted for bash, powershell, commits, network reads, eval, extensions, and protected paths). Allows the call and remembers the named folder as an extra directory for this project.
 
 A path rule's ask (a file outside the project, T210) asks in every mode, Auto included, and never
 remembers a command pattern. A protected path (T211) offers only `y`, for this session, and `n`.
@@ -559,7 +560,7 @@ Where the transcript and mini mode differ from OpenCode on purpose:
   do: `$ command` for a shell call, `← Edit path` with the patch for a write or edit (split past 120
   columns, wrapped while diff wrapping is on), `→ Read path`, or `⚙ title`. The decisions the gate
   offers are buttons; `←` `→` (`h` `l`) move, `↑` `↓` scroll the body, `Enter` confirms, `Esc` denies
-  (or leaves full screen), `Ctrl+F` shows the
+  and stops the turn (or leaves full screen), `Ctrl+F` shows the
   request full screen. A standing decision (allow always, allow for a folder) replaces the body with
   what it will keep allowing. `y`, `a`, `f` and `n` still answer directly. The answer goes to the
   gate unchanged, so each decision behaves and is recorded as it is in the line TUI.

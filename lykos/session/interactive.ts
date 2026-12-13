@@ -847,17 +847,23 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     return lines.join("\n");
   }
 
-  async function runBash(command: string, sendToModel: boolean): Promise<string | undefined> {
+  async function runBash(command: string, sendToModel: boolean): Promise<void> {
+    if (!command) return;
     if (!session.executeBash) {
       chrome("lykos: !cmd needs executeBash on the session (Engine AgentSession).");
-      return undefined;
+      return;
     }
     chrome(`$ ${command}`);
-    const result = await session.executeBash(command, (chunk) => chrome(chunk), {
-      excludeFromContext: !sendToModel,
-    });
-    if (result.output) chrome(result.output);
-    return sendToModel ? `$ ${command}\n${result.output}` : undefined;
+    let streamed = false;
+    const result = await session.executeBash(
+      command,
+      (chunk) => {
+        streamed = true;
+        chrome(chunk);
+      },
+      { excludeFromContext: !sendToModel },
+    );
+    if (!streamed && result.output) chrome(result.output);
   }
 
   /** T263: the picker on the line source, for a surface with no overlay. Empty or unknown input cancels. */
@@ -1601,8 +1607,8 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
       }
 
       if (parsed.kind === "bash") {
-        promptText = await runBash(parsed.command, parsed.sendToModel);
-        if (promptText === undefined) continue;
+        await runBash(parsed.command, parsed.sendToModel);
+        continue;
       } else if (parsed.kind === "skill") {
         // T131: `/handoff` becomes an instruction to read and follow the
         // skill. Before this, the literal text `/skill:review` was posted to

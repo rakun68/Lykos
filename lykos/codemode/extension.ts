@@ -102,7 +102,9 @@ function withBreakerAndFooter(inner: CodemodeExecute, opts: LykosCodemodeOptions
       };
       const decision = await opts.gate.request(req);
       if (decision === "deny") {
-        const reason = opts.gate.denialReason?.(req) ?? "lykos: the human declined running this Code Mode script.";
+        const reason =
+          opts.gate.denialReason?.(req) ??
+          "lykos: the human declined running this Code Mode script. Stop what you are doing and wait for the user's instructions.";
         return {
           content: [{ type: "text", text: reason }],
           details: { calls: [], outcome: "aborted" },

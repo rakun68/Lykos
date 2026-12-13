@@ -1609,3 +1609,65 @@ describe("runInteractiveLoop (CMP-3 / CMP-4: compaction queueing and cancel)", (
     });
   });
 });
+
+describe("runInteractiveLoop (BUG-3: !cmd and !!cmd bash execution)", () => {
+  it("!cmd runs executeBash in context, shows output once in transcript, and does not start a model turn", async () => {
+    await withTempWorkspace(async (dir) => {
+      const bashCalls: Array<{ command: string; excludeFromContext?: boolean }> = [];
+      const session: FakeSession & Pick<InteractiveSession, "executeBash"> = Object.assign(new FakeSession(), {
+        executeBash: async (
+          command: string,
+          onChunk?: (chunk: string) => void,
+          options?: { excludeFromContext?: boolean },
+        ) => {
+          bashCalls.push({ command, ...(options?.excludeFromContext !== undefined ? { excludeFromContext: options.excludeFromContext } : {}) });
+          onChunk?.("hello from bash\n");
+          return { output: "hello from bash\n", exitCode: 0 };
+        },
+      });
+      const systemLines: string[] = [];
+      const ui = fakeUi();
+      ui.writeSystem = (text) => systemLines.push(text);
+      const lineSource = new ScriptedLineSource();
+      const run = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "deepseek/deepseek-v4-flash",
+        ui,
+      });
+
+      await lineSource.onWaiting();
+      lineSource.push("!echo hello");
+      await lineSource.onWaiting();
+      assert.equal(bashCalls.length, 1);
+      assert.deepEqual(bashCalls[0], { command: "echo hello", excludeFromContext: false });
+      assert.equal(session.promptCalls.length, 0, "!cmd must not start a model turn");
+      assert.equal(
+        systemLines.filter((l) => l.includes("hello from bash")).length,
+        1,
+        "streamed bash output must be shown once, not duplicated",
+      );
+      assert.ok(systemLines.includes("$ echo hello"));
+
+      lineSource.push("!!echo quiet");
+      await lineSource.onWaiting();
+      assert.equal(bashCalls.length, 2);
+      assert.deepEqual(bashCalls[1], { command: "echo quiet", excludeFromContext: true });
+      assert.equal(session.promptCalls.length, 0, "!!cmd must not start a model turn");
+
+      // The user's next prompt carries the context and starts a single model turn.
+      lineSource.push("what did I run?");
+      await session.waitForPromptCall();
+      assert.deepEqual(session.promptCalls, ["what did I run?"]);
+      session.resolveIdle();
+
+      await lineSource.onWaiting();
+      lineSource.push("/exit");
+      const result = await run;
+      assert.equal(result.runState, "done");
+    });
+  });
+});

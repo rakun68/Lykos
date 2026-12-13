@@ -232,6 +232,10 @@ export class SubagentGate implements ApprovalGate {
     this.verifyCommand = opts.verifyCommand ?? getGateVerifyCommand(opts.parentGate);
   }
 
+  get asksHuman(): boolean {
+    return this.parentGate.asksHuman === true;
+  }
+
   refuses(req: ApprovalRequest): boolean {
     if (this.parentGate.refuses?.(req) === true) return true;
     if (!this.readOnly || req.kind === "read") return false;
@@ -270,8 +274,28 @@ export class SubagentGate implements ApprovalGate {
   }
 
   denialReason(req: ApprovalRequest): string | undefined {
+    if (this.parentGate.refuses?.(req) === true) {
+      return (
+        this.parentGate.denialReason?.(labelForSubagent(req, this.name)) ??
+        `lykos: this ${req.kind} (${req.summary}) on ${req.detail} is refused by the parent session's rules.`
+      );
+    }
     if (this.readOnly && req.kind !== "read") {
-      return `lykos: this ${req.kind} (${req.summary}) on ${req.detail} is refused because the subagent is read-only.`;
+      if (!(req.kind === "bash" && req.shell !== "powershell" && classifyCommandRisk(req.detail) === "read-only")) {
+        return `lykos: this ${req.kind} (${req.summary}) on ${req.detail} is refused because the subagent is read-only.`;
+      }
+    }
+    if (req.pathAsk === undefined) {
+      const decision = decideForMode(this.mode, actionOf(req), this.allowed, {
+        readOnly: this.readOnly,
+        verifyCommand: this.verifyCommand,
+      });
+      if (decision.verdict === "deny") {
+        return (
+          decision.reason ??
+          `lykos: this ${req.kind} (${req.summary}) on ${req.detail} is refused by the subagent's interaction mode.`
+        );
+      }
     }
     return this.parentGate.denialReason?.(labelForSubagent(req, this.name));
   }
@@ -495,6 +519,10 @@ export class SealAllowanceGate implements ApprovalGate {
     readonly inner: ApprovalGate,
     readonly allowance: SealTestCommandAllowance,
   ) {}
+
+  get asksHuman(): boolean {
+    return this.inner.asksHuman === true;
+  }
 
   get denied(): DeniedAction[] | undefined {
     return "denied" in this.inner && Array.isArray((this.inner as { denied?: unknown }).denied)
