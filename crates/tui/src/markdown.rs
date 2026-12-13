@@ -1654,11 +1654,19 @@ fn wrap_into(out: &mut Vec<Vec<Span>>, first: Vec<Span>, rest: Vec<Span>, spans:
 /// `spans` in rows of `width` columns: at spaces where it can, mid-word where a word is wider than the row.
 pub fn wrap_spans(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
     let width = width.max(1);
-    let clusters: Vec<(&str, usize, usize)> = spans
-        .iter()
-        .enumerate()
-        .flat_map(|(k, s)| s.text.graphemes(true).map(move |g| (g, k, grapheme_width(g))))
-        .collect();
+    let mut clusters: Vec<(&str, usize, usize)> = Vec::with_capacity(spans.iter().map(|s| s.text.len()).sum());
+    for (k, s) in spans.iter().enumerate() {
+        if s.text.is_ascii() {
+            let bytes = s.text.as_bytes();
+            for (i, &b) in bytes.iter().enumerate() {
+                clusters.push((&s.text[i..i + 1], k, usize::from(!b.is_ascii_control())));
+            }
+        } else {
+            for g in s.text.graphemes(true) {
+                clusters.push((g, k, grapheme_width(g)));
+            }
+        }
+    }
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     let mut start = 0;
     let mut used = 0;
