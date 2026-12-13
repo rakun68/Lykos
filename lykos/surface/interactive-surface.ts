@@ -411,7 +411,15 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     const call = askAside(session, state, question, asidesClosing.signal);
     asides.add(call);
     call.then(
-      () => asides.delete(call),
+      () => {
+        asides.delete(call);
+        // LIVE-2: emit usage immediately when an aside model call completes.
+        try {
+          ui?.writeHud(state, session.sessionId);
+        } catch {
+          // Best-effort live usage refresh after an aside call.
+        }
+      },
       () => asides.delete(call),
     );
     return call;
