@@ -1842,7 +1842,7 @@ export interface ResumePlan {
    * `sessionId` is the fork's own, minted with the plan: a session continuing a plan boots with
    * `fork?.sessionId ?? fromSessionId`.
    */
-  fork?: { sessionId: string; turn?: number; records: readonly TranscriptRecord[] };
+  fork?: { sessionId: string; turn?: number; records: readonly TranscriptRecord[]; title?: string };
   /**
    * T264: the turn this process starts at, one past the highest in the transcript it continues, so a turn
    * number names one turn across the session's processes. Absent, it starts at 0, as before T264.

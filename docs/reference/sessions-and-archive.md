@@ -103,7 +103,9 @@ written to its transcript.
   on the parent, show what the replay costs, and ask unless `--yes`.
 - The fork is a new row: its own id, `forked_from` the parent's id and `forked_from_turn` the
   parent's last turn the copy carries, the parent's `task_id` (so the task's cost sums both), the
-  same working directory, the parent's task list and tool surface.
+  same working directory, the parent's task list and tool surface. Its title (`sessions.brief`) is
+  derived from the parent's title as `<parent> (fork #1)` (incrementing `#N` when forking a fork),
+  so the TUI tab and the session list agree from boot until renamed.
 - **The copy is the active branch**: the parent's transcript without the turns a conversation
   rewind undid (§2.2.1). Those records are copied into the fork's own transcript, each at its
   original time, ahead of a `resume` marker with `from` the parent and `fork: { turn }`; the

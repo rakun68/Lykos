@@ -358,6 +358,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       : {}),
   });
 
+  const sessionLabel = input.label ?? input.resume?.fork?.title;
   await writeInteractiveBootRow({
     booted,
     session,
@@ -367,7 +368,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     config,
     cwd,
     ledgerPath,
-    ...(input.label !== undefined ? { label: input.label } : {}),
+    ...(sessionLabel !== undefined ? { label: sessionLabel } : {}),
     ...(recorder !== undefined ? { recorder } : {}),
     ...(input.resume !== undefined ? { resume: input.resume } : {}),
     ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
@@ -615,7 +616,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     config,
     cwd,
     ledgerPath,
-    label: input.label,
+    label: sessionLabel,
     askOutcome: input.askOutcome,
     ...(input.trustSource !== undefined ? { trustSource: input.trustSource } : {}),
     ...(input.resume !== undefined ? { resume: input.resume } : {}),

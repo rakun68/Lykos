@@ -329,11 +329,17 @@ describe("a real session on the engine server", () => {
       const reset = await until((e) => mine(e) && e.data.type === "transcript.reset", "transcript.reset");
       // Between the parent's end and the fork's boot the session is starting, never idle.
       const changeover = events.slice(forkAt).filter((e) => mine(e) && e.data.type === "session.status").map((e) => (e.data.type === "session.status" ? e.data.session.status : ""));
-      await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "session.status" && e.data.session.status === "idle", "the fork's boot");
+      const forkBoot = await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "session.status" && e.data.session.status === "idle", "the fork's boot");
       const booted = events.slice(forkAt).filter((e) => mine(e) && e.data.type === "session.status").map((e) => (e.data.type === "session.status" ? e.data.session.status : ""));
       assert.ok(changeover.includes("starting"), `starting during the changeover: ${JSON.stringify(booted)}`);
       const since = booted.slice(booted.indexOf("starting"));
       assert.deepEqual(since.filter((x) => x === "idle"), ["idle"], `idle only once the fork booted: ${JSON.stringify(booted)}`);
+      // BFR-9: immediately after /fork, the tab and the session list agree on a title derived from the parent's.
+      assert.ok(forkBoot.data.type === "session.status" && forkBoot.data.session.title === "Say apple. (fork #1)", JSON.stringify(forkBoot.data));
+      const forkLedgerId = forkBoot.data.type === "session.status" ? forkBoot.data.session.ledgerSessionId : null;
+      assert.ok(forkLedgerId, "the fork has its own ledger session id");
+      const hist = await c.request<{ rows: { id: string; title: string | null }[] }>("sessions.history", { cwd: w.workspace });
+      assert.equal(hist.rows.find((r) => r.id === forkLedgerId)?.title, "Say apple. (fork #1)", "tab and session list agree on the fork's title");
       // The fork's history follows the reset: the turn it was copied with.
       const told = await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "message.user" && e.data.text === "Say apple.", "the fork's history");
       await until((e) => mine(e) && e.seq > told.seq && e.data.type === "transcript.replayed", "the end of the fork's history");
@@ -341,9 +347,9 @@ describe("a real session on the engine server", () => {
       assert.ok(!events.some((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed"), `the fork ended at once:\n${logs.slice(-40).join("\n")}`);
       await c.request("session.prompt", { session: s.id, text: "What did you say?" });
       await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "message.delta" && e.data.text === "after the fork", "the fork's answer");
-      // The fork is named by its own first prompt, as its row in the history is, not by its parent's.
+      // The fork keeps its parent-derived title across prompts unless renamed.
       const titled = [...events].reverse().find((e) => mine(e) && e.data.type === "session.status");
-      assert.ok(titled?.data.type === "session.status" && titled.data.session.title === "What did you say?", JSON.stringify(titled?.data));
+      assert.ok(titled?.data.type === "session.status" && titled.data.session.title === "Say apple. (fork #1)", JSON.stringify(titled?.data));
       await c.request("session.close", { session: s.id });
       await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed", "closed");
       c.close();
