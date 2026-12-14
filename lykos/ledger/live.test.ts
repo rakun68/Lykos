@@ -9,6 +9,8 @@ import {
   readLiveSnapshot,
   readRunningSessionsSpendToday,
   readTodayRollup,
+  readTodayWithRunning,
+  recordLiveUsage,
   removeLiveSnapshot,
   runningSessionsDir,
   utcDayBounds,
@@ -403,6 +405,69 @@ describe("R4: overnight sessions and crashed-session resume", () => {
     assert.ok(
       sessionTodayPlan.some((r) => r.detail.includes("USING INDEX idx_calls_session_ts")),
       `expected idx_calls_session_ts in session todaySpend plan, got: ${sessionTodayPlan.map((r) => r.detail).join(" | ")}`,
+    );
+
+    ledger.close();
+  });
+
+  it("reopenSession refreshes live.json and running/ so other sessions see new spend without double-counting", () => {
+    const path = tempLedgerPath();
+    const ledger = Ledger.open(path);
+    const now = new Date();
+    const todayDate = now.toISOString().slice(0, 10);
+
+    const sessionId = ledger.startSession({ brief: "resumable", harnessCommit: "abc", startedUtc: now.toISOString() });
+    ledger.recordCall({
+      sessionId,
+      agent: "worker",
+      provider: "deepseek",
+      model: "deepseek-v4-flash",
+      tokens: { input: 100_000, output: 10_000, cacheRead: 0, cacheWrite: 0 },
+      ts: now,
+    });
+    const initialCost = ledger.callTotals(sessionId).costUsd ?? 0;
+    assert.ok(initialCost > 0);
+
+    ledger.endSession({ id: sessionId, outcome: "success", outcomeSource: "verification_command" });
+    assert.notEqual(readLiveSnapshot(path, sessionId)?.endedUtc, null);
+    assert.equal(existsSync(join(runningSessionsDir(path), sessionId)), false);
+
+    // Reopen the cleanly ended session: live.json must show it open again and running/ must index it.
+    ledger.reopenSession(sessionId);
+    const afterReopen = readLiveSnapshot(path, sessionId);
+    assert.ok(afterReopen);
+    assert.equal(afterReopen.endedUtc, null);
+    assert.equal(existsSync(join(runningSessionsDir(path), sessionId)), true);
+
+    // Other sessions must not double-count initialCost (already in today.json via sessions.total_cost_usd).
+    const beforeNewSpend = readTodayWithRunning(path, { excludeSessionId: "other-session", now });
+    assert.ok(beforeNewSpend);
+    assert.ok(
+      Math.abs(beforeNewSpend.spentUsd - initialCost) < 1e-9,
+      `expected Today ${initialCost} right after reopen, got ${beforeNewSpend.spentUsd}`,
+    );
+
+    // New live spend recorded while reopened must update live.json and appear in other sessions' Today.
+    const addedCost = 0.4;
+    recordLiveUsage(
+      path,
+      sessionId,
+      {
+        costUsd: initialCost + addedCost,
+        input: 120_000,
+        output: 12_000,
+        cacheRead: 0,
+        cacheWrite: 0,
+        reasoning: 0,
+        calls: 2,
+      },
+      { todaySpend: { date: todayDate, costUsd: addedCost } },
+    );
+    const afterNewSpend = readTodayWithRunning(path, { excludeSessionId: "other-session", now });
+    assert.ok(afterNewSpend);
+    assert.ok(
+      Math.abs(afterNewSpend.spentUsd - (initialCost + addedCost)) < 1e-9,
+      `expected Today ${initialCost + addedCost} after new spend, got ${afterNewSpend.spentUsd}`,
     );
 
     ledger.close();

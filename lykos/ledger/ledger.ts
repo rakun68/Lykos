@@ -2494,6 +2494,7 @@ export class Ledger {
       .prepare(`SELECT explore_metric_version FROM sessions WHERE id = ?`)
       .get(id) as { explore_metric_version: number | null };
     if (version.explore_metric_version === null) this.legacyMetricReopened.add(id);
+    this.refreshLiveCache(id, true);
   }
 
   /**
@@ -3043,7 +3044,7 @@ export class Ledger {
     try {
       const session = this.db
         .prepare(
-          `SELECT task_id, brief, started_utc, ended_utc, outcome, outcome_source
+          `SELECT task_id, brief, started_utc, ended_utc, outcome, outcome_source, total_cost_usd
            FROM sessions WHERE id = ?`,
         )
         .get(sessionId) as
@@ -3054,6 +3055,7 @@ export class Ledger {
             ended_utc: string | null;
             outcome: string | null;
             outcome_source: string | null;
+            total_cost_usd: number | null;
           }
         | undefined;
       if (!session) return;
@@ -3084,15 +3086,28 @@ export class Ledger {
       const now = nowDate.toISOString();
       const { date: todayDate, startUtc: todayStartUtc, endUtc: tomorrowStartUtc } = utcDayBounds(nowDate);
       let todaySpend: { date: string; costUsd: number } | undefined;
-      if (session.ended_utc === null && session.started_utc < todayStartUtc) {
-        const sessionToday = this.db
-          .prepare(
-            `SELECT COALESCE(SUM(cost_usd), 0) AS spent_usd
-               FROM calls
-              WHERE session_id = ? AND ts_utc >= ? AND ts_utc < ?`,
-          )
-          .get(sessionId, todayStartUtc, tomorrowStartUtc) as { spent_usd: number };
-        todaySpend = { date: todayDate, costUsd: sessionToday.spent_usd };
+      if (session.ended_utc === null) {
+        if (session.started_utc < todayStartUtc) {
+          // Overnight open session: when total_cost_usd is already populated (reopened session),
+          // today.json's carriedOver query already sums its recorded calls from today.
+          if (session.total_cost_usd !== null) {
+            todaySpend = { date: todayDate, costUsd: 0 };
+          } else {
+            const sessionToday = this.db
+              .prepare(
+                `SELECT COALESCE(SUM(cost_usd), 0) AS spent_usd
+                   FROM calls
+                  WHERE session_id = ? AND ts_utc >= ? AND ts_utc < ?`,
+              )
+              .get(sessionId, todayStartUtc, tomorrowStartUtc) as { spent_usd: number };
+            todaySpend = { date: todayDate, costUsd: sessionToday.spent_usd };
+          }
+        } else if (session.total_cost_usd !== null) {
+          // Reopened same-day session: today.json already includes sessions.total_cost_usd,
+          // so live.json reports only the unrecorded delta above it.
+          const unrecorded = Math.max(0, (totals.costUsd ?? 0) - session.total_cost_usd);
+          todaySpend = { date: todayDate, costUsd: unrecorded };
+        }
       }
       const snapshot: LiveSnapshot = {
         schemaVersion: 1,
