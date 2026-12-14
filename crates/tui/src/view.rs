@@ -1719,7 +1719,8 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
             } else if let Some(n) = &app.notice {
                 (n.clone(), Style::fg(c().love))
             } else {
-                (app.cwd.clone(), theme::muted())
+                // Where it is: home as `~`, cut from the front so the folder's own name stays.
+                (crate::sidebar::cut_left(&crate::sidebar::location(&app.cwd), usize::from(left_w)), theme::muted())
             };
             buf.text(x + 1, y, left_w, &text, style);
         }
@@ -2273,6 +2274,16 @@ mod tests {
         assert!(s.contains("Ask anything"), "{s}");
         assert!(s.contains("C:/work"), "{s}");
         assert!(cursor.is_some());
+    }
+
+    #[test]
+    fn a_long_directory_keeps_its_own_folder_in_the_footer() {
+        let mut app = App::new("C:/a/very/long/path/that/goes/on/and/on/past/the/width/of/the/footer/lykos-project".into());
+        app.connected();
+        let mut buf = Buffer::new(60, 20);
+        draw(&app, &mut buf);
+        let s = screen(&buf);
+        assert!(s.contains("…") && s.contains("lykos-project"), "{s}");
     }
 
     #[test]

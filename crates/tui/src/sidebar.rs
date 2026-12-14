@@ -250,7 +250,7 @@ fn row(text: impl Into<String>, style: Style) -> Row {
 }
 
 /// The text cut from the left to `max` columns, as `FilePath` cuts a long path.
-fn cut_left(text: &str, max: usize) -> String {
+pub(crate) fn cut_left(text: &str, max: usize) -> String {
     if text.width() <= max {
         return text.to_string();
     }
@@ -346,7 +346,7 @@ fn rows(app: &App, s: &Session, width: usize, bg: Color) -> Vec<Row> {
 }
 
 /// The working directory with the home directory as `~`.
-fn location(cwd: &str) -> String {
+pub(crate) fn location(cwd: &str) -> String {
     static HOME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     let home = HOME.get_or_init(|| std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok().map(|h| h.replace('\\', "/")));
     let cwd = cwd.replace('\\', "/");
