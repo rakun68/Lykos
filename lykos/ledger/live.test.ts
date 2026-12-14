@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { Ledger } from "./ledger.js";
-import { liveSnapshotPath, readLiveSnapshot, readTodayRollup, writeLiveSnapshot, type LiveSnapshot } from "./live.js";
+import {
+  liveSnapshotPath,
+  readLiveSnapshot,
+  readRunningSessionsSpendToday,
+  readTodayRollup,
+  removeLiveSnapshot,
+  runningSessionsDir,
+  writeLiveSnapshot,
+  type LiveSnapshot,
+} from "./live.js";
 
 function tempLedgerPath(): string {
   const dir = mkdtempSync(join(tmpdir(), "lykos-live-"));
@@ -97,5 +106,108 @@ describe("atomic write (D15)", () => {
     writeFileSync(join(target, "keep"), "x");
     assert.throws(() => writeLiveSnapshot(path, { sessionId: "s1" } as LiveSnapshot));
     assert.deepEqual(readdirSync(join(target, "..")), ["live.json"]);
+  });
+});
+
+describe("running session index (R3)", () => {
+  function makeSnap(id: string, opts: { endedUtc?: string | null; costUsd?: number | null; startedUtc?: string } = {}): LiveSnapshot {
+    const nowIso = opts.startedUtc ?? new Date().toISOString();
+    return {
+      schemaVersion: 1,
+      sessionId: id,
+      taskId: null,
+      brief: id,
+      startedUtc: nowIso,
+      heartbeatUtc: nowIso,
+      endedUtc: opts.endedUtc === undefined ? null : opts.endedUtc,
+      outcome: opts.endedUtc ? "success" : null,
+      outcomeSource: opts.endedUtc ? "human" : null,
+      totals: {
+        costUsd: opts.costUsd === undefined ? 0.25 : opts.costUsd,
+        input: 100,
+        output: 20,
+        cacheRead: 0,
+        cacheWrite: 0,
+        reasoning: 0,
+        calls: 1,
+      },
+      lastCall: null,
+    };
+  }
+
+  it("tracks only open sessions in running/ and removes markers on end or removeLiveSnapshot", () => {
+    const path = tempLedgerPath();
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    writeLiveSnapshot(path, makeSnap("open-1", { startedUtc: nowIso, costUsd: 0.3 }));
+    writeLiveSnapshot(path, makeSnap("open-2", { startedUtc: nowIso, costUsd: 0.2 }));
+    writeLiveSnapshot(path, makeSnap("ended-1", { startedUtc: nowIso, endedUtc: nowIso, costUsd: 1.0 }));
+
+    assert.deepEqual(readdirSync(runningSessionsDir(path)).sort(), ["open-1", "open-2"]);
+    assert.deepEqual(readRunningSessionsSpendToday(path, { now }), { spentUsd: 0.5, sessions: 2 });
+    assert.deepEqual(readRunningSessionsSpendToday(path, { excludeSessionId: "open-1", now }), { spentUsd: 0.2, sessions: 1 });
+
+    // Ending open-1 removes its marker
+    writeLiveSnapshot(path, makeSnap("open-1", { startedUtc: nowIso, endedUtc: nowIso, costUsd: 0.3 }));
+    assert.deepEqual(readdirSync(runningSessionsDir(path)), ["open-2"]);
+    assert.deepEqual(readRunningSessionsSpendToday(path, { now }), { spentUsd: 0.2, sessions: 1 });
+
+    // Removing open-2's live snapshot also removes its marker
+    removeLiveSnapshot(path, "open-2");
+    assert.deepEqual(readdirSync(runningSessionsDir(path)), []);
+    assert.deepEqual(readRunningSessionsSpendToday(path, { now }), { spentUsd: 0, sessions: 0 });
+  });
+
+  it("drops stale running/ markers safely and keeps crashed open sessions counted", () => {
+    const path = tempLedgerPath();
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    writeLiveSnapshot(path, makeSnap("crashed-open", { startedUtc: nowIso, costUsd: 0.4 }));
+    writeLiveSnapshot(path, makeSnap("externally-deleted", { startedUtc: nowIso, costUsd: 0.5 }));
+    writeLiveSnapshot(path, makeSnap("externally-ended", { startedUtc: nowIso, costUsd: 0.6 }));
+
+    // Simulate external removal and external end without updating running/
+    unlinkSync(liveSnapshotPath(path, "externally-deleted"));
+    writeFileSync(
+      liveSnapshotPath(path, "externally-ended"),
+      JSON.stringify(makeSnap("externally-ended", { startedUtc: nowIso, endedUtc: nowIso, costUsd: 0.6 })),
+      "utf8",
+    );
+
+    const res = readRunningSessionsSpendToday(path, { now });
+    assert.equal(res.sessions, 1);
+    assert.ok(Math.abs(res.spentUsd - 0.4) < 1e-9);
+    // Both stale markers were dropped; crashed-open remains indexed
+    assert.deepEqual(readdirSync(runningSessionsDir(path)), ["crashed-open"]);
+  });
+
+  it("seeds running/ once from existing sessions/ when upgrading a workspace without running/", () => {
+    const path = tempLedgerPath();
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    // Write snapshots directly to sessions/ without running/
+    for (const [id, ended, cost] of [
+      ["old-ended", true, 2.0],
+      ["old-open", false, 0.35],
+    ] as const) {
+      const snapPath = liveSnapshotPath(path, id);
+      mkdirSync(join(snapPath, ".."), { recursive: true });
+      writeFileSync(snapPath, JSON.stringify(makeSnap(id, { startedUtc: nowIso, endedUtc: ended ? nowIso : null, costUsd: cost })), "utf8");
+    }
+    assert.equal(existsSync(runningSessionsDir(path)), false);
+
+    const res = readRunningSessionsSpendToday(path, { now });
+    assert.equal(res.sessions, 1);
+    assert.ok(Math.abs(res.spentUsd - 0.35) < 1e-9);
+    assert.deepEqual(readdirSync(runningSessionsDir(path)), ["old-open"]);
+
+    // Subsequent reads use running/ without touching ended sessions
+    rmSync(liveSnapshotPath(path, "old-ended"));
+    const res2 = readRunningSessionsSpendToday(path, { now });
+    assert.equal(res2.sessions, 1);
+    assert.ok(Math.abs(res2.spentUsd - 0.35) < 1e-9);
   });
 });

@@ -80,6 +80,67 @@ export function todayRollupPath(ledgerPath: string): string {
   return join(dirname(ledgerPath), "today.json");
 }
 
+/** Directory sibling to `sessions/` holding one empty marker file per open (`endedUtc === null`) session (R3). */
+export function runningSessionsDir(ledgerPath: string): string {
+  return join(dirname(ledgerPath), "running");
+}
+
+function runningMarkerPath(ledgerPath: string, sessionId: string): string {
+  return join(runningSessionsDir(ledgerPath), sessionId);
+}
+
+function markSessionRunning(ledgerPath: string, sessionId: string): void {
+  const dir = runningSessionsDir(ledgerPath);
+  const marker = join(dir, sessionId);
+  if (existsSync(marker)) return;
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(marker, "", "utf8");
+  } catch {
+    // Index is a best-effort cache; a filesystem hiccup must not fail a session write.
+  }
+}
+
+function unmarkSessionRunning(ledgerPath: string, sessionId: string): void {
+  const dir = runningSessionsDir(ledgerPath);
+  try {
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    rmSync(join(dir, sessionId), { force: true });
+  } catch {
+    // Index is a best-effort cache; stale entries are dropped on read.
+  }
+}
+
+/** One-time seed of `running/` from `sessions/` for workspaces created before the index existed. */
+function seedRunningIndex(ledgerPath: string): string[] {
+  const dir = sessionsDir(ledgerPath);
+  const runningDir = runningSessionsDir(ledgerPath);
+  const openIds: string[] = [];
+  if (existsSync(dir)) {
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      entries = [];
+    }
+    for (const id of entries) {
+      const snap = readLiveSnapshot(ledgerPath, id);
+      if (snap !== null && snap.endedUtc === null) {
+        openIds.push(id);
+      }
+    }
+  }
+  try {
+    mkdirSync(runningDir, { recursive: true });
+    for (const id of openIds) {
+      writeFileSync(join(runningDir, id), "", "utf8");
+    }
+  } catch {
+    // Best-effort cache seed.
+  }
+  return openIds;
+}
+
 /** Write-temp-then-rename so a reader never observes a half-written file. */
 function writeAtomic(path: string, content: string): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -97,6 +158,11 @@ function writeAtomic(path: string, content: string): void {
 
 export function writeLiveSnapshot(ledgerPath: string, snapshot: LiveSnapshot): void {
   writeAtomic(liveSnapshotPath(ledgerPath, snapshot.sessionId), JSON.stringify(snapshot));
+  if (snapshot.endedUtc === null) {
+    markSessionRunning(ledgerPath, snapshot.sessionId);
+  } else {
+    unmarkSessionRunning(ledgerPath, snapshot.sessionId);
+  }
 }
 
 /** Never throws: a missing or corrupt cache file is a cache miss, not an error. */
@@ -135,28 +201,40 @@ export function recordLiveUsage(ledgerPath: string, sessionId: string, totals: L
 }
 
 /**
- * LIVE-4: sums spend from open (`endedUtc === null`) sessions started today (UTC) via `sessions/<id>/live.json`,
- * excluding `excludeSessionId` (typically the caller's own session, whose spend is added in-process).
+ * LIVE-4 / R3: sums spend from open (`endedUtc === null`) sessions started today (UTC) via the `running/` index
+ * and `sessions/<id>/live.json`, excluding `excludeSessionId` (typically the caller's own session, whose spend
+ * is added in-process). Stale index entries whose snapshot is missing or ended are dropped safely.
  */
 export function readRunningSessionsSpendToday(
   ledgerPath: string,
   opts?: { excludeSessionId?: string; now?: Date },
 ): { spentUsd: number; sessions: number } {
-  const dir = sessionsDir(ledgerPath);
-  if (!existsSync(dir)) return { spentUsd: 0, sessions: 0 };
+  const runningDir = runningSessionsDir(ledgerPath);
+  let entries: string[];
+  if (!existsSync(runningDir)) {
+    if (!existsSync(sessionsDir(ledgerPath))) return { spentUsd: 0, sessions: 0 };
+    entries = seedRunningIndex(ledgerPath);
+  } else {
+    try {
+      entries = readdirSync(runningDir);
+    } catch {
+      return { spentUsd: 0, sessions: 0 };
+    }
+  }
   const todayDate = (opts?.now ?? new Date()).toISOString().slice(0, 10);
   let spentUsd = 0;
   let sessions = 0;
-  let entries: string[];
-  try {
-    entries = readdirSync(dir);
-  } catch {
-    return { spentUsd: 0, sessions: 0 };
-  }
   for (const id of entries) {
     if (opts?.excludeSessionId !== undefined && id === opts.excludeSessionId) continue;
     const snap = readLiveSnapshot(ledgerPath, id);
-    if (snap === null || snap.endedUtc !== null) continue;
+    if (snap === null || snap.endedUtc !== null) {
+      try {
+        rmSync(runningMarkerPath(ledgerPath, id), { force: true });
+      } catch {
+        // Best-effort cleanup of stale index entry.
+      }
+      continue;
+    }
     if (snap.startedUtc.slice(0, 10) !== todayDate) continue;
     sessions += 1;
     if (typeof snap.totals.costUsd === "number" && Number.isFinite(snap.totals.costUsd) && snap.totals.costUsd > 0) {
@@ -200,6 +278,7 @@ export function removeLiveSnapshot(ledgerPath: string, sessionId: string): void 
   } catch {
     // already gone — the file is a cache, this is not an error
   }
+  unmarkSessionRunning(ledgerPath, sessionId);
 }
 
 export function writeTodayRollup(ledgerPath: string, rollup: TodayRollup): void {
