@@ -221,6 +221,39 @@ fn session_screen(app: &App, session: &Session, buf: &mut Buffer, pad: u16) -> O
                 tail.rows.push(Row::plain(3, format!("queued: {}", first_line(q)), theme::muted()));
             }
         }
+        // Claude Code's task list under the spinner (`TaskListV2.tsx`), here at the transcript's end: the `todo`
+        // tool's latest list while any of it is open, unless the sidebar beside shows it or `session.todos.toggle`
+        // hid it.
+        if app.todo_panel_open() && crate::sidebar::place(app, w) != Some(crate::sidebar::Place::Beside) {
+            let content = crate::sidebar::content(app, session);
+            let open = content.todos.iter().any(|t| matches!(t.status, crate::sidebar::Status::Pending | crate::sidebar::Status::Doing));
+            if open {
+                let rows = crate::sidebar::panel_rows(&content.todos, h);
+                if !rows.is_empty() {
+                    tail.rows.push(Row::plain(3, String::new(), theme::muted()));
+                }
+                let room = (text_w as usize).saturating_sub(5);
+                for (mark, status, text) in rows {
+                    let (mark_style, style) = match status {
+                        crate::sidebar::Status::Done => {
+                            let m = theme::muted();
+                            (Style::fg(c().pine), Style { attr: m.attr.with(Attr::STRIKE), ..m })
+                        }
+                        crate::sidebar::Status::Doing => (Style::fg(c().accent), Style::fg(c().text).bold()),
+                        crate::sidebar::Status::Pending => (Style::fg(c().text), Style::fg(c().text)),
+                        crate::sidebar::Status::Dropped => (theme::muted(), theme::muted()),
+                    };
+                    if mark == ' ' {
+                        tail.rows.push(Row::rich(3, vec![transcript_span(text, style)]));
+                        continue;
+                    }
+                    for (i, piece) in wrap(&text, room.max(1)).into_iter().enumerate() {
+                        let lead = if i == 0 { transcript_span(format!("{mark} "), mark_style) } else { transcript_span("  ".into(), style) };
+                        tail.rows.push(Row::rich(3, vec![lead, transcript_span(piece, style)]));
+                    }
+                }
+            }
+        }
         // `BackgroundToolHint` (P5 #48): a shell call has held the turn for 3 s.
         // It goes with the call: a tick may not come once nothing runs.
         if app.bg_hint && !session.foreground.is_empty() {
@@ -2247,6 +2280,61 @@ mod tests {
         let s = screen(&buf);
         assert!(s.contains("Build · deepseek-v4-flash · low"), "{s}");
         assert!(s.lines().nth(1).is_some_and(|l| l.contains("┃ Copied to clipboard")), "{s}");
+    }
+
+    fn push_todo(app: &mut App, id: &str, list: &str, seq: u64) {
+        let start = EventData::ToolStart { tool_id: id.into(), name: "todo".into(), summary: "add".into(), args: serde_json::Value::Null, parent_id: None };
+        let end: EventData = serde_json::from_value(serde_json::json!({ "type": "tool.end", "toolId": id, "name": "todo", "ok": true, "preview": list }))
+            .unwrap_or_else(|e| panic!("tool.end: {e}"));
+        for (i, data) in [start, end].into_iter().enumerate() {
+            app.on_event(&Event { event: "x".into(), session: "s1".into(), seq: seq + i as u64, from: None, data });
+        }
+    }
+
+    #[test]
+    fn the_todo_panel_shows_open_work_hides_on_its_key_and_returns_with_a_new_list() {
+        let mut app = app_with_session();
+        push_todo(&mut app, "t2", "task list (2 open of 3):\n1 [x] Read the parser\n2 [>] Fix the off-by-one\n3 [ ] Run the tests", 6);
+        // 100 columns: the sidebar is not beside the session, so the panel shows.
+        let mut buf = Buffer::new(100, 30);
+        draw(&app, &mut buf);
+        let s = screen(&buf);
+        for want in ["✔ Read the parser", "◼ Fix the off-by-one", "◻ Run the tests"] {
+            assert!(s.contains(want), "missing {want:?}\n{s}");
+        }
+        app.toggle_todos();
+        let mut buf = Buffer::new(100, 30);
+        draw(&app, &mut buf);
+        assert!(!screen(&buf).contains("◼ Fix the off-by-one"), "hidden by its key\n{}", screen(&buf));
+        push_todo(&mut app, "t3", "task list (1 open of 3):\n1 [x] Read the parser\n2 [x] Fix the off-by-one\n3 [>] Run the tests", 8);
+        let mut buf = Buffer::new(100, 30);
+        draw(&app, &mut buf);
+        assert!(screen(&buf).contains("◼ Run the tests"), "a new list shows the panel again\n{}", screen(&buf));
+        // Past 120 columns the sidebar beside shows the list: the panel steps aside.
+        let mut wide = Buffer::new(160, 30);
+        draw(&app, &mut wide);
+        assert!(!screen(&wide).contains("◼ Run the tests"), "{}", screen(&wide));
+        // All done: nothing left to show.
+        push_todo(&mut app, "t4", "task list (0 open of 3):\n1 [x] Read the parser\n2 [x] Fix the off-by-one\n3 [x] Run the tests", 10);
+        let mut buf = Buffer::new(100, 30);
+        draw(&app, &mut buf);
+        assert!(!screen(&buf).contains("✔ Run the tests"), "{}", screen(&buf));
+    }
+
+    #[test]
+    fn the_todo_panel_keeps_the_work_in_progress_and_counts_what_it_leaves_out() {
+        use crate::sidebar::{panel_rows, Status, Todo};
+        let mut todos: Vec<Todo> = (1..=8).map(|i| Todo { status: Status::Done, text: format!("done {i}") }).collect();
+        todos.push(Todo { status: Status::Doing, text: "now".into() });
+        todos.extend((1..=4).map(|i| Todo { status: Status::Pending, text: format!("next {i}") }));
+        todos.push(Todo { status: Status::Dropped, text: "gone".into() });
+        // 20 rows: 6 shown.
+        let rows = panel_rows(&todos, 20);
+        assert_eq!(rows.len(), 7, "{rows:?}");
+        assert_eq!(rows[0].2, "now");
+        assert_eq!(rows[6].2, "… +7 completed");
+        assert!(rows.iter().all(|r| r.2 != "gone"));
+        assert!(panel_rows(&todos, 10).is_empty(), "no room under 11 rows");
     }
 
     #[test]

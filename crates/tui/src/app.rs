@@ -448,6 +448,9 @@ pub struct App {
     /// Since when a shell call has held the turn, and whether the ctrl+b hint shows (after 3 s).
     fg_since: Option<Instant>,
     pub bg_hint: bool,
+    /// `session.todos.toggle` hid the todo panel while the latest list was this item; a new list shows it again
+    /// (`TaskUpdateTool.ts` sets `expandedView: 'tasks'`).
+    pub todos_hidden_at: Option<usize>,
     /// What a new session starts with (`config.keybinds`' `defaults`), shown before one runs (#58 item 10).
     pub defaults: Option<Defaults>,
     /// Short messages over the top left corner, each until its time is up (#58 item 5).
@@ -643,6 +646,7 @@ impl App {
             poll: None,
             fg_since: None,
             bg_hint: false,
+            todos_hidden_at: None,
             defaults: None,
             toasts: Vec::new(),
             exit_armed: None,
@@ -694,6 +698,7 @@ impl App {
             "app.toggle.animations" => pick(p.animations, "Disable animations", "Enable animations"),
             "app.toggle.diffwrap" => pick(p.diff_wrap, "Disable diff wrapping", "Enable diff wrapping"),
             "session.sidebar.toggle" => pick(crate::sidebar::place(self, self.side.width.get()).is_some(), "Hide sidebar", "Show sidebar"),
+            "session.todos.toggle" => pick(self.todo_panel_open(), "Hide todos", "Show todos"),
             "terminal.toggle" => pick(self.terminal_shown(), "Hide terminal pane", "Show terminal pane"),
             "terminal.title.toggle" => pick(p.terminal_title, "Disable terminal title", "Enable terminal title"),
             "terminal.notifications.toggle" => pick(p.notifications, "Disable notifications", "Enable notifications"),
@@ -2375,6 +2380,10 @@ impl App {
         }
         if id == "session.sidebar.toggle" {
             self.toggle_sidebar();
+            return Some(Vec::new());
+        }
+        if id == "session.todos.toggle" {
+            self.toggle_todos();
             return Some(Vec::new());
         }
         let current = self.session.clone();

@@ -103,6 +103,7 @@ pub const DEFS: &[Def] = &[
     // unbound: here the arrows move in the prompt. Tab history forward (ctrl+i there) is tab in a terminal.
     def("session.new", "<leader>n", "Create a new session", "Session"),
     def("session.sidebar.toggle", "<leader>b", "Toggle sidebar", "Session"),
+    def("session.todos.toggle", "<leader>k", "Show or hide the todo list", "Session"),
     def("session.list", "<leader>l", "List all sessions", "Session"),
     def("open.menu", "ctrl+o", "Open recent sessions and projects", "Session"),
     def("session.tab.next", "ctrl+tab,alt+down", "Switch to next open session tab", "Session"),

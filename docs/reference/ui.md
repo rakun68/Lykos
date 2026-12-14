@@ -610,6 +610,13 @@ Where the transcript and mini mode differ from OpenCode on purpose:
 | `m` | Mark the file reviewed: it folds to its header, and in single-file mode the next opens |
 | `?` | Every shortcut |
 
+- **Todo panel:** while the `todo` tool's latest list has open items and the sidebar is not beside the
+  session, the list shows at the transcript's end, as Claude Code's task list does under its spinner: `✔` done
+  (struck through), `◼` in progress (bold), `◻` pending; dropped items are left out. It shows at most 10 items,
+  fewer on a short screen (screen rows minus 14, at least 3) and none under 11 rows; past that the work in
+  progress comes first, then what waits, then what is done, and one row counts the rest (`… +2 pending, 5
+  completed`). `<leader>k` (`session.todos.toggle`) hides it until the list next changes, or shows it again.
+  Claude Code's key is `ctrl+t`, which Lykos keeps for OpenCode's effort cycle.
 - **Sidebar:** 42 columns on the right with the session's title, Context (tokens, % used, $ spent),
   Todo (the `todo` tool's latest list; past two items a click on the header folds it to
   `▶ Todo (N remaining)`), Modified Files (each file the session's tools changed, `+added -removed`)
