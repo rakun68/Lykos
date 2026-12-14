@@ -46,6 +46,19 @@ interface CompactionEventLike {
   errorMessage?: string;
 }
 
+function inertBreaker(): AutoCompactionBreaker {
+  return {
+    get consecutiveFailures(): number {
+      return 0;
+    },
+    get tripped(): boolean {
+      return false;
+    },
+    setOnTrip(): void {},
+    unsubscribe(): void {},
+  };
+}
+
 export function attachAutoCompactionBreaker(
   session: CompactionBreakerSession,
   opts?: AutoCompactionBreakerOptions,
@@ -58,6 +71,8 @@ export function attachAutoCompactionBreaker(
   let notifiedCurrentTrip = false;
   let recordsBefore = 0;
 
+  // A stand-in session (boot tests) has no event stream: nothing to watch, so the breaker never trips.
+  if (typeof session.subscribe !== "function") return inertBreaker();
   const unsubscribe = session.subscribe((raw) => {
     const ev = raw as CompactionEventLike;
     if (ev.type === "compaction_start") {

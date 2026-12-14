@@ -1517,18 +1517,21 @@ ${note}
       // A session already settling is not an error worth surfacing here.
     }
   };
-  session.subscribe((ev) => {
-    if (ev.type === "agent_start") humanDeniedTurn = false;
-  });
-  const previousFinishTurn = session.agent.finishTurn;
-  session.agent.finishTurn = async (turn, signal) => {
-    if (humanDeniedTurn) {
-      humanDeniedTurn = false;
-      return { action: "end" };
-    }
-    const prev = await previousFinishTurn?.(turn, signal);
-    return prev ?? undefined;
-  };
+  // GAP-3: a human denial ends the turn. A stand-in session (boot and spawn tests) has no agent to hook.
+  const agent = (session as { agent?: typeof session.agent }).agent;
+  if (agent !== undefined && typeof session.subscribe === "function") {
+    session.subscribe((ev) => {
+      if (ev.type === "agent_start") humanDeniedTurn = false;
+    });
+    const previousFinishTurn = agent.finishTurn;
+    agent.finishTurn = async (turn, signal) => {
+      if (humanDeniedTurn) {
+        humanDeniedTurn = false;
+        return { action: "end" };
+      }
+      return (await previousFinishTurn?.(turn, signal)) ?? undefined;
+    };
+  }
 
   const readSelfCompactRecords = (): SelfCompactRecord[] => {
     const manager = (session as { sessionManager?: { getEntries?: () => Array<{ type: string }> } }).sessionManager;
