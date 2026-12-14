@@ -1299,7 +1299,7 @@ mod tests {
         };
         let summary = SessionSummary { id: "s1".into(), cwd: "/w".into(), status: SessionStatus::Running, model: "m".into(), title: None, started_at: String::new(), origin: "tui".into(), ledger_session_id: None, specialist: None, effort: None };
         push(&mut store, EventData::SessionStatus { session: summary });
-        push(&mut store, EventData::MessageUser { text: "go".into() });
+        push(&mut store, EventData::MessageUser { text: "go".into(), prompt_id: None });
         assert_eq!(phase(&store.sessions["s1"]), "waiting for the model");
         push(&mut store, EventData::ThinkingDelta { text: "hm".into(), output_tokens: None });
         assert_eq!(phase(&store.sessions["s1"]), "thinking");
@@ -1421,7 +1421,7 @@ mod tests {
             assert!(store.apply(&lykos_client::Event { event: "e".into(), session: "s1".into(), seq, from: None, data }));
         };
         push(lykos_client::EventData::SessionStatus { session: summary });
-        push(lykos_client::EventData::MessageUser { text: "run script".into() });
+        push(lykos_client::EventData::MessageUser { text: "run script".into(), prompt_id: None });
         push(lykos_client::EventData::ToolStart {
             tool_id: "cm-1".into(),
             name: "codemode".into(),
@@ -1508,7 +1508,7 @@ mod tests {
             assert!(store.apply(&lykos_client::Event { event: "e".into(), session: "s1".into(), seq, from: None, data }));
         };
         push(&mut store, EventData::SessionStatus { session: summary });
-        push(&mut store, EventData::MessageUser { text: "go".into() });
+        push(&mut store, EventData::MessageUser { text: "go".into(), prompt_id: None });
         push(&mut store, EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None });
         let cache = RefCell::new(Cache::default());
         let running = text(&layout(&cache, &store.sessions["s1"], Look::default(), 60, 0, None));
@@ -1569,7 +1569,7 @@ fix the wrap".into()) });
             assert!(store.apply(&lykos_client::Event { event: "e".into(), session: "s1".into(), seq, from: None, data }));
         };
         push(&mut store, EventData::SessionStatus { session: make_summary(SessionStatus::Idle) });
-        push(&mut store, EventData::MessageUser { text: "go".into() });
+        push(&mut store, EventData::MessageUser { text: "go".into(), prompt_id: None });
         push(&mut store, EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None });
 
         let cache = RefCell::new(Cache::default());
@@ -1607,7 +1607,7 @@ fix the wrap".into()) });
         };
         push(&mut store, EventData::SessionStatus { session: summary });
         push(&mut store, EventData::TranscriptReset);
-        push(&mut store, EventData::MessageUser { text: "go".into() });
+        push(&mut store, EventData::MessageUser { text: "go".into(), prompt_id: None });
         push(&mut store, EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None });
         push(&mut store, EventData::TranscriptReplayed);
 

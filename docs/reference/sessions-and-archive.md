@@ -127,7 +127,10 @@ T264 across its processes: a resumed process starts one past the highest turn in
 a turn number names one turn of the session. A transcript from before T264 counts each process from
 0 again and is not renumbered. Since T264 `turn_start` also carries the `checkpoint` holding the tree
 the turn started from (the one taken then, or the ref's tip when nothing had changed), and a
-`user_message` with a notice put before the prompt carries the prompt as typed in `typed`. A
+`user_message` with a notice put before the prompt carries the prompt as typed in `typed`. Human
+`user_message` records also carry a stable `id` (absent on automatic job-wake turns and older
+transcripts, which fall back to `turn:<n>` on replay) so message-action revert and fork target the
+exact prompt without matching by text. A
 `tool_result` for a successful file-changing call — by the tool registry's one declaration — carries
 `changes_files: true` and, when the call named one, the `path` it changed.
 

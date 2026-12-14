@@ -59,6 +59,9 @@ pub struct RetryInfo {
 pub struct Session {
     pub summary: SessionSummary,
     pub items: Vec<Item>,
+    /// BFR-15: stable prompt ids for human `Item::User` entries, keyed by index in `items`.
+    /// Absent for steers and automatic job-wake turns.
+    pub prompt_ids: BTreeMap<usize, String>,
     pub usage: Option<UsageData>,
     /// Requests still waiting on an answer, oldest first.
     pub requests: Vec<RequestData>,
@@ -90,7 +93,12 @@ pub struct Session {
 
 impl Session {
     pub fn new(summary: SessionSummary) -> Self {
-        Session { summary, items: Vec::new(), usage: None, requests: Vec::new(), commands: Vec::new(), last_seq: 0, tool_ends: 0, changed: Vec::new(), jobs: Vec::new(), foreground: Vec::new(), resets: 0, replaying: false, replay_end: 0, compaction_queued: false, retry: None, open_assistant: false, open_thinking: false }
+        Session { summary, items: Vec::new(), prompt_ids: BTreeMap::new(), usage: None, requests: Vec::new(), commands: Vec::new(), last_seq: 0, tool_ends: 0, changed: Vec::new(), jobs: Vec::new(), foreground: Vec::new(), resets: 0, replaying: false, replay_end: 0, compaction_queued: false, retry: None, open_assistant: false, open_thinking: false }
+    }
+
+    /// BFR-15: stable prompt id for `items[item]`, if it is a human prompt that can be reverted or forked.
+    pub fn prompt_id(&self, item: usize) -> Option<&str> {
+        self.prompt_ids.get(&item).map(String::as_str)
     }
 
     /// Item `i` changed in place.
@@ -153,9 +161,13 @@ impl Session {
                     self.retry = None;
                 }
             }
-            EventData::MessageUser { text } => {
+            EventData::MessageUser { text, prompt_id } => {
                 self.close_stream();
+                let idx = self.items.len();
                 self.items.push(Item::User(text.clone()));
+                if let Some(id) = prompt_id {
+                    self.prompt_ids.insert(idx, id.clone());
+                }
             }
             // A follow-up typed while a reply or a thought streams waits below it: the block goes on growing above it.
             EventData::MessageFollowup { text } => self.items.push(Item::Followup(text.clone())),
@@ -199,6 +211,7 @@ impl Session {
             }
             EventData::TranscriptReset => {
                 self.items.clear();
+                self.prompt_ids.clear();
                 self.requests.clear();
                 self.changed.clear();
                 self.tool_ends = 0;

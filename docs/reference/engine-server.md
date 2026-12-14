@@ -93,7 +93,7 @@ absent) is one past the last seq it applied, so an overlapping replay changes no
 A client whose socket stops taking writes gets nothing more until it drains, then the events it missed
 from what the server kept: the server builds no second queue for it.
 
-`data.type`: `session.status` (with the whole `SessionSummary`), `message.user`, `message.followup`,
+`data.type`: `session.status` (with the whole `SessionSummary`), `message.user` (`{text, promptId?}`: `promptId` is set on human prompts for stable message-action revert/fork and absent on steers and automatic job-wake turns), `message.followup`,
 `message.delta` (`{text, outputTokens?}`: optional `outputTokens` is the provider's cumulative mid-stream output token count for the current turn when the provider updates `usage.output` during streaming; folded runs keep the latest value), `thinking.delta` (`{text, outputTokens?}`), `thinking.end` (`{durationMs?}`: the block's time from its start), `message.end`
 (`{model?, durationMs?}`: the `provider/model` that wrote the reply and its turn's time so far), `tool.start`, `tool.end` (preview capped at 8 KB,
 `diff?` for a file change), `request`, `request.resolved`, `usage` (emitted at every `turn_end`, every `compaction` `end`, and HUD refresh), `system` (a notice line, including extension `ctx.ui.notify` messages), `compaction` (`{phase, aborted?, error?, summary?}`: `phase` is `queued` or `dequeued` when `/compact` waits for a running turn to end, `start` when compaction begins, or `end`, which carries

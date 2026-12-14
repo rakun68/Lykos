@@ -20,7 +20,7 @@ import { slashCandidates } from "../surface/commands.js";
 import type { AsideAnswer } from "../session/aside.js";
 import type { SessionOptions } from "../session/session-options.js";
 import { createEventUi } from "./event-ui.js";
-import { emitHistory, TranscriptEvents } from "./transcript-events.js";
+import { emitBranch, emitHistory } from "./transcript-events.js";
 import type { ProviderAddQuestion } from "../config/provider-add.js";
 import type { ResumePreflight } from "../session/resume-preflight.js";
 import type { EventData, JobLogResult, RequestData, SessionStatus } from "./protocol.js";
@@ -462,10 +462,7 @@ export async function runSessionChild(
         const continued = !first || opts.continuation === true;
         if (!continued && opts.show !== true) return;
         if (continued) emit({ type: "transcript.reset" });
-        const events = new TranscriptEvents(emit);
-        for (const r of pre.branch?.records ?? []) events.record(r);
-        events.endTurn();
-        events.endInterrupted(pre.branch?.records ?? []);
+        emitBranch(pre.branch?.records ?? [], emit);
         if (continued) emit({ type: "transcript.replayed" });
       },
       ...(opts.inputText !== undefined ? { inputText: opts.inputText } : {}),

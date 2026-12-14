@@ -102,10 +102,12 @@ export type ParsedInput =
   | { kind: "fork" }
   /**
    * A client's message actions (OpenCode's revert and fork on a prompt): `/__rewind` rewinds code and conversation
-   * to before the prompt typed as `text`, `/__fork` continues in a copy of the session cut before it. `nth` counts
-   * prompts with the same text back from the last.
+   * to before the prompt, `/__fork` continues in a copy of the session cut before it. Targets by stable prompt `id`
+   * (`id:<id>`, BFR-15), or by `nth` + `text` for legacy callers.
    */
+  | { kind: "rewind-to"; id: string }
   | { kind: "rewind-to"; nth: number; text: string }
+  | { kind: "fork-at"; id: string }
   | { kind: "fork-at"; nth: number; text: string }
   | { kind: "new-session" }
   | { kind: "close-session" }
@@ -179,6 +181,10 @@ export function parseInteractiveInput(line: string, opts?: { continuation?: bool
   const name = (space === -1 ? trimmed.slice(1) : trimmed.slice(1, space)).toLowerCase();
   const arg = space === -1 ? "" : trimmed.slice(space + 1).trim();
   if (name === "__rewind" || name === "__fork") {
+    const byId = /^id:(\S+)$/.exec(arg);
+    if (byId !== null) {
+      return name === "__rewind" ? { kind: "rewind-to", id: byId[1]! } : { kind: "fork-at", id: byId[1]! };
+    }
     const m = /^(\d+)\s+([\s\S]+)$/.exec(arg);
     if (m !== null) {
       const at = { nth: Number(m[1]), text: m[2]! };
@@ -388,8 +394,8 @@ export interface AgentUiOptions {
 export interface AgentUi {
   view: ConversationView;
   streamed: boolean;
-  /** `typed` is what the person typed, without the notices riding in front of it (P5 #35: the new TUI shows that). */
-  writeUser(text: string, typed?: string): void;
+  /** `typed` is what the person typed, without the notices riding in front of it (P5 #35: the new TUI shows that). `promptId` is the stable id for rewind/fork on human prompts (BFR-15). */
+  writeUser(text: string, typed?: string, promptId?: string): void;
   /**
    * Optional: the conversation was rewound in place (`/undo`, `/redo`, `/rewind`, a message's revert), and the
    * transcript records it. A surface that shows the conversation whole shows it again from there (the engine server's
