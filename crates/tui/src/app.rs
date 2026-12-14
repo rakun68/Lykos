@@ -489,6 +489,8 @@ pub struct App {
     now: Instant,
     /// Per-session turn clock and streamed token count (LIVE-1), keyed by session id so background tabs keep their own.
     turn_live: BTreeMap<String, TurnLive>,
+    /// Sessions lost to an engine server restart that can be resumed with a single Enter keypress.
+    lost_sessions: BTreeSet<String>,
 }
 
 /// One palette row: an action (`id`), or a slash command (`slash`, with `id` empty).
@@ -649,6 +651,7 @@ impl App {
             cancelling_compaction: None,
             now: Instant::now(),
             turn_live: BTreeMap::new(),
+            lost_sessions: BTreeSet::new(),
         }
     }
 
@@ -959,6 +962,76 @@ impl App {
         out
     }
 
+    /// When the active tab was lost to an engine server restart and has a ledger session id, returns `(tab_id, ledger_id, cwd)`.
+    pub fn resumable_lost(&self) -> Option<(String, String, String)> {
+        let id = self.session.as_ref()?;
+        if !self.lost_sessions.contains(id) {
+            return None;
+        }
+        let s = self.store.sessions.get(id)?;
+        if s.summary.status != SessionStatus::Closed {
+            return None;
+        }
+        let ledger_id = s.summary.ledger_session_id.clone()?;
+        Some((id.clone(), ledger_id, s.summary.cwd.clone()))
+    }
+
+    /// Reconnected to the engine server. When `new_server` is true (the server died and restarted), every
+    /// previously live session absent from `live_sessions` is marked closed, any lost running turn is reported,
+    /// and resumable tabs can be resumed in one keypress (`Enter`).
+    pub fn reconnected(&mut self, new_server: bool, live_sessions: &[String]) -> Vec<Action> {
+        if new_server {
+            self.starting = false;
+            let dead: Vec<String> = self
+                .store
+                .sessions
+                .iter()
+                .filter(|(id, s)| s.summary.status != SessionStatus::Closed && !live_sessions.iter().any(|live| live == *id))
+                .map(|(id, _)| id.clone())
+                .collect();
+            let mut lost_running = 0usize;
+            let mut lost_any = 0usize;
+            for id in dead {
+                let Some(s) = self.store.sessions.get_mut(&id) else { continue };
+                let was_running = matches!(s.summary.status, SessionStatus::Running | SessionStatus::Waiting) || s.is_compacting();
+                let resumable = s.summary.ledger_session_id.is_some();
+                let notice = match (was_running, resumable) {
+                    (true, true) => "The engine server restarted; the running turn was lost. Press Enter to resume this session.",
+                    (true, false) => "The engine server restarted; the running turn was lost. Send a message to start a new session.",
+                    (false, true) => "The engine server restarted; this session ended. Press Enter to resume it.",
+                    (false, false) => "The engine server restarted; this session ended. Send a message to start a new session.",
+                };
+                s.mark_lost(notice.into());
+                self.turn_live.remove(&id);
+                self.ran.remove(&id);
+                if self.cancelling_compaction.as_deref() == Some(id.as_str()) {
+                    self.cancelling_compaction = None;
+                }
+                if resumable {
+                    self.lost_sessions.insert(id.clone());
+                }
+                if self.tabs.open.contains(&id) || self.session.as_ref() == Some(&id) {
+                    lost_any += 1;
+                    if was_running {
+                        lost_running += 1;
+                    }
+                }
+            }
+            if lost_running > 0 {
+                let msg = if lost_running == 1 {
+                    "Engine server restarted: running turn was lost. Press Enter to resume."
+                } else {
+                    "Engine server restarted: running turns were lost. Press Enter to resume."
+                };
+                self.toast(ToastKind::Error, msg.into());
+            } else if lost_any > 0 {
+                self.toast(ToastKind::Warning, "Engine server restarted; press Enter to resume.".into());
+            }
+            self.prune();
+        }
+        self.connected()
+    }
+
     /// `session.start` answered: this is the session the prompt goes to once it is idle.
     pub fn started(&mut self, id: String) -> Vec<Action> {
         self.show_started(id, true)
@@ -1159,6 +1232,7 @@ impl App {
             self.opened.remove(&id);
             self.existing.remove(&id);
             self.turn_live.remove(&id);
+            self.lost_sessions.remove(&id);
         }
     }
 
@@ -1981,6 +2055,7 @@ impl App {
             }
             Then::Started { replaces } => {
                 if let Some(old) = replaces {
+                    self.lost_sessions.remove(&old);
                     self.tabs.close(&old);
                 }
                 return self.opened_existing(v["id"].as_str().unwrap_or_default().to_string());
@@ -4153,7 +4228,20 @@ impl App {
         if trimmed == "/btw" || trimmed.starts_with("/btw ") || trimmed.starts_with("/btw\n") {
             return self.ask_aside();
         }
-        let Some(text) = self.take_prompt() else { return Vec::new() };
+        let Some(text) = self.take_prompt() else {
+            if let Some((old_id, ledger_id, cwd)) = self.resumable_lost() {
+                if !self.starting && self.link == Link::Ready {
+                    self.starting = true;
+                    self.opening = true;
+                    return vec![Action::Call {
+                        method: "session.start",
+                        params: json!({ "cwd": cwd, "origin": "tui", "resume": ledger_id }),
+                        then: Then::Started { replaces: Some(old_id) },
+                    }];
+                }
+            }
+            return Vec::new();
+        };
         if self.status() == Some(SessionStatus::Closed) {
             self.session = None;
         }
@@ -4181,7 +4269,20 @@ impl App {
 
     /// <leader>return: the prompt waits for the turn to end, then goes as the next one.
     fn submit_queued(&mut self) -> Vec<Action> {
-        let Some(text) = self.take_prompt() else { return Vec::new() };
+        let Some(text) = self.take_prompt() else {
+            if let Some((old_id, ledger_id, cwd)) = self.resumable_lost() {
+                if !self.starting && self.link == Link::Ready {
+                    self.starting = true;
+                    self.opening = true;
+                    return vec![Action::Call {
+                        method: "session.start",
+                        params: json!({ "cwd": cwd, "origin": "tui", "resume": ledger_id }),
+                        then: Then::Started { replaces: Some(old_id) },
+                    }];
+                }
+            }
+            return Vec::new();
+        };
         if let Some(out) = self.slash_here(&text) {
             return out;
         }
@@ -6356,5 +6457,72 @@ two
         // Specialist cycling is now on F3 / Shift+F3.
         assert_eq!(sent(&press(&mut app, key(KeyCode::F(3)))), ["/specialist plan"]);
         assert_eq!(sent(&press(&mut app, KeyEvent::new(KeyCode::F(3), KeyModifiers::SHIFT))), ["/specialist build"]);
+    }
+
+    #[test]
+    fn server_restart_reports_lost_turn_and_offers_one_key_resume() {
+        let mut app = two_tabs();
+        // Switch to s1 so s1 is the active tab with a running turn (ledger L1); s2 is background idle (ledger L2).
+        app.activate("s1".into());
+        session_event(&mut app, "s1", 2, SessionStatus::Running, "L1", "first");
+        assert_eq!(app.status(), Some(SessionStatus::Running));
+        assert!(app.running());
+
+        // Same-server reconnect (new_server = false) must NOT close open tabs.
+        app.reconnected(false, &["s1".into(), "s2".into()]);
+        assert_eq!(app.status(), Some(SessionStatus::Running));
+        assert!(app.running());
+
+        // Reconnect to a new server instance that has no live sessions.
+        app.reconnected(true, &[]);
+
+        // Active tab s1 is closed, reports the lost running turn in its transcript, and stops spinning.
+        assert_eq!(app.status(), Some(SessionStatus::Closed));
+        assert!(!app.running());
+        assert!(app.toasts.iter().any(|t| t.kind == ToastKind::Error && t.text.contains("running turn was lost")));
+        let s1_sys: Vec<&str> = app.store.sessions["s1"]
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::System(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            s1_sys.iter().any(|t| t.contains("restarted") && t.contains("running turn was lost") && t.contains("Enter to resume")),
+            "expected lost-turn notice in s1 transcript, got {s1_sys:?}"
+        );
+
+        // Background tab s2 is also closed and reports its session ended.
+        assert_eq!(app.store.sessions["s2"].summary.status, SessionStatus::Closed);
+        let s2_sys: Vec<&str> = app.store.sessions["s2"]
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::System(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            s2_sys.iter().any(|t| t.contains("restarted") && t.contains("Enter to resume")),
+            "expected session-ended notice in s2 transcript, got {s2_sys:?}"
+        );
+
+        // One Enter keypress on s1 resumes L1 and replaces the dead tab.
+        let out = press(&mut app, key(KeyCode::Enter));
+        assert_eq!(
+            calls(&out),
+            [("session.start", json!({ "cwd": "/w", "origin": "tui", "resume": "L1" }))]
+        );
+        assert!(matches!(
+            &out[..],
+            [Action::Call { then: Then::Started { replaces: Some(old) }, .. }] if old == "s1"
+        ));
+
+        // When the resumed session answers, it replaces s1 in the tab bar and clears lost_sessions.
+        app.on_reply(Then::Started { replaces: Some("s1".into()) }, Ok(json!({ "id": "s3" })));
+        assert_eq!(app.session.as_deref(), Some("s3"));
+        assert!(!app.tabs.open.iter().any(|t| t == "s1"));
+        assert!(app.resumable_lost().is_none());
     }
 }

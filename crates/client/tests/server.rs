@@ -85,7 +85,10 @@ fn starts_reuses_resyncs_and_refuses_an_old_protocol() {
         &mut store,
         |u| match u {
             Update::Disconnected(_) => down = true,
-            Update::Reconnected => up = true,
+            Update::Reconnected { new_server, .. } => {
+                assert!(!new_server, "same server dropped the connection, not a restart");
+                up = true;
+            }
             Update::Event(_) | Update::Malformed(_) => {}
         },
         |s| idle_after(s, 2),
@@ -132,5 +135,30 @@ fn starts_reuses_resyncs_and_refuses_an_old_protocol() {
     .expect("a request after the server restarted");
     assert_eq!(list, json!([]), "a new server, with no sessions");
     assert_ne!(a.welcome.pid, before, "the request connection moved to the new server");
+
+    // An active event subscriber notices when the server restarts and reports new_server=true with empty live_sessions.
+    let sub = a.subscribe(BTreeMap::new());
+    let s2 = a.request("session.start", json!({ "cwd": workspace, "trust": true })).expect("start session on new server");
+    let id2 = s2["id"].as_str().unwrap().to_string();
+    let mut store2 = Store::default();
+    pump(&sub, &mut store2, |_| {}, |s| s.sessions.get(&id2).is_some_and(|s| s.summary.status == SessionStatus::Idle));
     a.request("server.shutdown", json!({})).unwrap();
+    let mut saw_restart = None;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while saw_restart.is_none() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match sub.rx.recv_timeout(left) {
+            Ok(Update::Reconnected { new_server, live_sessions }) => {
+                saw_restart = Some((new_server, live_sessions));
+            }
+            Ok(_) => {}
+            Err(e) => panic!("timed out waiting for Reconnected after server.shutdown: {e}"),
+        }
+    }
+    assert_eq!(saw_restart, Some((true, Vec::new())), "subscriber must report new_server=true and empty live_sessions");
+    sub.stop();
+    let _ = match a.request("server.shutdown", json!({})) {
+        Err(Error::Closed | Error::Io(_)) => a.request("server.shutdown", json!({})),
+        other => other,
+    };
 }
