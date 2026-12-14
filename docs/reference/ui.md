@@ -268,7 +268,7 @@ overlay colour, with a blank row before it. A scroll bar shows where the view is
 (`↑ 3  ↓ 25`); the selection stays in the middle of the view except near either end, in every dialog list and in the
 completion, whose count row reads the same. Typing filters it
 by title, group and id (the title weighted twice) across the groups; `Enter` runs the selected row. A setting
-(verbosity, thinking, tool call grouping, scrollbar, animations, diff wrapping, sidebar, terminal pane, terminal title, notifications)
+(verbosity, thinking, tool call grouping, scrollbar, animations, diff wrapping, sidebar, terminal pane, terminal title, notifications, recap)
 is drawn `Name: value`, the value in the accent colour; `Enter` and `Right` change it to the next value, `Left` to the
 previous, and the palette stays open. Skills are one `Skills` row with their count: it opens a wider list of its
 own, the name on the left and the description on the right over two rows, cut with `…` past them, searched by name
@@ -727,6 +727,12 @@ and the `terminal.*` actions of `app.tsx` at `4332e24`.
   Ghostty/WezTerm/VTE/rxvt/foot, OSC 9 on iTerm2/Windows Terminal/Kitty, BEL otherwise). Sessions belonging to other
   clients on the same engine server do not notify. On by default; `Disable notifications` in the palette turns it off
   (`notifications` in `state.json`).
+- **Recap:** Claude Code's away summary. After the terminal has been unfocused for 5 minutes, with the open session
+  idle (a running turn holds it until the turn ends, while the user is still away), written to, and not recapped since
+  the user last wrote, the TUI asks `session.recap` and adds its 1-3 sentences, the task and the next step, as a dim
+  `※` line at the transcript's end. Focus regained before the answer drops it. `/recap` asks for one at any time. The
+  line is the client's: a replay leaves it out. On by default; `Disable recap` in the palette turns it off (`recap` in
+  `state.json`).
 
 Where #48 differs from OpenCode on purpose:
 
