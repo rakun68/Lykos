@@ -35,6 +35,9 @@ pub enum Action {
     Answer { session: String, request_id: String, answer: String },
     /// A side question, on a connection of its own so the turn's requests never wait on it.
     Aside { session: String, text: String },
+    /// A recap of the session, on a connection of its own. `away`: asked because the terminal was left unfocused;
+    /// its answer is dropped if the user is back before it comes.
+    Recap { session: String, away: bool },
     /// Lists the workspace's files for `@` completion.
     /// List the files under this directory, for `@` completion.
     ListFiles(String),
@@ -147,6 +150,8 @@ pub const INTERRUPT_WINDOW: Duration = Duration::from_secs(5);
 pub const LEADER_WINDOW: Duration = Duration::from_secs(2);
 /// OpenCode `routes/session/index.tsx` `BACKGROUND_TOOL_HINT_DELAY`.
 pub const BACKGROUND_HINT_DELAY: Duration = Duration::from_secs(3);
+/// How long the terminal stays unfocused before a recap is asked (`useAwaySummary.ts` `BLUR_DELAY_MS`).
+pub const RECAP_AFTER: Duration = Duration::from_secs(5 * 60);
 /// Two clicks this close are a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// The provider list's first row: not a provider name (one starts with a letter or digit), so none can clash with it.
@@ -401,6 +406,10 @@ pub struct App {
     pub input_area: Cell<Option<InputArea>>,
     /// Whether the terminal window currently has OS focus (tracked via FocusGained/FocusLost).
     pub terminal_focused: bool,
+    /// When the terminal lost focus, while it has not got it back.
+    blurred_since: Option<Instant>,
+    /// This time away has asked for its recap.
+    recap_asked: bool,
     pub tick: u64,
     starting: bool,
     /// The start under way opens a session of the list (the footer says "Opening..."), not a new one.
@@ -618,6 +627,8 @@ impl App {
             input_cols: 80,
             input_area: Cell::new(None),
             terminal_focused: true,
+            blurred_since: None,
+            recap_asked: false,
             tick: 0,
             starting: false,
             opening: false,
@@ -702,6 +713,7 @@ impl App {
             "terminal.toggle" => pick(self.terminal_shown(), "Hide terminal pane", "Show terminal pane"),
             "terminal.title.toggle" => pick(p.terminal_title, "Disable terminal title", "Enable terminal title"),
             "terminal.notifications.toggle" => pick(p.notifications, "Disable notifications", "Enable notifications"),
+            "app.toggle.recap" => pick(p.recap, "Disable recap", "Enable recap"),
             _ => d.title.to_string(),
         }
     }
@@ -777,6 +789,7 @@ impl App {
             "app.toggle.diffwrap" => p.diff_wrap = !p.diff_wrap,
             "terminal.title.toggle" => p.terminal_title = !p.terminal_title,
             "terminal.notifications.toggle" => p.notifications = !p.notifications,
+            "app.toggle.recap" => p.recap = !p.recap,
             _ => return None,
         }
         self.prefs.save();
@@ -2364,7 +2377,7 @@ impl App {
                 Item::User(t) | Item::Followup(t) => out.push(format!("## User\n\n{t}")),
                 Item::Assistant(t) => out.push(format!("## Assistant\n\n{}", t.trim_end())),
                 Item::Tool { name, summary, .. } => out.push(format!("**Tool: {name}** {summary}")),
-                Item::Thinking(..) | Item::System(_) | Item::ReplyEnd { .. } | Item::Compaction { .. } => {}
+                Item::Thinking(..) | Item::System(_) | Item::ReplyEnd { .. } | Item::Compaction { .. } | Item::Recap(_) => {}
             }
         }
         out.join("\n\n") + "\n"
@@ -3791,6 +3804,7 @@ impl App {
             "terminal.toggle" => ("Terminal pane", shown(self.terminal_shown())),
             "terminal.title.toggle" => ("Terminal title", on(p.terminal_title)),
             "terminal.notifications.toggle" => ("Notifications", on(p.notifications)),
+            "app.toggle.recap" => ("Recap", on(p.recap)),
             _ => return None,
         })
     }
@@ -4110,6 +4124,7 @@ impl App {
             Local::Editor => return vec![Action::Editor(self.editor.expanded())],
             Local::Memory => return vec![Action::OpenFile(self.memory_file())],
             Local::Btw => self.toast(ToastKind::Info, "/btw needs a question".into()),
+            Local::Recap => return self.ask_recap(),
             Local::Help => self.dialog = Some(Dialog::Help { scroll: 0 }),
             Local::Models => return self.open_list(List::Models),
             Local::Effort => return self.open_list(List::Efforts),
@@ -4477,6 +4492,72 @@ impl App {
             return Some(self.login_command(provider));
         }
         self.session.is_none().then(|| self.without_session(text))
+    }
+
+    /// `/recap`: a recap of the open session now, focused or not.
+    fn ask_recap(&mut self) -> Vec<Action> {
+        let Some(session) = self.session.clone().filter(|_| matches!(self.status(), Some(s) if s != SessionStatus::Starting && s != SessionStatus::Closed)) else {
+            self.toast(ToastKind::Info, "No conversation yet: send a message first".into());
+            return Vec::new();
+        };
+        self.toast(ToastKind::Info, "Writing a recap…".into());
+        vec![Action::Recap { session, away: false }]
+    }
+
+    /// The terminal gained or lost focus. Losing it starts the 5 minutes a recap waits for; coming back drops a recap
+    /// still on its way (`useAwaySummary.ts`).
+    pub fn focus_changed(&mut self, focused: bool, now: Instant) {
+        self.terminal_focused = focused;
+        if focused {
+            self.blurred_since = None;
+        } else if self.blurred_since.is_none() {
+            self.blurred_since = Some(now);
+            self.recap_asked = false;
+        }
+    }
+
+    /// When the main loop must wake to ask for a recap, if one may be asked this time away.
+    pub fn recap_due(&self) -> Option<Instant> {
+        if !self.prefs.recap || self.recap_asked {
+            return None;
+        }
+        self.blurred_since.map(|at| at + RECAP_AFTER)
+    }
+
+    /// The away recap: 5 minutes unfocused, the session idle, written to, and not recapped since the user last wrote.
+    /// A running turn holds it until the turn ends, while the user is still away.
+    pub fn poll_recap(&mut self, now: Instant) -> Vec<Action> {
+        if self.recap_due().is_none_or(|due| now < due) {
+            return Vec::new();
+        }
+        let Some(id) = self.session.clone() else { return Vec::new() };
+        let Some(s) = self.store.sessions.get(&id) else { return Vec::new() };
+        if s.summary.status != SessionStatus::Idle || s.replaying {
+            return Vec::new();
+        }
+        self.recap_asked = true;
+        let written = s.items.iter().any(|it| matches!(it, Item::User(_) | Item::Followup(_)));
+        if !written || s.recapped_since_user() {
+            return Vec::new();
+        }
+        vec![Action::Recap { session: id, away: true }]
+    }
+
+    /// A recap came back: to the session's transcript, unless it was an away recap and the user is already back.
+    pub fn on_recap(&mut self, session: String, away: bool, answer: Result<String, String>) {
+        match answer {
+            Ok(text) if !text.trim().is_empty() => {
+                if away && self.terminal_focused {
+                    return;
+                }
+                if let Some(s) = self.store.sessions.get_mut(&session) {
+                    s.push_recap(text);
+                }
+            }
+            Ok(_) => {}
+            Err(e) if !away => self.toast(ToastKind::Error, format!("Recap failed: {e}")),
+            Err(_) => {}
+        }
     }
 
     /// btw.tsx: a session must be open; the question is what follows `/btw`.
@@ -6770,6 +6851,65 @@ two
         app.editor.register = "killed".into();
         app.on_clipboard_image(None);
         assert_eq!(app.editor.text(), "killed");
+    }
+
+    #[test]
+    fn a_recap_waits_five_minutes_away_and_an_idle_session_then_lands_once_unless_the_user_is_back() {
+        let mut app = idle();
+        assert!(app.prefs.recap, "recap is on by default");
+        let t0 = Instant::now();
+        let recap = vec![Action::Recap { session: "s1".into(), away: true }];
+        // Away with nothing written: no recap, and none asked again this time away.
+        app.focus_changed(false, t0);
+        assert_eq!(app.recap_due(), Some(t0 + RECAP_AFTER));
+        assert!(app.poll_recap(t0 + RECAP_AFTER).is_empty());
+        assert_eq!(app.recap_due(), None);
+        app.focus_changed(true, t0);
+        app.store.sessions.get_mut("s1").unwrap().items.push(Item::User("fix the bug".into()));
+
+        // Away, written to: nothing before 5 minutes; a running turn holds it; idle at last, it is asked once.
+        app.focus_changed(false, t0);
+        assert!(app.poll_recap(t0 + RECAP_AFTER - Duration::from_secs(1)).is_empty());
+        status(&mut app, 2, SessionStatus::Running);
+        assert!(app.poll_recap(t0 + RECAP_AFTER).is_empty());
+        status(&mut app, 3, SessionStatus::Idle);
+        assert_eq!(app.poll_recap(t0 + RECAP_AFTER + Duration::from_secs(60)), recap);
+        assert!(app.poll_recap(t0 + RECAP_AFTER * 2).is_empty(), "once a time away");
+
+        // Back before the answer: dropped. Away again: asked again, and its answer lands, dim, under the mark.
+        app.focus_changed(true, t0);
+        app.on_recap("s1".into(), true, Ok("Fixing the bug. Next: run the tests.".into()));
+        assert!(!app.store.sessions["s1"].recapped_since_user());
+        app.focus_changed(false, t0);
+        assert_eq!(app.poll_recap(t0 + RECAP_AFTER), recap);
+        app.on_recap("s1".into(), true, Ok("Fixing the bug. Next: run the tests.".into()));
+        assert_eq!(app.store.sessions["s1"].items.last(), Some(&Item::Recap("Fixing the bug. Next: run the tests.".into())));
+
+        // Recapped since the user last wrote: the next time away asks nothing.
+        app.focus_changed(true, t0);
+        app.focus_changed(false, t0);
+        assert!(app.poll_recap(t0 + RECAP_AFTER).is_empty());
+
+        // Switched off in the settings: never due.
+        app.focus_changed(true, t0);
+        app.store.sessions.get_mut("s1").unwrap().items.push(Item::User("and now?".into()));
+        app.run_view("app.toggle.recap");
+        assert_eq!(app.setting("app.toggle.recap"), Some(("Recap", "off".into())));
+        app.focus_changed(false, t0);
+        assert_eq!(app.recap_due(), None);
+        assert!(app.poll_recap(t0 + RECAP_AFTER).is_empty());
+    }
+
+    #[test]
+    fn slash_recap_asks_now_and_reports_a_failure() {
+        let mut app = idle();
+        typed(&mut app, "/recap");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Recap { session: "s1".into(), away: false }]);
+        // Asked by hand, it lands even while focused; its failure is shown.
+        app.on_recap("s1".into(), false, Ok("Building the todo panel.".into()));
+        assert_eq!(app.store.sessions["s1"].items.last(), Some(&Item::Recap("Building the todo panel.".into())));
+        app.on_recap("s1".into(), false, Err("overloaded".into()));
+        assert!(app.toasts.iter().any(|t| t.text.contains("Recap failed: overloaded")));
     }
 
     #[test]

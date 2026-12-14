@@ -2292,6 +2292,15 @@ mod tests {
     }
 
     #[test]
+    fn a_recap_shows_dim_under_the_reference_mark() {
+        let mut app = app_with_session();
+        app.on_recap("s1".into(), false, Ok("Fixing the parser. Next: run the tests.".into()));
+        let mut buf = Buffer::new(100, 30);
+        draw(&app, &mut buf);
+        assert!(screen(&buf).contains("※ Fixing the parser. Next: run the tests."), "{}", screen(&buf));
+    }
+
+    #[test]
     fn the_todo_panel_shows_open_work_hides_on_its_key_and_returns_with_a_new_list() {
         let mut app = app_with_session();
         push_todo(&mut app, "t2", "task list (2 open of 3):\n1 [x] Read the parser\n2 [>] Fix the off-by-one\n3 [ ] Run the tests", 6);

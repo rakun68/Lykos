@@ -48,7 +48,8 @@ process.on("message", (msg: ToChild) => {
       break;
     case "aside":
       // An answer that names the question, and nothing in the conversation.
-      if (msg.text === "fail") send({ kind: "aside", id: msg.id, error: "overloaded" });
+      if (msg.purpose === "recap") send({ kind: "aside", id: msg.id, answer: "recap: the task, then the next step", model: "faux/scripted" });
+      else if (msg.text === "fail") send({ kind: "aside", id: msg.id, error: "overloaded" });
       else send({ kind: "aside", id: msg.id, answer: `aside: ${msg.text}`, model: "faux/scripted" });
       break;
     case "options":

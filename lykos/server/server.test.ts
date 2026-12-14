@@ -333,6 +333,8 @@ describe("engine server", () => {
       assert.deepEqual(await a.request("session.aside", { session: s.id, text: "why?" }), { answer: "aside: why?", model: "faux/scripted" });
       await assert.rejects(a.request("session.aside", { session: s.id, text: "fail" }), /overloaded/);
       await assert.rejects(a.request("session.aside", { session: s.id, text: " " }), /needs text/);
+      // A recap goes to the child as a recap, with no text needed.
+      assert.deepEqual(await a.request("session.recap", { session: s.id }), { answer: "recap: the task, then the next step", model: "faux/scripted" });
       const options = await a.request<SessionOptions>("session.options", { session: s.id });
       assert.equal(options.model, "faux/scripted");
       assert.deepEqual(options.models.map((m) => m.id), ["scripted", "other"]);

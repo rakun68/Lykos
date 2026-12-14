@@ -439,6 +439,15 @@ export class EngineServer {
         if (reply.kind !== "aside") throw new Error("the session answered something else");
         return { answer: reply.answer ?? "", model: reply.model ?? s.summary.model } satisfies AsideResult;
       }
+      // Claude Code's away summary: 1-3 sentences on the task and the next step, for a user coming back.
+      case "session.recap": {
+        const s = this.session(params);
+        if (s.summary.status === "starting" || s.summary.status === "closed") throw new Error(`the session is ${s.summary.status}`);
+        const reply = await this.ask(s, (id) => ({ kind: "aside", id, text: "", purpose: "recap" }));
+        if (reply.error !== undefined) throw new Error(reply.error);
+        if (reply.kind !== "aside") throw new Error("the session answered something else");
+        return { answer: reply.answer ?? "", model: reply.model ?? s.summary.model } satisfies AsideResult;
+      }
       case "session.options": {
         const s = this.session(params);
         if (s.summary.status === "starting" || s.summary.status === "closed") throw new Error(`the session is ${s.summary.status}`);

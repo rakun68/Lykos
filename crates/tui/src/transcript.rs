@@ -655,6 +655,11 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
             }
         }
         Item::System(text) => push_wrapped(rows, indent + 3, text, w.saturating_sub(3), theme::muted()),
+        // Claude Code's away summary (`SystemTextMessage.tsx`): dim, after a reference mark.
+        Item::Recap(text) => {
+            push_wrapped(rows, indent + 3, &format!("※ {}", text.trim()), w.saturating_sub(3), theme::muted());
+            rows.push(Row::blank());
+        }
         // A compaction is a thought's line under its own name: `+ Compaction` opens the summary the model is sent in
         // place of what it cut, in the thought's box (OpenCode shows it as a whole message instead).
         Item::Compaction { running, summary, failed } => {

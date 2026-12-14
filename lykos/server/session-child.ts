@@ -17,7 +17,7 @@ import type { ForkAt, InteractiveHandle, LaunchResult, LineSource, ResumePlan, R
 import { defaultLedgerPath } from "../ledger/ledger.js";
 import { TerminalAsk, type AskRequest } from "../tools/ask.js";
 import { slashCandidates } from "../surface/commands.js";
-import type { AsideAnswer } from "../session/aside.js";
+import type { AsideAnswer, AsidePurpose } from "../session/aside.js";
 import type { SessionOptions } from "../session/session-options.js";
 import { createEventUi } from "./event-ui.js";
 import { emitBranch, emitHistory } from "./transcript-events.js";
@@ -32,7 +32,7 @@ export type ToChild =
   | { kind: "prompt"; text: string; images?: ImageAttachment[] }
   | { kind: "interrupt" }
   | { kind: "answer"; requestId: string; answer: string }
-  | { kind: "aside"; id: string; text: string }
+  | { kind: "aside"; id: string; text: string; purpose?: AsidePurpose }
   | { kind: "options"; id: string }
   /** P5 #48: a job's log, a job's stop, or the running shell calls to the background. */
   | { kind: "job"; id: string; op: "logs" | "stop" | "background"; jobId?: string; offset?: number }
@@ -248,7 +248,7 @@ export async function runSessionChild(
   let handle: InteractiveHandle | undefined;
   let requestSeq = 0;
   let current: string | undefined;
-  let aside: ((question: string) => Promise<AsideAnswer>) | undefined;
+  let aside: ((question: string, purpose?: AsidePurpose) => Promise<AsideAnswer>) | undefined;
   let options: (() => SessionOptions) | undefined;
   /** The ledger session running now: a fork's own once it booted, not the one it was forked from. */
   let ledgerSessionId: string | undefined;
@@ -281,7 +281,7 @@ export async function runSessionChild(
           send({ kind: "aside", id, error: "the session has not started" });
           break;
         }
-        aside(msg.text).then(
+        aside(msg.text, msg.purpose).then(
           (a) => send({ kind: "aside", id, answer: a.answer, model: a.model }),
           (err: unknown) => send({ kind: "aside", id, error: err instanceof Error ? err.message : String(err) }),
         );

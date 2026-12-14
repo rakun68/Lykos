@@ -68,7 +68,7 @@ import { resolveProject } from "../session/identity.js";
 import { resolveGatePolicy } from "../gate/verify-gate.js";
 import { refuseImages, type StandaloneSessionState } from "../session/session.js";
 import { mentionedImages, prepareInlineImages } from "../session/prompt-images.js";
-import { askAside } from "../session/aside.js";
+import { askAside, type AsidePurpose } from "../session/aside.js";
 import { skillsHeadCost } from "../session/skills.js";
 import { type RunInteractiveStandaloneSessionResult as Result } from "../session/interactive.js";
 
@@ -408,8 +408,8 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
   // Asides in flight when the session closes are cut short and joined, so their calls are counted before ingest.
   const asides = new Set<Promise<unknown>>();
   const asidesClosing = new AbortController();
-  const aside = (question: string): ReturnType<typeof askAside> => {
-    const call = askAside(session, state, question, asidesClosing.signal);
+  const aside = (question: string, purpose?: AsidePurpose): ReturnType<typeof askAside> => {
+    const call = askAside(session, state, question, asidesClosing.signal, purpose);
     asides.add(call);
     call.then(
       () => {

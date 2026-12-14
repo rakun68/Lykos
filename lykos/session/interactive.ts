@@ -139,7 +139,7 @@ import type { JobWakeQueue } from "./job-wake.js";
 import type { LiveTranscriptRecorder, TranscriptRecorder } from "./live-capture.js";
 import { promptIndex, promptIndexById, REWIND_RESTORES, rewindPointLabel, SUMMARIZE_NOTE_PROMPT, type EarlierPrompt, type LiveRewind, type PendingUndos, type RewindableSession, type RewindChoice, type RewindPoint } from "./rewind.js";
 import { EFFORT_LEVELS, parseInteractiveInput, S0_HELP, type AgentUi, type AgentUiOptions, type SystemPart } from "../surface/s0.js";
-import type { AsideAnswer } from "./aside.js";
+import type { AsideAnswer, AsidePurpose } from "./aside.js";
 import { runInteractiveSurface } from "../surface/interactive-surface.js";
 import { effortToken } from "../surface/effort.js";
 import { effortLabel, effortLevel, type ThinkingLevelMap } from "../config/model-efforts.js";
@@ -1951,7 +1951,7 @@ export interface RunInteractiveStandaloneSessionInput {
   /** P5 #35: the engine server's session turns what the surface shows into protocol events. Default: `createAgentUi`. */
   /** P5 #38: `aside` answers a side question from this session's context, its call counted in the session's usage. */
   /** P5 #41: `options` is what the client's pickers list for this session, read when called. */
-  createUi?: (opts: AgentUiOptions, session: InteractiveSession, aside: (question: string) => Promise<AsideAnswer>, options: () => SessionOptions) => AgentUi;
+  createUi?: (opts: AgentUiOptions, session: InteractiveSession, aside: (question: string, purpose?: AsidePurpose) => Promise<AsideAnswer>, options: () => SessionOptions) => AgentUi;
   /**
    * T162: native providers registered on this run's model runtime — tests
    * only, as for `runStandaloneTask`. The scripted-model session's faux

@@ -178,6 +178,7 @@ pub const DEFS: &[Def] = &[
     def("terminal.suspend", if cfg!(windows) { "none" } else { "ctrl+z" }, "Suspend terminal", "System"),
     def("terminal.title.toggle", "none", "Toggle terminal title", "System"),
     def("terminal.notifications.toggle", "none", "Toggle notifications", "System"),
+    def("app.toggle.recap", "none", "Toggle the recap when you come back", "System"),
     def("prompt.queue", "<leader>return", "Queue prompt", "Prompt"),
     def("prompt.editor", "<leader>e", "Open external editor", "Prompt"),
     def("prompt.images.view", "<leader>i", "View image attachments", "Prompt"),

@@ -217,6 +217,7 @@ impl Client {
 fn unbounded(method: &str, params: &Value) -> bool {
     match method {
         "session.aside"
+        | "session.recap"
         | "session.start"
         | "session.move"
         | "session.archive"
@@ -429,6 +430,7 @@ mod tests {
     fn model_calls_and_session_boots_have_no_request_timeout() {
         let empty = json!({});
         assert!(unbounded("session.aside", &empty));
+        assert!(unbounded("session.recap", &empty));
         assert!(unbounded("session.start", &empty));
         assert!(unbounded("session.move", &empty));
         assert!(unbounded("session.archive", &empty));

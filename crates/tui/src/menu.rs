@@ -13,6 +13,7 @@ const MAX: usize = 500;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Local {
     Btw,
+    Recap,
     Editor,
     Memory,
     Images,
@@ -36,8 +37,9 @@ pub enum Local {
     Run(&'static str),
 }
 
-pub const LOCAL: [(Local, &str, &str); 27] = [
+pub const LOCAL: [(Local, &str, &str); 28] = [
     (Local::Btw, "/btw", "Ask a side question; the answer stays out of the conversation"),
+    (Local::Recap, "/recap", "Recap the task and the next step"),
     (Local::Editor, "/editor", "Open the prompt in your editor"),
     (Local::Memory, "/memory", "Open the project's memory file (AGENTS.md) in your editor"),
     (Local::Images, "/images", "View the images attached to the prompt"),
