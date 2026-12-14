@@ -37,6 +37,8 @@ pub enum Item {
         diff: Option<DiffData>,
         duration_ms: Option<u64>,
         children: Vec<NestedTool>,
+        /// LIVE-6: tool calls started by a running subagent (`agent` tool).
+        tool_count: u32,
     },
     System(String),
     /// A compaction: running until it ends, then the summary the model is sent in place of what it cut, or
@@ -269,7 +271,19 @@ impl Session {
                     diff: None,
                     duration_ms: None,
                     children: Vec::new(),
+                    tool_count: 0,
                 });
+            }
+            EventData::ToolUpdate { tool_id, tool_count } => {
+                if let Some(count) = tool_count {
+                    if let Some((i, tc)) = self.items.iter_mut().enumerate().rev().find_map(|(i, it)| match it {
+                        Item::Tool { id, tool_count, .. } if id == tool_id => Some((i, tool_count)),
+                        _ => None,
+                    }) {
+                        *tc = *count;
+                        self.touched(i);
+                    }
+                }
             }
             EventData::ToolEnd { tool_id, ok, preview: p, diff: d, parent_id, duration_ms: dur, .. } => {
                 if let Some(pid) = parent_id {

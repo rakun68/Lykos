@@ -16,6 +16,7 @@ import { resolveCompactionEnd } from "../session/live-capture.js";
 import type { StandaloneSessionState } from "../session/session.js";
 import { collect } from "./collect.js";
 import { derive } from "./derive.js";
+import { readTodayWithRunning } from "../ledger/live.js";
 import { stdoutWrite } from "../io-mode.js";
 import {
   extractDiff,
@@ -53,6 +54,7 @@ export interface StreamEvent {
   toolName?: string;
   args?: unknown;
   result?: unknown;
+  partialResult?: { details?: { toolCount?: number } };
   isError?: boolean;
   /** Retry backoff fields from Engine's auto_retry_* and summarization_retry_* events (LIVE-3). */
   attempt?: number;
@@ -274,7 +276,30 @@ export function runFromSessionState(opts: {
       }
     : null;
   const prior = state.priorUsage;
-  const costUsd = (prior?.costUsd ?? 0) + state.usage.calls.reduce((s, c) => s + (c.costUsd ?? 0), 0);
+  let pricedSum = 0;
+  let pricedCount = 0;
+  let unpricedCount = 0;
+  for (const c of state.usage.calls) {
+    if (typeof c.costUsd === "number" && Number.isFinite(c.costUsd)) {
+      pricedSum += c.costUsd;
+      pricedCount += 1;
+    } else {
+      unpricedCount += 1;
+    }
+  }
+  if ((prior?.costUsd ?? 0) > 0) {
+    pricedSum += prior?.costUsd ?? 0;
+    pricedCount += 1;
+  }
+  const subUnpriced = state.usage.subagentUnpricedCalls ?? 0;
+  const subPriced = Math.max(0, (state.usage.subagentCalls ?? 0) - subUnpriced);
+  unpricedCount += subUnpriced;
+  if (subPriced > 0 || (state.usage.subagentCostUsd ?? 0) > 0) {
+    pricedSum += state.usage.subagentCostUsd ?? 0;
+    pricedCount += Math.max(subPriced, 1);
+  }
+  const costUsd: number | null = unpricedCount > 0 && pricedCount === 0 ? null : pricedSum;
+  const costPartial = unpricedCount > 0 && pricedCount > 0;
   return {
     sessionId: opts.sessionId,
     brief: null,
@@ -285,6 +310,7 @@ export function runFromSessionState(opts: {
     outcomeSource: null,
     totals: {
       costUsd,
+      ...(costPartial ? { costPartial: true } : {}),
       input: (prior?.input ?? 0) + state.usage.input,
       output: (prior?.output ?? 0) + state.usage.output,
       cacheRead: (prior?.cacheRead ?? 0) + state.usage.cacheRead,
@@ -338,6 +364,15 @@ export function piContextFraction(percent: number | null): number | null {
   return percent === null ? null : percent / 100;
 }
 
+/** LIVE-4: this session's own direct priced spend so far (excludes subagents, which have their own live.json/ledger rows). */
+export function ownRunCostUsd(state: StandaloneSessionState): number {
+  let sum = 0;
+  for (const c of state.usage.calls) {
+    if (typeof c.costUsd === "number" && Number.isFinite(c.costUsd)) sum += c.costUsd;
+  }
+  return sum;
+}
+
 export function deriveHud(opts: {
   ledgerPath: string;
   config: ResolvedConfig;
@@ -348,11 +383,30 @@ export function deriveHud(opts: {
   /** LIVE-15: cached TodaySnapshot from the caller so deriveHud does not re-read disk on every usage event. */
   todayOverride?: TodaySnapshot | null;
 }): ViewModel {
+  let todayOverride = opts.todayOverride;
+  if (todayOverride === undefined) {
+    const now = new Date();
+    const todayDate = now.toISOString().slice(0, 10);
+    const rollup = readTodayWithRunning(opts.ledgerPath, { excludeSessionId: opts.sessionId, now });
+    const ownSpend = opts.startedUtc.slice(0, 10) === todayDate ? ownRunCostUsd(opts.state) : 0;
+    if (rollup !== null) {
+      todayOverride = {
+        date: rollup.date,
+        spentUsd: rollup.spentUsd + ownSpend,
+        sessions: Math.max(rollup.sessions, opts.startedUtc.slice(0, 10) === todayDate ? 1 : 0),
+        successes: rollup.successes,
+      };
+    } else if (ownSpend > 0) {
+      todayOverride = { date: todayDate, spentUsd: ownSpend, sessions: 1, successes: 0 };
+    } else {
+      todayOverride = null;
+    }
+  }
   const base = collect({
     ledgerPath: opts.ledgerPath,
     sessionId: null,
     config: opts.config,
-    ...(opts.todayOverride !== undefined ? { todayOverride: opts.todayOverride } : {}),
+    todayOverride,
   });
   const run = runFromSessionState({ sessionId: opts.sessionId, startedUtc: opts.startedUtc, state: opts.state });
   const last = run.lastCall;

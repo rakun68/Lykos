@@ -1208,7 +1208,7 @@ mod tests {
     }
 
     fn tool(name: &str, state: ToolState) -> Item {
-        Item::Tool { id: name.into(), name: name.into(), summary: "x".into(), state, preview: None, diff: None, duration_ms: None, children: Vec::new() }
+        Item::Tool { id: name.into(), name: name.into(), summary: "x".into(), state, preview: None, diff: None, duration_ms: None, children: Vec::new(), tool_count: 0 }
     }
 
     fn session(items: Vec<Item>, status: SessionStatus) -> Session {
@@ -1626,6 +1626,7 @@ fix the wrap".into()) });
             diff,
             duration_ms: None,
             children: Vec::new(),
+            tool_count: 0,
         }
     }
 
@@ -1816,6 +1817,7 @@ fix the wrap".into()) });
             diff: None,
             duration_ms: Some(1200),
             children: Vec::new(),
+            tool_count: 0,
         };
         let s = session(
             vec![

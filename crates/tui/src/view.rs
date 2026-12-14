@@ -914,7 +914,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
                 Info::Usage => {
                     let t = &usage.tokens;
                     let mut rows = vec![
-                        row("This session", usd(usage.run_usd)),
+                        row("This session", usd_with_partial(usage.run_usd, usage.run_cost_partial)),
                         row("Today", usd(usage.today_usd)),
                         row("Calls", usage.calls.to_string()),
                         row("Cache hit", usage.cache_hit_ratio.map_or_else(unknown, |r| format!("{}%", (r * 100.0).round()))),
@@ -1478,7 +1478,7 @@ fn context_bar(app: &App) -> Option<(String, String, lykos_term::Color)> {
 }
 
 /// Fixed-capacity UTF-8 buffer on the stack so per-frame footer figures allocate nothing (rule 10).
-struct StackStr<const N: usize> {
+pub(crate) struct StackStr<const N: usize> {
     buf: [u8; N],
     len: usize,
 }
@@ -1488,7 +1488,7 @@ impl<const N: usize> StackStr<N> {
         Self { buf: [0; N], len: 0 }
     }
 
-    fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
     }
 }
@@ -1507,7 +1507,7 @@ impl<const N: usize> std::fmt::Write for StackStr<N> {
 }
 
 /// Elapsed turn time, ticking once a second: `12s`, `1m 05s`, `1h 02m 05s`.
-fn fmt_elapsed(secs: u64) -> StackStr<24> {
+pub(crate) fn fmt_elapsed(secs: u64) -> StackStr<24> {
     use std::fmt::Write;
     let mut out = StackStr::new();
     if secs < 60 {
@@ -1722,7 +1722,7 @@ pub(crate) fn usage_line(app: &App, room: usize) -> Option<String> {
     let est = if u.context_estimated { "~" } else { "" };
     let ctx_short = u.context_percent.map(|p| format!("{est}{}% ctx", p.round() as u64));
     let cache = u.cache.as_ref().map(|c| format!("cache {} {}", percent(c.pct), c.status));
-    let cost = Some(usd(u.run_usd));
+    let cost = Some(usd_with_partial(u.run_usd, u.run_cost_partial));
     let badge = alert_badge(&u.alerts);
     let cm = u.codemode_status.clone().filter(|s| !s.is_empty());
     let join = |parts: &[&Option<String>]| parts.iter().filter_map(|p| p.as_deref()).collect::<Vec<_>>().join(" · ");
@@ -1759,6 +1759,16 @@ pub(crate) fn usd(v: Option<f64>) -> String {
         Some(v) if v.is_nan() => "$?".into(),
         Some(v) if v.abs() < 0.01 => format!("${v:.4}"),
         Some(v) => format!("${v:.3}"),
+    }
+}
+
+/// LIVE-7: session cost with `+?` when priced and unpriced calls are mixed; `$?` when all calls are unpriced.
+pub(crate) fn usd_with_partial(v: Option<f64>, partial: bool) -> String {
+    let base = usd(v);
+    if partial && base != "$?" {
+        format!("{base}+?")
+    } else {
+        base
     }
 }
 
@@ -2803,6 +2813,134 @@ mod tests {
         );
         let fend = footer(&app);
         assert!(!fend.contains("retrying in"), "retry cleared after end: {fend:?}");
+    }
+
+    #[test]
+    fn live6_running_subagent_row_shows_elapsed_and_tool_count() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut app = App::new("C:/work".into());
+        app.connected();
+        app.started("s1".into());
+        app.on_event_at(
+            &Event { event: String::new(), session: "s1".into(), seq: 1, from: None, data: EventData::SessionStatus { session: status_summary("s1", SessionStatus::Running) } },
+            t0,
+        );
+        app.on_event_at(
+            &Event {
+                event: String::new(),
+                session: "s1".into(),
+                seq: 2,
+                from: None,
+                data: EventData::ToolStart {
+                    tool_id: "ag-1".into(),
+                    name: "agent".into(),
+                    summary: "inspect ledger".into(),
+                    args: serde_json::json!({}),
+                    parent_id: None,
+                },
+            },
+            t0,
+        );
+        app.on_event_at(
+            &Event {
+                event: String::new(),
+                session: "s1".into(),
+                seq: 3,
+                from: None,
+                data: EventData::ToolUpdate { tool_id: "ag-1".into(), tool_count: Some(3) },
+            },
+            t0 + Duration::from_secs(5),
+        );
+        app.on_tick(t0 + Duration::from_secs(14));
+
+        let rows = crate::composer::entries(&app, crate::composer::Tab::Subagents);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].running);
+        assert_eq!(rows[0].status, "Running · 14s · 3 tools");
+
+        app.on_event_at(
+            &Event {
+                event: String::new(),
+                session: "s1".into(),
+                seq: 4,
+                from: None,
+                data: EventData::ToolEnd {
+                    tool_id: "ag-1".into(),
+                    name: "agent".into(),
+                    ok: true,
+                    preview: None,
+                    diff: None,
+                    parent_id: None,
+                    duration_ms: Some(15_000),
+                },
+            },
+            t0 + Duration::from_secs(15),
+        );
+        let rows_after = crate::composer::entries(&app, crate::composer::Tab::Subagents);
+        assert!(!rows_after[0].running);
+        assert_eq!(rows_after[0].status, "");
+    }
+
+    #[test]
+    fn live7_unpriced_and_partial_costs_show_question_mark_never_zero() {
+        assert_eq!(usd_with_partial(None, false), "$?");
+        assert_eq!(usd_with_partial(None, true), "$?");
+        assert_eq!(usd_with_partial(Some(0.0384), false), "$0.038");
+        assert_eq!(usd_with_partial(Some(0.0384), true), "$0.038+?");
+
+        let mut app = App::new("C:/work".into());
+        app.connected();
+        app.started("s1".into());
+        app.on_event(&Event {
+            event: String::new(),
+            session: "s1".into(),
+            seq: 1,
+            from: None,
+            data: EventData::SessionStatus { session: status_summary("s1", SessionStatus::Idle) },
+        });
+        app.on_event(&Event {
+            event: String::new(),
+            session: "s1".into(),
+            seq: 2,
+            from: None,
+            data: EventData::Usage {
+                usage: lykos_client::UsageData {
+                    calls: 1,
+                    run_usd: None,
+                    run_cost_partial: false,
+                    ..Default::default()
+                },
+            },
+        });
+        let line_unknown = usage_line(&app, 120).expect("usage line");
+        assert!(line_unknown.contains("$?"), "unpriced shows $?: {line_unknown:?}");
+        assert!(!line_unknown.contains("$0.00"), "never $0.00 for unpriced: {line_unknown:?}");
+        let mut sbuf = Buffer::new(140, 24);
+        crate::sidebar::draw(&app, &mut sbuf);
+        let sb_unknown = screen(&sbuf);
+        assert!(sb_unknown.contains("cost unknown"), "sidebar shows cost unknown: {sb_unknown:?}");
+
+        app.on_event(&Event {
+            event: String::new(),
+            session: "s1".into(),
+            seq: 3,
+            from: None,
+            data: EventData::Usage {
+                usage: lykos_client::UsageData {
+                    calls: 2,
+                    run_usd: Some(0.5),
+                    run_cost_partial: true,
+                    ..Default::default()
+                },
+            },
+        });
+        let line_partial = usage_line(&app, 120).expect("usage line");
+        assert!(line_partial.contains("$0.500+?"), "partial shows +?: {line_partial:?}");
+        let mut sbuf2 = Buffer::new(140, 24);
+        crate::sidebar::draw(&app, &mut sbuf2);
+        let sb_partial = screen(&sbuf2);
+        assert!(sb_partial.contains("$0.50+? spent"), "sidebar shows +? spent: {sb_partial:?}");
     }
 }
 

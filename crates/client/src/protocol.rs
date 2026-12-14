@@ -49,6 +49,9 @@ pub struct UsageData {
     #[serde(default)]
     pub head_tokens: Option<f64>,
     pub run_usd: Option<f64>,
+    /// LIVE-7: true when `run_usd` mixes priced and unpriced calls (`+?`).
+    #[serde(default)]
+    pub run_cost_partial: bool,
     pub today_usd: Option<f64>,
     pub cache_hit_ratio: Option<f64>,
     pub calls: u64,
@@ -391,6 +394,12 @@ pub enum EventData {
         args: Value,
         #[serde(default)]
         parent_id: Option<String>,
+    },
+    #[serde(rename = "tool.update", rename_all = "camelCase")]
+    ToolUpdate {
+        tool_id: String,
+        #[serde(default)]
+        tool_count: Option<u32>,
     },
     #[serde(rename = "tool.end", rename_all = "camelCase")]
     ToolEnd {

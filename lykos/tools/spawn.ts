@@ -143,6 +143,8 @@ export interface SpawnContext {
   trustSource?: TrustSource;
   /** Environment the child's credential check reads. Omitted = `process.env`. Tests only. */
   env?: NodeJS.ProcessEnv;
+  /** LIVE-6: notified whenever a spawned child completes a model call so the parent's live session cost includes subagent spend. */
+  onChildCall?: (call: { costUsd: number | null }) => void;
 }
 
 /**
@@ -233,6 +235,8 @@ export interface ChildRunRequest {
   model?: string;
   /** T182: the containment level the child is to run at. Omitted, it inherits the parent's, under the same floor. */
   containment?: ContainmentLevel;
+  /** LIVE-6: notified whenever the child starts a tool call, so the `agent` tool can emit progress updates. */
+  onToolStart?: (toolName: string) => void;
 }
 
 /**
@@ -496,6 +500,8 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
       ...(ctx.env !== undefined ? { env: ctx.env } : {}),
       ...(app.model !== undefined ? { model: app.model } : {}),
       ...(app.modelSource !== undefined ? { modelSource: app.modelSource } : {}),
+      ...(ctx.onChildCall !== undefined ? { onChildCall: ctx.onChildCall } : {}),
+      ...(req.onToolStart !== undefined ? { onChildToolStart: req.onToolStart } : {}),
     });
 
     if (result.status === "blocked") {
@@ -579,8 +585,9 @@ export function buildAgentTool(ctx: SpawnContext): ToolDefinition {
         }),
       ),
     }),
-    async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
+    async execute(_toolCallId, params, _signal, onUpdate, _ctx) {
       const text = (s: string) => [{ type: "text" as const, text: s }];
+      let toolCount = 0;
 
       const outcome = await runChildSession(ctx, {
         prompt: params.prompt,
@@ -588,6 +595,13 @@ export function buildAgentTool(ctx: SpawnContext): ToolDefinition {
         role: params.subagent_type ?? "explore",
         ...(params.model !== undefined ? { model: params.model } : {}),
         ...(params.containment !== undefined ? { containment: params.containment } : {}),
+        onToolStart: () => {
+          toolCount += 1;
+          onUpdate?.({
+            content: text(`Running (${toolCount} ${toolCount === 1 ? "tool" : "tools"})`),
+            details: { toolCount },
+          });
+        },
       });
 
       if (outcome.status !== "finished") {

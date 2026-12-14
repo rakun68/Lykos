@@ -199,6 +199,10 @@ export interface RunStandaloneTaskInput {
   subagents?: boolean;
   /** T39.1: when set, this run IS a Lykos-spawned child of that session. */
   parentSessionId?: string;
+  /** LIVE-6: notified on each model call (for parent session cost roll-up). */
+  onChildCall?: (call: { costUsd: number | null }) => void;
+  /** LIVE-6: notified on each tool execution start (for live subagent progress). */
+  onChildToolStart?: (toolName: string) => void;
   /**
    * P10.5 (ticket 17, D2): the seat on the spawning family's peer bus, handed
    * over by the `Agent` call that created this run. Absent on a run nobody
@@ -531,6 +535,12 @@ interface UsageAccumulator {
   nestedCacheRead: number;
   nestedCacheWrite: number;
   calls: DelegateUsageCall[];
+  /** LIVE-6: accumulated priced spend from spawned subagents in this session (not ingested into the parent's ledger row). */
+  subagentCostUsd?: number;
+  /** LIVE-6 + LIVE-7: count of unpriced subagent calls in this session. */
+  subagentUnpricedCalls?: number;
+  /** LIVE-6: count of completed subagent model calls in this session. */
+  subagentCalls?: number;
 }
 
 function modelRef(model: { provider?: string; id?: string } | undefined): string {
@@ -594,6 +604,25 @@ export interface StandaloneSessionState {
   retry: RetryObservation;
   /** PR 88 finding 37: told of each call as it completes, so a session killed before its ingest keeps its calls. */
   onCall?: (call: DelegateUsageCall) => void;
+  /** LIVE-6: notified when a spawned subagent completes a model call so the UI can refresh usage immediately. */
+  onSubagentCall?: () => void;
+}
+
+/** LIVE-7: extract a real priced cost in USD, returning undefined when unpriced (missing or $0 on non-zero tokens). */
+function extractPricedCostUsd(u: {
+  input?: number;
+  output?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  cost?: { total?: number };
+}): number | undefined {
+  const total = u.cost?.total;
+  if (typeof total !== "number" || !Number.isFinite(total)) return undefined;
+  if (total === 0) {
+    const tokens = (u.input ?? 0) + (u.output ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
+    if (tokens > 0) return undefined;
+  }
+  return total;
 }
 
 /** One completed model call: into the accumulator the session-end ingest reads, and to `onCall`. */
@@ -611,6 +640,7 @@ function pushCall(state: StandaloneSessionState, call: DelegateUsageCall): void 
  */
 export function subscribeStandaloneUsage(
   booted: BootedStandaloneSession,
+  hooks?: { onCall?: (call: DelegateUsageCall) => void; onToolStart?: (toolName: string) => void },
 ): { state: StandaloneSessionState; unsubscribe: () => void } {
   const { session, headContract } = booted;
   const state: StandaloneSessionState = {
@@ -626,6 +656,23 @@ export function subscribeStandaloneUsage(
     specialistSwitches: 0,
     specialistSwitchedPending: false,
     retry: newRetryObservation(),
+  };
+  const prevOnChildCall = booted.spawnContext?.onChildCall;
+  if (booted.spawnContext) {
+    booted.spawnContext.onChildCall = (call) => {
+      state.usage.subagentCalls = (state.usage.subagentCalls ?? 0) + 1;
+      if (call.costUsd !== null && Number.isFinite(call.costUsd)) {
+        state.usage.subagentCostUsd = (state.usage.subagentCostUsd ?? 0) + call.costUsd;
+      } else {
+        state.usage.subagentUnpricedCalls = (state.usage.subagentUnpricedCalls ?? 0) + 1;
+      }
+      state.onSubagentCall?.();
+      prevOnChildCall?.(call);
+    };
+  }
+  const emitCall = (call: DelegateUsageCall): void => {
+    pushCall(state, call);
+    hooks?.onCall?.(call);
   };
   const openCalls = new Map<string, DelegateToolCall>();
   const latency = new LatencyTracker();
@@ -649,7 +696,7 @@ export function subscribeStandaloneUsage(
     state.usage.cacheWrite += u.cacheWrite ?? 0;
     state.usage.cacheWrite1h += u.cacheWrite1h ?? 0;
     state.usage.reasoning += u.reasoning ?? 0;
-    pushCall(state, {
+    emitCall({
       hop: "direct",
       source: "compaction",
       input: u.input ?? 0,
@@ -658,8 +705,11 @@ export function subscribeStandaloneUsage(
       cacheWrite: u.cacheWrite ?? 0,
       cacheWrite1h: u.cacheWrite1h ?? 0,
       reasoning: u.reasoning ?? 0,
-      // No price from the provider means no figure: never a zero-dollar default (findings 2.4).
-      ...(u.cost?.total !== undefined ? { costUsd: u.cost.total } : {}),
+      // No price from the provider means no figure: never a zero-dollar default (findings 2.4, LIVE-7).
+      ...(() => {
+        const costUsd = extractPricedCostUsd(u);
+        return costUsd !== undefined ? { costUsd } : {};
+      })(),
       ts: Date.now(),
       ...(latencyMs !== undefined ? { latencyMs } : {}),
     });
@@ -684,6 +734,7 @@ export function subscribeStandaloneUsage(
         };
         state.toolCalls.push(call);
         if (ev.toolCallId) openCalls.set(ev.toolCallId, call);
+        hooks?.onToolStart?.(ev.toolName);
         break;
       }
       case "tool_execution_end": {
@@ -759,7 +810,7 @@ export function subscribeStandaloneUsage(
           // call, keyed by the message object the rotation wrapper returned.
           // Absent when no pool row served it (an ambient env key).
           const servedBy = servedCredentialFor(ev.message);
-          pushCall(state, {
+          emitCall({
             hop: "direct",
             source: "assistant_message",
             ...(servedBy !== undefined ? { credentialLabel: servedBy.label, credentialType: servedBy.type } : {}),
@@ -771,7 +822,11 @@ export function subscribeStandaloneUsage(
             cacheWrite: u.cacheWrite ?? 0,
             cacheWrite1h: u.cacheWrite1h ?? 0,
             reasoning: u.reasoning ?? 0,
-            costUsd: u.cost?.total ?? 0,
+            // LIVE-7: leave unpriced calls without a costUsd instead of fabricating $0.0000.
+            ...(() => {
+              const costUsd = extractPricedCostUsd(u);
+              return costUsd !== undefined ? { costUsd } : {};
+            })(),
             ...(msg.timestamp !== undefined ? { ts: msg.timestamp } : {}),
             modelSwitched: state.modelSwitchedPending === true,
             specialistSwitched: state.specialistSwitchedPending === true,
@@ -815,6 +870,10 @@ export function subscribeStandaloneUsage(
     unsubscribe: () => {
       unsubscribe();
       stopSummaries?.();
+      if (booted.spawnContext) {
+        if (prevOnChildCall !== undefined) booted.spawnContext.onChildCall = prevOnChildCall;
+        else delete booted.spawnContext.onChildCall;
+      }
     },
   };
 }
@@ -847,8 +906,11 @@ export function addSideCall(
     cacheWrite: u.cacheWrite ?? 0,
     cacheWrite1h: u.cacheWrite1h ?? 0,
     reasoning: u.reasoning ?? 0,
-    // No price from the provider means no figure: never a zero-dollar default.
-    ...(u.cost?.total !== undefined ? { costUsd: u.cost.total } : {}),
+    // No price from the provider means no figure: never a zero-dollar default (LIVE-7).
+    ...(() => {
+      const costUsd = extractPricedCostUsd(u);
+      return costUsd !== undefined ? { costUsd } : {};
+    })(),
     ts: Date.now(),
     ...(latencyMs !== undefined ? { latencyMs } : {}),
   });
@@ -1781,7 +1843,17 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
     });
   }
   const stopRotationEvents = forwardRotationsToSink(rotations, booted.extensionHost.sink);
-  const { state, unsubscribe } = subscribeStandaloneUsage(booted);
+  const { state, unsubscribe } = subscribeStandaloneUsage(booted, {
+    ...(input.onChildCall !== undefined
+      ? {
+          onCall: (call) =>
+            input.onChildCall?.({
+              costUsd: typeof call.costUsd === "number" && Number.isFinite(call.costUsd) ? call.costUsd : null,
+            }),
+        }
+      : {}),
+    ...(input.onChildToolStart !== undefined ? { onToolStart: input.onChildToolStart } : {}),
+  });
   // T53: capture starts BEFORE the prompt is sent, and the prompt itself is
   // the transcript's first conversational line — the one thing the snapshot
   // path could never record.

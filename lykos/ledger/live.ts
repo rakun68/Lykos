@@ -13,7 +13,7 @@
 // a reader that finds them missing or unparsable falls back to null, never
 // throws, and a caller falls back to the ledger itself.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 export interface LiveTotals {
@@ -118,6 +118,78 @@ export function recordLiveTurns(ledgerPath: string, sessionId: string, turns: nu
   const snap = readLiveSnapshot(ledgerPath, sessionId);
   if (snap === null) return;
   writeLiveSnapshot(ledgerPath, { ...snap, turns, heartbeatUtc: new Date().toISOString() });
+}
+
+/**
+ * LIVE-4: updates an open session's `live.json` totals so other running sessions can include its spend in Today.
+ * Best-effort: only updates an existing un-ended snapshot, never throws on a missing or busy file.
+ */
+export function recordLiveUsage(ledgerPath: string, sessionId: string, totals: LiveTotals): void {
+  const snap = readLiveSnapshot(ledgerPath, sessionId);
+  if (snap === null || snap.endedUtc !== null) return;
+  try {
+    writeLiveSnapshot(ledgerPath, { ...snap, totals, heartbeatUtc: new Date().toISOString() });
+  } catch {
+    // Cache file is best-effort; a concurrent reader on Windows must not fail a model call.
+  }
+}
+
+/**
+ * LIVE-4: sums spend from open (`endedUtc === null`) sessions started today (UTC) via `sessions/<id>/live.json`,
+ * excluding `excludeSessionId` (typically the caller's own session, whose spend is added in-process).
+ */
+export function readRunningSessionsSpendToday(
+  ledgerPath: string,
+  opts?: { excludeSessionId?: string; now?: Date },
+): { spentUsd: number; sessions: number } {
+  const dir = sessionsDir(ledgerPath);
+  if (!existsSync(dir)) return { spentUsd: 0, sessions: 0 };
+  const todayDate = (opts?.now ?? new Date()).toISOString().slice(0, 10);
+  let spentUsd = 0;
+  let sessions = 0;
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return { spentUsd: 0, sessions: 0 };
+  }
+  for (const id of entries) {
+    if (opts?.excludeSessionId !== undefined && id === opts.excludeSessionId) continue;
+    const snap = readLiveSnapshot(ledgerPath, id);
+    if (snap === null || snap.endedUtc !== null) continue;
+    if (snap.startedUtc.slice(0, 10) !== todayDate) continue;
+    sessions += 1;
+    if (typeof snap.totals.costUsd === "number" && Number.isFinite(snap.totals.costUsd) && snap.totals.costUsd > 0) {
+      spentUsd += snap.totals.costUsd;
+    }
+  }
+  return { spentUsd, sessions };
+}
+
+/**
+ * LIVE-4: Today's finished-session rollup (`today.json`) plus open sessions' live spend from `sessions/<id>/live.json`.
+ */
+export function readTodayWithRunning(
+  ledgerPath: string,
+  opts?: { excludeSessionId?: string; now?: Date },
+): TodayRollup | null {
+  const now = opts?.now ?? new Date();
+  const todayDate = now.toISOString().slice(0, 10);
+  const base = readTodayRollup(ledgerPath);
+  const baseForToday = base !== null && base.date === todayDate ? base : null;
+  const running = readRunningSessionsSpendToday(ledgerPath, {
+    ...(opts?.excludeSessionId !== undefined ? { excludeSessionId: opts.excludeSessionId } : {}),
+    now,
+  });
+  if (baseForToday === null && running.sessions === 0) return null;
+  return {
+    schemaVersion: 1,
+    date: todayDate,
+    spentUsd: (baseForToday?.spentUsd ?? 0) + running.spentUsd,
+    sessions: Math.max(baseForToday?.sessions ?? 0, running.sessions),
+    successes: baseForToday?.successes ?? 0,
+    updatedUtc: now.toISOString(),
+  };
 }
 
 /** Removes the per-session cache file. Safe to call on an already-removed one. */

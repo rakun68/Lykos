@@ -513,4 +513,133 @@ describe("the status line during a run", () => {
       { type: "retry", phase: "end", attempt: 1, success: true },
     ]);
   });
+
+  it("LIVE-4: Today includes current running session spend and other open sessions' live.json spend", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-event-ui-live4-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const ledgerPath = join(dir, "ledger.db");
+    const { writeLiveSnapshot, writeTodayRollup } = await import("../ledger/live.js");
+    const nowIso = new Date().toISOString();
+    const today = nowIso.slice(0, 10);
+
+    // Finished sessions already in today.json: $1.00
+    writeTodayRollup(ledgerPath, { schemaVersion: 1, date: today, spentUsd: 1.0, sessions: 1, successes: 1, updatedUtc: nowIso });
+    // Another running session (endedUtc: null) started today with $0.40 spent so far
+    writeLiveSnapshot(ledgerPath, {
+      schemaVersion: 1,
+      sessionId: "other-running",
+      taskId: null,
+      brief: "other",
+      startedUtc: nowIso,
+      heartbeatUtc: nowIso,
+      endedUtc: null,
+      outcome: null,
+      outcomeSource: null,
+      totals: { costUsd: 0.4, input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 2 },
+      lastCall: null,
+    });
+    // An ended session whose live.json is still on disk must NOT be double-counted (already in today.json)
+    writeLiveSnapshot(ledgerPath, {
+      schemaVersion: 1,
+      sessionId: "already-ended",
+      taskId: null,
+      brief: "done",
+      startedUtc: nowIso,
+      heartbeatUtc: nowIso,
+      endedUtc: nowIso,
+      outcome: "success",
+      outcomeSource: "human",
+      totals: { costUsd: 1.0, input: 2000, output: 400, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 3 },
+      lastCall: null,
+    });
+
+    const session = { getContextUsage: () => ({ tokens: 2000, contextWindow: 100_000, percent: 2 }), systemPrompt: "", sessionId: "current-s" } as unknown as InteractiveSession;
+    const opts = { header: { model: "p/m" }, ledgerPath, config: { budget: {} }, startedUtc: nowIso } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    const ui = createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+    const calls = [{ source: "assistant_message", provider: "p", model: "m", input: 500, output: 50, costUsd: 0.25 }];
+    const u = { input: 500, output: 50, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0, nestedInput: 0, nestedOutput: 0, nestedCacheRead: 0, nestedCacheWrite: 0, calls };
+    const state = { usage: u, toolCalls: [], turns: 1, lastText: "", humanInterventions: 0, initialModel: "p/m", currentModel: "p/m", modelSwitches: 0 };
+
+    ui.writeHud(state as unknown as Parameters<AgentUi["writeHud"]>[0], "current-s");
+    const lastUsage = events.filter((e): e is Extract<EventData, { type: "usage" }> => e.type === "usage").at(-1);
+    assert.ok(lastUsage);
+    // $1.00 (finished) + $0.40 (other running) + $0.25 (current running) = $1.65
+    assert.ok(
+      Math.abs((lastUsage.usage.todayUsd ?? 0) - 1.65) < 1e-9,
+      `expected todayUsd 1.65 (finished + other running + current), got ${lastUsage.usage.todayUsd}`,
+    );
+  });
+
+  it("LIVE-6: includes subagentCostUsd in parent runUsd, emits usage on subagent call, and forwards tool.update toolCount", () => {
+    const listeners: Array<(ev: unknown) => void> = [];
+    const session = {
+      getContextUsage: () => ({ tokens: 2000, contextWindow: 100_000, percent: 2 }),
+      systemPrompt: "",
+      sessionId: "parent-s",
+      subscribe: (fn: (ev: unknown) => void) => {
+        listeners.push(fn);
+        return () => {};
+      },
+    } as unknown as InteractiveSession;
+    const opts = { header: { model: "p/m" }, ledgerPath: ":memory:", config: { budget: {} }, startedUtc: new Date().toISOString() } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    const ui = createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+    const calls = [{ source: "assistant_message", provider: "p", model: "m", input: 500, output: 50, costUsd: 0.15 }];
+    const u = {
+      input: 500, output: 50, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0,
+      nestedInput: 0, nestedOutput: 0, nestedCacheRead: 0, nestedCacheWrite: 0,
+      calls, subagentCostUsd: 0, subagentCalls: 0,
+    };
+    const state = {
+      usage: u, toolCalls: [], turns: 1, lastText: "", humanInterventions: 0,
+      initialModel: "p/m", currentModel: "p/m", modelSwitches: 0,
+      onSubagentCall: undefined as (() => void) | undefined,
+    };
+    const detach = ui.attach(session as unknown as Parameters<AgentUi["attach"]>[0], () => state as unknown as Parameters<AgentUi["writeHud"]>[0]);
+
+    // Child starts a tool -> agent tool emits tool_execution_update with details.toolCount
+    for (const fn of listeners) {
+      fn({ type: "tool_execution_start", toolCallId: "ag-1", toolName: "agent", args: { description: "inspect" } });
+      fn({ type: "tool_execution_update", toolCallId: "ag-1", toolName: "agent", partialResult: { details: { toolCount: 2 } } });
+    }
+    const updates = events.filter((e): e is Extract<EventData, { type: "tool.update" }> => e.type === "tool.update");
+    assert.deepEqual(updates, [{ type: "tool.update", toolId: "ag-1", toolCount: 2 }]);
+
+    // Child finishes a model call worth $0.35 -> parent state accumulates subagentCostUsd and triggers onSubagentCall
+    u.subagentCostUsd = 0.35;
+    u.subagentCalls = 1;
+    state.onSubagentCall?.();
+    const lastUsage = events.filter((e): e is Extract<EventData, { type: "usage" }> => e.type === "usage").at(-1);
+    assert.ok(lastUsage);
+    assert.ok(Math.abs((lastUsage.usage.runUsd ?? 0) - 0.5) < 1e-9, `expected runUsd 0.50 (0.15 + 0.35), got ${lastUsage.usage.runUsd}`);
+    // Today excludes parent's subagentCostUsd so the child's own live.json / ledger row is not double-counted.
+    assert.ok(Math.abs((lastUsage.usage.todayUsd ?? 0) - 0.15) < 1e-9, `expected todayUsd 0.15 (parent own spend only), got ${lastUsage.usage.todayUsd}`);
+    detach();
+  });
+
+  it("LIVE-7: unpriced calls emit runUsd=null and mixed priced+unpriced calls set runCostPartial=true", () => {
+    const session = { getContextUsage: () => ({ tokens: 1000, contextWindow: 100_000, percent: 1 }), systemPrompt: "", sessionId: "s-unpriced" } as unknown as InteractiveSession;
+    const opts = { header: { model: "custom/local" }, ledgerPath: ":memory:", config: { budget: {} }, startedUtc: new Date().toISOString() } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    const ui = createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+    const calls: Array<Record<string, unknown>> = [{ source: "assistant_message", provider: "custom", model: "local", input: 500, output: 100 }];
+    const u = { input: 500, output: 100, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0, nestedInput: 0, nestedOutput: 0, nestedCacheRead: 0, nestedCacheWrite: 0, calls };
+    const state = { usage: u, toolCalls: [], turns: 1, lastText: "", humanInterventions: 0, initialModel: "custom/local", currentModel: "custom/local", modelSwitches: 0 };
+
+    // All unpriced -> runUsd must be null (never 0), runCostPartial absent.
+    ui.writeHud(state as unknown as Parameters<AgentUi["writeHud"]>[0], "s-unpriced");
+    const u1 = events.filter((e): e is Extract<EventData, { type: "usage" }> => e.type === "usage").at(-1);
+    assert.ok(u1);
+    assert.equal(u1.usage.runUsd, null);
+    assert.equal(u1.usage.runCostPartial, undefined);
+
+    // Add a priced call -> mixed session emits priced sum with runCostPartial=true.
+    calls.push({ source: "assistant_message", provider: "deepseek", model: "deepseek-chat", input: 400, output: 80, costUsd: 0.12 });
+    ui.writeHud(state as unknown as Parameters<AgentUi["writeHud"]>[0], "s-unpriced");
+    const u2 = events.filter((e): e is Extract<EventData, { type: "usage" }> => e.type === "usage").at(-1);
+    assert.ok(u2);
+    assert.ok(Math.abs((u2.usage.runUsd ?? 0) - 0.12) < 1e-9);
+    assert.equal(u2.usage.runCostPartial, true);
+  });
 });

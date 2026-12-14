@@ -171,10 +171,15 @@ names the file.
   `ceil(chars / 4)` over streamed `message.delta` and `thinking.delta` Unicode characters and always
   marked with `~`), and `esc interrupt` (`esc again to interrupt` once armed, `esc cancel` while
   compacting), else the workspace; on the right, the live usage line (`N tokens · P% used`, triad and
-  cost) from the last `usage` event, which replaces the live stream count at turn end. A session emits
-  its initial `usage` event as soon as it is live (after boot, resume, fork or rebuild); a resumed
-  session's cost, tokens and call count include its earlier calls from the ledger (read once at boot),
-  while a fork starts its own totals at zero. Mini mode (`--mini`) shares the same footer line.
+  cost) from the last `usage` event, emitted immediately after each model call (including multi-call
+  turns, `/btw` asides, compactions, and subagent calls) and replacing the live stream count at turn
+  end. A session emits its initial `usage` event as soon as it is live (after boot,
+  resume, fork or rebuild); a resumed session's cost, tokens and call count include its earlier calls
+  from the ledger (read once at boot), while a fork starts its own totals at zero. Unpriced calls render `$?` (`cost unknown` in the sidebar) rather than `$0.0000`; a session
+  mixing priced and unpriced calls suffixes the priced sum with `+?`. During provider retry backoff,
+  the footer phase shows `retrying in Ns (attempt k/n): <short reason>` with a live per-second
+  countdown (as oh-my-pi does) and clears when the retry ends or output resumes. Mini mode (`--mini`)
+  shares the same footer line.
 
 - **Completion:** `/` at the start of the prompt lists the TUI's own commands, then the session's
   (from its `commands` event); `@` at the start or after a space lists the workspace's files
@@ -519,6 +524,8 @@ The transcript (#44) follows OpenCode's `routes/session/grouping/` and `message-
   tokens (`↓ 1.2k tokens` when the provider sends mid-stream usage, or `↓ ~1.2k tokens` using the client-side `ceil(chars / 4)`
   character estimate over streamed text and thinking deltas, always prefixed with `~`), dropping whole segments cleanly on narrow
   terminals so `esc interrupt` and the right-hand usage line stay intact (`⠋ Parising... writing 12s · ↓ ~1.2k tokens esc interrupt`).
+  During provider retry backoff, the phase is replaced by `retrying in Ns (attempt k/n): <reason>` counting down once per second until the retry finishes or output resumes.
+  In the composer's Subagents tab, each running `agent` row shows its own elapsed time and tool count (`Running · 14s · 3 tools`).
   Background tabs keep their own clocks and streamed counts; everything resets at turn end when the footer returns to idle.
 - **Selection:** a drag in the transcript selects rows (shown reversed). `Ctrl+C` copies it; off
   Windows, letting go copies it, as OpenCode does. `/copy` and `<leader>y` copy the last answer.
