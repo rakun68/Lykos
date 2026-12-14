@@ -16,6 +16,7 @@ import { resolveCompactionEnd } from "../session/live-capture.js";
 import type { StandaloneSessionState } from "../session/session.js";
 import { collect } from "./collect.js";
 import { derive } from "./derive.js";
+import { readTodayWithRunning } from "../ledger/live.js";
 import { stdoutWrite } from "../io-mode.js";
 import {
   extractDiff,
@@ -331,6 +332,15 @@ export function piContextFraction(percent: number | null): number | null {
   return percent === null ? null : percent / 100;
 }
 
+/** LIVE-4: this session's own direct priced spend so far (excludes subagents, which have their own live.json/ledger rows). */
+export function ownRunCostUsd(state: StandaloneSessionState): number {
+  let sum = 0;
+  for (const c of state.usage.calls) {
+    if (typeof c.costUsd === "number" && Number.isFinite(c.costUsd)) sum += c.costUsd;
+  }
+  return sum;
+}
+
 export function deriveHud(opts: {
   ledgerPath: string;
   config: ResolvedConfig;
@@ -341,11 +351,30 @@ export function deriveHud(opts: {
   /** LIVE-15: cached TodaySnapshot from the caller so deriveHud does not re-read disk on every usage event. */
   todayOverride?: TodaySnapshot | null;
 }): ViewModel {
+  let todayOverride = opts.todayOverride;
+  if (todayOverride === undefined) {
+    const now = new Date();
+    const todayDate = now.toISOString().slice(0, 10);
+    const rollup = readTodayWithRunning(opts.ledgerPath, { excludeSessionId: opts.sessionId, now });
+    const ownSpend = opts.startedUtc.slice(0, 10) === todayDate ? ownRunCostUsd(opts.state) : 0;
+    if (rollup !== null) {
+      todayOverride = {
+        date: rollup.date,
+        spentUsd: rollup.spentUsd + ownSpend,
+        sessions: Math.max(rollup.sessions, opts.startedUtc.slice(0, 10) === todayDate ? 1 : 0),
+        successes: rollup.successes,
+      };
+    } else if (ownSpend > 0) {
+      todayOverride = { date: todayDate, spentUsd: ownSpend, sessions: 1, successes: 0 };
+    } else {
+      todayOverride = null;
+    }
+  }
   const base = collect({
     ledgerPath: opts.ledgerPath,
     sessionId: null,
     config: opts.config,
-    ...(opts.todayOverride !== undefined ? { todayOverride: opts.todayOverride } : {}),
+    todayOverride,
   });
   const run = runFromSessionState({ sessionId: opts.sessionId, startedUtc: opts.startedUtc, state: opts.state });
   const last = run.lastCall;

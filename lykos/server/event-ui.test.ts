@@ -513,4 +513,61 @@ describe("the status line during a run", () => {
       { type: "retry", phase: "end", attempt: 1, success: true },
     ]);
   });
+
+  it("LIVE-4: Today includes current running session spend and other open sessions' live.json spend", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-event-ui-live4-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const ledgerPath = join(dir, "ledger.db");
+    const { writeLiveSnapshot, writeTodayRollup } = await import("../ledger/live.js");
+    const nowIso = new Date().toISOString();
+    const today = nowIso.slice(0, 10);
+
+    // Finished sessions already in today.json: $1.00
+    writeTodayRollup(ledgerPath, { schemaVersion: 1, date: today, spentUsd: 1.0, sessions: 1, successes: 1, updatedUtc: nowIso });
+    // Another running session (endedUtc: null) started today with $0.40 spent so far
+    writeLiveSnapshot(ledgerPath, {
+      schemaVersion: 1,
+      sessionId: "other-running",
+      taskId: null,
+      brief: "other",
+      startedUtc: nowIso,
+      heartbeatUtc: nowIso,
+      endedUtc: null,
+      outcome: null,
+      outcomeSource: null,
+      totals: { costUsd: 0.4, input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 2 },
+      lastCall: null,
+    });
+    // An ended session whose live.json is still on disk must NOT be double-counted (already in today.json)
+    writeLiveSnapshot(ledgerPath, {
+      schemaVersion: 1,
+      sessionId: "already-ended",
+      taskId: null,
+      brief: "done",
+      startedUtc: nowIso,
+      heartbeatUtc: nowIso,
+      endedUtc: nowIso,
+      outcome: "success",
+      outcomeSource: "human",
+      totals: { costUsd: 1.0, input: 2000, output: 400, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 3 },
+      lastCall: null,
+    });
+
+    const session = { getContextUsage: () => ({ tokens: 2000, contextWindow: 100_000, percent: 2 }), systemPrompt: "", sessionId: "current-s" } as unknown as InteractiveSession;
+    const opts = { header: { model: "p/m" }, ledgerPath, config: { budget: {} }, startedUtc: nowIso } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    const ui = createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+    const calls = [{ source: "assistant_message", provider: "p", model: "m", input: 500, output: 50, costUsd: 0.25 }];
+    const u = { input: 500, output: 50, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0, nestedInput: 0, nestedOutput: 0, nestedCacheRead: 0, nestedCacheWrite: 0, calls };
+    const state = { usage: u, toolCalls: [], turns: 1, lastText: "", humanInterventions: 0, initialModel: "p/m", currentModel: "p/m", modelSwitches: 0 };
+
+    ui.writeHud(state as unknown as Parameters<AgentUi["writeHud"]>[0], "current-s");
+    const lastUsage = events.filter((e): e is Extract<EventData, { type: "usage" }> => e.type === "usage").at(-1);
+    assert.ok(lastUsage);
+    // $1.00 (finished) + $0.40 (other running) + $0.25 (current running) = $1.65
+    assert.ok(
+      Math.abs((lastUsage.usage.todayUsd ?? 0) - 1.65) < 1e-9,
+      `expected todayUsd 1.65 (finished + other running + current), got ${lastUsage.usage.todayUsd}`,
+    );
+  });
 });

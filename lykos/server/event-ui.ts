@@ -6,14 +6,14 @@
 import type { ApprovalRequest } from "../gate/approval.js";
 import type { InteractiveSession } from "../session/interactive.js";
 import { effortLabel } from "../config/model-efforts.js";
-import { bindExtensionNotify, deriveHud, previewResult, toolSummary, type AgentUi, type AgentUiOptions, type StreamEvent } from "../surface/s0.js";
+import { bindExtensionNotify, deriveHud, ownRunCostUsd, previewResult, toolSummary, type AgentUi, type AgentUiOptions, type StreamEvent } from "../surface/s0.js";
 import { extractDiff, type ConversationView } from "../surface/renderers/conversation.js";
 import { renderJson } from "../surface/renderers/json.js";
 import type { EventData, SessionStatus, UsageData } from "./protocol.js";
 import { headTokens } from "../session/context-breakdown.js";
 import { resolveCompactionEnd } from "../session/live-capture.js";
 import { ReplyClock, replyModel } from "../session/reply-clock.js";
-import { readTodayRollup } from "../ledger/live.js";
+import { readTodayWithRunning, recordLiveUsage } from "../ledger/live.js";
 import type { TodaySnapshot } from "../surface/types.js";
 
 /** A tool's output is shown, not stored, here: the transcript keeps all of it. */
@@ -128,8 +128,22 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
 
   const usage = (state: Parameters<AgentUi["writeHud"]>[0], sessionId: string): ReturnType<AgentUi["writeHud"]> => {
     const callsNow = callCountOf(state);
+    const now = new Date();
+    const todayDate = now.toISOString().slice(0, 10);
+    const ownSpend = opts.startedUtc.slice(0, 10) === todayDate ? ownRunCostUsd(state) : 0;
     if (cachedToday === undefined || callsNow !== lastTodayRefreshCalls) {
-      const rollup = readTodayRollup(opts.ledgerPath);
+      if (callsNow > 0) {
+        recordLiveUsage(opts.ledgerPath, sessionId, {
+          costUsd: ownSpend,
+          input: state.usage.input,
+          output: state.usage.output,
+          cacheRead: state.usage.cacheRead,
+          cacheWrite: state.usage.cacheWrite,
+          reasoning: state.usage.reasoning,
+          calls: state.usage.calls.length,
+        });
+      }
+      const rollup = readTodayWithRunning(opts.ledgerPath, { excludeSessionId: sessionId, now });
       cachedToday = rollup
         ? {
             date: rollup.date,
@@ -140,6 +154,16 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
         : null;
       lastTodayRefreshCalls = callsNow;
     }
+    const todayWithCurrent: TodaySnapshot | null =
+      cachedToday !== null
+        ? {
+            ...cachedToday,
+            spentUsd: cachedToday.spentUsd + ownSpend,
+            sessions: Math.max(cachedToday.sessions, opts.startedUtc.slice(0, 10) === todayDate ? 1 : 0),
+          }
+        : ownSpend > 0
+          ? { date: todayDate, spentUsd: ownSpend, sessions: 1, successes: 0 }
+          : null;
     const contextUsage = session.getContextUsage?.();
     const model = opts.header.model;
     const vm = deriveHud({
@@ -149,7 +173,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
       startedUtc: opts.startedUtc,
       state,
       live: { contextUsage, thinkingLevel: effort(), model: state.currentModel ?? model },
-      todayOverride: cachedToday,
+      todayOverride: todayWithCurrent,
     });
     lastEmittedCalls = callsNow;
     view.hud = vm;
