@@ -890,11 +890,12 @@ CREATE TABLE IF NOT EXISTS calls (
   prefix_fingerprint_changed INTEGER             -- 1 if it differs from the previous call in this session
 );
 
-CREATE INDEX IF NOT EXISTS idx_calls_session  ON calls(session_id);
-CREATE INDEX IF NOT EXISTS idx_calls_parent   ON calls(parent_call_id);
-CREATE INDEX IF NOT EXISTS idx_calls_ts       ON calls(ts_utc);
-CREATE INDEX IF NOT EXISTS idx_calls_model    ON calls(provider, model);
-CREATE INDEX IF NOT EXISTS idx_sessions_start ON sessions(started_utc);
+CREATE INDEX IF NOT EXISTS idx_calls_session    ON calls(session_id);
+CREATE INDEX IF NOT EXISTS idx_calls_parent     ON calls(parent_call_id);
+CREATE INDEX IF NOT EXISTS idx_calls_ts         ON calls(ts_utc);
+CREATE INDEX IF NOT EXISTS idx_calls_session_ts ON calls(session_id, ts_utc);
+CREATE INDEX IF NOT EXISTS idx_calls_model      ON calls(provider, model);
+CREATE INDEX IF NOT EXISTS idx_sessions_start   ON sessions(started_utc);
 
 -- ---------------------------------------------------------------------------
 -- projects — a repository. Survives being renamed or moved (T8,

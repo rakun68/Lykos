@@ -6,14 +6,14 @@
 import type { ApprovalRequest } from "../gate/approval.js";
 import type { InteractiveSession } from "../session/interactive.js";
 import { effortLabel } from "../config/model-efforts.js";
-import { bindExtensionNotify, deriveHud, ownRunCostUsd, previewResult, toolSummary, type AgentUi, type AgentUiOptions, type StreamEvent } from "../surface/s0.js";
+import { bindExtensionNotify, deriveHud, ownRunCostUsd, ownRunCostUsdForDate, previewResult, priorUnrecordedTodayCostUsd, toolSummary, type AgentUi, type AgentUiOptions, type StreamEvent } from "../surface/s0.js";
 import { extractDiff, type ConversationView } from "../surface/renderers/conversation.js";
 import { renderJson } from "../surface/renderers/json.js";
 import type { EventData, SessionStatus, UsageData } from "./protocol.js";
 import { headTokens } from "../session/context-breakdown.js";
 import { resolveCompactionEnd } from "../session/live-capture.js";
 import { ReplyClock, replyModel } from "../session/reply-clock.js";
-import { readTodayWithRunning, recordLiveUsage } from "../ledger/live.js";
+import { liveSnapshotTodaySpend, readLiveSnapshot, readTodayWithRunning, recordLiveUsage } from "../ledger/live.js";
 import type { TodaySnapshot } from "../surface/types.js";
 
 /** A tool's output is shown, not stored, here: the transcript keeps all of it. */
@@ -123,6 +123,9 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
   let lastTodayRefreshCalls = -1;
   let usageEmittedForCall = false;
   let lastEmittedCalls = -1;
+  // R4(a): capture any un-ended live.json spend left by an earlier crashed process of this session
+  // once before our first recordLiveUsage write, so resuming never overwrites or drops it.
+  let priorLiveBaseline: { date: string; todayCostUsd: number; totalCostUsd: number } | undefined;
   const callCountOf = (state: Parameters<AgentUi["writeHud"]>[0] | undefined): number =>
     (state?.usage?.calls?.length ?? 0) + (state?.usage?.subagentCalls ?? 0);
 
@@ -130,18 +133,40 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
     const callsNow = callCountOf(state);
     const now = new Date();
     const todayDate = now.toISOString().slice(0, 10);
-    const ownSpend = opts.startedUtc.slice(0, 10) === todayDate ? ownRunCostUsd(state) : 0;
-    if (cachedToday === undefined || callsNow !== lastTodayRefreshCalls) {
+    if (priorLiveBaseline === undefined) {
+      const existing = readLiveSnapshot(opts.ledgerPath, sessionId);
+      const todayCostUsd = liveSnapshotTodaySpend(existing, todayDate);
+      const totalCostUsd =
+        existing !== null &&
+        existing.endedUtc === null &&
+        typeof existing.totals.costUsd === "number" &&
+        Number.isFinite(existing.totals.costUsd) &&
+        existing.totals.costUsd > 0
+          ? existing.totals.costUsd
+          : 0;
+      priorLiveBaseline = { date: todayDate, todayCostUsd, totalCostUsd };
+    }
+    const priorLiveToday = priorLiveBaseline.date === todayDate ? priorLiveBaseline.todayCostUsd : 0;
+    const priorToday = Math.max(priorUnrecordedTodayCostUsd(state, todayDate), priorLiveToday);
+    const ownSpend = priorToday + ownRunCostUsdForDate(state, todayDate, opts.startedUtc);
+    const totalLiveCost = Math.max(state.priorUsage?.costUsd ?? 0, priorLiveBaseline.totalCostUsd) + ownRunCostUsd(state);
+    if (cachedToday === undefined || (cachedToday !== null && cachedToday.date !== todayDate) || callsNow !== lastTodayRefreshCalls) {
       if (callsNow > 0) {
-        recordLiveUsage(opts.ledgerPath, sessionId, {
-          costUsd: ownSpend,
-          input: state.usage.input,
-          output: state.usage.output,
-          cacheRead: state.usage.cacheRead,
-          cacheWrite: state.usage.cacheWrite,
-          reasoning: state.usage.reasoning,
-          calls: state.usage.calls.length,
-        });
+        const prior = state.priorUsage;
+        recordLiveUsage(
+          opts.ledgerPath,
+          sessionId,
+          {
+            costUsd: totalLiveCost,
+            input: (prior?.input ?? 0) + state.usage.input,
+            output: (prior?.output ?? 0) + state.usage.output,
+            cacheRead: (prior?.cacheRead ?? 0) + state.usage.cacheRead,
+            cacheWrite: (prior?.cacheWrite ?? 0) + state.usage.cacheWrite,
+            reasoning: (prior?.reasoning ?? 0) + state.usage.reasoning,
+            calls: (prior?.calls ?? 0) + state.usage.calls.length,
+          },
+          { todaySpend: { date: todayDate, costUsd: ownSpend } },
+        );
       }
       const rollup = readTodayWithRunning(opts.ledgerPath, { excludeSessionId: sessionId, now });
       cachedToday = rollup
@@ -154,12 +179,13 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
         : null;
       lastTodayRefreshCalls = callsNow;
     }
+    const countsSessionToday = opts.startedUtc.slice(0, 10) === todayDate || ownSpend > 0;
     const todayWithCurrent: TodaySnapshot | null =
       cachedToday !== null
         ? {
             ...cachedToday,
             spentUsd: cachedToday.spentUsd + ownSpend,
-            sessions: Math.max(cachedToday.sessions, opts.startedUtc.slice(0, 10) === todayDate ? 1 : 0),
+            sessions: Math.max(cachedToday.sessions, countsSessionToday ? 1 : 0),
           }
         : ownSpend > 0
           ? { date: todayDate, spentUsd: ownSpend, sessions: 1, successes: 0 }
