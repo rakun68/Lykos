@@ -1301,7 +1301,8 @@ impl App {
                 out.push(self.mode_call());
             }
         }
-        if !replaying && self.prefs.notifications && !self.terminal_focused {
+        let owned = self.tabs.open.contains(&event.session) || self.session.as_ref() == Some(&event.session);
+        if !replaying && owned && self.prefs.notifications && !self.terminal_focused {
             match &event.data {
                 EventData::TurnEnd => {
                     let body = self
@@ -6805,6 +6806,67 @@ two
         assert!(!app.prefs.notifications);
         assert_eq!(app.setting("terminal.notifications.toggle"), Some(("Notifications", "off".into())));
         assert!(!app.on_event(&Event { seq: 6, ..turn_end }).iter().any(|a| matches!(a, Action::Notify { .. })));
+    }
+
+    #[test]
+    fn notifications_ignore_other_clients_sessions_but_notify_background_tabs() {
+        let mut app = idle();
+        // Open a second tab s2 so s1 is now an open background tab.
+        app.started("s2".into());
+        assert_eq!(app.session.as_deref(), Some("s2"));
+        assert!(app.tabs.open.contains(&"s1".to_string()));
+        assert!(app.tabs.open.contains(&"s2".to_string()));
+
+        // A third session owned by another TUI client on the same engine server appears in the store,
+        // but is not open in any tab of this client.
+        let other_summary = SessionSummary {
+            id: "other".into(),
+            cwd: "/w".into(),
+            status: SessionStatus::Running,
+            model: "m1".into(),
+            title: Some("Other client".into()),
+            started_at: "2026-11-23T00:00:00Z".into(),
+            origin: "tui".into(),
+            ledger_session_id: None,
+            specialist: None,
+            effort: None,
+        };
+        app.on_event(&Event { event: "session.status".into(), session: "other".into(), seq: 1, from: None, data: EventData::SessionStatus { session: other_summary } });
+        assert!(app.store.sessions.contains_key("other"));
+        assert!(!app.tabs.open.contains(&"other".to_string()));
+
+        app.terminal_focused = false;
+        let make_req = |session: &str, seq: u64| Event {
+            event: "e".into(),
+            session: session.into(),
+            seq,
+            from: None,
+            data: EventData::Request {
+                request: lykos_client::RequestData {
+                    request_id: format!("r-{session}-{seq}"),
+                    kind: "approval".into(),
+                    title: "bash: ls".into(),
+                    detail: String::new(),
+                    body: None,
+                    patch: None,
+                    options: Vec::new(),
+                    assumption: None,
+                    secret: false,
+                },
+            },
+        };
+
+        // Session not open in this client: neither turn end nor approval notifies.
+        let other_turn = app.on_event(&Event { event: "e".into(), session: "other".into(), seq: 2, from: None, data: EventData::TurnEnd });
+        assert!(!other_turn.iter().any(|a| matches!(a, Action::Notify { .. })), "unowned session must not notify on TurnEnd: {other_turn:?}");
+        let other_req = app.on_event(&make_req("other", 3));
+        assert!(!other_req.iter().any(|a| matches!(a, Action::Notify { .. })), "unowned session must not notify on Request: {other_req:?}");
+
+        // Open background tab (s1, while s2 is active): both turn end and approval still notify.
+        let bg_turn = app.on_event(&Event { event: "e".into(), session: "s1".into(), seq: 2, from: None, data: EventData::TurnEnd });
+        assert!(bg_turn.iter().any(|a| matches!(a, Action::Notify { .. })), "open background tab must notify on TurnEnd: {bg_turn:?}");
+        let bg_req = app.on_event(&make_req("s1", 3));
+        assert!(bg_req.iter().any(|a| matches!(a, Action::Notify { .. })), "open background tab must notify on Request: {bg_req:?}");
     }
 
     #[test]
