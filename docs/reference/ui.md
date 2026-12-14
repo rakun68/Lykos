@@ -59,8 +59,9 @@ Commands are dispatched locally without incurring LLM turns:
 - `/permissions [subcommand]`: Inspect or adjust remembered project permissions. Bare shows active mode, outside rules, extra allowed directories, remembered approvals, and path rules command enforcement status (`path rules: enforced for file tools; commands <enforced|best effort>`).
   - `/permissions mode <manual|accept-edits|auto|full-access>`: Switch and persist the project's permission mode.
   - `/permissions outside <read|write> <ask|allow|deny>`: Set rule for access outside project directory.
-  - `/permissions dir <add|remove> <path>`: Add or remove an extra allowed directory.
+  - `/permissions dir <add|remove> <path>`: Add or remove an extra allowed directory (`/add-dir <path>` is an alias of `/permissions dir add <path>`).
   - `/permissions revoke <pattern|all>`: Revoke remembered command approvals.
+- `/init [instructions]`: Inspect the repository and create or update `AGENTS.md` at the project root by running a model turn.
 - `/model <provider/model>`: Switch active model for the remainder of the session (advisory: next turn may pay for cold prefix).
 - `/effort <off|low|mid|max>`: Adjust reasoning effort level and composer border hue.
 - `/session`: Display current session ID, token totals, and running cost.
@@ -71,11 +72,12 @@ Commands are dispatched locally without incurring LLM turns:
 - `/output-style [name]`: List available output styles (bare) or switch active output style in stream (`<name>`).
 - `/fork`: End this session and continue in a copy of it, a new session forked from it at its last turn; the turns a rewind undid are not copied, and this session is kept as it is (`sessions-and-archive.md` §2.1.1; T266). Refused while a turn runs.
 - `/close-session`: Mark current session closed and exit.
-- `/new`: Start a fresh session.
+- `/new`, `/clear`: Start a fresh session (`/clear` is an alias of `/new`).
 - `/skill:<name>`: Load and invoke a specific registered skill; `/<name>` too when no built-in owns the word (`/handoff`).
 - `/context`: What the context holds: the usage Engine measures, the system prompt, context files, skills and tools.
 - `/followup <text>`: Send `text` as the next prompt; typed while a turn runs, it is queued for after it.
 - `! <command>` / `!! <command>`: Run a shell command locally without starting a model turn and show its output in the transcript. `!` records the command and output in context once so the next prompt carries it (as Claude Code and Pi do); `!!` excludes it from context.
+- Unknown `/word`: an unrecognised slash command word is never sent to the model; Lykos shows `Unknown command /word` with the closest matching commands. A filesystem path such as `/usr/bin` is not a command word and still goes to the model as a prompt.
 
 ### 2.3 Completion of Slash Commands
 `lykos-tui` completes `/` from every slash command the session can run, sent as the `commands` event
@@ -183,6 +185,10 @@ names the file.
   sent expanded. Pasting the same text again right after it, or clicking it, expands it in place.
   `Ctrl+Shift+V` pastes the text itself, never a chip (on Windows the terminal's own paste key, so the TUI
   reads ctrl and shift held as the paste's first character arrives).
+- **Clipboard image paste:** `Ctrl+V` (on Windows also `Alt+V`) reads an image from the system clipboard off the UI
+  thread and attaches it as an `[Image N]` chip (falling back to the kill register if no image is on the clipboard).
+  Inline images are sent to models that accept image input and refused with a clear message before the turn for models
+  that do not.
 - **Queue:** `Ctrl+X Enter` queues the prompt; it shows as `queued: ...` and goes when the session is
   idle. A new session's first prompt shows as a message at once while the session starts, as OpenCode's
   does; the footer's spinner says it is starting. `Enter` while a turn runs sends the prompt at once as a steer.
@@ -192,7 +198,8 @@ names the file.
 TUI commands: `/btw <question>` (asks aside for the active session: the answer renders as markdown
 in a scrollable dialog without replacing any open dialog — held until it closes — and if another
 tab is shown, waits on its own tab marked unread until you switch back; `c` copies the raw text,
-`Esc` closes; the transcript is untouched), `/editor`, `/images`, `/queue` (`Ctrl+U` takes a queued prompt
+`Esc` closes; the transcript is untouched), `/editor`, `/memory` (opens the project's `AGENTS.md` or `CLAUDE.md` in
+`$VISUAL`/`$EDITOR`), `/config` (opens the settings and command palette), `/images`, `/queue` (`Ctrl+U` takes a queued prompt
 back into the box, `Ctrl+D` deletes it), `/stash`, `/stash list` (`Enter` restores, `Ctrl+D`
 deletes), `/stash pop`.
 
@@ -213,7 +220,7 @@ deletes), `/stash pop`.
 | `Alt+F`, `Alt+B`, `Ctrl+Right`, `Ctrl+Left` | Word forward, back (`Shift` selects) |
 | `Alt+D`, `Ctrl+Delete`; `Ctrl+W`, `Ctrl+Backspace`, `Alt+Backspace` | Delete a word forward; back |
 | `Ctrl+K`, `Ctrl+U`, `Ctrl+Shift+D` | Delete to the line end, to the line start, the line |
-| `Ctrl+X` (with a selection), `Ctrl+V` | Cut, paste what was cut or copied |
+| `Ctrl+X` (with a selection), `Ctrl+V` (`Alt+V` on Windows) | Cut; paste clipboard image as a chip (or kill register if no image) |
 | `Ctrl+Z` (Windows), `Ctrl+-`; `Ctrl+Y`, `Ctrl+.`, `Ctrl+Shift+Z` | Undo; redo (200 steps, at most 16 MiB) |
 | Click, drag, double click | Place the cursor, select, select a word |
 | `PageUp`, `PageDown`, `Ctrl+Alt+B`, `Ctrl+Alt+F` | Scroll the transcript a page |
@@ -254,7 +261,7 @@ overlay colour, with a blank row before it. A scroll bar shows where the view is
 (`↑ 3  ↓ 25`); the selection stays in the middle of the view except near either end, in every dialog list and in the
 completion, whose count row reads the same. Typing filters it
 by title, group and id (the title weighted twice) across the groups; `Enter` runs the selected row. A setting
-(verbosity, thinking, tool call grouping, scrollbar, animations, diff wrapping, sidebar, terminal pane, terminal title)
+(verbosity, thinking, tool call grouping, scrollbar, animations, diff wrapping, sidebar, terminal pane, terminal title, notifications)
 is drawn `Name: value`, the value in the accent colour; `Enter` and `Right` change it to the next value, `Left` to the
 previous, and the palette stays open. Skills are one `Skills` row with their count: it opens a wider list of its
 own, the name on the left and the description on the right over two rows, cut with `…` past them, searched by name
@@ -694,6 +701,10 @@ and the `terminal.*` actions of `app.tsx` at `4332e24`.
 - **Terminal title:** the window's title is `Lykos`, or `Lykos | <session title>` (past 40 characters, 37 and `…`), and is
   cleared on exit. `Disable terminal title` in the palette turns it off (`terminalTitle` in
   `state.json`).
+- **Notifications:** when the terminal is unfocused (tracked via focus-change events), a turn end or a waiting
+  approval/question sends a terminal notification (OSC 777 on Ghostty/WezTerm/VTE/rxvt/foot, OSC 9 on
+  iTerm2/Windows Terminal/Kitty, BEL otherwise). On by default; `Disable notifications` in the palette turns it off
+  (`notifications` in `state.json`).
 
 Where #48 differs from OpenCode on purpose:
 

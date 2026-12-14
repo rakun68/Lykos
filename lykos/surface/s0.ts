@@ -34,7 +34,7 @@ import type { RunLastCall, RunSnapshot, Snapshot, ViewModel } from "./types.js";
 import type { CacheObservation } from "./cache-gauge.js";
 import type { SemanticToken } from "./theme/types.js";
 import type { ContextBreakdown } from "../session/context-breakdown.js";
-import { isOwnedName, resolveExtensionCommandName, resolvePiCommandName, resolveSkillName } from "./commands.js";
+import { closestCommands, isCommandWord, isOwnedName, resolveExtensionCommandName, resolvePiCommandName, resolveSkillName } from "./commands.js";
 
 /** One coloured run of a system line: `writeSystem`'s `parts`. */
 export interface SystemPart {
@@ -139,6 +139,10 @@ export type ParsedInput =
    * which one was typed, because the parser is pure and the host is not.
    */
   | { kind: "extension-command"; command: string; args: string }
+  /** `/init`: inspect the project and create or update `AGENTS.md`. */
+  | { kind: "init"; args: string }
+  /** An unrecognised `/word` (not a path like `/usr/bin`): never sent to the model. */
+  | { kind: "unknown-command"; command: string; suggestions: string[] }
   | { kind: "prompt"; text: string };
 
 /**
@@ -193,7 +197,12 @@ export function parseInteractiveInput(line: string, opts?: { continuation?: bool
   // T163: an Engine extension's command is Engine's to run — sent as text, as before
   // it was completable, so Engine's prompt path dispatches it.
   if (resolvePiCommandName(name) !== undefined) return { kind: "prompt", text: trimmed };
-  if (!isOwnedName(name)) return { kind: "prompt", text: trimmed };
+  if (!isOwnedName(name)) {
+    if (isCommandWord(name)) {
+      return { kind: "unknown-command", command: `/${name}`, suggestions: closestCommands(name) };
+    }
+    return { kind: "prompt", text: trimmed };
+  }
   if (name === "help" || name === "hotkeys") return { kind: "help" };
   if (name === "session") return { kind: "session" };
   if (name === "resume") return arg.length > 0 ? { kind: "resume", sessionId: arg } : { kind: "resume" };
@@ -216,6 +225,8 @@ export function parseInteractiveInput(line: string, opts?: { continuation?: bool
   if (name === "context") return { kind: "context" };
   if (name === "mode") return { kind: "mode", mode: arg.toLowerCase() };
   if (name === "permissions") return { kind: "permissions", args: arg };
+  if (name === "add-dir") return { kind: "permissions", args: arg.length > 0 ? `dir add ${arg}` : "dir add" };
+  if (name === "init") return { kind: "init", args: arg };
   if (name === "compact") return { kind: "compact", hint: arg };
   if (name === "followup") return { kind: "followup", text: arg };
   if (name === "specialist") return arg.length > 0 ? { kind: "specialist-switch", name: arg } : { kind: "specialist-list" };
@@ -235,7 +246,7 @@ export function parseInteractiveInput(line: string, opts?: { continuation?: bool
     const spec = arg.replace(/\s+--persist$/, "").trim();
     return { kind: "refuse-model", ...(spec ? { spec } : {}), ...(persist ? { persist: true } : {}) };
   }
-  if (name === "new") return { kind: "refuse-model" };
+  if (name === "new" || name === "clear") return { kind: "refuse-model" };
   return { kind: "prompt", text: trimmed };
 }
 

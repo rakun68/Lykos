@@ -67,7 +67,7 @@ import {
 import { resolveProject } from "../session/identity.js";
 import { resolveGatePolicy } from "../gate/verify-gate.js";
 import { refuseImages, type StandaloneSessionState } from "../session/session.js";
-import { mentionedImages } from "../session/prompt-images.js";
+import { mentionedImages, prepareInlineImages } from "../session/prompt-images.js";
 import { askAside } from "../session/aside.js";
 import { skillsHeadCost } from "../session/skills.js";
 import { type RunInteractiveStandaloneSessionResult as Result } from "../session/interactive.js";
@@ -551,12 +551,26 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       listOutputStyles: outputStyleSwitcher.listOutputStyles,
       switchOutputStyle: outputStyleSwitcher.switchOutputStyle,
       takeOutputStyleNotice: outputStyleSwitcher.takeOutputStyleNotice,
-      attachImages: async (text) => {
-        const { images, problems } = await mentionedImages(text, cwd);
+      attachImages: async (text, inline) => {
+        const { images: mentioned, problems } = await mentionedImages(text, cwd);
+        const prepared = inline !== undefined && inline.length > 0 ? await prepareInlineImages(inline) : { images: [], problems: [] };
+        const allProblems = [...problems, ...prepared.problems];
         const current = session.model;
-        const refusal = current !== undefined && images.length > 0 ? refuseImages(current, images) : undefined;
-        if (refusal !== undefined) return { images: [], problems: [...problems, `${refusal}: the mentioned images were sent as paths only`] };
-        return { images: images.map((i) => ({ type: "image" as const, mimeType: i.mimeType, data: i.data })), problems };
+        if (current !== undefined && prepared.images.length > 0) {
+          const inlineRefusal = refuseImages(current, prepared.images);
+          if (inlineRefusal !== undefined) return { images: [], problems: allProblems, refused: inlineRefusal };
+        }
+        const mentionedRefusal = current !== undefined && mentioned.length > 0 ? refuseImages(current, mentioned) : undefined;
+        if (mentionedRefusal !== undefined) {
+          return {
+            images: prepared.images.map((i) => ({ type: "image" as const, mimeType: i.mimeType, data: i.data })),
+            problems: [...allProblems, `${mentionedRefusal}: the mentioned images were sent as paths only`],
+          };
+        }
+        return {
+          images: [...mentioned, ...prepared.images].map((i) => ({ type: "image" as const, mimeType: i.mimeType, data: i.data })),
+          problems: allProblems,
+        };
       },
       ui,
       compactionRecords: () => compactionRecordsOf(booted),

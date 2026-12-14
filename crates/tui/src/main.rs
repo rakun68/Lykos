@@ -51,6 +51,8 @@ enum Msg {
     Input(TermEvent),
     /// A paste the input thread read (`paste::Read::Paste`).
     Paste { text: String, after: Option<char>, full: bool },
+    /// An image read from the system clipboard on `prompt.paste`.
+    ClipboardImage(Option<paste::ClipboardImage>),
     Server(Update),
     Connected,
     /// The engine server runs an older build than the one on disk.
@@ -273,7 +275,14 @@ fn run(args: Args) -> io::Result<()> {
                     quit = true;
                 }
                 Action::Copy(text) => copy(&mut term, &text),
+                Action::Notify { title, body } => notify(&mut term, &title, &body),
                 Action::OpenUrl(url) => open_url(&url),
+                Action::PasteImage => {
+                    let tx = side.1.clone();
+                    let _ = thread::Builder::new().name("lykos-clip".into()).spawn(move || {
+                        let _ = tx.send(Msg::ClipboardImage(paste::read_clipboard_image()));
+                    });
+                }
                 Action::ListFiles(dir) => {
                     let tx = side.1.clone();
                     let _ = thread::Builder::new().name("lykos-files".into()).spawn(move || {
@@ -294,6 +303,12 @@ fn run(args: Args) -> io::Result<()> {
                 Action::Editor(text) => {
                     let (out, err) = external_editor(&input, &text);
                     app.edited_externally(out, err);
+                    term.invalidate();
+                }
+                Action::OpenFile(path) => {
+                    if let Some(err) = open_file_in_editor(&input, &path) {
+                        app.toast(app::ToastKind::Error, err);
+                    }
                     term.invalidate();
                 }
                 Action::NewTerminal => {
@@ -393,7 +408,16 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> (bool, Vec<Action>) {
         Msg::Input(TermEvent::Key(k)) => app.on_key_changed(k, Instant::now(), (height / 2).max(1)),
         Msg::Input(TermEvent::Paste(text)) => (true, app.on_paste(&text)),
         Msg::Paste { text, after, full } => (true, app.on_paste_read(&text, after, full)),
+        Msg::ClipboardImage(img) => (true, app.on_clipboard_image(img)),
         Msg::Input(TermEvent::Mouse(m)) => app.on_mouse_changed(m, Instant::now()),
+        Msg::Input(TermEvent::FocusGained) => {
+            app.terminal_focused = true;
+            (false, Vec::new())
+        }
+        Msg::Input(TermEvent::FocusLost) => {
+            app.terminal_focused = false;
+            (false, Vec::new())
+        }
         Msg::Input(_) => (false, Vec::new()),
         Msg::Server(Update::Event(e)) => (true, app.on_event(&e)),
         Msg::Server(Update::Malformed(m)) => {
@@ -556,6 +580,34 @@ fn copy(term: &mut Terminal<io::Stdout>, text: &str) {
     let _ = w.flush();
 }
 
+/// Terminal notification sequence: OSC 777 where supported (Ghostty, WezTerm, rxvt, foot, VTE),
+/// OSC 9 on iTerm2 / Windows Terminal / Kitty, and BEL otherwise.
+fn notify_sequence(title: &str, body: &str, term_program: Option<&str>, term_env: Option<&str>, wt_session: bool, vte: bool) -> String {
+    let clean = |s: &str| s.chars().map(|c| if c.is_control() || c == ';' { ' ' } else { c }).collect::<String>();
+    let t = clean(title);
+    let b = clean(body);
+    let tp = term_program.unwrap_or("").to_ascii_lowercase();
+    let te = term_env.unwrap_or("").to_ascii_lowercase();
+    if tp == "ghostty" || tp == "wezterm" || te.starts_with("rxvt") || te.starts_with("foot") || vte {
+        format!("\x1b]777;notify;{t};{b}\x07")
+    } else if tp == "iterm.app" || tp == "kitty" || te == "xterm-kitty" || wt_session {
+        format!("\x1b]9;{t}: {b}\x07")
+    } else {
+        "\x07".into()
+    }
+}
+
+fn notify(term: &mut Terminal<io::Stdout>, title: &str, body: &str) {
+    let tp = std::env::var("TERM_PROGRAM").ok();
+    let te = std::env::var("TERM").ok();
+    let wt = std::env::var_os("WT_SESSION").is_some_and(|v| !v.is_empty());
+    let vte = std::env::var_os("VTE_VERSION").is_some_and(|v| !v.is_empty());
+    let seq = notify_sequence(title, body, tp.as_deref(), te.as_deref(), wt, vte);
+    let w = term.writer();
+    let _ = w.write_all(seq.as_bytes());
+    let _ = w.flush();
+}
+
 fn base64(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -604,14 +656,10 @@ fn list_files(cwd: &str) -> Vec<String> {
 
 /// OpenCode `prompt.editor`: the prompt goes to `$VISUAL` or `$EDITOR` in a file, and the file comes back as the
 /// prompt. The TUI leaves the screen and stops reading keys while the editor runs.
-fn external_editor(input: &Input, text: &str) -> (Option<String>, Option<String>) {
+fn run_editor_on_path(input: &Input, path: &std::path::Path) -> Result<(), String> {
     let Some(cmd) = ["VISUAL", "EDITOR"].iter().find_map(|v| std::env::var(v).ok().filter(|s| !s.trim().is_empty())) else {
-        return (None, Some("set $VISUAL or $EDITOR to open the prompt in an editor".into()));
+        return Err("set $VISUAL or $EDITOR to open in an editor".into());
     };
-    let path = std::env::temp_dir().join(format!("lykos-prompt-{}.md", std::process::id()));
-    if let Err(e) = std::fs::write(&path, text) {
-        return (None, Some(format!("cannot write {}: {e}", path.display())));
-    }
     input.pause.store(true, Ordering::SeqCst);
     let waited = Instant::now();
     while !input.parked.load(Ordering::SeqCst) && waited.elapsed() < INPUT_POLL * 3 {
@@ -619,15 +667,30 @@ fn external_editor(input: &Input, text: &str) -> (Option<String>, Option<String>
     }
     lykos_term::suspend();
     let status = match parse_editor_command(&cmd, cfg!(windows)) {
-        Some((prog, args)) => std::process::Command::new(resolve_editor_program(prog)).args(args).arg(&path).status(),
+        Some((prog, args)) => std::process::Command::new(resolve_editor_program(prog)).args(args).arg(path).status(),
         None => Err(io::Error::new(io::ErrorKind::InvalidInput, "empty editor command")),
     };
     let _ = lykos_term::resume();
     input.pause.store(false, Ordering::SeqCst);
-    let result = match status {
-        Ok(s) if s.success() => (std::fs::read_to_string(&path).ok(), None),
-        Ok(s) => (None, Some(format!("the editor exited with {s}"))),
-        Err(e) => (None, Some(format!("cannot run {cmd}: {e}"))),
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("the editor exited with {s}")),
+        Err(e) => Err(format!("cannot run {cmd}: {e}")),
+    }
+}
+
+fn open_file_in_editor(input: &Input, path: &std::path::Path) -> Option<String> {
+    run_editor_on_path(input, path).err()
+}
+
+fn external_editor(input: &Input, text: &str) -> (Option<String>, Option<String>) {
+    let path = std::env::temp_dir().join(format!("lykos-prompt-{}.md", std::process::id()));
+    if let Err(e) = std::fs::write(&path, text) {
+        return (None, Some(format!("cannot write {}: {e}", path.display())));
+    }
+    let result = match run_editor_on_path(input, &path) {
+        Ok(()) => (std::fs::read_to_string(&path).ok(), None),
+        Err(e) => (None, Some(e)),
     };
     let _ = std::fs::remove_file(&path);
     result
@@ -692,7 +755,16 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
                 }
                 client.request_with("session.start", p, timeout, Some(&cancel)).map(|v| Msg::Started(v["id"].as_str().unwrap_or_default().to_string()))
             }
-            Action::Prompt { session, text } => client.request_with("session.prompt", json!({ "session": session, "text": text }), timeout, Some(&cancel)).map(|_| Msg::Connected),
+            Action::Prompt { session, text, images } => {
+                let mut params = json!({ "session": session, "text": text });
+                if !images.is_empty() {
+                    params["images"] = json!(images
+                        .iter()
+                        .map(|i| json!({ "name": i.name, "mimeType": i.mime_type, "data": i.data }))
+                        .collect::<Vec<_>>());
+                }
+                client.request_with("session.prompt", params, timeout, Some(&cancel)).map(|_| Msg::Connected)
+            }
             Action::Interrupt { session } => client.request_with("session.interrupt", json!({ "session": session }), timeout, Some(&cancel)).map(|_| Msg::Connected),
             Action::Answer { session, request_id, answer } => client.request_with("session.answer", json!({ "session": session, "requestId": request_id, "answer": answer }), timeout, Some(&cancel)).map(|_| Msg::Connected),
             Action::Options { session, wake } => Ok(Msg::Options(
@@ -711,7 +783,7 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
             }
             Action::Quit => return,
             // The main loop does these itself.
-            Action::Aside { .. } | Action::ListFiles(_) | Action::Copy(_) | Action::OpenUrl(_) | Action::Editor(_) | Action::NewTerminal | Action::Suspend => continue,
+            Action::Aside { .. } | Action::ListFiles(_) | Action::Copy(_) | Action::Notify { .. } | Action::OpenUrl(_) | Action::PasteImage | Action::Editor(_) | Action::OpenFile(_) | Action::NewTerminal | Action::Suspend => continue,
         };
         let msg = match reply {
             Ok(Msg::Connected) => continue,
@@ -1037,5 +1109,13 @@ mod tests {
         draws += usize::from(handle(&mut app, Msg::Input(TermEvent::Key(KeyEvent::new_with_kind(KeyCode::Char('a'), KeyModifiers::NONE, KeyEventKind::Press))), 24).0);
         assert_eq!(draws, 1, "a key press must trigger a redraw");
         assert_eq!(app.editor.text(), "a");
+    }
+
+    #[test]
+    fn notify_sequence_picks_osc_777_osc_9_or_bel_and_sanitizes() {
+        assert_eq!(notify_sequence("Lykos", "Turn finished", Some("ghostty"), None, false, false), "\x1b]777;notify;Lykos;Turn finished\x07");
+        assert_eq!(notify_sequence("Lykos", "Approval;needed", Some("iTerm.app"), None, false, false), "\x1b]9;Lykos: Approval needed\x07");
+        assert_eq!(notify_sequence("Lykos", "Turn finished", None, None, true, false), "\x1b]9;Lykos: Turn finished\x07");
+        assert_eq!(notify_sequence("Lykos", "Turn finished", None, Some("xterm-256color"), false, false), "\x07");
     }
 }

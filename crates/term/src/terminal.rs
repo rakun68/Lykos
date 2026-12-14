@@ -462,14 +462,15 @@ impl TerminalGuard {
 pub fn resume() -> io::Result<()> {
     crossterm::terminal::enable_raw_mode()?;
     if INLINE.load(Ordering::SeqCst) {
-        return crossterm::execute!(io::stdout(), crossterm::event::EnableBracketedPaste);
+        return crossterm::execute!(io::stdout(), crossterm::event::EnableBracketedPaste, crossterm::event::EnableFocusChange);
     }
     // Through crossterm, so Windows turns on its VT processing; every frame after is raw bytes.
     crossterm::execute!(
         io::stdout(),
         crossterm::terminal::EnterAlternateScreen,
         crossterm::event::EnableBracketedPaste,
-        crossterm::event::EnableMouseCapture
+        crossterm::event::EnableMouseCapture,
+        crossterm::event::EnableFocusChange
     )
 }
 
@@ -482,12 +483,13 @@ fn restore() {
     let mut out = io::stdout();
     let _ = out.write_all(b"\x1b[0m\x1b[?25h");
     if INLINE.load(Ordering::SeqCst) {
-        let _ = crossterm::execute!(out, crossterm::event::DisableBracketedPaste);
+        let _ = crossterm::execute!(out, crossterm::event::DisableFocusChange, crossterm::event::DisableBracketedPaste);
         let _ = crossterm::terminal::disable_raw_mode();
         return;
     }
     let _ = crossterm::execute!(
         out,
+        crossterm::event::DisableFocusChange,
         crossterm::event::DisableMouseCapture,
         crossterm::event::DisableBracketedPaste,
         crossterm::terminal::LeaveAlternateScreen

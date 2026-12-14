@@ -279,7 +279,8 @@ export class EngineServer {
         return this.start(params);
       case "session.prompt": {
         if (typeof params.text !== "string" || params.text === "") throw new Error("session.prompt needs text");
-        this.toChild(this.session(params), { kind: "prompt", text: params.text });
+        const images = parsePromptImages(params.images);
+        this.toChild(this.session(params), { kind: "prompt", text: params.text, ...(images !== undefined ? { images } : {}) });
         return { ok: true };
       }
       case "session.interrupt":
@@ -1050,6 +1051,23 @@ function resumedRow(cwd: string, id: string): HistoryRow | undefined {
   } catch {
     return undefined;
   }
+}
+
+function parsePromptImages(raw: unknown): Array<{ path: string; mimeType: string; data: string }> | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) throw new Error("session.prompt images must be an array");
+  const out: Array<{ path: string; mimeType: string; data: string }> = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (typeof item !== "object" || item === null) throw new Error("session.prompt image must be an object");
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.mimeType !== "string" || rec.mimeType === "" || typeof rec.data !== "string" || rec.data === "") {
+      throw new Error("session.prompt image needs mimeType and data");
+    }
+    const name = typeof rec.name === "string" && rec.name !== "" ? rec.name : `clipboard image ${i + 1}`;
+    out.push({ path: name, mimeType: rec.mimeType, data: rec.data });
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 function needString(params: Record<string, unknown>, key: string, method: string): string {
