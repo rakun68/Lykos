@@ -407,7 +407,8 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> (bool, Vec<Action>) {
             app.link = Link::Lost(format!("lost the engine server ({m}); reconnecting"));
             (true, Vec::new())
         }
-        Msg::Server(Update::Reconnected) | Msg::Connected => (true, app.connected()),
+        Msg::Connected => (true, app.connected()),
+        Msg::Server(Update::Reconnected { new_server, live_sessions }) => (true, app.reconnected(new_server, &live_sessions)),
         Msg::Stale => {
             app.stale_server();
             (true, Vec::new())

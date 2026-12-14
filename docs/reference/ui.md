@@ -321,7 +321,8 @@ starts or hears of it, and `/login <name>` typed opens the same popup. One with 
 the server's `credential.add` without a session. An engine server older than its build on disk, or one that answers `unknown
 method`, says so in a notice. It outlives TUI windows while it has sessions; `Restart the engine server` in the palette
 stops it (its sessions are closed, archived and resumable), the next request starts the one on disk, and this tab's
-session is resumed there.
+session is resumed there. If the engine server crashes and a new instance starts, each open tab whose session is gone
+marks itself closed, reports any lost running turn, and resumes on `Enter`.
 
 **Custom providers.** The `/connect` list opens on `Add a custom provider…`, a popup with every field at once, with
 or without a session: `↑`/`↓` or `Tab` move between fields, `←`/`→` change a choice, `Enter` goes to the next field

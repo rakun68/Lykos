@@ -121,6 +121,29 @@ impl Session {
             && self.items.iter().any(|it| matches!(it, Item::Compaction { running: true, .. }))
     }
 
+    /// Marks a session dead after the engine server restarted without it: closes any open stream, clears
+    /// pending requests and jobs, ends any running compaction marker, marks the session `Closed`, and appends
+    /// `notice` to the transcript.
+    pub fn mark_lost(&mut self, notice: String) {
+        self.summary.status = SessionStatus::Closed;
+        self.close_stream();
+        self.requests.clear();
+        self.jobs.clear();
+        self.foreground.clear();
+        self.compaction_queued = false;
+        self.replaying = false;
+        for i in 0..self.items.len() {
+            if let Item::Compaction { running: running @ true, failed, .. } = &mut self.items[i] {
+                *running = false;
+                if failed.is_none() {
+                    *failed = Some("Engine server restarted".to_string());
+                }
+                self.touched(i);
+            }
+        }
+        self.items.push(Item::System(notice));
+    }
+
     fn apply(&mut self, data: &EventData) {
         match data {
             EventData::SessionStatus { session } => {

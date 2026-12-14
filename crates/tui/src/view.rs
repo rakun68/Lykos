@@ -485,7 +485,13 @@ fn prompt_box(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u16, screen_h:
     let ty = y + 1;
     let mut cursor = None;
     if app.editor.is_empty() {
-        let hint = if app.current().is_some() { "Ask anything…" } else { "Ask anything… \"Fix a TODO in the codebase\"" };
+        let hint = if app.resumable_lost().is_some() {
+            "Press Enter to resume this session…"
+        } else if app.current().is_some() {
+            "Ask anything…"
+        } else {
+            "Ask anything… \"Fix a TODO in the codebase\""
+        };
         buf.text(tx, ty, width.saturating_sub(4), hint, Style::fg(c().muted).on(c().surface));
         cursor = Some((tx, ty));
     }

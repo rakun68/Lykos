@@ -239,7 +239,9 @@ pub enum Update {
     /// The events connection dropped; the thread is reconnecting.
     Disconnected(String),
     /// Resubscribed; the replay of what was missed follows as ordinary events.
-    Reconnected,
+    /// `new_server` is true when the server process changed (crash/restart or idle exit);
+    /// `live_sessions` are the session IDs the server currently holds.
+    Reconnected { new_server: bool, live_sessions: Vec<String> },
 }
 
 pub struct Events {
@@ -268,16 +270,23 @@ impl Events {
 
 fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, mut sink: impl FnMut(Update) -> bool, stop: Arc<AtomicBool>) {
     let mut first = true;
+    let mut last_pid: Option<u32> = None;
     let mut backoff = Duration::from_millis(50);
     while !stop.load(Ordering::Relaxed) {
         let result = (|| -> Result<()> {
-            let (mut conn, _, _) = connect_or_start(&opts)?;
+            let (mut conn, welcome, started) = connect_or_start(&opts)?;
+            let new_server = !first && (started || last_pid.is_some_and(|p| p != welcome.pid));
+            if new_server {
+                seen.lock().unwrap().clear();
+            }
             let after = seen.lock().unwrap().clone();
             conn.send(&json!({ "id": 1, "method": "subscribe", "params": { "after": after } }))?;
-            if !first && !sink(Update::Reconnected) {
+            let live_sessions = read_subscribe_sessions(&mut conn, opts.request_timeout, &stop)?;
+            if !first && !sink(Update::Reconnected { new_server, live_sessions }) {
                 return Ok(());
             }
             first = false;
+            last_pid = Some(welcome.pid);
             backoff = Duration::from_millis(50);
             follow_stream(|| conn.recv(), &seen, &mut sink, &stop)
         })();
@@ -296,6 +305,17 @@ fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, mut sink: impl
             }
         }
     }
+}
+
+fn read_subscribe_sessions(conn: &mut Conn, timeout: Duration, stop: &AtomicBool) -> Result<Vec<String>> {
+    let v = conn.recv_with(Some(timeout), Some(stop))?.ok_or(Error::Closed)?;
+    if let Some(m) = v["error"]["message"].as_str() {
+        return Err(Error::Server(m.to_string()));
+    }
+    Ok(v["result"]["sessions"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(|s| s["id"].as_str().map(str::to_string)).collect())
+        .unwrap_or_default())
 }
 
 fn follow_stream(
