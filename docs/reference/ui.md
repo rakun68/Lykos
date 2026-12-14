@@ -76,7 +76,7 @@ Commands are dispatched locally without incurring LLM turns:
 - `/skill:<name>`: Load and invoke a specific registered skill; `/<name>` too when no built-in owns the word (`/handoff`).
 - `/context`: What the context holds: the usage Engine measures, the system prompt, context files, skills and tools.
 - `/followup <text>`: Send `text` as the next prompt; typed while a turn runs, it is queued for after it.
-- `! <command>` / `!! <command>`: Run a shell command locally without starting a model turn and show its output in the transcript. `!` records the command and output in context once so the next prompt carries it (as Claude Code and Pi do); `!!` excludes it from context.
+- `! <command>` / `!! <command>`: Run a shell command locally without starting a model turn and show its output in the transcript. `!` records the command and output in context once so the next prompt carries it (as Claude Code does); `!!` excludes it from context.
 - Unknown `/word`: an unrecognised slash command word is never sent to the model; Lykos shows `Unknown command /word` with the closest matching commands. A filesystem path such as `/usr/bin` is not a command word and still goes to the model as a prompt.
 
 ### 2.3 Completion of Slash Commands
@@ -180,7 +180,7 @@ names the file.
   from the ledger (read once at boot), while a fork starts its own totals at zero. Unpriced calls render `$?` (`cost unknown` in the sidebar) rather than `$0.0000`; a session
   mixing priced and unpriced calls suffixes the priced sum with `+?`. During provider retry backoff,
   the footer phase shows `retrying in Ns (attempt k/n): <short reason>` with a live per-second
-  countdown (as oh-my-pi does) and clears when the retry ends or output resumes. Mini mode (`--mini`)
+  countdown and clears when the retry ends or output resumes. Mini mode (`--mini`)
   shares the same footer line.
 
 - **Completion:** `/` at the start of the prompt lists the TUI's own commands, then the session's

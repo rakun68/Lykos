@@ -117,7 +117,8 @@ describe("a real session on the engine server", () => {
       // A side question: answered by the model, and kept out of the conversation the next turn sends.
       const before = events.length;
       assert.deepEqual(await c.request("session.aside", { session: s.id, text: "What did you just say?" }), { answer: "an aside", model: `${PROVIDER}/m1` });
-      assert.equal(events.length, before, "an aside adds no event");
+      // LIVE-2: the aside's model call refreshes the figures, so a usage event may follow; nothing else does.
+      assert.deepEqual(events.slice(before).filter((e) => e.data.type !== "usage").map((e) => e.data.type), [], "an aside adds no event but usage");
       // What the pickers list, read from the live session.
       const options = await c.request<SessionOptions>("session.options", { session: s.id });
       assert.equal(options.model, `${PROVIDER}/m1`);
