@@ -187,6 +187,8 @@ export interface UsageData {
   /** The system prompt and tool schemas, estimated at 4 characters a token: what the context holds before a message. */
   headTokens: number | null;
   runUsd: number | null;
+  /** LIVE-7: true when `runUsd` mixes priced and unpriced calls (`+?`). */
+  runCostPartial?: boolean;
   todayUsd: number | null;
   cacheHitRatio: number | null;
   calls: number;

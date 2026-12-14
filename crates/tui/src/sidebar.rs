@@ -230,11 +230,22 @@ fn rows(app: &App, s: &Session, width: usize, bg: Color) -> Vec<Row> {
             out.push(Row::default());
         }
     };
-    // Context: shown once there are tokens or a cost.
+    // Context: shown once there are tokens or a cost (including unknown cost for unpriced calls, LIVE-7).
     let u = s.usage.as_ref();
     let tokens = u.and_then(|u| u.context_tokens);
-    let cost = u.and_then(|u| u.run_usd).filter(|c| *c > 0.0);
-    if tokens.is_some() || cost.is_some() {
+    let cost_line = match u {
+        Some(u) if u.run_usd.is_some_and(|c| c > 0.0) => {
+            let c = u.run_usd.unwrap_or(0.0);
+            if u.run_cost_partial {
+                Some(format!("${c:.2}+? spent"))
+            } else {
+                Some(format!("${c:.2} spent"))
+            }
+        }
+        Some(u) if u.calls > 0 && u.run_usd.is_none() => Some("cost unknown".into()),
+        _ => None,
+    };
+    if tokens.is_some() || cost_line.is_some() {
         out.push(row("Context", text.bold()));
         if let Some(t) = tokens {
             let est = if u.is_some_and(|u| u.context_estimated) { "~" } else { "" };
@@ -243,8 +254,8 @@ fn rows(app: &App, s: &Session, width: usize, bg: Color) -> Vec<Row> {
                 out.push(row(format!("{est}{}% used", pc.round() as u64), muted));
             }
         }
-        if let Some(c) = cost {
-            out.push(row(format!("${c:.2} spent"), muted));
+        if let Some(line) = cost_line {
+            out.push(row(line, muted));
         }
     }
     let content = content(app, s);

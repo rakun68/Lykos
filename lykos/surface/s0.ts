@@ -269,8 +269,26 @@ export function runFromSessionState(opts: {
         prefixChanged: false,
       }
     : null;
-  const costUsd =
-    state.usage.calls.reduce((s, c) => s + (c.costUsd ?? 0), 0) + (state.usage.subagentCostUsd ?? 0);
+  let pricedSum = 0;
+  let pricedCount = 0;
+  let unpricedCount = 0;
+  for (const c of state.usage.calls) {
+    if (typeof c.costUsd === "number" && Number.isFinite(c.costUsd)) {
+      pricedSum += c.costUsd;
+      pricedCount += 1;
+    } else {
+      unpricedCount += 1;
+    }
+  }
+  const subUnpriced = state.usage.subagentUnpricedCalls ?? 0;
+  const subPriced = Math.max(0, (state.usage.subagentCalls ?? 0) - subUnpriced);
+  unpricedCount += subUnpriced;
+  if (subPriced > 0 || (state.usage.subagentCostUsd ?? 0) > 0) {
+    pricedSum += state.usage.subagentCostUsd ?? 0;
+    pricedCount += Math.max(subPriced, 1);
+  }
+  const costUsd: number | null = unpricedCount > 0 && pricedCount === 0 ? null : pricedSum;
+  const costPartial = unpricedCount > 0 && pricedCount > 0;
   return {
     sessionId: opts.sessionId,
     brief: null,
@@ -281,6 +299,7 @@ export function runFromSessionState(opts: {
     outcomeSource: null,
     totals: {
       costUsd,
+      ...(costPartial ? { costPartial: true } : {}),
       input: state.usage.input,
       output: state.usage.output,
       cacheRead: state.usage.cacheRead,

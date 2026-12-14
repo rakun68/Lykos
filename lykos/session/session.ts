@@ -595,6 +595,23 @@ export interface StandaloneSessionState {
   onSubagentCall?: () => void;
 }
 
+/** LIVE-7: extract a real priced cost in USD, returning undefined when unpriced (missing or $0 on non-zero tokens). */
+function extractPricedCostUsd(u: {
+  input?: number;
+  output?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  cost?: { total?: number };
+}): number | undefined {
+  const total = u.cost?.total;
+  if (typeof total !== "number" || !Number.isFinite(total)) return undefined;
+  if (total === 0) {
+    const tokens = (u.input ?? 0) + (u.output ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
+    if (tokens > 0) return undefined;
+  }
+  return total;
+}
+
 /** One completed model call: into the accumulator the session-end ingest reads, and to `onCall`. */
 function pushCall(state: StandaloneSessionState, call: DelegateUsageCall): void {
   state.usage.calls.push(call);
@@ -675,8 +692,11 @@ export function subscribeStandaloneUsage(
       cacheWrite: u.cacheWrite ?? 0,
       cacheWrite1h: u.cacheWrite1h ?? 0,
       reasoning: u.reasoning ?? 0,
-      // No price from the provider means no figure: never a zero-dollar default (findings 2.4).
-      ...(u.cost?.total !== undefined ? { costUsd: u.cost.total } : {}),
+      // No price from the provider means no figure: never a zero-dollar default (findings 2.4, LIVE-7).
+      ...(() => {
+        const costUsd = extractPricedCostUsd(u);
+        return costUsd !== undefined ? { costUsd } : {};
+      })(),
       ts: Date.now(),
       ...(latencyMs !== undefined ? { latencyMs } : {}),
     });
@@ -789,7 +809,11 @@ export function subscribeStandaloneUsage(
             cacheWrite: u.cacheWrite ?? 0,
             cacheWrite1h: u.cacheWrite1h ?? 0,
             reasoning: u.reasoning ?? 0,
-            costUsd: u.cost?.total ?? 0,
+            // LIVE-7: leave unpriced calls without a costUsd instead of fabricating $0.0000.
+            ...(() => {
+              const costUsd = extractPricedCostUsd(u);
+              return costUsd !== undefined ? { costUsd } : {};
+            })(),
             ...(msg.timestamp !== undefined ? { ts: msg.timestamp } : {}),
             modelSwitched: state.modelSwitchedPending === true,
             specialistSwitched: state.specialistSwitchedPending === true,
@@ -869,8 +893,11 @@ export function addSideCall(
     cacheWrite: u.cacheWrite ?? 0,
     cacheWrite1h: u.cacheWrite1h ?? 0,
     reasoning: u.reasoning ?? 0,
-    // No price from the provider means no figure: never a zero-dollar default.
-    ...(u.cost?.total !== undefined ? { costUsd: u.cost.total } : {}),
+    // No price from the provider means no figure: never a zero-dollar default (LIVE-7).
+    ...(() => {
+      const costUsd = extractPricedCostUsd(u);
+      return costUsd !== undefined ? { costUsd } : {};
+    })(),
     ts: Date.now(),
     ...(latencyMs !== undefined ? { latencyMs } : {}),
   });

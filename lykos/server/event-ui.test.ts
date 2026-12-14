@@ -617,4 +617,29 @@ describe("the status line during a run", () => {
     assert.ok(Math.abs((lastUsage.usage.todayUsd ?? 0) - 0.15) < 1e-9, `expected todayUsd 0.15 (parent own spend only), got ${lastUsage.usage.todayUsd}`);
     detach();
   });
+
+  it("LIVE-7: unpriced calls emit runUsd=null and mixed priced+unpriced calls set runCostPartial=true", () => {
+    const session = { getContextUsage: () => ({ tokens: 1000, contextWindow: 100_000, percent: 1 }), systemPrompt: "", sessionId: "s-unpriced" } as unknown as InteractiveSession;
+    const opts = { header: { model: "custom/local" }, ledgerPath: ":memory:", config: { budget: {} }, startedUtc: new Date().toISOString() } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    const ui = createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+    const calls: Array<Record<string, unknown>> = [{ source: "assistant_message", provider: "custom", model: "local", input: 500, output: 100 }];
+    const u = { input: 500, output: 100, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0, nestedInput: 0, nestedOutput: 0, nestedCacheRead: 0, nestedCacheWrite: 0, calls };
+    const state = { usage: u, toolCalls: [], turns: 1, lastText: "", humanInterventions: 0, initialModel: "custom/local", currentModel: "custom/local", modelSwitches: 0 };
+
+    // All unpriced -> runUsd must be null (never 0), runCostPartial absent.
+    ui.writeHud(state as unknown as Parameters<AgentUi["writeHud"]>[0], "s-unpriced");
+    const u1 = events.filter((e): e is Extract<EventData, { type: "usage" }> => e.type === "usage").at(-1);
+    assert.ok(u1);
+    assert.equal(u1.usage.runUsd, null);
+    assert.equal(u1.usage.runCostPartial, undefined);
+
+    // Add a priced call -> mixed session emits priced sum with runCostPartial=true.
+    calls.push({ source: "assistant_message", provider: "deepseek", model: "deepseek-chat", input: 400, output: 80, costUsd: 0.12 });
+    ui.writeHud(state as unknown as Parameters<AgentUi["writeHud"]>[0], "s-unpriced");
+    const u2 = events.filter((e): e is Extract<EventData, { type: "usage" }> => e.type === "usage").at(-1);
+    assert.ok(u2);
+    assert.ok(Math.abs((u2.usage.runUsd ?? 0) - 0.12) < 1e-9);
+    assert.equal(u2.usage.runCostPartial, true);
+  });
 });
