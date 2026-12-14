@@ -54,6 +54,7 @@ export interface StreamEvent {
   toolName?: string;
   args?: unknown;
   result?: unknown;
+  partialResult?: { details?: { toolCount?: number } };
   isError?: boolean;
   /** Retry backoff fields from Engine's auto_retry_* and summarization_retry_* events (LIVE-3). */
   attempt?: number;
@@ -268,7 +269,8 @@ export function runFromSessionState(opts: {
         prefixChanged: false,
       }
     : null;
-  const costUsd = state.usage.calls.reduce((s, c) => s + (c.costUsd ?? 0), 0);
+  const costUsd =
+    state.usage.calls.reduce((s, c) => s + (c.costUsd ?? 0), 0) + (state.usage.subagentCostUsd ?? 0);
   return {
     sessionId: opts.sessionId,
     brief: null,

@@ -44,7 +44,8 @@ pub struct Composer {
 /// One row of a tab.
 pub struct Entry {
     pub label: String,
-    pub status: &'static str,
+    pub status: String,
+    pub running: bool,
     /// A job's id, a subagent's index among the session's `agent` calls, or a terminal's index.
     pub key: String,
 }
@@ -96,21 +97,38 @@ pub fn tabs(app: &App) -> Vec<Tab> {
 pub fn entries(app: &App, tab: Tab) -> Vec<Entry> {
     let Some(s) = app.current() else { return Vec::new() };
     match tab {
-        Tab::Subagents => s
-            .items
-            .iter()
-            .filter_map(|it| match it {
-                Item::Tool { name, summary, state, .. } if name == "agent" => Some((summary, state)),
-                _ => None,
-            })
-            .enumerate()
-            .map(|(i, (summary, state))| Entry { label: format!("agent: {}", first_line(summary)), status: if *state == ToolState::Running { "Running" } else { "" }, key: i.to_string() })
-            .collect(),
+        Tab::Subagents => {
+            let sid = app.session.as_deref().unwrap_or("");
+            s.items
+                .iter()
+                .filter_map(|it| match it {
+                    Item::Tool { id, name, summary, state, tool_count, .. } if name == "agent" => {
+                        Some((id, summary, state, *tool_count))
+                    }
+                    _ => None,
+                })
+                .enumerate()
+                .map(|(i, (id, summary, state, tool_count))| {
+                    let running = *state == ToolState::Running;
+                    let status = if running {
+                        let elapsed = app.tool_elapsed(sid, id).map(|d| crate::view::fmt_elapsed(d.as_secs()));
+                        let tools = format!("{tool_count} {}", if tool_count == 1 { "tool" } else { "tools" });
+                        match elapsed {
+                            Some(e) => format!("Running · {} · {tools}", e.as_str()),
+                            None => format!("Running · {tools}"),
+                        }
+                    } else {
+                        String::new()
+                    };
+                    Entry { label: format!("agent: {}", first_line(summary)), status, running, key: i.to_string() }
+                })
+                .collect()
+        }
         Tab::Shell => s
             .jobs
             .iter()
             .filter(|j| j.status == "running" && j.kind.as_deref() != Some("script"))
-            .map(|j| Entry { label: first_line(&j.command).to_string(), status: "", key: j.id.clone() })
+            .map(|j| Entry { label: first_line(&j.command).to_string(), status: String::new(), running: true, key: j.id.clone() })
             .collect(),
         Tab::Scripts => {
             let mut out: Vec<Entry> = s
@@ -118,7 +136,7 @@ pub fn entries(app: &App, tab: Tab) -> Vec<Entry> {
                 .iter()
                 .filter_map(|it| match it {
                     Item::Tool { name, summary, state: ToolState::Running, .. } if name == "eval" || name == "codemode" => {
-                        Some(Entry { label: first_line(summary).to_string(), status: "", key: String::new() })
+                        Some(Entry { label: first_line(summary).to_string(), status: String::new(), running: true, key: String::new() })
                     }
                     _ => None,
                 })
@@ -127,13 +145,13 @@ pub fn entries(app: &App, tab: Tab) -> Vec<Entry> {
                 s.jobs
                     .iter()
                     .filter(|j| j.status == "running" && j.kind.as_deref() == Some("script"))
-                    .map(|j| Entry { label: first_line(&j.command).to_string(), status: "", key: j.id.clone() }),
+                    .map(|j| Entry { label: first_line(&j.command).to_string(), status: String::new(), running: true, key: j.id.clone() }),
             );
             out
         }
         Tab::Terminals => {
-            let mut out: Vec<Entry> = app.terms.iter().enumerate().map(|(i, t)| Entry { label: t.title(), status: "", key: i.to_string() }).collect();
-            out.push(Entry { label: "+ New terminal".into(), status: "", key: "new".into() });
+            let mut out: Vec<Entry> = app.terms.iter().enumerate().map(|(i, t)| Entry { label: t.title(), status: String::new(), running: false, key: i.to_string() }).collect();
+            out.push(Entry { label: "+ New terminal".into(), status: String::new(), running: false, key: "new".into() });
             out
         }
     }
@@ -236,7 +254,7 @@ impl App {
                     }
                 }
                 Tab::Subagents | Tab::Scripts => {
-                    if rows.get(comp.selected).is_some_and(|r| comp.tab == Tab::Scripts || r.status == "Running") {
+                    if rows.get(comp.selected).is_some_and(|r| comp.tab == Tab::Scripts || r.running) {
                         out.push(Action::Interrupt { session });
                     }
                 }
@@ -345,7 +363,7 @@ pub fn draw(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u16) {
         let sw = e.status.chars().count() as u16;
         buf.text(tx + 1, ry, tw.saturating_sub(sw + 3), &e.label, fg);
         if sw > 0 {
-            buf.text(tx + tw - sw - 1, ry, sw, e.status, if on { fg } else { theme::muted().on(bg) });
+            buf.text(tx + tw - sw - 1, ry, sw, &e.status, if on { fg } else { theme::muted().on(bg) });
         }
     }
     let selected = rows.get(comp.selected).is_some();
@@ -355,7 +373,7 @@ pub fn draw(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u16) {
             hints.push(("output", "enter".into()));
             hints.push(("kill", "ctrl+d".into()));
         }
-        Tab::Subagents if rows.get(comp.selected).is_some_and(|r| r.status == "Running") => hints.push(("interrupt", "ctrl+d".into())),
+        Tab::Subagents if rows.get(comp.selected).is_some_and(|r| r.running) => hints.push(("interrupt", "ctrl+d".into())),
         Tab::Scripts if selected => hints.push(("cancel", "ctrl+d".into())),
         Tab::Terminals if rows.get(comp.selected).is_some_and(|r| r.key != "new") => {
             hints.push(("show", "enter".into()));

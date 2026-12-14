@@ -388,6 +388,12 @@ pub enum EventData {
         #[serde(default)]
         parent_id: Option<String>,
     },
+    #[serde(rename = "tool.update", rename_all = "camelCase")]
+    ToolUpdate {
+        tool_id: String,
+        #[serde(default)]
+        tool_count: Option<u32>,
+    },
     #[serde(rename = "tool.end", rename_all = "camelCase")]
     ToolEnd {
         tool_id: String,

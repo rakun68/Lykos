@@ -570,4 +570,51 @@ describe("the status line during a run", () => {
       `expected todayUsd 1.65 (finished + other running + current), got ${lastUsage.usage.todayUsd}`,
     );
   });
+
+  it("LIVE-6: includes subagentCostUsd in parent runUsd, emits usage on subagent call, and forwards tool.update toolCount", () => {
+    const listeners: Array<(ev: unknown) => void> = [];
+    const session = {
+      getContextUsage: () => ({ tokens: 2000, contextWindow: 100_000, percent: 2 }),
+      systemPrompt: "",
+      sessionId: "parent-s",
+      subscribe: (fn: (ev: unknown) => void) => {
+        listeners.push(fn);
+        return () => {};
+      },
+    } as unknown as InteractiveSession;
+    const opts = { header: { model: "p/m" }, ledgerPath: ":memory:", config: { budget: {} }, startedUtc: new Date().toISOString() } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    const ui = createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+    const calls = [{ source: "assistant_message", provider: "p", model: "m", input: 500, output: 50, costUsd: 0.15 }];
+    const u = {
+      input: 500, output: 50, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0,
+      nestedInput: 0, nestedOutput: 0, nestedCacheRead: 0, nestedCacheWrite: 0,
+      calls, subagentCostUsd: 0, subagentCalls: 0,
+    };
+    const state = {
+      usage: u, toolCalls: [], turns: 1, lastText: "", humanInterventions: 0,
+      initialModel: "p/m", currentModel: "p/m", modelSwitches: 0,
+      onSubagentCall: undefined as (() => void) | undefined,
+    };
+    const detach = ui.attach(session as unknown as Parameters<AgentUi["attach"]>[0], () => state as unknown as Parameters<AgentUi["writeHud"]>[0]);
+
+    // Child starts a tool -> agent tool emits tool_execution_update with details.toolCount
+    for (const fn of listeners) {
+      fn({ type: "tool_execution_start", toolCallId: "ag-1", toolName: "agent", args: { description: "inspect" } });
+      fn({ type: "tool_execution_update", toolCallId: "ag-1", toolName: "agent", partialResult: { details: { toolCount: 2 } } });
+    }
+    const updates = events.filter((e): e is Extract<EventData, { type: "tool.update" }> => e.type === "tool.update");
+    assert.deepEqual(updates, [{ type: "tool.update", toolId: "ag-1", toolCount: 2 }]);
+
+    // Child finishes a model call worth $0.35 -> parent state accumulates subagentCostUsd and triggers onSubagentCall
+    u.subagentCostUsd = 0.35;
+    u.subagentCalls = 1;
+    state.onSubagentCall?.();
+    const lastUsage = events.filter((e): e is Extract<EventData, { type: "usage" }> => e.type === "usage").at(-1);
+    assert.ok(lastUsage);
+    assert.ok(Math.abs((lastUsage.usage.runUsd ?? 0) - 0.5) < 1e-9, `expected runUsd 0.50 (0.15 + 0.35), got ${lastUsage.usage.runUsd}`);
+    // Today excludes parent's subagentCostUsd so the child's own live.json / ledger row is not double-counted.
+    assert.ok(Math.abs((lastUsage.usage.todayUsd ?? 0) - 0.15) < 1e-9, `expected todayUsd 0.15 (parent own spend only), got ${lastUsage.usage.todayUsd}`);
+    detach();
+  });
 });

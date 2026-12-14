@@ -232,6 +232,7 @@ export type EventData =
   /** A thinking block closed, with how long it took where the stream marked its start. */
   | { type: "thinking.end"; durationMs?: number }
   | { type: "tool.start"; toolId: string; name: string; summary: string; args: unknown; parentId?: string }
+  | { type: "tool.update"; toolId: string; toolCount?: number }
   | { type: "tool.end"; toolId: string; name: string; ok: boolean; preview?: string; diff?: DiffData; parentId?: string; durationMs?: number }
   | { type: "turn.end" }
   /** A fork or a rewind continued in a successor: what the tab shows is replaced by the history that follows. */

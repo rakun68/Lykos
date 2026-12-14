@@ -124,7 +124,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
   let usageEmittedForCall = false;
   let lastEmittedCalls = -1;
   const callCountOf = (state: Parameters<AgentUi["writeHud"]>[0] | undefined): number =>
-    state?.usage?.calls?.length ?? 0;
+    (state?.usage?.calls?.length ?? 0) + (state?.usage?.subagentCalls ?? 0);
 
   const usage = (state: Parameters<AgentUi["writeHud"]>[0], sessionId: string): ReturnType<AgentUi["writeHud"]> => {
     const callsNow = callCountOf(state);
@@ -250,7 +250,19 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
     },
     attach(source, getState) {
       let compactionRecordsBefore = 0;
-      return source.subscribe((ev: StreamEvent) => {
+      const attachedState = getState();
+      const prevOnSubagentCall = attachedState?.onSubagentCall;
+      if (attachedState) {
+        attachedState.onSubagentCall = () => {
+          prevOnSubagentCall?.();
+          try {
+            usage(getState(), session.sessionId);
+          } catch {
+            // Next turn_end or writeHud draws it again.
+          }
+        };
+      }
+      const unsub = source.subscribe((ev: StreamEvent) => {
         const took = clock.observe(ev.type, ev.assistantMessageEvent?.type);
         switch (ev.type) {
           case "agent_start":
@@ -320,6 +332,14 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
               args: ev.args ?? null,
               ...(ev.parentToolCallId !== undefined ? { parentId: ev.parentToolCallId } : {}),
             });
+            break;
+          }
+          case "tool_execution_update": {
+            const toolId = ev.toolCallId;
+            const toolCount = ev.partialResult?.details?.toolCount;
+            if (toolId && typeof toolCount === "number" && Number.isFinite(toolCount)) {
+              hooks.emit({ type: "tool.update", toolId, toolCount });
+            }
             break;
           }
           case "tool_execution_end": {
@@ -412,6 +432,13 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
             break;
         }
       });
+      return () => {
+        unsub();
+        if (attachedState) {
+          if (prevOnSubagentCall !== undefined) attachedState.onSubagentCall = prevOnSubagentCall;
+          else delete attachedState.onSubagentCall;
+        }
+      };
     },
     snapshotJson() {
       return view.hud ? renderJson(view.hud) : "{}";

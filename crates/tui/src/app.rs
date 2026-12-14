@@ -491,6 +491,8 @@ pub struct App {
     turn_live: BTreeMap<String, TurnLive>,
     /// Per-session start instant of the active retry backoff countdown (LIVE-3).
     retry_started: BTreeMap<String, Instant>,
+    /// LIVE-6: monotonic start instant for each running top-level tool `(session_id, tool_id)`.
+    tool_starts: BTreeMap<(String, String), Instant>,
 }
 
 /// One palette row: an action (`id`), or a slash command (`slash`, with `id` empty).
@@ -652,6 +654,7 @@ impl App {
             now: Instant::now(),
             turn_live: BTreeMap::new(),
             retry_started: BTreeMap::new(),
+            tool_starts: BTreeMap::new(),
         }
     }
 
@@ -930,6 +933,12 @@ impl App {
         Some(self.now.saturating_duration_since(live.started))
     }
 
+    /// LIVE-6: elapsed time of a running top-level tool (e.g. an `agent` subagent) in the given session.
+    pub fn tool_elapsed(&self, session_id: &str, tool_id: &str) -> Option<Duration> {
+        let started = self.tool_starts.get(&(session_id.to_string(), tool_id.to_string()))?;
+        Some(self.now.saturating_duration_since(*started))
+    }
+
     /// Streamed output tokens of the current turn so far: `(tokens, estimated)`.
     /// Uses provider-reported tokens when present mid-stream, else a 4-characters-per-token ceiling estimate.
     pub fn turn_stream_tokens(&self) -> Option<(u64, bool)> {
@@ -1176,6 +1185,7 @@ impl App {
             self.existing.remove(&id);
             self.turn_live.remove(&id);
             self.retry_started.remove(&id);
+            self.tool_starts.retain(|(sid, _), _| sid != &id);
         }
     }
 
@@ -1258,8 +1268,16 @@ impl App {
                     self.turn_live.remove(session_id);
                 }
             }
-            EventData::ToolStart { .. } => {
+            EventData::ToolStart { tool_id, parent_id, .. } => {
                 self.retry_started.remove(session_id);
+                if !replaying && parent_id.is_none() {
+                    self.tool_starts.insert((session_id.to_string(), tool_id.clone()), now);
+                }
+            }
+            EventData::ToolEnd { tool_id, parent_id, .. } => {
+                if parent_id.is_none() {
+                    self.tool_starts.remove(&(session_id.to_string(), tool_id.clone()));
+                }
             }
             _ => {}
         }

@@ -1472,7 +1472,7 @@ fn context_bar(app: &App) -> Option<(String, String, lykos_term::Color)> {
 }
 
 /// Fixed-capacity UTF-8 buffer on the stack so per-frame footer figures allocate nothing (rule 10).
-struct StackStr<const N: usize> {
+pub(crate) struct StackStr<const N: usize> {
     buf: [u8; N],
     len: usize,
 }
@@ -1482,7 +1482,7 @@ impl<const N: usize> StackStr<N> {
         Self { buf: [0; N], len: 0 }
     }
 
-    fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
     }
 }
@@ -1501,7 +1501,7 @@ impl<const N: usize> std::fmt::Write for StackStr<N> {
 }
 
 /// Elapsed turn time, ticking once a second: `12s`, `1m 05s`, `1h 02m 05s`.
-fn fmt_elapsed(secs: u64) -> StackStr<24> {
+pub(crate) fn fmt_elapsed(secs: u64) -> StackStr<24> {
     use std::fmt::Write;
     let mut out = StackStr::new();
     if secs < 60 {
@@ -2797,6 +2797,73 @@ mod tests {
         );
         let fend = footer(&app);
         assert!(!fend.contains("retrying in"), "retry cleared after end: {fend:?}");
+    }
+
+    #[test]
+    fn live6_running_subagent_row_shows_elapsed_and_tool_count() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut app = App::new("C:/work".into());
+        app.connected();
+        app.started("s1".into());
+        app.on_event_at(
+            &Event { event: String::new(), session: "s1".into(), seq: 1, from: None, data: EventData::SessionStatus { session: status_summary("s1", SessionStatus::Running) } },
+            t0,
+        );
+        app.on_event_at(
+            &Event {
+                event: String::new(),
+                session: "s1".into(),
+                seq: 2,
+                from: None,
+                data: EventData::ToolStart {
+                    tool_id: "ag-1".into(),
+                    name: "agent".into(),
+                    summary: "inspect ledger".into(),
+                    args: serde_json::json!({}),
+                    parent_id: None,
+                },
+            },
+            t0,
+        );
+        app.on_event_at(
+            &Event {
+                event: String::new(),
+                session: "s1".into(),
+                seq: 3,
+                from: None,
+                data: EventData::ToolUpdate { tool_id: "ag-1".into(), tool_count: Some(3) },
+            },
+            t0 + Duration::from_secs(5),
+        );
+        app.on_tick(t0 + Duration::from_secs(14));
+
+        let rows = crate::composer::entries(&app, crate::composer::Tab::Subagents);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].running);
+        assert_eq!(rows[0].status, "Running · 14s · 3 tools");
+
+        app.on_event_at(
+            &Event {
+                event: String::new(),
+                session: "s1".into(),
+                seq: 4,
+                from: None,
+                data: EventData::ToolEnd {
+                    tool_id: "ag-1".into(),
+                    name: "agent".into(),
+                    ok: true,
+                    preview: None,
+                    diff: None,
+                    parent_id: None,
+                    duration_ms: Some(15_000),
+                },
+            },
+            t0 + Duration::from_secs(15),
+        );
+        let rows_after = crate::composer::entries(&app, crate::composer::Tab::Subagents);
+        assert!(!rows_after[0].running);
+        assert_eq!(rows_after[0].status, "");
     }
 }
 
