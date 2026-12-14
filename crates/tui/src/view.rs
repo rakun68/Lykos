@@ -221,7 +221,7 @@ fn session_screen(app: &App, session: &Session, buf: &mut Buffer, pad: u16) -> O
                 tail.rows.push(Row::plain(3, format!("queued: {}", first_line(q)), theme::muted()));
             }
         }
-        // Claude Code's task list under the spinner (`TaskListV2.tsx`), here at the transcript's end: the `todo`
+        // Claude Code's task list under the spinner, here at the transcript's end: the `todo`
         // tool's latest list while any of it is open, unless the sidebar beside shows it or `session.todos.toggle`
         // hid it.
         if app.todo_panel_open() && crate::sidebar::place(app, w) != Some(crate::sidebar::Place::Beside) {

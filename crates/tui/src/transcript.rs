@@ -663,7 +663,7 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
             }
         }
         Item::System(text) => push_wrapped(rows, indent + 3, text, w.saturating_sub(3), theme::muted()),
-        // Claude Code's away summary (`SystemTextMessage.tsx`): dim, after a reference mark.
+        // Claude Code's away summary: dim, after a reference mark.
         Item::Recap(text) => {
             push_wrapped(rows, indent + 3, &format!("※ {}", text.trim()), w.saturating_sub(3), theme::muted());
             rows.push(Row::blank());

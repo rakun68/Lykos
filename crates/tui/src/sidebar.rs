@@ -194,8 +194,8 @@ pub fn content(app: &App, s: &Session) -> Rc<Content> {
     c
 }
 
-/// The rows the todo panel shows: at most 10, fewer on a short screen, none under 11 rows (`TaskListV2.tsx`
-/// `maxDisplay`). Past that the work in progress comes first, then what waits, then what is done, and one row
+/// The rows the todo panel shows: at most 10, fewer on a short screen, none under 11 rows, as in
+/// Claude Code. Past that the work in progress comes first, then what waits, then what is done, and one row
 /// counts what is left out. Dropped items are not shown.
 pub fn panel_rows(todos: &[Todo], screen_h: u16) -> Vec<(char, Status, String)> {
     let max = if screen_h <= 10 { 0 } else { (screen_h as usize).saturating_sub(14).clamp(3, 10) };

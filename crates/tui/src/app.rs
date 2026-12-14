@@ -148,7 +148,7 @@ pub enum Link {
 
 /// OpenCode `component/prompt/index.tsx` (`session.interrupt`): the first Esc arms, a second within 5 s interrupts.
 pub const INTERRUPT_WINDOW: Duration = Duration::from_secs(5);
-/// Esc twice with no turn running counts within this (Claude Code's `DOUBLE_PRESS_TIMEOUT_MS`).
+/// Esc twice with no turn running counts within this, as in Claude Code.
 pub const ESC_TWICE_WINDOW: Duration = Duration::from_millis(800);
 /// OpenCode `context/keymap.tsx`: the leader (ctrl+x) waits 2 s for its second key.
 pub const LEADER_WINDOW: Duration = Duration::from_secs(2);
