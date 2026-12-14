@@ -106,7 +106,7 @@ mod tests {
         };
         let mut m = Mini::default();
         ev(&mut app, status(SessionStatus::Running));
-        ev(&mut app, EventData::MessageUser { text: "go".into() });
+        ev(&mut app, EventData::MessageUser { text: "go".into(), prompt_id: None });
         ev(&mut app, EventData::MessageDelta { text: "line one\n\nline".into(), output_tokens: None });
         let (print, live) = m.take(&app, 40);
         assert_eq!(texts(&print), ["go", "line one"]);
@@ -138,7 +138,7 @@ mod tests {
         };
         let mut m = Mini::default();
         ev(&mut app, status(SessionStatus::Running));
-        ev(&mut app, EventData::MessageUser { text: "go".into() });
+        ev(&mut app, EventData::MessageUser { text: "go".into(), prompt_id: None });
         ev(&mut app, EventData::MessageDelta { text: "went".into(), output_tokens: None });
         ev(&mut app, EventData::TurnEnd);
         ev(&mut app, status(SessionStatus::Idle));
@@ -146,14 +146,14 @@ mod tests {
         // /fork: the parent ends, and the fork's history replaces the transcript while it starts.
         ev(&mut app, status(SessionStatus::Starting));
         ev(&mut app, EventData::TranscriptReset);
-        ev(&mut app, EventData::MessageUser { text: "go".into() });
+        ev(&mut app, EventData::MessageUser { text: "go".into(), prompt_id: None });
         assert_eq!(texts(&m.take(&app, 40).0), Vec::<String>::new());
         ev(&mut app, EventData::MessageDelta { text: "went".into(), output_tokens: None });
         ev(&mut app, EventData::TurnEnd);
         ev(&mut app, EventData::TranscriptReplayed);
         ev(&mut app, status(SessionStatus::Idle));
         assert_eq!(texts(&m.take(&app, 40).0), Vec::<String>::new(), "the history is in the scrollback already");
-        ev(&mut app, EventData::MessageUser { text: "in the fork".into() });
+        ev(&mut app, EventData::MessageUser { text: "in the fork".into(), prompt_id: None });
         assert_eq!(texts(&m.take(&app, 40).0), ["in the fork"]);
     }
 
@@ -170,19 +170,19 @@ mod tests {
         let mut m = Mini::default();
         ev(&mut app, status(SessionStatus::Idle));
         for (q, a) in [("one", "first"), ("two", "second")] {
-            ev(&mut app, EventData::MessageUser { text: q.into() });
+            ev(&mut app, EventData::MessageUser { text: q.into(), prompt_id: None });
             ev(&mut app, EventData::MessageDelta { text: a.into(), output_tokens: None });
             ev(&mut app, EventData::TurnEnd);
         }
         assert_eq!(texts(&m.take(&app, 40).0), ["one", "first", "two", "second"]);
         // /undo in place: the session stays idle, and its history arrives over more than one frame.
         ev(&mut app, EventData::TranscriptReset);
-        ev(&mut app, EventData::MessageUser { text: "one".into() });
+        ev(&mut app, EventData::MessageUser { text: "one".into(), prompt_id: None });
         assert_eq!(texts(&m.take(&app, 40).0), Vec::<String>::new());
         ev(&mut app, EventData::MessageDelta { text: "first".into(), output_tokens: None });
         ev(&mut app, EventData::TurnEnd);
         ev(&mut app, EventData::TranscriptReplayed);
-        ev(&mut app, EventData::MessageUser { text: "three".into() });
+        ev(&mut app, EventData::MessageUser { text: "three".into(), prompt_id: None });
         assert_eq!(texts(&m.take(&app, 40).0), ["three"], "the replay is not printed again, and what follows it is printed");
     }
 
@@ -198,7 +198,7 @@ mod tests {
         };
         let mut m = Mini::default();
         ev(&mut app, status(SessionStatus::Running));
-        ev(&mut app, EventData::MessageUser { text: "go".into() });
+        ev(&mut app, EventData::MessageUser { text: "go".into(), prompt_id: None });
         ev(&mut app, EventData::MessageDelta { text: "half".into(), output_tokens: None });
         ev(&mut app, EventData::MessageFollowup { text: "and this".into() });
         let (print, live) = m.take(&app, 40);

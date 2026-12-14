@@ -223,7 +223,7 @@ export interface RequestData {
 
 export type EventData =
   | { type: "session.status"; session: SessionSummary }
-  | { type: "message.user"; text: string }
+  | { type: "message.user"; text: string; promptId?: string }
   | { type: "message.followup"; text: string }
   | { type: "message.delta"; text: string; outputTokens?: number }
   /** A reply closed: the model that wrote it and how long its turn took, where the stream said. */

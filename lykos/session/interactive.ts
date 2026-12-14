@@ -134,7 +134,7 @@ import { hookFailureNotice } from "../loop/hooks.js";
 import type { JobRegistry } from "../tools/job-runner.js";
 import type { JobWakeQueue } from "./job-wake.js";
 import type { LiveTranscriptRecorder, TranscriptRecorder } from "./live-capture.js";
-import { promptIndex, REWIND_RESTORES, rewindPointLabel, SUMMARIZE_NOTE_PROMPT, type EarlierPrompt, type LiveRewind, type PendingUndos, type RewindableSession, type RewindChoice, type RewindPoint } from "./rewind.js";
+import { promptIndex, promptIndexById, REWIND_RESTORES, rewindPointLabel, SUMMARIZE_NOTE_PROMPT, type EarlierPrompt, type LiveRewind, type PendingUndos, type RewindableSession, type RewindChoice, type RewindPoint } from "./rewind.js";
 import { EFFORT_LEVELS, parseInteractiveInput, S0_HELP, type AgentUi, type AgentUiOptions, type SystemPart } from "../surface/s0.js";
 import type { AsideAnswer } from "./aside.js";
 import { runInteractiveSurface } from "../surface/interactive-surface.js";
@@ -1016,7 +1016,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           return "ok";
         }
         const points = opts.rewind?.points() ?? [];
-        const index = promptIndex(points, parsed.text, parsed.nth);
+        const index = "id" in parsed ? promptIndexById(points, parsed.id) : promptIndex(points, parsed.text, parsed.nth);
         const point = index === undefined ? undefined : points[index];
         if (point?.turn === undefined) {
           say("lykos: that prompt is not in this session's conversation; nothing was changed");
@@ -1140,7 +1140,8 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           say("lykos: revert cannot run while a turn is in flight");
           return "ok";
         }
-        const index = promptIndex(opts.rewind.points(), parsed.text, parsed.nth);
+        const points = opts.rewind.points();
+        const index = "id" in parsed ? promptIndexById(points, parsed.id) : promptIndex(points, parsed.text, parsed.nth);
         if (index === undefined) {
           say("lykos: that prompt is not in this session's conversation; nothing was changed");
           return "ok";
@@ -1476,13 +1477,16 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     delete heldNotices.specialist;
     delete heldNotices.mode;
     delete heldNotices.outputStyle;
-    ui?.writeUser(text, rawText);
+    // T263 / BFR-15: register the prompt as typed (with a stable id) so rewind/fork can target it reliably.
+    const promptId = turnOpts?.automatic === true ? undefined : (opts.rewind?.promptSent(session, rawText) ?? `p_${randomUUID().slice(0, 12)}`);
+    ui?.writeUser(text, rawText, promptId);
     // T53: recorded after the budget guard, because a blocked turn is not a
     // turn — nothing was sent, and a transcript that claimed otherwise would
     // replay a prompt the model never saw.
-    opts.recorder?.userMessage(text, rawText, turnOpts?.automatic === true ? { automatic: true } : undefined);
-    // T263: the prompt as typed, so a rewind can put it back in the input box.
-    if (turnOpts?.automatic !== true) opts.rewind?.promptSent(session, rawText);
+    opts.recorder?.userMessage(text, rawText, {
+      ...(turnOpts?.automatic === true ? { automatic: true } : {}),
+      ...(promptId !== undefined ? { id: promptId } : {}),
+    });
     turnRunning = true;
     // Engine's `prompt()` resolves when the run settles, tools and retries included. Awaiting it here would hold
     // every line typed meanwhile until the turn ended, so a steer would run as a turn of its own: the loop waits

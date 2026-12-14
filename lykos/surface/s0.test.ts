@@ -71,6 +71,8 @@ describe("parseInteractiveInput", () => {
   it("parses a client's message actions: the prompt's text, however many lines, and how many alike come after it", () => {
     assert.deepEqual(parseInteractiveInput("/__rewind 2 fix it\nand test"), { kind: "rewind-to", nth: 2, text: "fix it\nand test" });
     assert.deepEqual(parseInteractiveInput("/__fork 0 go"), { kind: "fork-at", nth: 0, text: "go" });
+    assert.deepEqual(parseInteractiveInput("/__rewind id:p_abc123"), { kind: "rewind-to", id: "p_abc123" });
+    assert.deepEqual(parseInteractiveInput("/__fork id:turn:2"), { kind: "fork-at", id: "turn:2" });
     assert.equal(parseInteractiveInput("/__fork go").kind, "prompt", "no count: not a message action");
   });
 

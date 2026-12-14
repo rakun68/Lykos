@@ -449,7 +449,7 @@ mod tests {
         };
         let events = [
             EventData::SessionStatus { session: summary },
-            EventData::MessageUser { text: "go".into() },
+            EventData::MessageUser { text: "go".into(), prompt_id: None },
             EventData::ToolStart { tool_id: "t1".into(), name: "todo".into(), summary: String::new(), args: serde_json::Value::Null, parent_id: None },
             EventData::ToolEnd { tool_id: "t1".into(), name: "todo".into(), ok: true, preview: Some(LIST.into()), diff: None, parent_id: None, duration_ms: None },
             EventData::ToolStart { tool_id: "t2".into(), name: "edit".into(), summary: String::new(), args: serde_json::Value::Null, parent_id: None },

@@ -3673,20 +3673,32 @@ impl App {
         1 + keymap::GROUPS.len() + keymap::DEFS.len()
     }
 
-    /// Message action `action` on prompt `item`: the session finds the prompt by its text, and by how many prompts
-    /// with the same text came after it (`/__rewind`, `/__fork`).
+    /// Message action `action` on prompt `item`: Revert and Fork target the prompt by its stable `prompt_id`
+    /// (`/__rewind id:<id>`, `/__fork id:<id>`, BFR-15) so steers and automatic job-wake turns never shift the target.
     fn message_action(&mut self, item: usize, action: usize) -> Vec<Action> {
         let Some(s) = self.current() else { return Vec::new() };
         let Some(Item::User(text)) = s.items.get(item) else { return Vec::new() };
         let text = text.clone();
-        let nth = s.items[item + 1..].iter().filter(|i| matches!(i, Item::User(t) if t.trim() == text.trim())).count();
+        let prompt_id = s.prompt_id(item).map(str::to_string);
         match MESSAGE_ACTIONS.get(action).map(|a| a.0) {
-            Some("Revert") => self.command(format!("/__rewind {nth} {text}")),
+            Some("Revert") => match prompt_id {
+                Some(id) => self.command(format!("/__rewind id:{id}")),
+                None => {
+                    self.toast(ToastKind::Error, "Only user prompts can be reverted".into());
+                    Vec::new()
+                }
+            },
             Some("Copy") => {
                 self.toast(ToastKind::Success, "Copied to clipboard".into());
                 vec![Action::Copy(text)]
             }
-            Some("Fork") => self.command(format!("/__fork {nth} {text}")),
+            Some("Fork") => match prompt_id {
+                Some(id) => self.command(format!("/__fork id:{id}")),
+                None => {
+                    self.toast(ToastKind::Error, "Only user prompts can be forked".into());
+                    Vec::new()
+                }
+            },
             _ => Vec::new(),
         }
     }
@@ -5379,7 +5391,7 @@ mod tests {
     #[test]
     fn a_reset_drops_where_the_timeline_jumped() {
         let mut app = idle();
-        event(&mut app, "s1", 2, EventData::MessageUser { text: "first prompt".into() });
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "first prompt".into(), prompt_id: None });
         event(&mut app, "s1", 3, EventData::MessageDelta { text: "answer".into(), output_tokens: None });
         app.jumped.set(Some(7));
         app.jump.set(Some(0));
@@ -5676,7 +5688,7 @@ mod tests {
         let mut app = idle();
         let mut seq = 2;
         for i in 0..n {
-            event(&mut app, "s1", seq, EventData::MessageUser { text: format!("prompt {i}") });
+            event(&mut app, "s1", seq, EventData::MessageUser { text: format!("prompt {i}"), prompt_id: None });
             event(&mut app, "s1", seq + 1, EventData::MessageDelta { text: format!("answer {i}"), output_tokens: None });
             event(&mut app, "s1", seq + 2, EventData::MessageEnd { model: None, duration_ms: None });
             seq += 3;
@@ -5700,7 +5712,7 @@ mod tests {
         event(&mut app, "s1", 32, EventData::TurnEnd);
         assert!(app.scroll > 0);
         // A new prompt is a new block: it brings the end back.
-        event(&mut app, "s1", 33, EventData::MessageUser { text: "next".into() });
+        event(&mut app, "s1", 33, EventData::MessageUser { text: "next".into(), prompt_id: None });
         assert_eq!(app.scroll_now(), 0);
         event(&mut app, "s1", 34, EventData::MessageDelta { text: "an answer".into(), output_tokens: None });
         // More text for the reply already open keeps the place being read.
@@ -5741,7 +5753,7 @@ mod tests {
         let now = Instant::now();
         assert_eq!(app.run("messages.copy", now, 10).unwrap(), Vec::new());
         assert_eq!(said(&app), Some("No assistant messages found"));
-        event(&mut app, "s1", 2, EventData::MessageUser { text: "hi".into() });
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "hi".into(), prompt_id: None });
         event(&mut app, "s1", 3, EventData::MessageDelta { text: "  hello  ".into(), output_tokens: None });
         assert_eq!(app.run("messages.copy", now, 10).unwrap(), vec![Action::Copy("hello".into())]);
         assert_eq!(said(&app), Some("Message copied to clipboard!"));
@@ -5772,7 +5784,7 @@ mod tests {
     #[test]
     fn an_answer_is_drawn_as_markdown_and_a_click_on_its_link_opens_it() {
         let mut app = idle();
-        event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into() });
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into(), prompt_id: None });
         event(&mut app, "s1", 3, EventData::MessageDelta { text: "## Done\nsee **the** [docs](https://example.com) now".into(), output_tokens: None });
         let s: String = draw(&app).cells.iter().map(|c| c.ch).collect();
         assert!(s.contains("Done") && !s.contains("## Done") && s.contains("see the docs now"), "{s}");
@@ -5803,9 +5815,9 @@ mod tests {
     #[test]
     fn a_double_click_or_ctrl_click_on_a_prompt_opens_its_message_actions() {
         let mut app = idle();
-        event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into() });
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into(), prompt_id: Some("p_1".into()) });
         event(&mut app, "s1", 3, EventData::MessageDelta { text: "done".into(), output_tokens: None });
-        event(&mut app, "s1", 4, EventData::MessageUser { text: "go".into() });
+        event(&mut app, "s1", 4, EventData::MessageUser { text: "go".into(), prompt_id: Some("p_2".into()) });
         draw(&app);
         let lay = app.laid.borrow().clone().unwrap();
         let f = app.frame.get().unwrap();
@@ -5821,20 +5833,37 @@ mod tests {
         assert_eq!(app.dialog, Some(Dialog::Message { item: 0, selected: 0 }));
         let s: String = draw(&app).cells.iter().map(|c| c.ch).collect();
         assert!(s.contains("Message actions") && s.contains("Revert") && s.contains("Copy") && s.contains("Fork"), "{s}");
-        // Revert names the prompt by its text and the one alike after it.
-        assert_eq!(sent(&press(&mut app, key(KeyCode::Enter))), ["/__rewind 1 go"]);
+        // BFR-15: Revert and Fork target the prompt by its stable id, not by text + count.
+        assert_eq!(sent(&press(&mut app, key(KeyCode::Enter))), ["/__rewind id:p_1"]);
         app.on_mouse(MouseEvent { modifiers: KeyModifiers::CONTROL, ..at }, t + Duration::from_secs(5));
         press(&mut app, key(KeyCode::Down));
         assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Copy("go".into())]);
         app.on_mouse(MouseEvent { modifiers: KeyModifiers::CONTROL, ..at }, t + Duration::from_secs(9));
         press(&mut app, key(KeyCode::Up));
-        assert_eq!(sent(&press(&mut app, key(KeyCode::Enter))), ["/__fork 1 go"]);
+        assert_eq!(sent(&press(&mut app, key(KeyCode::Enter))), ["/__fork id:p_1"]);
+    }
+
+    #[test]
+    fn bfr15_revert_and_fork_use_stable_prompt_id_and_ignore_steers_and_job_wakes() {
+        let mut app = idle();
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "continue".into(), prompt_id: Some("p_first".into()) });
+        event(&mut app, "s1", 3, EventData::MessageUser { text: "continue".into(), prompt_id: None }); // steer
+        event(&mut app, "s1", 4, EventData::MessageUser { text: "job exited".into(), prompt_id: None }); // job-wake
+        event(&mut app, "s1", 5, EventData::MessageUser { text: "continue".into(), prompt_id: Some("p_second".into()) });
+        // Reverting the second prompt targets p_second even though a steer had the same text.
+        assert_eq!(sent(&app.message_action(3, 0)), ["/__rewind id:p_second"]);
+        // Forking the first prompt targets p_first.
+        assert_eq!(sent(&app.message_action(0, 2)), ["/__fork id:p_first"]);
+        // Steer and job-wake items (prompt_id: None) refuse Revert and Fork, while Copy still works.
+        assert!(sent(&app.message_action(1, 0)).is_empty());
+        assert!(sent(&app.message_action(2, 2)).is_empty());
+        assert_eq!(app.message_action(1, 1), vec![Action::Copy("continue".into())]);
     }
 
     #[test]
     fn a_click_opens_a_group_and_a_drag_selects_and_copies() {
         let mut app = idle();
-        event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into() });
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into(), prompt_id: None });
         event(&mut app, "s1", 3, EventData::ToolStart { tool_id: "t1".into(), name: "bash".into(), summary: "ls".into(), args: Value::Null, parent_id: None });
         event(&mut app, "s1", 4, EventData::ToolEnd { tool_id: "t1".into(), name: "bash".into(), ok: true, preview: None, diff: None, parent_id: None, duration_ms: None });
         event(&mut app, "s1", 5, EventData::MessageDelta { text: "done here".into(), output_tokens: None });
@@ -5878,7 +5907,7 @@ mod tests {
         let mut app = idle();
         app.prefs.verbosity = crate::transcript::Verbosity::Medium;
         let out = (1..=8).map(|n| format!("out-{n}")).collect::<Vec<_>>().join("\n");
-        event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into() });
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into(), prompt_id: None });
         event(&mut app, "s1", 3, EventData::ToolStart { tool_id: "t1".into(), name: "bash".into(), summary: "seq 8".into(), args: Value::Null, parent_id: None });
         event(&mut app, "s1", 4, EventData::ToolEnd { tool_id: "t1".into(), name: "bash".into(), ok: true, preview: Some(out), diff: None, parent_id: None, duration_ms: None });
         event(&mut app, "s1", 5, EventData::MessageDelta { text: "done".into(), output_tokens: None });
@@ -5910,9 +5939,9 @@ mod tests {
     #[test]
     fn the_timeline_jumps_to_a_prompt_and_copy_export_and_the_worktrees_ask_the_server() {
         let mut app = idle();
-        event(&mut app, "s1", 2, EventData::MessageUser { text: "first prompt".into() });
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "first prompt".into(), prompt_id: None });
         event(&mut app, "s1", 3, EventData::MessageDelta { text: "answer".into(), output_tokens: None });
-        event(&mut app, "s1", 4, EventData::MessageUser { text: "second prompt".into() });
+        event(&mut app, "s1", 4, EventData::MessageUser { text: "second prompt".into(), prompt_id: None });
         press(&mut app, ctrl('x'));
         press(&mut app, key(KeyCode::Char('g')));
         let titles: Vec<String> = app.timeline_rows("").into_iter().map(|r| r.title).collect();

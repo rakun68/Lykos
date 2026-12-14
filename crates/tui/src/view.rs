@@ -1842,7 +1842,7 @@ mod tests {
         };
         send(&mut app, EventData::SessionStatus { session: summary });
         for t in ["first question", "second question"] {
-            send(&mut app, EventData::MessageUser { text: t.into() });
+            send(&mut app, EventData::MessageUser { text: t.into(), prompt_id: None });
             send(&mut app, EventData::MessageDelta { text: format!("answer to {t}"), output_tokens: None });
             send(&mut app, EventData::TurnEnd);
         }
@@ -1851,10 +1851,10 @@ mod tests {
         assert!(screen(&buf).contains("second question"));
         // The fork was cut before the second prompt: its history is the first turn, as long a list as before.
         send(&mut app, EventData::TranscriptReset);
-        send(&mut app, EventData::MessageUser { text: "first question".into() });
+        send(&mut app, EventData::MessageUser { text: "first question".into(), prompt_id: None });
         send(&mut app, EventData::MessageDelta { text: "answer to first question".into(), output_tokens: None });
         send(&mut app, EventData::TurnEnd);
-        send(&mut app, EventData::MessageUser { text: "forked question".into() });
+        send(&mut app, EventData::MessageUser { text: "forked question".into(), prompt_id: None });
         let mut buf = Buffer::new(100, 30);
         draw(&app, &mut buf);
         let s = screen(&buf);
@@ -1927,7 +1927,7 @@ mod tests {
         };
         let events = [
             EventData::SessionStatus { session: summary },
-            EventData::MessageUser { text: "Fix it".into() },
+            EventData::MessageUser { text: "Fix it".into(), prompt_id: None },
             EventData::MessageDelta { text: "On it.".into(), output_tokens: None },
             EventData::ToolStart { tool_id: "t1".into(), name: "read".into(), summary: "src/main.rs".into(), args: serde_json::Value::Null, parent_id: None },
             EventData::Usage {
@@ -2534,7 +2534,7 @@ mod tests {
         };
 
         ev(&mut app, t0, EventData::SessionStatus { session: status_summary("s1", SessionStatus::Running) });
-        ev(&mut app, t0, EventData::MessageUser { text: "go".into() });
+        ev(&mut app, t0, EventData::MessageUser { text: "go".into(), prompt_id: None });
         assert!(footer(&app).contains("0s"), "starts at 0s: {}", footer(&app));
 
         app.on_tick(t0 + Duration::from_secs(12));
@@ -2597,7 +2597,7 @@ mod tests {
 
         // Turn 1: provider sends no mid-stream usage -> client estimate marked with `~` (4 chars/token).
         ev(&mut app, t0, EventData::SessionStatus { session: status_summary("s1", SessionStatus::Running) });
-        ev(&mut app, t0, EventData::MessageUser { text: "go".into() });
+        ev(&mut app, t0, EventData::MessageUser { text: "go".into(), prompt_id: None });
         assert!(!footer(&app).contains("tokens"), "no token count before streaming starts: {}", footer(&app));
         ev(&mut app, t0 + Duration::from_secs(3), EventData::ThinkingDelta { text: "a".repeat(800), output_tokens: None });
         ev(&mut app, t0 + Duration::from_secs(5), EventData::MessageDelta { text: "b".repeat(4000), output_tokens: None });
@@ -2620,7 +2620,7 @@ mod tests {
         // Turn 2: provider sends real mid-stream usage -> shown unmarked (no `~`).
         let t1 = t0 + Duration::from_secs(10);
         ev(&mut app, t1, EventData::SessionStatus { session: status_summary("s1", SessionStatus::Running) });
-        ev(&mut app, t1, EventData::MessageUser { text: "next".into() });
+        ev(&mut app, t1, EventData::MessageUser { text: "next".into(), prompt_id: None });
         ev(&mut app, t1 + Duration::from_secs(2), EventData::MessageDelta { text: "hi".into(), output_tokens: Some(1200) });
         let f2 = footer(&app);
         assert!(f2.contains("↓ 1.2k tokens") && !f2.contains("~1.2k") && f2.contains("2s"), "real count has no ~ mark: {f2:?}");
@@ -2635,12 +2635,12 @@ mod tests {
         app.connected();
         app.started("a".into());
         app.on_event_at(&Event { event: String::new(), session: "a".into(), seq: 1, from: None, data: EventData::SessionStatus { session: status_summary("a", SessionStatus::Running) } }, t0);
-        app.on_event_at(&Event { event: String::new(), session: "a".into(), seq: 2, from: None, data: EventData::MessageUser { text: "task a".into() } }, t0);
+        app.on_event_at(&Event { event: String::new(), session: "a".into(), seq: 2, from: None, data: EventData::MessageUser { text: "task a".into(), prompt_id: None } }, t0);
         app.on_event_at(&Event { event: String::new(), session: "a".into(), seq: 3, from: None, data: EventData::MessageDelta { text: "x".into(), output_tokens: Some(300) } }, t0 + Duration::from_secs(5));
 
         app.started("b".into());
         app.on_event_at(&Event { event: String::new(), session: "b".into(), seq: 1, from: None, data: EventData::SessionStatus { session: status_summary("b", SessionStatus::Running) } }, t0 + Duration::from_secs(20));
-        app.on_event_at(&Event { event: String::new(), session: "b".into(), seq: 2, from: None, data: EventData::MessageUser { text: "task b".into() } }, t0 + Duration::from_secs(20));
+        app.on_event_at(&Event { event: String::new(), session: "b".into(), seq: 2, from: None, data: EventData::MessageUser { text: "task b".into(), prompt_id: None } }, t0 + Duration::from_secs(20));
         app.on_event_at(&Event { event: String::new(), session: "b".into(), seq: 3, from: None, data: EventData::MessageDelta { text: "y".repeat(160), output_tokens: None } }, t0 + Duration::from_secs(25));
 
         let footer = |app: &App| {
@@ -2669,7 +2669,7 @@ mod tests {
         app.connected();
         app.started("s1".into());
         app.on_event_at(&Event { event: String::new(), session: "s1".into(), seq: 1, from: None, data: EventData::SessionStatus { session: status_summary("s1", SessionStatus::Running) } }, t0);
-        app.on_event_at(&Event { event: String::new(), session: "s1".into(), seq: 2, from: None, data: EventData::MessageUser { text: "go".into() } }, t0);
+        app.on_event_at(&Event { event: String::new(), session: "s1".into(), seq: 2, from: None, data: EventData::MessageUser { text: "go".into(), prompt_id: None } }, t0);
         app.on_event_at(&Event { event: String::new(), session: "s1".into(), seq: 3, from: None, data: EventData::MessageDelta { text: "z".repeat(400), output_tokens: None } }, t0 + Duration::from_secs(12));
         let h = mini_height(&app, 120, 24, 0);
         let mut buf = Buffer::new(120, h);

@@ -348,8 +348,12 @@ pub struct DiffData {
 pub enum EventData {
     #[serde(rename = "session.status")]
     SessionStatus { session: SessionSummary },
-    #[serde(rename = "message.user")]
-    MessageUser { text: String },
+    #[serde(rename = "message.user", rename_all = "camelCase")]
+    MessageUser {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_id: Option<String>,
+    },
     #[serde(rename = "message.followup")]
     MessageFollowup { text: String },
     #[serde(rename = "message.delta", rename_all = "camelCase")]

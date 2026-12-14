@@ -174,11 +174,12 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
     this.writer.append(event);
   }
 
-  userMessage(text: string, typed?: string, opts?: { automatic?: boolean }): void {
+  userMessage(text: string, typed?: string, opts?: { automatic?: boolean; id?: string }): void {
     this.append({
       kind: "user_message",
       text,
       ...(typed !== undefined && typed !== text ? { typed } : {}),
+      ...(opts?.id !== undefined ? { id: opts.id } : {}),
       ...(opts?.automatic === true ? { automatic: true as const } : {}),
     });
   }

@@ -754,7 +754,7 @@ fn bench(app: &mut App, term: &mut Terminal<io::Stdout>) {
         summary.status = SessionStatus::Idle;
         push(app, EventData::SessionStatus { session: summary });
         for i in 0..messages / 2 {
-            push(app, EventData::MessageUser { text: format!("Question {i}: where does the time go in frame {i}?") });
+            push(app, EventData::MessageUser { text: format!("Question {i}: where does the time go in frame {i}?"), prompt_id: None });
             push(app, EventData::MessageDelta { text: format!("Answer {i}: the frame is drawn into a buffer of cells, diffed against the last one, and written once."), output_tokens: None });
             push(app, EventData::MessageEnd { model: None, duration_ms: None });
         }
@@ -811,7 +811,7 @@ fn bench(app: &mut App, term: &mut Terminal<io::Stdout>) {
         return;
     }
     push(app, EventData::SessionStatus { session: summary });
-    push(app, EventData::MessageUser { text: "Explain the renderer and show where each frame's time goes.".into() });
+    push(app, EventData::MessageUser { text: "Explain the renderer and show where each frame's time goes.".into(), prompt_id: None });
     let words = ["the", "frame", "is", "drawn", "into", "a", "buffer", "of", "cells,", "diffed", "against", "the", "last,", "and", "written", "once."];
     let mut times = Vec::with_capacity(frames);
     for i in 0..frames {

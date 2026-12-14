@@ -49,6 +49,7 @@
 // Past a rebuild the chain is the transcript's (`pendingUndos`): the redo event
 // is written and the session rebuilt, since the active branch honours it.
 
+import { randomUUID } from "node:crypto";
 import { createCheckpoint, restoreCheckpointByHash, shortHash } from "../loop/checkpoint.js";
 import type { TranscriptRecord } from "./replay.js";
 import type { RedoEvent, RewindEvent } from "./transcript.js";
@@ -117,6 +118,8 @@ export interface RewindRecorder {
 
 /** One earlier prompt the picker offers. */
 export interface RewindPoint {
+  /** BFR-15: stable prompt id for message-action revert and fork. */
+  id?: string;
   /** The prompt as the person typed it — what goes back in the input box. */
   text: string;
   /** The session-wide turn it started; undefined if no turn started. */
@@ -153,6 +156,8 @@ interface UndoRecord {
 
 /** T264: a prompt from before this process, as the transcript's active branch has it. */
 export interface EarlierPrompt {
+  /** BFR-15: stable prompt id (`r.id` when recorded, else `turn:<turn>` for older transcripts). */
+  id?: string;
   text: string;
   /** The session-wide turn it started. */
   turn: number;
@@ -212,11 +217,13 @@ export class LiveRewind {
     this.turnBefore = plan.firstTurn !== undefined && plan.firstTurn > 0 ? plan.firstTurn - 1 : undefined;
   }
 
-  /** The loop, just before it sends a prompt the person typed. */
-  promptSent(session: RewindableSession, text: string): void {
+  /** The loop, just before it sends a prompt the person typed. Returns the stable prompt id assigned to it. */
+  promptSent(session: RewindableSession, text: string, id?: string): string {
+    const promptId = id ?? `p_${randomUUID().slice(0, 12)}`;
     this.undos = [];
     this.undosBefore = undefined;
-    this.prompts.push({ text, turn: undefined, leafBefore: session.sessionManager?.getLeafId(), checkpoint: undefined });
+    this.prompts.push({ id: promptId, text, turn: undefined, leafBefore: session.sessionManager?.getLeafId(), checkpoint: undefined });
+    return promptId;
   }
 
   /** T265: told of each summarizer call a summarize makes. Returns the unsubscribe. */
@@ -227,7 +234,7 @@ export class LiveRewind {
 
   /** The prompts still on the conversation, oldest first: T264's from before this process, then its own. */
   points(): readonly RewindPoint[] {
-    return [...this.earlier, ...this.prompts].map(({ text, turn }) => ({ text, turn }));
+    return [...this.earlier, ...this.prompts].map(({ id, text, turn }) => ({ ...(id !== undefined ? { id } : {}), text, turn }));
   }
 
   /** True when a redo has pending undos to restore. */
@@ -540,15 +547,29 @@ export function earlierPrompts(branch: readonly TranscriptRecord[]): EarlierProm
     if (r.kind === "turn_start") latest.set(r.turn, i);
   });
   const out: EarlierPrompt[] = [];
-  let pending: string | undefined;
+  let pending: { text: string; id?: string } | undefined;
   branch.forEach((r, i) => {
-    if (r.kind === "user_message") pending = r.automatic === true ? undefined : (r.typed ?? r.text);
-    else if (r.kind === "turn_start" && pending !== undefined) {
-      if (latest.get(r.turn) === i) out.push({ text: pending, turn: r.turn, ...(r.checkpoint !== undefined ? { checkpoint: r.checkpoint } : {}) });
+    if (r.kind === "user_message") {
+      pending = r.automatic === true ? undefined : { text: r.typed ?? r.text, ...(r.id !== undefined ? { id: r.id } : {}) };
+    } else if (r.kind === "turn_start" && pending !== undefined) {
+      if (latest.get(r.turn) === i) {
+        out.push({
+          id: pending.id ?? `turn:${r.turn}`,
+          text: pending.text,
+          turn: r.turn,
+          ...(r.checkpoint !== undefined ? { checkpoint: r.checkpoint } : {}),
+        });
+      }
       pending = undefined;
     }
   });
   return out;
+}
+
+/** BFR-15: the index in `points` of the prompt with stable id `id`, or undefined when none matches. */
+export function promptIndexById(points: readonly RewindPoint[], id: string): number | undefined {
+  const index = points.findIndex((p) => p.id === id);
+  return index === -1 ? undefined : index;
 }
 
 /**

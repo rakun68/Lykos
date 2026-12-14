@@ -163,9 +163,9 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
     get streamed() {
       return streamed;
     },
-    writeUser(text, typed) {
+    writeUser(text, typed, promptId) {
       assistantOpen = false;
-      hooks.emit({ type: "message.user", text: typed ?? text });
+      hooks.emit({ type: "message.user", text: typed ?? text, ...(promptId !== undefined ? { promptId } : {}) });
     },
     endTurn() {
       if (assistantOpen) hooks.emit({ type: "message.end" });
