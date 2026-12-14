@@ -66,7 +66,7 @@ import {
 } from "../gate/modes.js";
 import { loadPermissions, rememberAllow, rememberMode, type PermissionsOptions } from "../gate/permissions.js";
 import { runPermissionsCommand } from "../gate/permissions-command.js";
-import { setSkillCommands, skillPrompt } from "../surface/commands.js";
+import { initPrompt, setSkillCommands, skillPrompt } from "../surface/commands.js";
 import { nestSessions, type SessionListRow } from "./listing.js";
 import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -116,6 +116,7 @@ import {
   subscribeStandaloneUsage,
   type BootedStandaloneSession,
   type PriorSessionUsage,
+  type ImageAttachment,
   type StandaloneSessionState,
 } from "./session.js";
 import {
@@ -243,6 +244,8 @@ export interface LineSource {
    * source with no input box (readline), where the loop prints the text instead.
    */
   prefill?(text: string): void;
+  /** Clipboard images attached to the line most recently returned by `next()`. */
+  takeImages?(): ImageAttachment[];
 }
 
 /**
@@ -428,10 +431,13 @@ export interface RunInteractiveLoopOpts {
   /** T217: Drains a pending output-style-switch notice and style text to prepend to next turn. */
   takeOutputStyleNotice?: () => string | undefined;
   /**
-   * The images a typed prompt's `@path` mentions name, sent as image input with it, and what kept any from being
-   * attached, said to the person. Absent: mentions stay paths.
+   * The images a typed prompt's `@path` mentions or clipboard chips name, sent as image input with it, and what kept
+   * any from being attached, said to the person. When `refused` is set, the turn is refused and never sent to the model.
    */
-  attachImages?: (text: string) => Promise<{ images: Array<{ type: "image"; mimeType: string; data: string }>; problems: string[] }>;
+  attachImages?: (
+    text: string,
+    inline?: readonly ImageAttachment[],
+  ) => Promise<{ images: Array<{ type: "image"; mimeType: string; data: string }>; problems: string[]; refused?: string }>;
   /**
    * T131: the interaction mode, owned by whichever surface is driving. Both
    * the append-only and full-screen paths share this loop, and only one of
@@ -970,7 +976,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
   }
 
   async function handleOwned(
-    parsed: Exclude<ReturnType<typeof parseInteractiveInput>, { kind: "prompt" } | { kind: "empty" } | { kind: "continue" }>,
+    parsed: Exclude<ReturnType<typeof parseInteractiveInput>, { kind: "prompt" } | { kind: "empty" } | { kind: "continue" } | { kind: "init" }>,
   ): Promise<"exit" | "ok"> {
     // P5 #58: a command's answer goes where the surface shows answers; the line surface keeps it in the transcript.
     const say = (text: string, parts?: readonly SystemPart[]): void => {
@@ -980,6 +986,11 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     switch (parsed.kind) {
       case "exit":
         return "exit";
+      case "unknown-command": {
+        const hint = parsed.suggestions.length > 0 ? ` — did you mean ${parsed.suggestions.join(", ")}?` : "";
+        chrome(`Unknown command ${parsed.command}${hint}`);
+        return "ok";
+      }
       case "help":
         say(S0_HELP);
         return "ok";
@@ -1481,6 +1492,16 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
       if (outputStyleNotice !== undefined) heldNotices.outputStyle = outputStyleNotice;
       return false;
     }
+    const inline = turnOpts?.automatic === true ? [] : (lineSource.takeImages?.() ?? []);
+    const attached = turnOpts?.automatic === true || opts.attachImages === undefined ? undefined : await opts.attachImages(rawText, inline);
+    for (const problem of attached?.problems ?? []) chrome(`lykos: ${problem}`);
+    if (attached?.refused !== undefined) {
+      if (specialistNotice !== undefined) heldNotices.specialist = specialistNotice;
+      if (modeNotice !== undefined) heldNotices.mode = modeNotice;
+      if (outputStyleNotice !== undefined) heldNotices.outputStyle = outputStyleNotice;
+      chrome(`lykos: ${attached.refused}`);
+      return false;
+    }
     delete heldNotices.specialist;
     delete heldNotices.mode;
     delete heldNotices.outputStyle;
@@ -1498,8 +1519,6 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     // Engine's `prompt()` resolves when the run settles, tools and retries included. Awaiting it here would hold
     // every line typed meanwhile until the turn ended, so a steer would run as a turn of its own: the loop waits
     // only for the run to start, and the steering race below runs while it works.
-    const attached = turnOpts?.automatic === true || opts.attachImages === undefined ? undefined : await opts.attachImages(rawText);
-    for (const problem of attached?.problems ?? []) chrome(`lykos: ${problem}`);
     let markStarted!: () => void;
     const started = new Promise<void>((resolve) => (markStarted = resolve));
     const run = session.prompt(text, {
@@ -1626,7 +1645,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         runState = "done";
         break;
       }
-      if (parsed.kind !== "prompt" && parsed.kind !== "followup" && parsed.kind !== "bash" && parsed.kind !== "skill") {
+      if (parsed.kind !== "prompt" && parsed.kind !== "followup" && parsed.kind !== "bash" && parsed.kind !== "skill" && parsed.kind !== "init") {
         const owned = await handleOwned(parsed);
         if (owned === "exit") {
           runState = "done";
@@ -1644,6 +1663,9 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         // the model as prose and nothing loaded the skill at all.
         promptText = skillPrompt(parsed.skill, parsed.args);
         chrome(`skill: ${parsed.skill}`);
+      } else if (parsed.kind === "init") {
+        promptText = initPrompt(parsed.args);
+        chrome("lykos: /init — inspecting project to create or update AGENTS.md");
       } else if (parsed.kind === "followup") {
         promptText = parsed.text;
         if (!promptText) {
@@ -1699,14 +1721,14 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           state.humanInterventions += 1;
           continue;
         }
-        if (mid.kind !== "prompt" && mid.kind !== "bash" && mid.kind !== "continue") {
+        if (mid.kind !== "prompt" && mid.kind !== "bash" && mid.kind !== "continue" && mid.kind !== "init") {
           if ((await handleOwned(mid)) === "exit") {
             endRequested = true;
             break;
           }
           continue;
         }
-        const steerText = mid.kind === "prompt" ? mid.text : raced.line.trim();
+        const steerText = mid.kind === "prompt" ? mid.text : mid.kind === "init" ? initPrompt(mid.args) : raced.line.trim();
         if (steerText.length === 0) continue;
         // T34.3: a line arriving while the turn is running is a steer, not a
         // new prompt — but it was never shown anywhere before this, which

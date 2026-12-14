@@ -124,6 +124,8 @@ export const BUILTIN_COMMANDS: readonly CommandSpec[] = [
     args: ["mode", "outside", "dir", "revoke"],
     source: "builtin",
   },
+  { name: "/add-dir", costClass: "local", description: "alias of /permissions dir add <path>", source: "builtin" },
+  { name: "/init", costClass: "costed", description: "create or update AGENTS.md for this project", source: "builtin" },
   { name: "/resume", costClass: "local", description: "continue an earlier session", source: "builtin" },
   // T266: ends this session and continues in a copy of it, a new session row.
   { name: "/fork", costClass: "local", description: "continue in a copy of this session; this one is kept as it is", source: "builtin" },
@@ -162,6 +164,7 @@ export const BUILTIN_COMMANDS: readonly CommandSpec[] = [
     source: "builtin",
   },
   { name: "/new", costClass: "refused", description: "refused — would rewrite the cache prefix", source: "builtin" },
+  { name: "/clear", costClass: "refused", description: "alias of /new — start a new session", source: "builtin" },
 ];
 
 /** Classification-only rows: never `/`-completion candidates, but `/help` and the cost legend describe them. */
@@ -448,4 +451,63 @@ export function isOwnedName(word: string): boolean {
   if (resolveSkillName(word) !== undefined) return true;
   if (resolveExtensionCommandName(word) !== undefined) return true;
   return resolvePiCommandName(word) !== undefined;
+}
+
+/**
+ * Whether `word` (without its leading `/`) looks like a slash command rather than a filesystem path (`/usr/bin`)
+ * or an internal protocol command (`/__fork`).
+ */
+export function isCommandWord(word: string): boolean {
+  return /^[A-Za-z][A-Za-z0-9_:-]*$/.test(word);
+}
+
+function editDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0]!;
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const tmp = dp[j]!;
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j]! + 1, dp[j - 1]! + 1, prev + cost);
+      prev = tmp;
+    }
+  }
+  return dp[n]!;
+}
+
+/** Closest known slash commands to a mistyped `word` (without leading `/`), for "Unknown command /word". */
+export function closestCommands(word: string, limit = 3): string[] {
+  const q = word.toLowerCase();
+  if (q.length === 0) return [];
+  const maxDist = Math.max(2, Math.floor(q.length / 2));
+  const seen = new Set<string>();
+  const scored: Array<{ name: string; score: number }> = [];
+  for (const c of allCommands()) {
+    const key = c.name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const bare = key.slice(1);
+    const d = editDistance(q, bare);
+    const prefix = bare.startsWith(q) || q.startsWith(bare);
+    if (prefix || d <= maxDist) {
+      scored.push({ name: c.name, score: (prefix ? 0 : 10) + d });
+    }
+  }
+  scored.sort((a, b) => a.score - b.score || a.name.localeCompare(b.name));
+  return scored.slice(0, limit).map((s) => s.name);
+}
+
+/** The prompt sent for `/init`: inspect the project and create or update `AGENTS.md`. */
+export function initPrompt(args: string): string {
+  const extra = args.trim().length > 0 ? `\n\nAdditional instructions: ${args.trim()}` : "";
+  return (
+    "Inspect this repository and create or update `AGENTS.md` at the project root so future coding sessions can work effectively here. " +
+    "Read existing manifests, README, build/test scripts, and any existing `AGENTS.md` first. " +
+    "Keep `AGENTS.md` concise and factual: project overview, exact build/lint/test commands, directory layout, key architectural conventions, and known pitfalls. " +
+    "Do not invent commands or facts you did not verify from the files." +
+    extra
+  );
 }

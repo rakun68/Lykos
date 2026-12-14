@@ -12,7 +12,7 @@ import { createTwoFilesPatch } from "diff";
 import { projectIdForCwd, TerminalApprovalGate, type ApprovalRequest } from "../gate/approval.js";
 import { holdGitAnswers, resolveProject } from "../session/identity.js";
 import { alwaysOption, type InteractionMode } from "../gate/modes.js";
-import { resolveApprovalGate } from "../session/session.js";
+import { resolveApprovalGate, type ImageAttachment } from "../session/session.js";
 import type { ForkAt, InteractiveHandle, LaunchResult, LineSource, ResumePlan, ResumeRunner } from "../session/interactive.js";
 import { defaultLedgerPath } from "../ledger/ledger.js";
 import { TerminalAsk, type AskRequest } from "../tools/ask.js";
@@ -29,7 +29,7 @@ import type { JobRegistry } from "../tools/job-runner.js";
 /** What the server sends a session child. */
 export type ToChild =
   | { kind: "start"; params: ChildStartParams }
-  | { kind: "prompt"; text: string }
+  | { kind: "prompt"; text: string; images?: ImageAttachment[] }
   | { kind: "interrupt" }
   | { kind: "answer"; requestId: string; answer: string }
   | { kind: "aside"; id: string; text: string }
@@ -70,8 +70,9 @@ class QueuedLines implements LineSource {
   readonly live = true;
   /** The client's input box sends whole prompts: a prompt ending in `\` (a Windows path) is sent, not held. */
   readonly whole = true;
-  private readonly lines: string[] = [];
+  private readonly lines: Array<{ text: string; images?: ImageAttachment[] }> = [];
   private readonly waiting: Array<(line: string | null) => void> = [];
+  private lastImages: ImageAttachment[] = [];
   private closed = false;
   /** The client closed the session: no successor reads from this source again. */
   private ended = false;
@@ -83,10 +84,20 @@ class QueuedLines implements LineSource {
     this.onPrefill(text);
   }
 
-  push(line: string): void {
+  push(line: string, images?: ImageAttachment[]): void {
     const w = this.waiting.shift();
-    if (w) w(line);
-    else this.lines.push(line);
+    if (w) {
+      this.lastImages = images !== undefined ? [...images] : [];
+      w(line);
+    } else {
+      this.lines.push(images !== undefined ? { text: line, images } : { text: line });
+    }
+  }
+
+  takeImages(): ImageAttachment[] {
+    const out = this.lastImages;
+    this.lastImages = [];
+    return out;
   }
 
   /** Set once the child can open requests: a secret is asked as a request the client masks. */
@@ -106,7 +117,11 @@ class QueuedLines implements LineSource {
   next(): Promise<string | null> {
     // Once the client closed the session, what it typed before is not run: not by this session, not by a successor.
     if (this.ended) return Promise.resolve(null);
-    if (this.lines.length > 0) return Promise.resolve(this.lines.shift()!);
+    if (this.lines.length > 0) {
+      const next = this.lines.shift()!;
+      this.lastImages = next.images !== undefined ? [...next.images] : [];
+      return Promise.resolve(next.text);
+    }
     if (this.closed) return Promise.resolve(null);
     return new Promise((resolve) => this.waiting.push(resolve));
   }
@@ -247,7 +262,7 @@ export async function runSessionChild(
   receive((msg) => {
     switch (msg.kind) {
       case "prompt":
-        lines.push(msg.text);
+        lines.push(msg.text, msg.images);
         break;
       case "interrupt":
         handle?.interrupt();

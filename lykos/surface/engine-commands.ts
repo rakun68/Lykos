@@ -20,6 +20,8 @@ export interface EngineCommandSource {
         sourceInfo?: { path?: string; source?: string };
       }>;
     };
+    /** Engine prompt templates: typed as `/name`, expanded by the engine's prompt path. */
+    promptTemplates?: ReadonlyArray<{ name: string; description?: string }>;
   };
 }
 
@@ -33,11 +35,21 @@ export function piExtensionName(sourceInfo: { path?: string; source?: string } |
 
 export function engineCommandsOf(booted: EngineCommandSource): EngineCommandSpec[] {
   const commands = booted.session.extensionRunner?.getRegisteredCommands() ?? [];
-  return commands.map((c) => ({
-    name: c.invocationName ?? c.name,
-    description: c.description ?? "",
-    extension: piExtensionName(c.sourceInfo),
-  }));
+  const templates = booted.session.promptTemplates ?? [];
+  return [
+    ...commands.map((c) => ({
+      name: c.invocationName ?? c.name,
+      description: c.description ?? "",
+      extension: piExtensionName(c.sourceInfo),
+    })),
+    // A prompt template is sent as text and expanded by the engine, the same path as an extension's command, so
+    // it is a known word: never refused as an unknown command, and offered on Tab.
+    ...templates.map((t) => ({
+      name: t.name,
+      description: t.description !== undefined && t.description.length > 0 ? t.description : "prompt template",
+      extension: "prompt template",
+    })),
+  ];
 }
 
 /** Registers this session's engine-extension commands and returns every conflict to report, one line each. */

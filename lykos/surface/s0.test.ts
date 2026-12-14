@@ -6,6 +6,8 @@ import type { StandaloneSessionState } from "../session/session.js";
 import { resolveTheme } from "./theme/resolve.js";
 import { createAgentUi, parseInteractiveInput, piContextFraction, previewResult, runFromSessionState, type StreamEvent } from "./s0.js";
 import { contextSegment } from "./renderers/line.js";
+import { setEngineExtensionCommands } from "./commands.js";
+import { engineCommandsOf } from "./engine-commands.js";
 
 function freshState(): StandaloneSessionState {
   return {
@@ -44,7 +46,7 @@ function freshState(): StandaloneSessionState {
 }
 
 describe("parseInteractiveInput", () => {
-  it("maps Engine-shaped commands to owned actions and leaves unknown /foo as a prompt", () => {
+  it("maps Engine-shaped commands to owned actions, catches unknown /word, and leaves paths as prompts", () => {
     assert.equal(parseInteractiveInput("").kind, "empty");
     assert.equal(parseInteractiveInput("/exit").kind, "exit");
     assert.equal(parseInteractiveInput("/quit").kind, "exit");
@@ -54,9 +56,29 @@ describe("parseInteractiveInput", () => {
     assert.equal(parseInteractiveInput("/specialist").kind, "specialist-list");
     assert.equal(parseInteractiveInput("/specialist budget").kind, "specialist-switch");
     assert.equal(parseInteractiveInput("/model").kind, "refuse-model");
+    assert.equal(parseInteractiveInput("/clear").kind, "refuse-model");
+    assert.deepEqual(parseInteractiveInput("/init"), { kind: "init", args: "" });
+    assert.deepEqual(parseInteractiveInput("/add-dir /tmp/extra"), { kind: "permissions", args: "dir add /tmp/extra" });
     assert.equal(parseInteractiveInput("hello").kind, "prompt");
-    const skill = parseInteractiveInput("/skill:review");
-    assert.equal(skill.kind, "prompt");
+    // GAP-19: an unknown /word is caught with closest matches; a path like /usr/bin stays a prompt.
+    const unknownSkill = parseInteractiveInput("/skill:review");
+    assert.equal(unknownSkill.kind, "unknown-command");
+    const typo = parseInteractiveInput("/modle");
+    assert.equal(typo.kind, "unknown-command");
+    if (typo.kind === "unknown-command") {
+      assert.equal(typo.command, "/modle");
+      assert.ok(typo.suggestions.includes("/model"), `expected /model suggestion: ${typo.suggestions.join(", ")}`);
+    }
+    // An engine prompt template is a known word: it goes to the engine as text, which expands it.
+    setEngineExtensionCommands(engineCommandsOf({ session: { promptTemplates: [{ name: "review-pr", description: "Review a PR" }] } }));
+    try {
+      assert.deepEqual(parseInteractiveInput("/review-pr 42"), { kind: "prompt", text: "/review-pr 42" });
+    } finally {
+      setEngineExtensionCommands([]);
+    }
+    assert.equal(parseInteractiveInput("/review-pr 42").kind, "unknown-command");
+    const pathPrompt = parseInteractiveInput("/usr/bin is on PATH");
+    assert.deepEqual(pathPrompt, { kind: "prompt", text: "/usr/bin is on PATH" });
     const bang = parseInteractiveInput("!ls");
     assert.equal(bang.kind, "bash");
     if (bang.kind === "bash") assert.equal(bang.sendToModel, true);

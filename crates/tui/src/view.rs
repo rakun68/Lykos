@@ -2173,9 +2173,13 @@ mod tests {
         let s = screen(&buf);
         assert!(s.contains("Press ctrl+p to see all available actions"), "{s}");
         assert!(s.contains("Leader") && s.contains("ctrl+x · default"), "{s}");
-        app.dialog = Some(Dialog::Help { scroll: 122 });
-        draw(&app, &mut buf);
-        assert!(screen(&buf).contains("Undo in input"), "scrolled to the input actions");
+        // The help grows as actions are added, so find the input actions by scrolling rather than at a fixed offset.
+        let found = (0..400).step_by(10).any(|scroll| {
+            app.dialog = Some(Dialog::Help { scroll });
+            draw(&app, &mut buf);
+            screen(&buf).contains("Undo in input")
+        });
+        assert!(found, "scrolled to the input actions");
     }
 
     #[test]
