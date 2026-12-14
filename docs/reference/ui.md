@@ -202,11 +202,22 @@ names the file.
 - **History:** the workspace's `.lykos/history.json`, the last 500 prompts, shared by every TUI in it.
 - **Stash:** `~/.lykos/tui/prompt-stash.jsonl` (or `$LYKOS_TUI_DIR`), the last 50.
 
+**`!` shell mode** (Claude Code's bash mode, OpenCode's shell mode): a prompt that starts with `!` draws its box and
+metadata row in the error colour, `Shell  runs here; its output goes with your next message`. `Enter` runs the rest of
+the line in the session's folder through its executor (`session.shell`), with no approval and no model call, while the
+session is idle and one at a time; `Esc` stops it. It shows as `! <command>` with its output, standing alone, never
+folded into the turn's activity. Its command and output go on the front of the next prompt the person sends, as
+`<bash-input>` / `<bash-stdout>` (`<bash-exit-code>` when it failed), so the transcript keeps them in that prompt's text.
+
+**Esc with no turn running** (Claude Code): Esc twice within 800 ms clears a typed prompt into history (`up` brings it
+back), and on an empty prompt sends `/rewind`, whose picker goes back to an earlier prompt. The first Esc says which:
+`Esc again to clear` or `Esc again to rewind`. `?` in an empty prompt opens the keys (`help.show`).
+
 TUI commands: `/btw <question>` (asks aside for the active session: the answer renders as markdown
 in a scrollable dialog without replacing any open dialog — held until it closes — and if another
 tab is shown, waits on its own tab marked unread until you switch back; `c` copies the raw text,
 `Esc` closes; the transcript is untouched), `/editor`, `/memory` (opens the project's `AGENTS.md` or `CLAUDE.md` in
-`$VISUAL`/`$EDITOR`), `/config` (opens the settings and command palette), `/images`, `/queue` (`Ctrl+U` takes a queued prompt
+`$VISUAL`/`$EDITOR`), `/config` (opens the settings and command palette), `/todos` (shows or hides the todo panel), `/recap` (a recap now), `/images`, `/queue` (`Ctrl+U` takes a queued prompt
 back into the box, `Ctrl+D` deletes it), `/stash`, `/stash list` (`Enter` restores, `Ctrl+D`
 deletes), `/stash pop`.
 

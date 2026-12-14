@@ -501,7 +501,8 @@ fn prompt_box(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u16, screen_h:
         return None;
     }
     let raised = Style::default().on(c().surface);
-    let bar = Style::fg(if app.running() { c().gold } else { c().accent }).on(c().surface);
+    // `!` shell mode draws the box in its own colour, as Claude Code's bash mode does.
+    let bar = Style::fg(if app.running() { c().gold } else if app.shell_mode() { c().love } else { c().accent }).on(c().surface);
     let iw = input_width(width);
     let rows = app.editor.layout(iw);
     let (crow, ccol) = app.editor.locate(&rows, app.editor.cursor());
@@ -1338,6 +1339,11 @@ fn mode_badge(mode: &str) -> (&'static str, Style) {
 /// then the permission mode.
 fn metadata(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u16) {
     let on = |st: Style| st.on(c().surface);
+    if app.shell_mode() {
+        let col = buf.text(x, y, width, "Shell", on(Style::fg(c().love).bold()));
+        buf.text(col, y, (x + width).saturating_sub(col), "  runs here; its output goes with your next message", on(theme::muted()));
+        return;
+    }
     let mut end = x + width;
     if let Some((label, style)) = app.mode_now().map(mode_badge) {
         let w = label.chars().count() as u16;
@@ -2289,6 +2295,26 @@ mod tests {
         for (i, data) in [start, end].into_iter().enumerate() {
             app.on_event(&Event { event: "x".into(), session: "s1".into(), seq: seq + i as u64, from: None, data });
         }
+    }
+
+    #[test]
+    fn shell_mode_marks_the_prompt_and_its_command_shows_as_a_shell_call() {
+        let mut app = app_with_session();
+        app.editor.set("!git status");
+        let mut buf = Buffer::new(100, 30);
+        draw(&app, &mut buf);
+        assert!(screen(&buf).contains("Shell  runs here; its output goes with your next message"), "{}", screen(&buf));
+        app.editor.reset();
+        app.on_event(&Event { event: "x".into(), session: "s1".into(), seq: 6, from: None, data: EventData::TurnEnd });
+        let start = EventData::ToolStart { tool_id: "shell-1".into(), name: "bash".into(), summary: "git status".into(), args: serde_json::json!({ "command": "git status" }), parent_id: None };
+        let end: EventData = serde_json::from_value(serde_json::json!({ "type": "tool.end", "toolId": "shell-1", "name": "bash", "ok": true, "preview": "nothing to commit" })).unwrap_or_else(|e| panic!("tool.end: {e}"));
+        for (i, data) in [start, end].into_iter().enumerate() {
+            app.on_event(&Event { event: "x".into(), session: "s1".into(), seq: 7 + i as u64, from: None, data });
+        }
+        let mut buf = Buffer::new(100, 30);
+        draw(&app, &mut buf);
+        let s = screen(&buf);
+        assert!(s.contains("! git status") && s.contains("nothing to commit") && !s.contains("1 command") && !s.contains("Shell  runs here"), "{s}");
     }
 
     #[test]

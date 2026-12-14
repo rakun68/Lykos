@@ -244,6 +244,8 @@ fn path(item: &Item, look: Look) -> Vec<Kind> {
     let mut out = Vec::new();
     let (inner, part) = match item {
         Item::Thinking(..) => ((!look.show_thinking).then_some(Kind::Reasoning), true),
+        // A `!` command is the person's own, and stands alone as their prompt does.
+        Item::Tool { id, .. } if is_own_shell(id) => (None, false),
         Item::Tool { name, .. } if name != "ask" => ((look.grouping && exploration(name)).then_some(Kind::Exploration), true),
         _ => (None, false),
     };
@@ -581,7 +583,7 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
             rows.push(Row { indent: indent + 2, text: header, style: gold, bar: None, bg: None, bg_inset: 0, spans });
             thought_box(ctx, text, rows);
         }
-        Item::Tool { name, summary, state, preview, diff, duration_ms, children, .. } => {
+        Item::Tool { id: tool_id, name, summary, state, preview, diff, duration_ms, children, .. } => {
             if name == "codemode" || !children.is_empty() {
                 let id = (i, Kind::Codemode);
                 let open = ctx.expanded(id);
@@ -624,7 +626,13 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                     ToolState::Error => ('✗', Style::fg(c().love)),
                 };
                 let head_row = rows.len();
-                push_wrapped(rows, indent + 3, &format!("{icon} {name} {summary}"), w.saturating_sub(3), style);
+                if is_own_shell(tool_id) {
+                    // Claude Code's bash mode: `!` and the command, in the shell mode's colour.
+                    let mark = if *state == ToolState::Running { ctx.spinner() } else { '!' };
+                    push_wrapped(rows, indent + 3, &format!("{mark} {summary}"), w.saturating_sub(3), Style::fg(c().love));
+                } else {
+                    push_wrapped(rows, indent + 3, &format!("{icon} {name} {summary}"), w.saturating_sub(3), style);
+                }
                 if *state != ToolState::Running {
                     let id = (i, Kind::Tool);
                     let open = ctx.expanded(id);
@@ -717,6 +725,11 @@ fn tool_icon(name: &str) -> char {
         "bash" | "powershell" => '$',
         _ => '⚙',
     }
+}
+
+/// A command the person ran with `!`: the engine names its call `shell-<id>`.
+fn is_own_shell(id: &str) -> bool {
+    id.starts_with("shell-")
 }
 
 fn is_shell_tool(name: &str) -> bool {

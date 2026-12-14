@@ -341,6 +341,14 @@ describe("engine server", () => {
       assert.deepEqual([options.effort, options.specialist], ["medium", "build"]);
       assert.deepEqual(seen, [], "an aside and the options send no event");
       assert.deepEqual((await a.request<SessionSummary[]>("sessions.list"))[0], before);
+      // `!` shell mode: the command, trimmed, runs in the child, which shows it as a shell call; an empty one is refused.
+      assert.deepEqual(await a.request("session.shell", { session: s.id, command: " git status " }), { exitCode: 0 });
+      assert.deepEqual(await a.request("session.shell", { session: s.id, command: "fail" }), { exitCode: 1 });
+      await assert.rejects(a.request("session.shell", { session: s.id, command: "  " }), /needs a command/);
+      assert.deepEqual(
+        (seen as Event[]).map((e) => [e.data.type, (e.data as { summary?: string; ok?: boolean }).summary ?? (e.data as { ok?: boolean }).ok]),
+        [["tool.start", "git status"], ["tool.end", true], ["tool.start", "fail"], ["tool.end", false]],
+      );
       a.close();
     } finally {
       await server.stop("test");

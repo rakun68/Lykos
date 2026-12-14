@@ -66,6 +66,8 @@ enum Msg {
     Aside(String, String, Result<String, String>),
     /// A recap's answer: the session, whether it was asked while away, and the text.
     Recap(String, bool, Result<String, String>),
+    /// A `!` command ended: the session, and whether it could be run.
+    Shell(String, Result<(), String>),
     /// `config.keybinds`' answer.
     Keybinds(Result<Value, String>),
     /// `session.options`' answer.
@@ -305,6 +307,13 @@ fn run(args: Args) -> io::Result<()> {
                         let _ = tx.send(Msg::Aside(session, text, answer));
                     });
                 }
+                Action::Shell { session, command } => {
+                    let (opts, tx) = (side.0.clone(), side.1.clone());
+                    let _ = thread::Builder::new().name("lykos-shell".into()).spawn(move || {
+                        let result = Client::connect(opts).and_then(|mut c| c.request("session.shell", json!({ "session": &session, "command": &command }))).map(|_| ()).map_err(|e| e.to_string());
+                        let _ = tx.send(Msg::Shell(session, result));
+                    });
+                }
                 Action::Recap { session, away } => {
                     let (opts, tx) = (side.0.clone(), side.1.clone());
                     let _ = thread::Builder::new().name("lykos-recap".into()).spawn(move || {
@@ -464,6 +473,10 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> (bool, Vec<Action>) {
         Msg::Files(dir, files) => (true, app.on_files(dir, files)),
         Msg::Aside(session, question, answer) => {
             app.on_aside(session, question, answer);
+            (true, Vec::new())
+        }
+        Msg::Shell(session, result) => {
+            app.on_shell(&session, result);
             (true, Vec::new())
         }
         Msg::Recap(session, away, answer) => {
@@ -806,7 +819,7 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
             }
             Action::Quit => return,
             // The main loop does these itself.
-            Action::Aside { .. } | Action::Recap { .. } | Action::ListFiles(_) | Action::Copy(_) | Action::Notify { .. } | Action::OpenUrl(_) | Action::PasteImage | Action::Editor(_) | Action::OpenFile(_) | Action::NewTerminal | Action::Suspend => continue,
+            Action::Aside { .. } | Action::Recap { .. } | Action::Shell { .. } | Action::ListFiles(_) | Action::Copy(_) | Action::Notify { .. } | Action::OpenUrl(_) | Action::PasteImage | Action::Editor(_) | Action::OpenFile(_) | Action::NewTerminal | Action::Suspend => continue,
         };
         let msg = match reply {
             Ok(Msg::Connected) => continue,

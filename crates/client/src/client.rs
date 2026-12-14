@@ -218,6 +218,7 @@ fn unbounded(method: &str, params: &Value) -> bool {
     match method {
         "session.aside"
         | "session.recap"
+        | "session.shell"
         | "session.start"
         | "session.move"
         | "session.archive"

@@ -37,7 +37,7 @@ pub enum Local {
     Run(&'static str),
 }
 
-pub const LOCAL: [(Local, &str, &str); 28] = [
+pub const LOCAL: [(Local, &str, &str); 29] = [
     (Local::Btw, "/btw", "Ask a side question; the answer stays out of the conversation"),
     (Local::Recap, "/recap", "Recap the task and the next step"),
     (Local::Editor, "/editor", "Open the prompt in your editor"),
@@ -67,6 +67,7 @@ pub const LOCAL: [(Local, &str, &str); 28] = [
     (Local::Run("session.move"), "/worktrees", "Manage workspaces"),
     (Local::Run("messages.copy"), "/copy", "Copy last assistant message"),
     (Local::Run("diff.open"), "/diff", "Open diff viewer"),
+    (Local::Run("session.todos.toggle"), "/todos", "Show or hide the todo list"),
 ];
 
 /// The session's own commands typed bare open their list; with an argument they go to the session.
