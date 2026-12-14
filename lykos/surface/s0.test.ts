@@ -6,6 +6,8 @@ import type { StandaloneSessionState } from "../session/session.js";
 import { resolveTheme } from "./theme/resolve.js";
 import { createAgentUi, parseInteractiveInput, piContextFraction, previewResult, runFromSessionState, type StreamEvent } from "./s0.js";
 import { contextSegment } from "./renderers/line.js";
+import { setEngineExtensionCommands } from "./commands.js";
+import { engineCommandsOf } from "./engine-commands.js";
 
 function freshState(): StandaloneSessionState {
   return {
@@ -67,6 +69,14 @@ describe("parseInteractiveInput", () => {
       assert.equal(typo.command, "/modle");
       assert.ok(typo.suggestions.includes("/model"), `expected /model suggestion: ${typo.suggestions.join(", ")}`);
     }
+    // An engine prompt template is a known word: it goes to the engine as text, which expands it.
+    setEngineExtensionCommands(engineCommandsOf({ session: { promptTemplates: [{ name: "review-pr", description: "Review a PR" }] } }));
+    try {
+      assert.deepEqual(parseInteractiveInput("/review-pr 42"), { kind: "prompt", text: "/review-pr 42" });
+    } finally {
+      setEngineExtensionCommands([]);
+    }
+    assert.equal(parseInteractiveInput("/review-pr 42").kind, "unknown-command");
     const pathPrompt = parseInteractiveInput("/usr/bin is on PATH");
     assert.deepEqual(pathPrompt, { kind: "prompt", text: "/usr/bin is on PATH" });
     const bang = parseInteractiveInput("!ls");
