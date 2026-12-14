@@ -716,8 +716,9 @@ and the `terminal.*` actions of `app.tsx` at `4332e24`.
   cleared on exit. `Disable terminal title` in the palette turns it off (`terminalTitle` in
   `state.json`).
 - **Notifications:** when the terminal is unfocused (tracked via focus-change events), a turn end or a waiting
-  approval/question sends a terminal notification (OSC 777 on Ghostty/WezTerm/VTE/rxvt/foot, OSC 9 on
-  iTerm2/Windows Terminal/Kitty, BEL otherwise). On by default; `Disable notifications` in the palette turns it off
+  approval/question on a session open in this client's tabs sends a terminal notification (OSC 777 on
+  Ghostty/WezTerm/VTE/rxvt/foot, OSC 9 on iTerm2/Windows Terminal/Kitty, BEL otherwise). Sessions belonging to other
+  clients on the same engine server do not notify. On by default; `Disable notifications` in the palette turns it off
   (`notifications` in `state.json`).
 
 Where #48 differs from OpenCode on purpose:
