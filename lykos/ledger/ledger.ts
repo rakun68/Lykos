@@ -21,6 +21,7 @@ import type { RiskTier } from "../tools.js";
 import {
   LiveWriteThrottle,
   readLiveSnapshot,
+  utcDayBounds,
   writeLiveSnapshot,
   writeTodayRollup,
   type LiveSnapshot,
@@ -1642,6 +1643,8 @@ function migrateCallsTable(db: Database.Database, schemaSql: string): void {
   // ever touches pre-T25 history and is a no-op on every later open().
   db.exec(`UPDATE calls SET auth_mode = 'api_key' WHERE auth_mode IS NULL`);
   db.exec(`UPDATE calls SET price_basis = 'api_list' WHERE price_basis IS NULL`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_calls_ts ON calls(ts_utc)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_calls_session_ts ON calls(session_id, ts_utc)`);
 }
 
 function previousSchemaHash(db: Database.Database, sessionId: string): string | null {
@@ -3077,17 +3080,18 @@ export class Ledger {
           }
         | undefined;
 
-      const now = new Date().toISOString();
-      const todayDate = now.slice(0, 10);
+      const nowDate = new Date();
+      const now = nowDate.toISOString();
+      const { date: todayDate, startUtc: todayStartUtc, endUtc: tomorrowStartUtc } = utcDayBounds(nowDate);
       let todaySpend: { date: string; costUsd: number } | undefined;
-      if (session.ended_utc === null && session.started_utc.slice(0, 10) < todayDate) {
+      if (session.ended_utc === null && session.started_utc < todayStartUtc) {
         const sessionToday = this.db
           .prepare(
             `SELECT COALESCE(SUM(cost_usd), 0) AS spent_usd
                FROM calls
-              WHERE session_id = ? AND DATE(ts_utc) = ?`,
+              WHERE session_id = ? AND ts_utc >= ? AND ts_utc < ?`,
           )
-          .get(sessionId, todayDate) as { spent_usd: number };
+          .get(sessionId, todayStartUtc, tomorrowStartUtc) as { spent_usd: number };
         todaySpend = { date: todayDate, costUsd: sessionToday.spent_usd };
       }
       const snapshot: LiveSnapshot = {
@@ -3136,9 +3140,9 @@ export class Ledger {
              COUNT(*)                   AS sessions,
              SUM(outcome = 'success')   AS successes,
              COALESCE(SUM(total_cost_usd), 0) AS spent_usd
-           FROM sessions WHERE DATE(started_utc) = DATE('now')`,
+           FROM sessions WHERE started_utc >= ? AND started_utc < ?`,
         )
-        .get() as { sessions: number; successes: number | null; spent_usd: number };
+        .get(todayStartUtc, tomorrowStartUtc) as { sessions: number; successes: number | null; spent_usd: number };
       // R4(b): finalized sessions that started before today still contribute calls made today (UTC).
       const carriedOver = this.db
         .prepare(
@@ -3147,11 +3151,12 @@ export class Ledger {
              COALESCE(SUM(c.cost_usd), 0) AS spent_usd
            FROM calls c
            JOIN sessions s ON s.id = c.session_id
-          WHERE DATE(s.started_utc) < DATE('now')
-            AND s.total_cost_usd IS NOT NULL
-            AND DATE(c.ts_utc) = DATE('now')`,
+          WHERE c.ts_utc >= ?
+            AND c.ts_utc < ?
+            AND s.started_utc < ?
+            AND s.total_cost_usd IS NOT NULL`,
         )
-        .get() as { sessions: number; spent_usd: number };
+        .get(todayStartUtc, tomorrowStartUtc, todayStartUtc) as { sessions: number; spent_usd: number };
       const rollup: TodayRollup = {
         schemaVersion: 1,
         date: todayDate,

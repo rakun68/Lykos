@@ -82,6 +82,14 @@ export function todayRollupPath(ledgerPath: string): string {
   return join(dirname(ledgerPath), "today.json");
 }
 
+/** Half-open UTC calendar day bounds `[startUtc, endUtc)` for ISO-8601 range queries on indexed timestamp columns. */
+export function utcDayBounds(now: Date = new Date()): { date: string; startUtc: string; endUtc: string } {
+  const startMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const startUtc = new Date(startMs).toISOString();
+  const endUtc = new Date(startMs + 24 * 60 * 60 * 1000).toISOString();
+  return { date: startUtc.slice(0, 10), startUtc, endUtc };
+}
+
 /** Directory sibling to `sessions/` holding one empty marker file per open (`endedUtc === null`) session (R3). */
 export function runningSessionsDir(ledgerPath: string): string {
   return join(dirname(ledgerPath), "running");

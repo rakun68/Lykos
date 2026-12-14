@@ -89,6 +89,7 @@ import { assertHostProviderUsable, assertSpecialistProviderUsable } from "../con
 import { DEFAULT_SPECIALIST } from "../config/specialists.js";
 
 import { defaultLedgerPath, openLedger, openLedgerSync, type Ledger } from "../ledger/use.js";
+import { utcDayBounds } from "../ledger/live.js";
 
 // 2026-09-07 (UI feedback item 2): auto-naming reuses the browser's own
 // derivation rather than growing a second one. Two rules that disagree about
@@ -2424,19 +2425,18 @@ export function loadPriorSessionUsage(ledger: Ledger, sessionId: string, now = n
   if (!row || row.calls <= 0) return undefined;
   // R4: compute how much of this session's prior spend for today (UTC) is NOT yet included in `today.json`
   // (e.g., a crashed session whose journal was swept into `calls` while `sessions.total_cost_usd` is still NULL).
-  const todayDate = now.toISOString().slice(0, 10);
+  const { date: todayDate, startUtc: todayStartUtc, endUtc: tomorrowStartUtc } = utcDayBounds(now);
   const sessionRow = ledger.db
     .prepare(`SELECT started_utc, total_cost_usd FROM sessions WHERE id = ?`)
     .get(sessionId) as { started_utc: string; total_cost_usd: number | null } | undefined;
   let unrecordedTodayCostUsd = 0;
   if (sessionRow !== undefined) {
-    const startedDate = sessionRow.started_utc.slice(0, 10);
-    if (startedDate === todayDate) {
+    if (sessionRow.started_utc >= todayStartUtc && sessionRow.started_utc < tomorrowStartUtc) {
       unrecordedTodayCostUsd = Math.max(0, row.cost_usd - (sessionRow.total_cost_usd ?? 0));
-    } else if (startedDate < todayDate && sessionRow.total_cost_usd === null) {
+    } else if (sessionRow.started_utc < todayStartUtc && sessionRow.total_cost_usd === null) {
       const todayRow = ledger.db
-        .prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS today_cost_usd FROM calls WHERE session_id = ? AND DATE(ts_utc) = ?`)
-        .get(sessionId, todayDate) as { today_cost_usd: number };
+        .prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS today_cost_usd FROM calls WHERE session_id = ? AND ts_utc >= ? AND ts_utc < ?`)
+        .get(sessionId, todayStartUtc, tomorrowStartUtc) as { today_cost_usd: number };
       unrecordedTodayCostUsd = todayRow.today_cost_usd;
     }
   }

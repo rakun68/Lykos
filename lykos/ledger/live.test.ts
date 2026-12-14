@@ -11,6 +11,7 @@ import {
   readTodayRollup,
   removeLiveSnapshot,
   runningSessionsDir,
+  utcDayBounds,
   writeLiveSnapshot,
   type LiveSnapshot,
 } from "./live.js";
@@ -338,6 +339,71 @@ describe("R4: overnight sessions and crashed-session resume", () => {
     assert.ok(reopenedPrior);
     assert.ok(reopenedPrior.costUsd > 0);
     assert.equal(reopenedPrior.unrecordedTodayCostUsd, 0);
+
+    ledger.close();
+  });
+
+  it("uses indexed range queries on calls(ts_utc), calls(session_id, ts_utc), and sessions(started_utc) without scanning calls", () => {
+    assert.deepEqual(utcDayBounds(new Date("2026-12-31T23:59:59.999Z")), {
+      date: "2026-12-31",
+      startUtc: "2026-12-31T00:00:00.000Z",
+      endUtc: "2027-01-01T00:00:00.000Z",
+    });
+
+    const path = tempLedgerPath();
+    const initial = Ledger.open(path);
+    // Simulate a pre-existing ledger missing the calls indexes, then reopen to verify migration restores them.
+    initial.db.exec(`DROP INDEX IF EXISTS idx_calls_ts; DROP INDEX IF EXISTS idx_calls_session_ts;`);
+    initial.close();
+
+    const ledger = Ledger.open(path);
+    const { startUtc, endUtc } = utcDayBounds(new Date());
+
+    const carriedPlan = ledger.db
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         SELECT COUNT(DISTINCT c.session_id) AS sessions,
+                COALESCE(SUM(c.cost_usd), 0) AS spent_usd
+           FROM calls c
+           JOIN sessions s ON s.id = c.session_id
+          WHERE c.ts_utc >= ?
+            AND c.ts_utc < ?
+            AND s.started_utc < ?
+            AND s.total_cost_usd IS NOT NULL`,
+      )
+      .all(startUtc, endUtc, startUtc) as Array<{ detail: string }>;
+    assert.ok(
+      carriedPlan.some((r) => r.detail.includes("USING INDEX idx_calls_ts")),
+      `expected idx_calls_ts in carriedOver plan, got: ${carriedPlan.map((r) => r.detail).join(" | ")}`,
+    );
+
+    const todaySessionsPlan = ledger.db
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         SELECT COUNT(*) AS sessions,
+                SUM(outcome = 'success') AS successes,
+                COALESCE(SUM(total_cost_usd), 0) AS spent_usd
+           FROM sessions
+          WHERE started_utc >= ? AND started_utc < ?`,
+      )
+      .all(startUtc, endUtc) as Array<{ detail: string }>;
+    assert.ok(
+      todaySessionsPlan.some((r) => r.detail.includes("idx_sessions_start") && !r.detail.includes("SCAN")),
+      `expected idx_sessions_start in today sessions plan, got: ${todaySessionsPlan.map((r) => r.detail).join(" | ")}`,
+    );
+
+    const sessionTodayPlan = ledger.db
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         SELECT COALESCE(SUM(cost_usd), 0) AS spent_usd
+           FROM calls
+          WHERE session_id = ? AND ts_utc >= ? AND ts_utc < ?`,
+      )
+      .all("sess-1", startUtc, endUtc) as Array<{ detail: string }>;
+    assert.ok(
+      sessionTodayPlan.some((r) => r.detail.includes("USING INDEX idx_calls_session_ts")),
+      `expected idx_calls_session_ts in session todaySpend plan, got: ${sessionTodayPlan.map((r) => r.detail).join(" | ")}`,
+    );
 
     ledger.close();
   });
