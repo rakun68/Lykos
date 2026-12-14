@@ -820,7 +820,9 @@ export function ingestJournalCalls(
     }
     return written;
   });
-  return write.immediate();
+  const written = write.immediate();
+  if (written > 0) ledger.flushLiveCache(sessionId);
+  return written;
 }
 
 /** What `recordUsageCall` needs from the ingest around it. */

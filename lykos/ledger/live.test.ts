@@ -211,3 +211,134 @@ describe("running session index (R3)", () => {
     assert.ok(Math.abs(res2.spentUsd - 0.35) < 1e-9);
   });
 });
+
+describe("R4: overnight sessions and crashed-session resume", () => {
+  it("counts todaySpend for an open session started yesterday and does not guess when todaySpend is absent", () => {
+    const path = tempLedgerPath();
+    const now = new Date("2026-12-14T08:00:00.000Z");
+    const yesterdayIso = "2026-12-13T23:30:00.000Z";
+
+    // Open session started yesterday WITH todaySpend for 2026-12-14
+    writeLiveSnapshot(path, {
+      schemaVersion: 1,
+      sessionId: "overnight-with-today",
+      taskId: null,
+      brief: "overnight",
+      startedUtc: yesterdayIso,
+      heartbeatUtc: now.toISOString(),
+      endedUtc: null,
+      outcome: null,
+      outcomeSource: null,
+      totals: { costUsd: 0.9, input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 2 },
+      lastCall: null,
+      todaySpend: { date: "2026-12-14", costUsd: 0.2 },
+    });
+    // Open session started yesterday WITHOUT todaySpend: must not invent today's share from totals.costUsd
+    writeLiveSnapshot(path, {
+      schemaVersion: 1,
+      sessionId: "overnight-no-today",
+      taskId: null,
+      brief: "overnight-unknown",
+      startedUtc: yesterdayIso,
+      heartbeatUtc: yesterdayIso,
+      endedUtc: null,
+      outcome: null,
+      outcomeSource: null,
+      totals: { costUsd: 0.7, input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 1 },
+      lastCall: null,
+    });
+
+    const res = readRunningSessionsSpendToday(path, { now });
+    assert.equal(res.sessions, 1);
+    assert.ok(Math.abs(res.spentUsd - 0.2) < 1e-9, `expected 0.20, got ${res.spentUsd}`);
+  });
+
+  it("today.json includes today's calls from an ended session that started yesterday without counting yesterday's calls", () => {
+    const path = tempLedgerPath();
+    const ledger = Ledger.open(path);
+    const now = new Date();
+    const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const sessionId = ledger.startSession({ brief: "overnight", harnessCommit: "abc", startedUtc: yesterday.toISOString() });
+
+    ledger.recordCall({
+      sessionId,
+      agent: "worker",
+      provider: "deepseek",
+      model: "deepseek-v4-flash",
+      tokens: { input: 100_000, output: 10_000, cacheRead: 0, cacheWrite: 0 },
+      ts: yesterday,
+    });
+    const yesterdayCost = ledger.callTotals(sessionId).costUsd ?? 0;
+    assert.ok(yesterdayCost > 0);
+
+    ledger.recordCall({
+      sessionId,
+      agent: "worker",
+      provider: "deepseek",
+      model: "deepseek-v4-flash",
+      tokens: { input: 50_000, output: 5_000, cacheRead: 0, cacheWrite: 0 },
+      ts: now,
+    });
+    const totalCost = ledger.callTotals(sessionId).costUsd ?? 0;
+    const todayOnlyCost = totalCost - yesterdayCost;
+    assert.ok(todayOnlyCost > 0);
+
+    // Before endSession, flushLiveCache populates todaySpend on live.json for the open overnight session
+    ledger.flushLiveCache(sessionId);
+    const liveBeforeEnd = readLiveSnapshot(path, sessionId);
+    assert.ok(liveBeforeEnd?.todaySpend);
+    assert.equal(liveBeforeEnd.todaySpend.date, now.toISOString().slice(0, 10));
+    assert.ok(Math.abs(liveBeforeEnd.todaySpend.costUsd - todayOnlyCost) < 1e-9);
+
+    // After endSession, today.json carries only todayOnlyCost (not yesterdayCost)
+    ledger.endSession({ id: sessionId, outcome: "success", outcomeSource: "verification_command" });
+    const rollup = readTodayRollup(path);
+    assert.ok(rollup);
+    assert.ok(
+      Math.abs(rollup.spentUsd - todayOnlyCost) < 1e-9,
+      `expected today.json spentUsd ${todayOnlyCost}, got ${rollup.spentUsd}`,
+    );
+    ledger.close();
+  });
+
+  it("loadPriorSessionUsage reports unrecordedTodayCostUsd for a crashed session and 0 for a cleanly ended reopened session", async () => {
+    const { loadPriorSessionUsage } = await import("../session/interactive.js");
+    const path = tempLedgerPath();
+    const ledger = Ledger.open(path);
+    const now = new Date();
+
+    // Crashed session: calls recorded, never ended -> total_cost_usd is NULL -> full cost is unrecorded in today.json
+    const crashedId = ledger.startSession({ brief: "crashed", harnessCommit: "abc", startedUtc: now.toISOString() });
+    ledger.recordCall({
+      sessionId: crashedId,
+      agent: "worker",
+      provider: "deepseek",
+      model: "deepseek-v4-flash",
+      tokens: { input: 100_000, output: 10_000, cacheRead: 0, cacheWrite: 0 },
+      ts: now,
+    });
+    const crashedPrior = loadPriorSessionUsage(ledger, crashedId, now);
+    assert.ok(crashedPrior);
+    assert.ok(crashedPrior.costUsd > 0);
+    assert.ok(Math.abs((crashedPrior.unrecordedTodayCostUsd ?? 0) - crashedPrior.costUsd) < 1e-9);
+
+    // Cleanly ended session then reopened: total_cost_usd is already in today.json -> unrecordedTodayCostUsd is 0
+    const endedId = ledger.startSession({ brief: "ended", harnessCommit: "abc", startedUtc: now.toISOString() });
+    ledger.recordCall({
+      sessionId: endedId,
+      agent: "worker",
+      provider: "deepseek",
+      model: "deepseek-v4-flash",
+      tokens: { input: 100_000, output: 10_000, cacheRead: 0, cacheWrite: 0 },
+      ts: now,
+    });
+    ledger.endSession({ id: endedId, outcome: "success", outcomeSource: "verification_command" });
+    ledger.reopenSession(endedId);
+    const reopenedPrior = loadPriorSessionUsage(ledger, endedId, now);
+    assert.ok(reopenedPrior);
+    assert.ok(reopenedPrior.costUsd > 0);
+    assert.equal(reopenedPrior.unrecordedTodayCostUsd, 0);
+
+    ledger.close();
+  });
+});

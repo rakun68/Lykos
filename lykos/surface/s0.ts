@@ -16,7 +16,7 @@ import { resolveCompactionEnd } from "../session/live-capture.js";
 import type { StandaloneSessionState } from "../session/session.js";
 import { collect } from "./collect.js";
 import { derive } from "./derive.js";
-import { readTodayWithRunning } from "../ledger/live.js";
+import { liveSnapshotTodaySpend, readLiveSnapshot, readTodayWithRunning } from "../ledger/live.js";
 import { stdoutWrite } from "../io-mode.js";
 import {
   extractDiff,
@@ -384,6 +384,49 @@ export function ownRunCostUsd(state: StandaloneSessionState): number {
   return sum;
 }
 
+function callUtcDate(ts: string | number): string | null {
+  if (typeof ts === "number") {
+    return Number.isFinite(ts) ? new Date(ts).toISOString().slice(0, 10) : null;
+  }
+  if (ts.length >= 10 && /^\d{4}-\d{2}-\d{2}/.test(ts)) {
+    const parsed = Date.parse(ts);
+    return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : ts.slice(0, 10);
+  }
+  const parsed = Date.parse(ts);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : null;
+}
+
+/**
+ * R4(b): this process's direct priced spend incurred on `todayDate` (YYYY-MM-DD, UTC).
+ * Calls with a timestamp are filtered by their own UTC date so an overnight session counts only today's calls;
+ * calls without a timestamp fall back to whether the session started on `todayDate`.
+ */
+export function ownRunCostUsdForDate(
+  state: StandaloneSessionState,
+  todayDate: string,
+  startedUtc: string,
+): number {
+  const startedToday = startedUtc.slice(0, 10) === todayDate;
+  let sum = 0;
+  for (const c of state.usage.calls) {
+    if (typeof c.costUsd !== "number" || !Number.isFinite(c.costUsd)) continue;
+    if (c.ts !== undefined) {
+      if (callUtcDate(c.ts) === todayDate) sum += c.costUsd;
+    } else if (startedToday) {
+      sum += c.costUsd;
+    }
+  }
+  return sum;
+}
+
+/** R4(a): prior spend from this session on `todayDate` not yet reflected in `today.json`. */
+export function priorUnrecordedTodayCostUsd(state: StandaloneSessionState, todayDate: string): number {
+  const prior = state.priorUsage;
+  if (prior === undefined || prior.unrecordedTodayDate !== todayDate) return 0;
+  const usd = prior.unrecordedTodayCostUsd;
+  return typeof usd === "number" && Number.isFinite(usd) && usd > 0 ? usd : 0;
+}
+
 export function deriveHud(opts: {
   ledgerPath: string;
   config: ResolvedConfig;
@@ -399,12 +442,15 @@ export function deriveHud(opts: {
     const now = new Date();
     const todayDate = now.toISOString().slice(0, 10);
     const rollup = readTodayWithRunning(opts.ledgerPath, { excludeSessionId: opts.sessionId, now });
-    const ownSpend = opts.startedUtc.slice(0, 10) === todayDate ? ownRunCostUsd(opts.state) : 0;
+    const priorLiveToday = liveSnapshotTodaySpend(readLiveSnapshot(opts.ledgerPath, opts.sessionId), todayDate);
+    const priorToday = Math.max(priorUnrecordedTodayCostUsd(opts.state, todayDate), priorLiveToday);
+    const ownSpend = priorToday + ownRunCostUsdForDate(opts.state, todayDate, opts.startedUtc);
+    const countsSessionToday = opts.startedUtc.slice(0, 10) === todayDate || ownSpend > 0;
     if (rollup !== null) {
       todayOverride = {
         date: rollup.date,
         spentUsd: rollup.spentUsd + ownSpend,
-        sessions: Math.max(rollup.sessions, opts.startedUtc.slice(0, 10) === todayDate ? 1 : 0),
+        sessions: Math.max(rollup.sessions, countsSessionToday ? 1 : 0),
         successes: rollup.successes,
       };
     } else if (ownSpend > 0) {

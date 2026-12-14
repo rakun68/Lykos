@@ -571,6 +571,171 @@ describe("the status line during a run", () => {
     );
   });
 
+  it("R4(a): resuming a session whose earlier process died preserves its prior spend in Today and live.json", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-event-ui-r4a-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const ledgerPath = join(dir, "ledger.db");
+    const { readLiveSnapshot, readTodayWithRunning, writeLiveSnapshot, writeTodayRollup } = await import("../ledger/live.js");
+    const nowIso = new Date().toISOString();
+    const today = nowIso.slice(0, 10);
+
+    // Finished sessions in today.json: $1.00 (does NOT include crashed-s, which never ended)
+    writeTodayRollup(ledgerPath, { schemaVersion: 1, date: today, spentUsd: 1.0, sessions: 1, successes: 1, updatedUtc: nowIso });
+    // Dead process of crashed-s left live.json with endedUtc: null and $0.50 spent
+    writeLiveSnapshot(ledgerPath, {
+      schemaVersion: 1,
+      sessionId: "crashed-s",
+      taskId: null,
+      brief: "crashed",
+      startedUtc: nowIso,
+      heartbeatUtc: nowIso,
+      endedUtc: null,
+      outcome: null,
+      outcomeSource: null,
+      totals: { costUsd: 0.5, input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 2 },
+      lastCall: null,
+    });
+
+    const session = { getContextUsage: () => ({ tokens: 2000, contextWindow: 100_000, percent: 2 }), systemPrompt: "", sessionId: "crashed-s" } as unknown as InteractiveSession;
+    const opts = { header: { model: "p/m" }, ledgerPath, config: { budget: {} }, startedUtc: nowIso } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    const ui = createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+    const calls: Array<Record<string, unknown>> = [];
+    const u = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0, nestedInput: 0, nestedOutput: 0, nestedCacheRead: 0, nestedCacheWrite: 0, calls };
+    const state = { usage: u, toolCalls: [], turns: 0, lastText: "", humanInterventions: 0, initialModel: "p/m", currentModel: "p/m", modelSwitches: 0 };
+
+    // Before the resumed process makes any new call, Today must not drop below $1.00 + $0.50 = $1.50
+    ui.writeHud(state as unknown as Parameters<AgentUi["writeHud"]>[0], "crashed-s");
+    const bootUsage = events.filter((e): e is Extract<EventData, { type: "usage" }> => e.type === "usage").at(-1);
+    assert.ok(bootUsage);
+    assert.ok(
+      Math.abs((bootUsage.usage.todayUsd ?? 0) - 1.5) < 1e-9,
+      `expected todayUsd 1.50 at resume boot, got ${bootUsage.usage.todayUsd}`,
+    );
+
+    // After the resumed process makes a $0.10 call, Today must be $1.60 and live.json must keep $0.60 (not drop to $0.10)
+    calls.push({ source: "assistant_message", provider: "p", model: "m", input: 500, output: 50, costUsd: 0.1, ts: Date.now() });
+    u.input = 500;
+    u.output = 50;
+    ui.writeHud(state as unknown as Parameters<AgentUi["writeHud"]>[0], "crashed-s");
+    const afterCallUsage = events.filter((e): e is Extract<EventData, { type: "usage" }> => e.type === "usage").at(-1);
+    assert.ok(afterCallUsage);
+    assert.ok(
+      Math.abs((afterCallUsage.usage.todayUsd ?? 0) - 1.6) < 1e-9,
+      `expected todayUsd 1.60 after resumed call, got ${afterCallUsage.usage.todayUsd}`,
+    );
+    const liveAfter = readLiveSnapshot(ledgerPath, "crashed-s");
+    assert.ok(liveAfter);
+    assert.ok(Math.abs((liveAfter.totals.costUsd ?? 0) - 0.6) < 1e-9, `expected live.json costUsd 0.60, got ${liveAfter.totals.costUsd}`);
+    // Another running session reading Today sees $1.00 (finished) + $0.60 (crashed-s) = $1.60
+    const otherView = readTodayWithRunning(ledgerPath, { excludeSessionId: "other-s" });
+    assert.ok(otherView);
+    assert.ok(Math.abs(otherView.spentUsd - 1.6) < 1e-9, `expected other session Today 1.60, got ${otherView.spentUsd}`);
+  });
+
+  it("R4(b): a session started yesterday counts only calls made today in Today and live.json todaySpend", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-event-ui-r4b-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const ledgerPath = join(dir, "ledger.db");
+    const { readTodayWithRunning, writeLiveSnapshot, writeTodayRollup } = await import("../ledger/live.js");
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const today = nowIso.slice(0, 10);
+    const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const yesterdayIso = yesterday.toISOString();
+
+    writeTodayRollup(ledgerPath, { schemaVersion: 1, date: today, spentUsd: 1.0, sessions: 1, successes: 1, updatedUtc: nowIso });
+    writeLiveSnapshot(ledgerPath, {
+      schemaVersion: 1,
+      sessionId: "overnight-s",
+      taskId: null,
+      brief: "overnight",
+      startedUtc: yesterdayIso,
+      heartbeatUtc: yesterdayIso,
+      endedUtc: null,
+      outcome: null,
+      outcomeSource: null,
+      totals: { costUsd: 0.3, input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 1 },
+      lastCall: null,
+    });
+
+    const session = { getContextUsage: () => ({ tokens: 2000, contextWindow: 100_000, percent: 2 }), systemPrompt: "", sessionId: "overnight-s" } as unknown as InteractiveSession;
+    const opts = { header: { model: "p/m" }, ledgerPath, config: { budget: {} }, startedUtc: yesterdayIso } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    const ui = createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+    const calls = [
+      { source: "assistant_message", provider: "p", model: "m", input: 1000, output: 200, costUsd: 0.3, ts: yesterday.getTime() },
+      { source: "assistant_message", provider: "p", model: "m", input: 500, output: 50, costUsd: 0.2, ts: now.getTime() },
+    ];
+    const u = { input: 1500, output: 250, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0, nestedInput: 0, nestedOutput: 0, nestedCacheRead: 0, nestedCacheWrite: 0, calls };
+    const state = { usage: u, toolCalls: [], turns: 2, lastText: "", humanInterventions: 0, initialModel: "p/m", currentModel: "p/m", modelSwitches: 0 };
+
+    ui.writeHud(state as unknown as Parameters<AgentUi["writeHud"]>[0], "overnight-s");
+    const lastUsage = events.filter((e): e is Extract<EventData, { type: "usage" }> => e.type === "usage").at(-1);
+    assert.ok(lastUsage);
+    // $1.00 (finished today) + $0.20 (overnight-s today call ONLY; yesterday's $0.30 excluded) = $1.20
+    assert.ok(
+      Math.abs((lastUsage.usage.todayUsd ?? 0) - 1.2) < 1e-9,
+      `expected todayUsd 1.20 (excluding yesterday's $0.30), got ${lastUsage.usage.todayUsd}`,
+    );
+    // Another running session sees $1.00 + $0.20 = $1.20 from overnight-s's live.json todaySpend
+    const otherView = readTodayWithRunning(ledgerPath, { excludeSessionId: "other-s", now });
+    assert.ok(otherView);
+    assert.ok(Math.abs(otherView.spentUsd - 1.2) < 1e-9, `expected other session Today 1.20, got ${otherView.spentUsd}`);
+  });
+
+  it("R4(a): resuming a cleanly ended session does not double-count spend already in today.json", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-event-ui-r4a-ended-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const ledgerPath = join(dir, "ledger.db");
+    const { writeLiveSnapshot, writeTodayRollup } = await import("../ledger/live.js");
+    const nowIso = new Date().toISOString();
+    const today = nowIso.slice(0, 10);
+
+    // Cleanly ended session's $0.50 is already in today.json, and its live.json has endedUtc set
+    writeTodayRollup(ledgerPath, { schemaVersion: 1, date: today, spentUsd: 0.5, sessions: 1, successes: 1, updatedUtc: nowIso });
+    writeLiveSnapshot(ledgerPath, {
+      schemaVersion: 1,
+      sessionId: "ended-s",
+      taskId: null,
+      brief: "ended",
+      startedUtc: nowIso,
+      heartbeatUtc: nowIso,
+      endedUtc: nowIso,
+      outcome: "success",
+      outcomeSource: "human",
+      totals: { costUsd: 0.5, input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 2 },
+      lastCall: null,
+    });
+
+    const session = { getContextUsage: () => ({ tokens: 2000, contextWindow: 100_000, percent: 2 }), systemPrompt: "", sessionId: "ended-s" } as unknown as InteractiveSession;
+    const opts = { header: { model: "p/m" }, ledgerPath, config: { budget: {} }, startedUtc: nowIso } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    const ui = createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+    const calls = [{ source: "assistant_message", provider: "p", model: "m", input: 500, output: 50, costUsd: 0.1, ts: Date.now() }];
+    const u = { input: 500, output: 50, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0, nestedInput: 0, nestedOutput: 0, nestedCacheRead: 0, nestedCacheWrite: 0, calls };
+    const state = {
+      usage: u,
+      priorUsage: { costUsd: 0.5, input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 2, unrecordedTodayCostUsd: 0, unrecordedTodayDate: today },
+      toolCalls: [],
+      turns: 1,
+      lastText: "",
+      humanInterventions: 0,
+      initialModel: "p/m",
+      currentModel: "p/m",
+      modelSwitches: 0,
+    };
+
+    ui.writeHud(state as unknown as Parameters<AgentUi["writeHud"]>[0], "ended-s");
+    const lastUsage = events.filter((e): e is Extract<EventData, { type: "usage" }> => e.type === "usage").at(-1);
+    assert.ok(lastUsage);
+    // $0.50 (already in today.json) + $0.10 (new call) = $0.60 (never $1.10)
+    assert.ok(
+      Math.abs((lastUsage.usage.todayUsd ?? 0) - 0.6) < 1e-9,
+      `expected todayUsd 0.60 without double-counting, got ${lastUsage.usage.todayUsd}`,
+    );
+  });
+
   it("LIVE-6: includes subagentCostUsd in parent runUsd, emits usage on subagent call, and forwards tool.update toolCount", () => {
     const listeners: Array<(ev: unknown) => void> = [];
     const session = {

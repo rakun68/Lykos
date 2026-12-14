@@ -56,6 +56,8 @@ export interface LiveSnapshot {
   lastCall: LiveLastCall | null;
   /** T238: model turns ended so far, written at each turn end. Absent when nothing counted them. */
   turns?: number;
+  /** R4: spend incurred on a specific UTC date (YYYY-MM-DD), for sessions that span UTC midnight. */
+  todaySpend?: { date: string; costUsd: number };
 }
 
 export interface TodayRollup {
@@ -187,17 +189,47 @@ export function recordLiveTurns(ledgerPath: string, sessionId: string, turns: nu
 }
 
 /**
- * LIVE-4: updates an open session's `live.json` totals so other running sessions can include its spend in Today.
+ * LIVE-4 / R4: updates an open session's `live.json` totals so other running sessions can include its spend in Today.
  * Best-effort: only updates an existing un-ended snapshot, never throws on a missing or busy file.
  */
-export function recordLiveUsage(ledgerPath: string, sessionId: string, totals: LiveTotals): void {
+export function recordLiveUsage(
+  ledgerPath: string,
+  sessionId: string,
+  totals: LiveTotals,
+  opts?: { todaySpend?: { date: string; costUsd: number } },
+): void {
   const snap = readLiveSnapshot(ledgerPath, sessionId);
   if (snap === null || snap.endedUtc !== null) return;
   try {
-    writeLiveSnapshot(ledgerPath, { ...snap, totals, heartbeatUtc: new Date().toISOString() });
+    writeLiveSnapshot(ledgerPath, {
+      ...snap,
+      totals,
+      ...(opts?.todaySpend !== undefined ? { todaySpend: opts.todaySpend } : {}),
+      heartbeatUtc: new Date().toISOString(),
+    });
   } catch {
     // Cache file is best-effort; a concurrent reader on Windows must not fail a model call.
   }
+}
+
+/**
+ * R4: returns the priced spend an open (`endedUtc === null`) snapshot attributes to `todayDate` (YYYY-MM-DD, UTC).
+ * Uses `snap.todaySpend` when present for `todayDate`; falls back to `snap.totals.costUsd` only when the session
+ * started on `todayDate` (never guessing today's share for an earlier-day snapshot that lacks `todaySpend`).
+ */
+export function liveSnapshotTodaySpend(snap: LiveSnapshot | null, todayDate: string): number {
+  if (snap === null || snap.endedUtc !== null) return 0;
+  if (snap.todaySpend !== undefined && snap.todaySpend.date === todayDate) {
+    return typeof snap.todaySpend.costUsd === "number" && Number.isFinite(snap.todaySpend.costUsd) && snap.todaySpend.costUsd > 0
+      ? snap.todaySpend.costUsd
+      : 0;
+  }
+  if (snap.startedUtc.slice(0, 10) === todayDate) {
+    return typeof snap.totals.costUsd === "number" && Number.isFinite(snap.totals.costUsd) && snap.totals.costUsd > 0
+      ? snap.totals.costUsd
+      : 0;
+  }
+  return 0;
 }
 
 /**
@@ -235,11 +267,11 @@ export function readRunningSessionsSpendToday(
       }
       continue;
     }
-    if (snap.startedUtc.slice(0, 10) !== todayDate) continue;
+    const startedToday = snap.startedUtc.slice(0, 10) === todayDate;
+    const todayCost = liveSnapshotTodaySpend(snap, todayDate);
+    if (!startedToday && todayCost <= 0) continue;
     sessions += 1;
-    if (typeof snap.totals.costUsd === "number" && Number.isFinite(snap.totals.costUsd) && snap.totals.costUsd > 0) {
-      spentUsd += snap.totals.costUsd;
-    }
+    spentUsd += todayCost;
   }
   return { spentUsd, sessions };
 }

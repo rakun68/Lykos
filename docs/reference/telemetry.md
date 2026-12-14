@@ -43,7 +43,7 @@ A statusline updated on every completed model call (each call in a multi-call tu
 - **tools**: Tool calls issued.
 - **elapsed**: Wall time.
 - **cost**: Running total in USD, including spawned subagents' calls in the parent's session cost (while keeping each child's own ledger row separate so Today and the ledger never double-count). Unpriced calls are never reported as `$0.0000`: all-unpriced sessions report `runUsd: null` (`$?` / `cost unknown`), and sessions mixing priced and unpriced calls report the priced sum with `runCostPartial: true` (`+?`).
-- **Today**: Built from `today.json` (finished sessions) plus open sessions' `sessions/<id>/live.json` snapshots (indexed in `.lykos/running/` so per-call cost scales with currently running sessions rather than session history) and the current session's in-process spend. `live.json` is updated and `today.json` is refreshed at most once per model call (cached across repeated HUD renders).
+- **Today**: Built from `today.json` (finished sessions started today plus today's UTC calls from finalized sessions started earlier) plus open sessions' `sessions/<id>/live.json` snapshots (indexed in `.lykos/running/` so per-call cost scales with currently running sessions rather than session history) and the current session's in-process spend for today (preserving un-ingested spend across a crash-and-resume, and counting only today's calls via per-call timestamps and `live.json`'s `todaySpend` for sessions that span UTC midnight). `live.json` is updated and `today.json` is refreshed at most once per model call (cached across repeated HUD renders).
 
 Extended delegate line when a subagent is active:
 

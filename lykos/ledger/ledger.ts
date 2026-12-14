@@ -3022,6 +3022,11 @@ export class Ledger {
     return info.changes > 0;
   }
 
+  /** Forces an immediate refresh of `live.json` and `today.json` for `sessionId` (e.g., after a journal sweep). */
+  flushLiveCache(sessionId: string): void {
+    this.refreshLiveCache(sessionId, true);
+  }
+
   /**
    * Refreshes `.lykos/session/<id>/live.json` and `.lykos/today.json` — the
    * fast-read cache S1/S2 use instead of opening SQLite (see live.ts).
@@ -3073,6 +3078,18 @@ export class Ledger {
         | undefined;
 
       const now = new Date().toISOString();
+      const todayDate = now.slice(0, 10);
+      let todaySpend: { date: string; costUsd: number } | undefined;
+      if (session.ended_utc === null && session.started_utc.slice(0, 10) < todayDate) {
+        const sessionToday = this.db
+          .prepare(
+            `SELECT COALESCE(SUM(cost_usd), 0) AS spent_usd
+               FROM calls
+              WHERE session_id = ? AND DATE(ts_utc) = ?`,
+          )
+          .get(sessionId, todayDate) as { spent_usd: number };
+        todaySpend = { date: todayDate, costUsd: sessionToday.spent_usd };
+      }
       const snapshot: LiveSnapshot = {
         schemaVersion: 1,
         sessionId,
@@ -3107,6 +3124,7 @@ export class Ledger {
               prefixChanged: lastCallRow.prefix_changed === 1,
             }
           : null,
+        ...(todaySpend !== undefined ? { todaySpend } : {}),
       };
       // T238: the turn count the live session wrote is kept across a refresh.
       const turns = readLiveSnapshot(this.path, sessionId)?.turns;
@@ -3121,11 +3139,24 @@ export class Ledger {
            FROM sessions WHERE DATE(started_utc) = DATE('now')`,
         )
         .get() as { sessions: number; successes: number | null; spent_usd: number };
+      // R4(b): finalized sessions that started before today still contribute calls made today (UTC).
+      const carriedOver = this.db
+        .prepare(
+          `SELECT
+             COUNT(DISTINCT c.session_id) AS sessions,
+             COALESCE(SUM(c.cost_usd), 0) AS spent_usd
+           FROM calls c
+           JOIN sessions s ON s.id = c.session_id
+          WHERE DATE(s.started_utc) < DATE('now')
+            AND s.total_cost_usd IS NOT NULL
+            AND DATE(c.ts_utc) = DATE('now')`,
+        )
+        .get() as { sessions: number; spent_usd: number };
       const rollup: TodayRollup = {
         schemaVersion: 1,
-        date: now.slice(0, 10),
-        spentUsd: today.spent_usd,
-        sessions: today.sessions,
+        date: todayDate,
+        spentUsd: today.spent_usd + carriedOver.spent_usd,
+        sessions: today.sessions + carriedOver.sessions,
         successes: today.successes ?? 0,
         updatedUtc: now,
       };

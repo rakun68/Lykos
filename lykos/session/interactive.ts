@@ -2397,7 +2397,7 @@ function interactiveIngestOpts(opts: InteractiveIngestInput): IngestOpts {
  * LIVE-5: reads a resumed session's earlier call totals from the ledger once at boot,
  * so live session cost, tokens and call counts continue where the earlier process left off.
  */
-export function loadPriorSessionUsage(ledger: Ledger, sessionId: string): PriorSessionUsage | undefined {
+export function loadPriorSessionUsage(ledger: Ledger, sessionId: string, now = new Date()): PriorSessionUsage | undefined {
   const row = ledger.db
     .prepare(
       `SELECT COUNT(*) AS calls,
@@ -2422,6 +2422,24 @@ export function loadPriorSessionUsage(ledger: Ledger, sessionId: string): PriorS
       }
     | undefined;
   if (!row || row.calls <= 0) return undefined;
+  // R4: compute how much of this session's prior spend for today (UTC) is NOT yet included in `today.json`
+  // (e.g., a crashed session whose journal was swept into `calls` while `sessions.total_cost_usd` is still NULL).
+  const todayDate = now.toISOString().slice(0, 10);
+  const sessionRow = ledger.db
+    .prepare(`SELECT started_utc, total_cost_usd FROM sessions WHERE id = ?`)
+    .get(sessionId) as { started_utc: string; total_cost_usd: number | null } | undefined;
+  let unrecordedTodayCostUsd = 0;
+  if (sessionRow !== undefined) {
+    const startedDate = sessionRow.started_utc.slice(0, 10);
+    if (startedDate === todayDate) {
+      unrecordedTodayCostUsd = Math.max(0, row.cost_usd - (sessionRow.total_cost_usd ?? 0));
+    } else if (startedDate < todayDate && sessionRow.total_cost_usd === null) {
+      const todayRow = ledger.db
+        .prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS today_cost_usd FROM calls WHERE session_id = ? AND DATE(ts_utc) = ?`)
+        .get(sessionId, todayDate) as { today_cost_usd: number };
+      unrecordedTodayCostUsd = todayRow.today_cost_usd;
+    }
+  }
   return {
     calls: row.calls,
     costUsd: row.cost_usd,
@@ -2430,6 +2448,8 @@ export function loadPriorSessionUsage(ledger: Ledger, sessionId: string): PriorS
     cacheRead: row.cache_read_tokens,
     cacheWrite: row.cache_write_tokens,
     reasoning: row.reasoning_tokens,
+    unrecordedTodayCostUsd,
+    unrecordedTodayDate: todayDate,
   };
 }
 

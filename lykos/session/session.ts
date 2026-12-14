@@ -572,6 +572,9 @@ export interface PriorSessionUsage {
   cacheWrite: number;
   reasoning: number;
   calls: number;
+  /** R4: prior spend from this session made on `unrecordedTodayDate` (UTC) not yet included in `today.json`. */
+  unrecordedTodayCostUsd?: number;
+  unrecordedTodayDate?: string;
 }
 
 /** Mutated in place by `subscribeStandaloneUsage()`'s event listener; read by both callers at any point, not just at the end. */
