@@ -720,16 +720,19 @@ fn open_file_in_editor(input: &Input, path: &std::path::Path) -> Option<String> 
 }
 
 fn external_editor(input: &Input, text: &str) -> (Option<String>, Option<String>) {
-    let path = std::env::temp_dir().join(format!("lykos-prompt-{}.md", std::process::id()));
-    if let Err(e) = std::fs::write(&path, text) {
+    // Created exclusively under a random name, so no other user can plant or read it first; removed when dropped.
+    let temp = match paste::clip_temp::create_in(&std::env::temp_dir(), || paste::clip_temp::name("lykos-prompt", "md")) {
+        Ok(t) => t,
+        Err(e) => return (None, Some(format!("cannot create a temp file for the editor: {e}"))),
+    };
+    let path = &temp.path;
+    if let Err(e) = std::fs::write(path, text) {
         return (None, Some(format!("cannot write {}: {e}", path.display())));
     }
-    let result = match run_editor_on_path(input, &path) {
-        Ok(()) => (std::fs::read_to_string(&path).ok(), None),
+    match run_editor_on_path(input, path) {
+        Ok(()) => (std::fs::read_to_string(path).ok(), None),
         Err(e) => (None, Some(e)),
-    };
-    let _ = std::fs::remove_file(&path);
-    result
+    }
 }
 
 /// Interrupts and answers, on their own connection, made at the first one (the request thread has started the server

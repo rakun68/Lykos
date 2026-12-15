@@ -200,7 +200,7 @@ names the file.
   idle. A new session's first prompt shows as a message at once while the session starts, as OpenCode's
   does; the footer's spinner says it is starting. `Enter` while a turn runs sends the prompt at once as a steer.
 - **History:** the workspace's `.lykos/history.json`, the last 500 prompts, shared by every TUI in it.
-- **Stash:** `~/.lykos/tui/prompt-stash.jsonl` (or `$LYKOS_TUI_DIR`), the last 50.
+- **Stash:** `~/.lykos/tui/prompt-stash.jsonl` (or `$LYKOS_TUI_DIR`), the last 50. `Ctrl+S` stashes the prompt (`prompt.stash`), as in Claude Code. A key a config layer binds is tried before a default on the same key, so binding `Ctrl+S` to another action takes it from the stash.
 
 **`!` shell mode** (Claude Code's bash mode, OpenCode's shell mode): a prompt that starts with `!` draws its box and
 metadata row in the error colour, `Shell  runs here; its output goes with your next message`. `Enter` runs the rest of

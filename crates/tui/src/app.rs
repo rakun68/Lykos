@@ -5145,6 +5145,15 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_s_stashes_the_prompt_unless_a_config_layer_gave_the_key_away() {
+        let mut app = idle();
+        typed(&mut app, "keep this");
+        assert_eq!(press(&mut app, ctrl('s')), vec![]);
+        assert!(app.editor.is_empty());
+        assert_eq!(app.stash.pop().map(|e| e.text).as_deref(), Some("keep this"));
+    }
+
+    #[test]
     fn a_config_layer_rebinds_unbinds_and_the_help_says_where() {
         let mut app = idle();
         app.on_config(Ok(serde_json::json!({ "keybinds": {

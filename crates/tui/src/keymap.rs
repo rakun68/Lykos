@@ -182,7 +182,7 @@ pub const DEFS: &[Def] = &[
     def("prompt.queue", "<leader>return", "Queue prompt", "Prompt"),
     def("prompt.editor", "<leader>e", "Open external editor", "Prompt"),
     def("prompt.images.view", "<leader>i", "View image attachments", "Prompt"),
-    def("prompt.stash", "none", "Stash prompt", "Prompt"),
+    def("prompt.stash", "ctrl+s", "Stash prompt", "Prompt"),
     def("prompt.stash.pop", "none", "Pop stashed prompt", "Prompt"),
     def("prompt.stash.list", "none", "List stashed prompts", "Prompt"),
     def("prompt.paste", if cfg!(windows) { "ctrl+v,alt+v" } else { "ctrl+v" }, "Paste clipboard image or register", "Prompt"),
@@ -415,10 +415,19 @@ impl Keymap {
         problems
     }
 
-    /// The actions bound to this key, in the order they are tried.
+    /// The actions bound to this key, in the order they are tried: what a config layer bound first, so a key the
+    /// person gave an action is never taken by a default on the same key.
     pub fn matches(&self, ev: &KeyEvent, after_leader: bool) -> Vec<&'static str> {
         let c = chord(ev);
-        DEFS.iter().zip(&self.binds).filter(|(_, b)| b.iter().any(|b| b.leader == after_leader && b.chord == c)).map(|(d, _)| d.id).collect()
+        let mut found: Vec<(bool, &'static str)> = DEFS
+            .iter()
+            .zip(&self.binds)
+            .zip(&self.sources)
+            .filter(|((_, b), _)| b.iter().any(|b| b.leader == after_leader && b.chord == c))
+            .map(|((d, _), src)| (src.is_none(), d.id))
+            .collect();
+        found.sort_by_key(|(default, _)| *default);
+        found.into_iter().map(|(_, id)| id).collect()
     }
 
     pub fn is_leader(&self, ev: &KeyEvent) -> bool {
