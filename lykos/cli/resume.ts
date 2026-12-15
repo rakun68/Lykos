@@ -403,7 +403,7 @@ async function resumeOnce(
       isChild: identity.execution_shape === "subagent" || identity.parent_session_id !== null,
     });
     if (opts?.inputText !== undefined) plan.inputText = opts.inputText;
-    if (opts?.carriedEdits !== undefined && opts.carriedEdits.length > 0) plan.carriedEdits = opts.carriedEdits;
+    if (opts?.carriedEdits !== undefined) plan.carriedEdits = opts.carriedEdits;
     if (opts?.fork === true) {
       // T266: the parent's task is kept, so the task's cost sums both sessions.
       plan.fork = {

@@ -2463,9 +2463,12 @@ export async function finishInteractiveSession(opts: {
   // successor's own end is gated and reviewed. Gating here would run the verification command (and the reviewer)
   // on work that is still going on, and hold the successor up while it ran.
   const handedOn = loopResult.forkRequested === true || loopResult.rewindRebuild !== undefined;
-  // What the sessions this one continues edited and handed on ungated: this session's gate covers them.
-  const carried = opts.resume?.carriedEdits ?? [];
-  const edited = sessionEditedFiles(state.toolCalls) || carried.length > 0;
+  // What the sessions this one continues edited and handed on ungated: this session's gate covers them. A list is
+  // handed on only by a session that edited, so an empty one still says there are edits, made where no path was named
+  // (an extension tool that only says it changed the tree).
+  const carriedEdits = opts.resume?.carriedEdits;
+  const carried = carriedEdits ?? [];
+  const edited = sessionEditedFiles(state.toolCalls) || carriedEdits !== undefined;
   if (loopResult.runState === "done" && !handedOn) {
     const gatePolicy = resolveGatePolicy(cwd, config.gate);
     const changedPaths = sessionChangedPaths(cwd, booted.bootArtifacts.gitHeadAtBoot);
@@ -2612,7 +2615,9 @@ export async function finishInteractiveSession(opts: {
     ...(loopResult.forkAt !== undefined ? { forkAt: loopResult.forkAt } : {}),
     ...(loopResult.rewindRebuild !== undefined ? { rewindRebuild: loopResult.rewindRebuild } : {}),
     ...(loopResult.endNotice !== undefined ? { endNotice: loopResult.endNotice } : {}),
-    ...(handedOn && edited ? { carriedEdits: sessionEditedPaths(state.toolCalls, carried) } : {}),
+    ...(handedOn && edited
+      ? { carriedEdits: sessionEditedPaths(state.toolCalls, [...sessionChangedPaths(cwd, booted.bootArtifacts.gitHeadAtBoot), ...carried]) }
+      : {}),
     ...(loopResult.newRequested ? { newRequested: true } : {}),
     ...(loopResult.closeRequested ? { closeRequested: true } : {}),
   };
