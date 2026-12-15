@@ -27,6 +27,11 @@ pub struct SessionSummary {
     pub started_at: String,
     pub origin: String,
     pub ledger_session_id: Option<String>,
+    /// A session opened from its archive: the specialist and effort its resume goes on with, until it answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub specialist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

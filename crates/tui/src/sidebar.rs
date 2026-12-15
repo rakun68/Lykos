@@ -443,6 +443,8 @@ mod tests {
             started_at: "2026-11-24T00:00:00Z".into(),
             origin: "tui".into(),
             ledger_session_id: None,
+            specialist: None,
+            effort: None,
         };
         let events = [
             EventData::SessionStatus { session: summary },
