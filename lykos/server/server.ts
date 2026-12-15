@@ -844,8 +844,12 @@ export class EngineServer {
   }
 
   private toChild(s: LiveSession, msg: ToChild): void {
-    // A child that is still starting takes nothing yet: what it is sent waits until it is ready.
-    if (s.held !== undefined) s.held.push(msg);
+    // A child that is still starting takes nothing yet: what it is sent waits until it is ready. A close sent
+    // meanwhile drops what waits: the prompts typed before it are not run once the child is ready.
+    if (s.held !== undefined) {
+      if (msg.kind === "close") s.held = s.held.filter((m) => m.kind !== "prompt");
+      s.held.push(msg);
+    }
     else if (s.child.connected) s.child.send(msg);
   }
 
