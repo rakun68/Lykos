@@ -1672,7 +1672,8 @@ mod tests {
         app.on_reply(crate::app::Then::Mode("/w".into()), Ok(serde_json::json!({ "mode": "manual" })));
         let mut buf = Buffer::new(100, 24);
         draw(&app, &mut buf);
-        assert!(!screen(&buf).contains("Manual"), "the default is not named");
+        let s = screen(&buf);
+        assert!(!s.contains("Manual") && !s.contains("Full Access"), "the default is not named: {s}");
         // Another project's mode is not this one's.
         app.on_reply(crate::app::Then::Mode("/other".into()), Ok(serde_json::json!({ "mode": "auto" })));
         assert_eq!(app.mode_now(), None);

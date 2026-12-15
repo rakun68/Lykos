@@ -202,6 +202,21 @@ export function watchJobs(jobs: JobRegistry, emit: (data: EventData) => void): v
   });
 }
 
+/**
+ * What a tab is shown from a resume's preflight: a session opened from the list, its conversation so far; a fork or a
+ * rewind continuing (`continued`), a reset first, its own branch, then what the fork said, which the reset cleared. A
+ * refused continuation starts nothing, so the tab keeps what it shows and the refusal follows.
+ */
+export function preflightEvents(pre: ResumePreflight, opts: { continued: boolean; endNotice?: string }, emit: (data: EventData) => void): void {
+  if (opts.continued && pre.overall === "refuse") return;
+  if (opts.continued) emit({ type: "transcript.reset" });
+  const events = new TranscriptEvents(emit);
+  for (const r of pre.branch?.records ?? []) events.record(r);
+  events.endTurn();
+  events.endInterrupted(pre.branch?.records ?? []);
+  if (opts.continued && opts.endNotice !== undefined) emit({ type: "system", text: opts.endNotice });
+}
+
 export async function runSessionChild(
   send: (msg: FromChild) => void,
   receive: (fn: (msg: ToChild) => void) => void,
@@ -410,16 +425,8 @@ export async function runSessionChild(
       // rewind (this process's, or one `runResume` continues into) replaces what the tab shows with its own branch:
       // the copy cut where it was forked, not the conversation it was forked from.
       onPreflight: (pre: ResumePreflight, endNotice?: string) => {
-        const first = preflights++ === 0;
-        const continued = !first || opts.continuation === true;
-        if (!continued && opts.show !== true) return;
-        if (continued) emit({ type: "transcript.reset" });
-        const events = new TranscriptEvents(emit);
-        for (const r of pre.branch?.records ?? []) events.record(r);
-        events.endTurn();
-        events.endInterrupted(pre.branch?.records ?? []);
-        // What the fork or rewind said, which the reset cleared: the tab says where it is now.
-        if (continued && endNotice !== undefined) emit({ type: "system", text: endNotice });
+        const continued = preflights++ > 0 || opts.continuation === true;
+        if (continued || opts.show === true) preflightEvents(pre, { continued, ...(endNotice !== undefined ? { endNotice } : {}) }, emit);
       },
       ...(opts.inputText !== undefined ? { inputText: opts.inputText } : {}),
       ...(opts.endNotice !== undefined ? { endNotice: opts.endNotice } : {}),

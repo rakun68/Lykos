@@ -353,7 +353,7 @@ export interface InteractiveLoopResult {
    * caller rebuilds it from its transcript, which the rewind event has cut, with `inputText` in the input box.
    */
   rewindRebuild?: { inputText: string };
-  /** What a fork or a rewind said as it ended this loop: its successor says it again under the history it shows. */
+  /** What a fork said as it ended this loop: the fork says it again under the history it shows. */
   endNotice?: string;
   /** T130: explicit browser action, not the refused `/new` command. */
   newRequested?: boolean;
@@ -893,7 +893,8 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         }
         forkRequested = true;
         endNotice = "leaving this session and continuing in a fork of it — this one is kept as it is";
-        say(endNotice);
+        // A line in the transcript, not a passing answer: the fork that follows says it again under its history.
+        chrome(endNotice);
         return "exit";
       case "fork-at": {
         if (!session.isIdle) {
@@ -910,7 +911,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         forkRequested = true;
         forkAt = { turn: point.turn, inputText: point.text };
         endNotice = "leaving this session and continuing in a fork of it from before that prompt — this one is kept as it is";
-        say(endNotice);
+        chrome(endNotice);
         return "exit";
       }
       case "rename": {
@@ -1023,7 +1024,6 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         // T264: the conversation is the transcript's now; the session that continues it puts the prompt back.
         if (report.rebuild === true && report.inputText !== undefined) {
           rewindRebuild = { inputText: report.inputText };
-          endNotice = report.lines.join("\n");
           return "exit";
         }
         if (report.inputText !== undefined) putBack(report.inputText);
@@ -1047,7 +1047,6 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         say(report.lines.join("\n"));
         if (report.rebuild === true && report.inputText !== undefined) {
           rewindRebuild = { inputText: report.inputText };
-          endNotice = report.lines.join("\n");
           return "exit";
         }
         if (report.inputText !== undefined) putBack(report.inputText);
@@ -1069,7 +1068,6 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         say(report.lines.join("\n"));
         if (report.rebuild === true) {
           rewindRebuild = { inputText: report.inputText ?? "" };
-          endNotice = report.lines.join("\n");
           return "exit";
         }
         if (report.inputText !== undefined) putBack(report.inputText);
@@ -1690,7 +1688,7 @@ export interface LaunchResult {
   forkAt?: ForkAt;
   /** T264: a rewind went back past this process's prompts: rebuild the session from its transcript. */
   rewindRebuild?: { inputText: string };
-  /** What a fork or a rewind said as it ended this loop: its successor says it again under the history it shows. */
+  /** What a fork said as it ended this loop: the fork says it again under the history it shows. */
   endNotice?: string;
 }
 
@@ -1714,9 +1712,9 @@ export type ResumeRunner = (
     /** With `fork`: the copy is cut before the prompt that started this turn. */
     forkAt?: number;
     inputText?: string;
-    /** Given each preflight once it is read, with what the fork or rewind it continues said as it ended. */
+    /** Given each preflight once it is read, with what the fork it continues said as it ended. */
     onPreflight?: (preflight: ResumePreflight, endNotice?: string) => void;
-    /** What the fork or rewind this resume continues said as it ended. */
+    /** What the fork this resume continues said as it ended. */
     endNotice?: string;
     /** Ask through `confirm` about a file the session edited that is gone, instead of refusing. */
     askMissingFiles?: boolean;

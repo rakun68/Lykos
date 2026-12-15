@@ -92,7 +92,7 @@ export interface ResumeOptions {
   confirm?: (preflight: string) => Promise<boolean>;
   /** Given the preflight once it is read, before anything is asked: the engine server shows the conversation from it. */
   onPreflight?: (preflight: ResumePreflight, endNotice?: string) => void;
-  /** What the fork or rewind this resume continues said as it ended: given to `onPreflight`. */
+  /** What the fork this resume continues said as it ended: given to `onPreflight`. */
   endNotice?: string;
   /** Called with the reason, once, whenever resume refuses or is declined, in addition to saying it on stderr. A caller with no one reading stderr (an MCP continuation) reports it itself. */
   onRefusal?: (reason: string) => void;
