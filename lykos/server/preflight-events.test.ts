@@ -25,7 +25,7 @@ describe("preflightEvents", () => {
     assert.deepEqual(out[0], { type: "transcript.reset" });
     assert.deepEqual(out[1], { type: "message.user", text: "Say apple." }, "the history follows the reset");
     assert.ok(out.some((d) => d.type === "message.delta" && d.text === "apple"), JSON.stringify(out));
-    assert.deepEqual(out.at(-1), { type: "system", text: NOTICE }, "the notice comes last");
+    assert.deepEqual(out.slice(-2), [{ type: "transcript.replayed" }, { type: "system", text: NOTICE }], "the history ends, then the notice");
     assert.equal(out.filter((d) => d.type === "transcript.reset").length, 1);
   });
 
@@ -37,6 +37,6 @@ describe("preflightEvents", () => {
   it("a session opened from the list: its history, no reset and no notice", () => {
     const out = shown("proceed", { continued: false, endNotice: NOTICE });
     assert.deepEqual(out[0], { type: "message.user", text: "Say apple." });
-    assert.ok(!out.some((d) => d.type === "transcript.reset" || d.type === "system"), JSON.stringify(out));
+    assert.ok(!out.some((d) => d.type === "transcript.reset" || d.type === "transcript.replayed" || d.type === "system"), JSON.stringify(out));
   });
 });

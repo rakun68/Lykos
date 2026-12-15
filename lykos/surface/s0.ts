@@ -150,10 +150,14 @@ export type ParsedInput =
 /** Engine's own reasoning-effort ladder — re-exported from `surface/effort.ts`, which owns it along with the ramp that colours it. */
 export { EFFORT_LEVELS } from "./effort.js";
 
-export function parseInteractiveInput(line: string): ParsedInput {
+/**
+ * `continuation: false` for a source whose lines are whole prompts (`LineSource.whole`): a trailing `\` is then part
+ * of the prompt (a Windows path), never the terminal's "the line goes on".
+ */
+export function parseInteractiveInput(line: string, opts?: { continuation?: boolean }): ParsedInput {
   const trimmed = line.trim();
   if (trimmed.length === 0) return { kind: "empty" };
-  if (line.endsWith("\\") && !trimmed.startsWith("!")) {
+  if (opts?.continuation !== false && line.endsWith("\\") && !trimmed.startsWith("!")) {
     return { kind: "continue", prefix: line.slice(0, -1) };
   }
   if (trimmed === "/exit" || trimmed === "/quit") return { kind: "exit" };
@@ -366,6 +370,12 @@ export interface AgentUi {
   streamed: boolean;
   /** `typed` is what the person typed, without the notices riding in front of it (P5 #35: the new TUI shows that). */
   writeUser(text: string, typed?: string): void;
+  /**
+   * Optional: the conversation was rewound in place (`/undo`, `/redo`, `/rewind`, a message's revert), and the
+   * transcript records it. A surface that shows the conversation whole shows it again from there (the engine server's
+   * client: a reset and the active branch); an append-only one has printed it and leaves it.
+   */
+  conversationReplaced?(): void;
   /** Optional: called once a turn (started by writeUser, possibly extended by steers) has fully ended — success, error, or abort alike. The engine server's event UI sends `turn.end` from it, even for a turn that produced no visible content at all; the append-only renderer has no such state to clear and does not implement it. */
   endTurn?(): void;
   /**

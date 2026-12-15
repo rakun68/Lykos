@@ -90,10 +90,18 @@ export interface ResumeOptions {
   lineSource?: LineSource;
   /** P5 #42: asks for the agreement a `confirm` preflight needs, given the preflight; the engine server asks its client. */
   confirm?: (preflight: string) => Promise<boolean>;
-  /** Given the preflight once it is read, before anything is asked: the engine server shows the conversation from it. */
+  /** Given the preflight once it is read and not refused, before anything is asked: the engine server shows the conversation from it. */
   onPreflight?: (preflight: ResumePreflight, endNotice?: string) => void;
   /** What the fork this resume continues said as it ended: given to `onPreflight`. */
   endNotice?: string;
+  /** The files the session this continues edited and handed on ungated: the resumed session's gate verifies them. */
+  carriedEdits?: readonly string[];
+  /**
+   * Asked once the preflight passes, before the conversation is shown or the row reopened: false (the engine server's
+   * client closed the session meanwhile) stops the resume there, with nothing opened and nothing written. A fork or a
+   * rewind this resume continues into asks it again.
+   */
+  stillWanted?: () => Promise<boolean>;
   /** Called with the reason, once, whenever resume refuses or is declined, in addition to saying it on stderr. A caller with no one reading stderr (an MCP continuation) reports it itself. */
   onRefusal?: (reason: string) => void;
   /** T264: what goes in the input box when the session starts: the prompt a rewind past a resume went back to. */
@@ -247,27 +255,46 @@ async function confirm(lineSource: LineSource | undefined, question: string): Pr
 /**
  * The actual cost of the replay, for comparison with the estimate the
  * marker recorded. It is the FIRST call on the resumed session: the replay
- * is the whole of that call's fresh context.
+ * is the whole of that call's fresh context. Null when no call was made:
+ * then nothing was measured.
  */
 export function actualReplayCost(
   ledger: Ledger,
   sessionId: string,
   /** When this resume launched: a resume keeps its session's id, so the calls before it are the original run's. */
   sinceUtc: string,
-): { tokens: number; usd: number | null } | null {
+): { tokens: number; cacheRead: number; usd: number | null } | null {
   const row = ledger.db
     .prepare(
-      `SELECT input_tokens, cache_write_tokens, cost_usd
+      `SELECT input_tokens, cache_read_tokens, cache_write_tokens, cost_usd
          FROM calls WHERE session_id = ? AND ts_utc >= ? ORDER BY ts_utc ASC, rowid ASC LIMIT 1`,
     )
     .get(sessionId, sinceUtc) as
-    | { input_tokens: number | null; cache_write_tokens: number | null; cost_usd: number | null }
+    | { input_tokens: number | null; cache_read_tokens: number | null; cache_write_tokens: number | null; cost_usd: number | null }
     | undefined;
   if (!row) return null;
+  // Every input token was sent, the ones the provider read from its cache too: the ledger records them apart.
+  const cacheRead = row.cache_read_tokens ?? 0;
   return {
-    tokens: (row.input_tokens ?? 0) + (row.cache_write_tokens ?? 0),
+    tokens: (row.input_tokens ?? 0) + cacheRead + (row.cache_write_tokens ?? 0),
+    cacheRead,
     usd: row.cost_usd,
   };
+}
+
+/** The estimate against the first call, or against nothing when no call was made (AGENTS.md rule 4: unmeasured, never 0). */
+export function describeReplayActual(
+  estimate: { tokens: number; usd: number | null },
+  actual: { tokens: number; cacheRead: number; usd: number | null } | null,
+): string {
+  const estimated =
+    `lykos resume: replay estimated ${estimate.tokens} tokens` + (estimate.usd === null ? " (unpriced)" : ` ≈ $${estimate.usd.toFixed(4)}`);
+  if (actual === null) return `${estimated}; no call was made, so what it sends is unmeasured`;
+  return (
+    `${estimated}; first call actually sent ${actual.tokens} tokens` +
+    (actual.cacheRead > 0 ? ` (${actual.cacheRead} read from the cache)` : "") +
+    (actual.usd === null ? " (unpriced)" : ` ≈ $${actual.usd.toFixed(4)}`)
+  );
 }
 
 export async function runResume(
@@ -339,7 +366,6 @@ async function resumeOnce(
       ...(opts?.fork === true && opts.forkAt !== undefined ? { forkAt: opts.forkAt } : {}),
     });
 
-    opts?.onPreflight?.(pre, opts.endNotice);
     stdoutWrite(`lykos resume${opts?.fork === true ? " --fork" : ""}  ${sessionId}\n`);
     stdoutWrite(`${formatPreflight(pre)}\n`);
 
@@ -350,6 +376,12 @@ async function resumeOnce(
       );
       return 1;
     }
+    // Nothing is shown and the row is not reopened for a session closed while this was on its way: a reopened row
+    // whose session never boots would never be ended.
+    if (opts?.stillWanted !== undefined && !(await opts.stillWanted())) return 0;
+    // Only a preflight that can go on is shown: the engine server replaces the tab's conversation with it, and a
+    // refusal leaves the conversation the person was looking at.
+    opts?.onPreflight?.(pre, opts.endNotice);
     if (opts?.dryRun) return 0;
 
     // Never resume a paid context without showing the price first. The
@@ -371,6 +403,7 @@ async function resumeOnce(
       isChild: identity.execution_shape === "subagent" || identity.parent_session_id !== null,
     });
     if (opts?.inputText !== undefined) plan.inputText = opts.inputText;
+    if (opts?.carriedEdits !== undefined) plan.carriedEdits = opts.carriedEdits;
     if (opts?.fork === true) {
       // T266: the parent's task is kept, so the task's cost sums both sessions.
       plan.fork = {
@@ -424,6 +457,7 @@ async function resumeOnce(
             ...(result.forkAt !== undefined ? { forkAt: result.forkAt } : {}),
             ...(result.rewindRebuild !== undefined ? { rewindRebuild: result.rewindRebuild } : {}),
             ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}),
+            ...(result.carriedEdits !== undefined ? { carriedEdits: result.carriedEdits } : {}),
           }
         : { status: "error", message: result.message };
     });
@@ -431,7 +465,8 @@ async function resumeOnce(
   const launchedUtc = new Date().toISOString();
   const result = await launch({ workspace: cwd, ledgerPath, model, resume: plan });
   if (result.status === "error") {
-    process.stderr.write(`lykos resume: ${result.message ?? "the resumed session ended in error"}\n`);
+    // Said where the caller reads it too: the engine server's client has no stderr to read.
+    refuse(`lykos resume: ${result.message ?? "the resumed session ended in error"}\n`, result.message ?? "the resumed session ended in error");
     return 1;
   }
 
@@ -441,15 +476,7 @@ async function resumeOnce(
     const after = openLedgerSync(ledgerPath);
     try {
       const actual = actualReplayCost(after, result.sessionId, launchedUtc);
-      if (actual) {
-        stdoutWrite(
-          `lykos resume: replay estimated ${plan.estimateTokens} tokens` +
-            (plan.estimateUsd === null ? " (unpriced)" : ` ≈ $${plan.estimateUsd.toFixed(4)}`) +
-            `; first call actually sent ${actual.tokens} tokens` +
-            (actual.usd === null ? " (unpriced)" : ` ≈ $${actual.usd.toFixed(4)}`) +
-            "\n",
-        );
-      }
+      stdoutWrite(`${describeReplayActual({ tokens: plan.estimateTokens, usd: plan.estimateUsd }, actual)}\n`);
     } finally {
       after.close();
     }
@@ -458,17 +485,24 @@ async function resumeOnce(
   held.release?.();
   delete held.release;
   if (result.forkRequested === true && result.sessionId !== undefined) {
-    const { forkAt: _cut, inputText: _text, endNotice: _said, ...rest } = opts ?? {};
+    const { forkAt: _cut, inputText: _text, endNotice: _said, carriedEdits: _edits, ...rest } = opts ?? {};
     const at = result.forkAt !== undefined ? { forkAt: result.forkAt.turn, inputText: result.forkAt.inputText } : {};
-    return runResume(cwd, ledgerPath, result.sessionId, { ...rest, fork: true, ...at, ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}) });
+    return runResume(cwd, ledgerPath, result.sessionId, {
+      ...rest,
+      fork: true,
+      ...at,
+      ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}),
+      ...(result.carriedEdits !== undefined ? { carriedEdits: result.carriedEdits } : {}),
+    });
   }
   // T264: a rewind past the resume wrote its event and ended the session; it continues as itself, from there.
   if (result.rewindRebuild !== undefined && result.sessionId !== undefined) {
-    const { endNotice: _said, ...rest } = opts ?? {};
+    const { endNotice: _said, carriedEdits: _edits, ...rest } = opts ?? {};
     return runResume(cwd, ledgerPath, result.sessionId, {
       ...rest,
       fork: false,
       inputText: result.rewindRebuild.inputText,
+      ...(result.carriedEdits !== undefined ? { carriedEdits: result.carriedEdits } : {}),
     });
   }
   return 0;

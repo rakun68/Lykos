@@ -344,7 +344,13 @@ async function runInteractive(cwd: string, opts: RunCliOptions, trustSource: "st
     const lineSource = createReadlineLineSource();
     try {
       const at = result.forkAt !== undefined ? { forkAt: result.forkAt.turn, inputText: result.forkAt.inputText } : {};
-      return await runResume(cwd, ledgerPath, result.sessionId, { lineSource, fork: true, askMissingFiles: true, ...at });
+      return await runResume(cwd, ledgerPath, result.sessionId, {
+        lineSource,
+        fork: true,
+        askMissingFiles: true,
+        ...at,
+        ...(result.carriedEdits !== undefined ? { carriedEdits: result.carriedEdits } : {}),
+      });
     } finally {
       lineSource.close();
     }

@@ -297,6 +297,9 @@ fn category(name: &str) -> &'static str {
 /// What lays a session out: its items, whether it runs, and which groups the person opened.
 struct Ctx<'a> {
     items: &'a [Item],
+    /// Where what follows an item starts to count: a follow-up typed while a reply or a thought streams waits below
+    /// it, and the block above it still grows.
+    end: usize,
     running: bool,
     open_thinking: bool,
     look: Look,
@@ -316,7 +319,7 @@ impl Ctx<'_> {
 
     /// A thought is done once anything follows it, its thinking block closed, or the session stopped.
     fn done(&self, i: usize) -> bool {
-        i + 1 < self.items.len() || !self.running || !self.open_thinking
+        i + 1 < self.end || !self.running || !self.open_thinking
     }
 
     fn active(&self, i: usize) -> bool {
@@ -406,7 +409,7 @@ fn render(ctx: &Ctx, node: &Node, indent: u16, rows: &mut Vec<Row>, heads: &mut 
             let open = ctx.expanded(id);
             let mut ids = Vec::new();
             leaves(node, &mut ids);
-            let closed = *last + 1 < ctx.items.len() || !ctx.running;
+            let closed = *last + 1 < ctx.end || !ctx.running;
             match kind {
                 Kind::Activity => {
                     let (label, active) = activity_label(ctx, &ids);
@@ -800,7 +803,12 @@ fn opened_sig(ctx: &Ctx, node: &Node) -> u64 {
 pub fn layout(cache: &RefCell<Cache>, session: &Session, look: Look, width: usize, tick: u64, opened: Option<&BTreeMap<GroupId, bool>>) -> Layout {
     let items = &session.items;
     let running = matches!(session.summary.status, SessionStatus::Running | SessionStatus::Waiting | SessionStatus::Starting);
-    let ctx = Ctx { items, running, open_thinking: session.is_thinking(), look, width, tick, opened };
+    let end = if session.is_writing() || session.is_thinking() {
+        items.iter().rposition(|i| !matches!(i, Item::Followup(_))).map_or(items.len(), |i| i + 1)
+    } else {
+        items.len()
+    };
+    let ctx = Ctx { items, end, running, open_thinking: session.is_thinking(), look, width, tick, opened };
     let mut cache = cache.borrow_mut();
     let opened_hash = opened.map_or(0, |o| o.iter().fold(17u64, |h, ((i, k), on)| h.wrapping_mul(1_000_003) ^ ((*i as u64) << 3 | (*k as u64) << 1 | u64::from(*on))));
     let same = cache.key.session == session.summary.id && cache.key.width == width && cache.key.look == Some(look) && cache.key.theme == theme::version();
@@ -829,8 +837,8 @@ pub fn layout(cache: &RefCell<Cache>, session: &Session, look: Look, width: usiz
         let (first, last) = (node.first(), node.last());
         let sig = opened_sig(&ctx, &node);
         let quiet = !(first..=last).any(|i| ctx.active(i));
-        let settled = last + 1 < items.len() && quiet;
-        let done = (last + 1 < items.len() || !running) && quiet;
+        let settled = last + 1 < end && quiet;
+        let done = (last + 1 < end || !running) && quiet;
         let kept = cache.blocks.get(&first).filter(|(l, s, _)| settled && *l == last && *s == sig).map(|(_, _, b)| b.clone());
         let block = kept.unwrap_or_else(|| {
             let mut b = Block { first, last, leaf: matches!(node, Node::Leaf(_)), done, ..Block::default() };

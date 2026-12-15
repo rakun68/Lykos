@@ -243,6 +243,9 @@ describe("undo and redo (P5 #42)", () => {
     const said = userTexts(next!);
     assert.ok(!said.some((t) => t.includes("second: change b") || t.includes("third: change c")), JSON.stringify(said));
     assert.match(r.show(), /undo .*code and conversation/);
+    // The report names the prompt 1-based and puts no 0-based turn number beside it.
+    assert.match(r.out, /rewound the conversation to before prompt 3; what followed it stays in the transcript as an undone branch/);
+    assert.match(r.out, /rewound the conversation to before prompt 2; what followed it stays in the transcript as an undone branch/);
   });
 
   it("redo after two undos: the files and the conversation as they were before the first", async () => {

@@ -414,7 +414,9 @@ export function preflightResume(input: PreflightInput): ResumePreflight {
   if (records.length > 0) {
     let turn: number | undefined;
     for (const r of kept) if (r.kind === "turn_start") turn = r.turn;
-    const undos = pendingUndos(records);
+    // A fork copies the active branch only: the turns an undo took back, and the undo itself, stay in the parent,
+    // so a redo in the fork would move the files to the parent's tree and leave its conversation cut.
+    const undos = input.fork === true ? undefined : pendingUndos(records);
     branch = { records: kept, ...(turn !== undefined ? { turn } : {}), ...(undos !== undefined ? { undos } : {}) };
   }
   if (records.length > 0) {
