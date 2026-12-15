@@ -91,7 +91,9 @@ export interface ResumeOptions {
   /** P5 #42: asks for the agreement a `confirm` preflight needs, given the preflight; the engine server asks its client. */
   confirm?: (preflight: string) => Promise<boolean>;
   /** Given the preflight once it is read, before anything is asked: the engine server shows the conversation from it. */
-  onPreflight?: (preflight: ResumePreflight) => void;
+  onPreflight?: (preflight: ResumePreflight, endNotice?: string) => void;
+  /** What the fork this resume continues said as it ended: given to `onPreflight`. */
+  endNotice?: string;
   /** Called with the reason, once, whenever resume refuses or is declined, in addition to saying it on stderr. A caller with no one reading stderr (an MCP continuation) reports it itself. */
   onRefusal?: (reason: string) => void;
   /** T264: what goes in the input box when the session starts: the prompt a rewind past a resume went back to. */
@@ -337,7 +339,7 @@ async function resumeOnce(
       ...(opts?.fork === true && opts.forkAt !== undefined ? { forkAt: opts.forkAt } : {}),
     });
 
-    opts?.onPreflight?.(pre);
+    opts?.onPreflight?.(pre, opts.endNotice);
     stdoutWrite(`lykos resume${opts?.fork === true ? " --fork" : ""}  ${sessionId}\n`);
     stdoutWrite(`${formatPreflight(pre)}\n`);
 
@@ -421,6 +423,7 @@ async function resumeOnce(
             ...(result.forkRequested ? { forkRequested: true } : {}),
             ...(result.forkAt !== undefined ? { forkAt: result.forkAt } : {}),
             ...(result.rewindRebuild !== undefined ? { rewindRebuild: result.rewindRebuild } : {}),
+            ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}),
           }
         : { status: "error", message: result.message };
     });
@@ -455,13 +458,18 @@ async function resumeOnce(
   held.release?.();
   delete held.release;
   if (result.forkRequested === true && result.sessionId !== undefined) {
-    const { forkAt: _cut, inputText: _text, ...rest } = opts ?? {};
+    const { forkAt: _cut, inputText: _text, endNotice: _said, ...rest } = opts ?? {};
     const at = result.forkAt !== undefined ? { forkAt: result.forkAt.turn, inputText: result.forkAt.inputText } : {};
-    return runResume(cwd, ledgerPath, result.sessionId, { ...rest, fork: true, ...at });
+    return runResume(cwd, ledgerPath, result.sessionId, { ...rest, fork: true, ...at, ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}) });
   }
   // T264: a rewind past the resume wrote its event and ended the session; it continues as itself, from there.
   if (result.rewindRebuild !== undefined && result.sessionId !== undefined) {
-    return runResume(cwd, ledgerPath, result.sessionId, { ...opts, fork: false, inputText: result.rewindRebuild.inputText });
+    const { endNotice: _said, ...rest } = opts ?? {};
+    return runResume(cwd, ledgerPath, result.sessionId, {
+      ...rest,
+      fork: false,
+      inputText: result.rewindRebuild.inputText,
+    });
   }
   return 0;
 }

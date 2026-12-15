@@ -64,6 +64,8 @@ pub struct Session {
     /// The session's background jobs, and its shell calls holding the turn (P5 #48).
     pub jobs: Vec<JobInfo>,
     pub foreground: Vec<ForegroundInfo>,
+    /// How many times the transcript was replaced (`transcript.reset`): a view keeps nothing it laid out before.
+    pub resets: u64,
     /// True while an assistant message is streaming into the last item.
     open_assistant: bool,
     open_thinking: bool,
@@ -71,7 +73,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(summary: SessionSummary) -> Self {
-        Session { summary, items: Vec::new(), usage: None, requests: Vec::new(), commands: Vec::new(), last_seq: 0, tool_ends: 0, changed: Vec::new(), jobs: Vec::new(), foreground: Vec::new(), open_assistant: false, open_thinking: false }
+        Session { summary, items: Vec::new(), usage: None, requests: Vec::new(), commands: Vec::new(), last_seq: 0, tool_ends: 0, changed: Vec::new(), jobs: Vec::new(), foreground: Vec::new(), resets: 0, open_assistant: false, open_thinking: false }
     }
 
     /// Item `i` changed in place.
@@ -136,6 +138,14 @@ impl Session {
                 self.open_thinking = false;
             }
             EventData::TurnEnd => self.close_stream(),
+            EventData::TranscriptReset => {
+                self.items.clear();
+                self.requests.clear();
+                self.changed.clear();
+                self.tool_ends = 0;
+                self.resets += 1;
+                self.close_stream();
+            }
             EventData::ToolStart { tool_id, name, summary, parent_id, .. } => {
                 if let Some(pid) = parent_id {
                     if let Some((i, children)) = self.items.iter_mut().enumerate().rev().find_map(|(i, it)| match it {

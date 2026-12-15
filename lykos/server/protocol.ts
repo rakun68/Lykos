@@ -232,6 +232,8 @@ export type EventData =
   | { type: "tool.start"; toolId: string; name: string; summary: string; args: unknown; parentId?: string }
   | { type: "tool.end"; toolId: string; name: string; ok: boolean; preview?: string; diff?: DiffData; parentId?: string; durationMs?: number }
   | { type: "turn.end" }
+  /** A fork or a rewind continued in a successor: what the tab shows is replaced by the history that follows. */
+  | { type: "transcript.reset" }
   | { type: "system"; text: string }
   /** A compaction began or ended. An end carries the summary the model is sent in place of what it cut, or why it has none. */
   | { type: "compaction"; phase: "start" | "end"; aborted?: boolean; error?: string; summary?: string }
