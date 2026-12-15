@@ -17,6 +17,9 @@ pub struct Mini {
     /// A fork or a rewind replaced the transcript: what it replays (until `transcript.replayed`) is the conversation
     /// the scrollback already holds, up to where it was cut, so none of it is printed again.
     replaying: bool,
+    /// How many items the scrollback held when the transcript was replaced: a replay longer than that (a `/redo`)
+    /// brings back turns the scrollback does not show, and those are printed.
+    printed: usize,
 }
 
 impl Mini {
@@ -30,10 +33,13 @@ impl Mini {
             (self.resets, self.replaying) = (s.resets, false);
         }
         if s.resets != self.resets {
+            if !self.replaying {
+                self.printed = self.items;
+            }
             (self.resets, self.replaying) = (s.resets, true);
         }
         if self.replaying {
-            (self.items, self.partial) = (if s.replaying { s.items.len() } else { s.replay_end }, 0);
+            (self.items, self.partial) = (if s.replaying { s.items.len() } else { s.replay_end.min(self.printed) }, 0);
             self.replaying = s.replaying;
         }
         if s.items.len() < self.items {
@@ -184,6 +190,34 @@ mod tests {
         ev(&mut app, EventData::TranscriptReplayed);
         ev(&mut app, EventData::MessageUser { text: "three".into() });
         assert_eq!(texts(&m.take(&app, 40).0), ["three"], "the replay is not printed again, and what follows it is printed");
+    }
+
+    #[test]
+    fn a_redo_prints_the_turn_it_brings_back_and_nothing_printed_before() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.started("s1".into());
+        let mut seq = 1;
+        let mut ev = |app: &mut App, data| {
+            app.on_event(&Event { event: String::new(), session: "s1".into(), seq, from: None, data });
+            seq += 1;
+        };
+        let replay = |ev: &mut dyn FnMut(&mut App, EventData), app: &mut App, turns: &[(&str, &str)]| {
+            ev(app, EventData::TranscriptReset);
+            for (q, a) in turns {
+                ev(app, EventData::MessageUser { text: (*q).into() });
+                ev(app, EventData::MessageDelta { text: (*a).into() });
+                ev(app, EventData::TurnEnd);
+            }
+            ev(app, EventData::TranscriptReplayed);
+        };
+        let mut m = Mini::default();
+        ev(&mut app, status(SessionStatus::Idle));
+        replay(&mut ev, &mut app, &[("one", "first")]);
+        assert_eq!(texts(&m.take(&app, 40).0), ["one", "first"], "a session opened from the list prints its history once");
+        // /redo brings back a turn an earlier undo took: the scrollback has never shown it.
+        replay(&mut ev, &mut app, &[("one", "first"), ("two", "second")]);
+        assert_eq!(texts(&m.take(&app, 40).0), ["two", "second"]);
     }
 
     #[test]
