@@ -314,4 +314,79 @@ describe("a fork hands the work on: the parent's end is not gated", () => {
     assert.equal(forked.value, 0, forked.out);
     assert.equal(readFileSync(runs, "utf8"), "x", `the fork's end is gated, once:\n${forked.out}`);
   });
+
+  it("the parent's edits are gated at the fork's end, even when the fork edits nothing", async () => {
+    const runs = join(mkdtempSync(join(tmpdir(), "lykos-fork-gate-")), "runs.txt");
+    const world = await scriptedWorld({
+      config: `gate:\n  command: ${yamlQuoted(`node -e "require('fs').appendFileSync('${runs.replace(/\\/g, "/")}', 'x')"`)}\n`,
+      script: [reply(call("write", { path: "a.txt", content: "a\n" })), reply(say("written")), reply(say("only talk in the fork"))],
+    });
+    const run = (lines: string[], resume?: Parameters<typeof runInteractiveStandaloneSession>[0]["resume"]) =>
+      runInteractiveStandaloneSession({
+        workspace: world.workspace,
+        ledgerPath: world.ledgerPath,
+        model: SCRIPTED_MODEL,
+        nativeProviders: [world.provider],
+        lineSource: new Lines(lines),
+        approvalGate: new AutoApproveGate(),
+        askOutcome: false,
+        ...(resume !== undefined ? { resume } : {}),
+      });
+    const parent = await teed(() => run(["first: write a.txt", "/fork"]));
+    assert.equal(parent.value.status, "ok", parent.out);
+    if (parent.value.status !== "ok") return;
+    const carried = parent.value.carriedEdits ?? [];
+    assert.ok(carried.some((p) => p.endsWith("a.txt")), `the parent hands its edit on: ${JSON.stringify(carried)}`);
+    assert.equal(existsSync(runs) ? readFileSync(runs, "utf8") : "", "", "the parent's /fork ran no gate");
+    const forked = await teed(() =>
+      runResume(world.workspace, world.ledgerPath, parent.value.status === "ok" ? parent.value.sessionId : "", {
+        fork: true,
+        yes: true,
+        carriedEdits: carried,
+        launch: async (input) => {
+          const result = await run(["only talk", "/exit"], input.resume);
+          return result.status === "ok" ? { status: "ok", sessionId: result.sessionId } : { status: "error", message: result.message };
+        },
+      }),
+    );
+    world.check();
+    assert.equal(forked.value, 0, forked.out);
+    assert.equal(existsSync(runs) ? readFileSync(runs, "utf8") : "", "x", `the edit made before the fork is verified at its end:\n${forked.out}`);
+  });
+
+  it("an edit handed on with no path named is gated at the successor's end all the same", async () => {
+    const runs = join(mkdtempSync(join(tmpdir(), "lykos-fork-gate-")), "runs.txt");
+    const world = await scriptedWorld({
+      config: `gate:\n  command: ${yamlQuoted(`node -e "require('fs').appendFileSync('${runs.replace(/\\/g, "/")}', 'x')"`)}\n`,
+      script: [reply(say("hello")), reply(say("only talk in the fork"))],
+    });
+    const run = (lines: string[], resume?: Parameters<typeof runInteractiveStandaloneSession>[0]["resume"]) =>
+      runInteractiveStandaloneSession({
+        workspace: world.workspace,
+        ledgerPath: world.ledgerPath,
+        model: SCRIPTED_MODEL,
+        nativeProviders: [world.provider],
+        lineSource: new Lines(lines),
+        approvalGate: new AutoApproveGate(),
+        askOutcome: false,
+        ...(resume !== undefined ? { resume } : {}),
+      });
+    const parent = await run(["say hello", "/exit"]);
+    assert.equal(parent.status, "ok", JSON.stringify(parent));
+    // What a parent hands on when an extension tool said it changed the tree without naming a file.
+    const forked = await teed(() =>
+      runResume(world.workspace, world.ledgerPath, parent.status === "ok" ? parent.sessionId : "", {
+        fork: true,
+        yes: true,
+        carriedEdits: [],
+        launch: async (input) => {
+          const result = await run(["only talk", "/exit"], input.resume);
+          return result.status === "ok" ? { status: "ok", sessionId: result.sessionId } : { status: "error", message: result.message };
+        },
+      }),
+    );
+    world.check();
+    assert.equal(forked.value, 0, forked.out);
+    assert.equal(existsSync(runs) ? readFileSync(runs, "utf8") : "", "x", `the edit is verified at the fork's end:\n${forked.out}`);
+  });
 });
