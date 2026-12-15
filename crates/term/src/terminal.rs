@@ -251,7 +251,8 @@ fn push_row(out: &mut Vec<u8>, rows: &Buffer, y: u16) {
     let w = rows.width as usize;
     let base = y as usize * w;
     let mut style: Option<Style> = None;
-    for (x, cell) in rows.cells[base..base + w].iter().enumerate() {
+    let row = &rows.cells[base..base + w];
+    for (x, cell) in row.iter().enumerate() {
         if cell.ch == '\0' {
             continue;
         }
@@ -259,7 +260,24 @@ fn push_row(out: &mut Vec<u8>, rows: &Buffer, y: u16) {
             push_style(out, style, cell.style);
             style = Some(cell.style);
         }
+        // As `diff` draws it: a symbol a terminal may draw one column wide gets the column after it cleared in its
+        // style first, and the next cell goes by its column, so a printed row keeps the columns and colours it had in
+        // the footer.
+        let unsure = x + 1 < w && row[x + 1].ch == '\0' && (rows.cluster(base + x).is_some() || !sure_wide(cell.ch));
+        let column = |out: &mut Vec<u8>, col: usize| {
+            out.extend_from_slice(b"\x1b[");
+            push_num(out, col as u32 + 1);
+            out.push(b'G');
+        };
+        if unsure {
+            column(out, x + 1);
+            out.push(b' ');
+            column(out, x);
+        }
         push_char(out, rows, base + x, cell);
+        if unsure {
+            column(out, x + 2);
+        }
     }
     out.extend_from_slice(b"\x1b[0m");
 }
@@ -614,6 +632,9 @@ mod tests {
                     let mut at = pos.split(';').map(|x| x.parse::<usize>().unwrap_or(1) - 1);
                     (line, col) = (at.next().unwrap_or(0), at.next().unwrap_or(0));
                 }
+                if let Some(n) = seq.strip_prefix('[').and_then(|p| p.strip_suffix('G')) {
+                    col = n.parse::<usize>().unwrap_or(1) - 1;
+                }
                 continue;
             }
             if line == 0 {
@@ -632,6 +653,33 @@ mod tests {
         hello(&mut t, "⚡ok");
         narrow_screen(&String::from_utf8(std::mem::take(t.writer())).unwrap(), &mut row);
         assert_eq!(row.iter().collect::<String>(), "⚡ ok      ", "the e of hello is not left beside ⚡");
+    }
+
+    #[test]
+    fn a_row_printed_into_the_scrollback_keeps_its_columns_after_a_symbol_drawn_narrow() {
+        let mut t = Terminal::inline(Vec::new(), 10, 5, 0, 1);
+        hello(&mut t, "x");
+        std::mem::take(t.writer());
+        let mut rows = Buffer::new(10, 1);
+        rows.text(0, 0, 10, "⚡ok", Style::default());
+        t.print_above(&rows);
+        hello(&mut t, "x");
+        let s = String::from_utf8(std::mem::take(t.writer())).unwrap();
+        let mut row = vec![' '; 10];
+        narrow_screen(&s, &mut row);
+        assert_eq!(row.iter().collect::<String>(), "⚡ ok      ", "o is in column 3, as the live frame put it: {s:?}");
+        // The column after the symbol takes the row's colours, as in the footer, whichever width it is drawn.
+        let mut lit = Buffer::new(4, 1);
+        lit.text(0, 0, 4, "⚡ok", Style { bg: Color::Indexed(4), ..Style::default() });
+        let mut out = Vec::new();
+        push_row(&mut out, &lit, 0);
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("\x1b[2G \x1b[1G⚡\x1b[3Gok"), "{out:?}");
+        let mut cjk = Buffer::new(10, 1);
+        cjk.text(0, 0, 10, "中ok", Style::default());
+        let mut out = Vec::new();
+        push_row(&mut out, &cjk, 0);
+        assert!(String::from_utf8(out).unwrap().contains("中ok"), "every terminal draws CJK two columns wide: no move");
     }
 
     #[test]

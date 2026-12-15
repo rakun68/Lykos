@@ -460,13 +460,22 @@ export async function runSessionChild(
           ...(result.forkAt !== undefined ? { forkAt: result.forkAt } : {}),
           ...(result.rewindRebuild !== undefined ? { rewindRebuild: result.rewindRebuild } : {}),
           ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}),
+          ...(result.carriedEdits !== undefined ? { carriedEdits: result.carriedEdits } : {}),
         }
       : { status: "error", message: result.message };
   };
   /** P5 #42: `lykos resume` on these seams: the preflight's agreement is a question to the client. */
   const resume = async (
     id: string,
-    opts: { fork?: boolean; forkAt?: ForkAt; inputText?: string; show?: boolean; continuation?: boolean; endNotice?: string },
+    opts: {
+      fork?: boolean;
+      forkAt?: ForkAt;
+      inputText?: string;
+      show?: boolean;
+      continuation?: boolean;
+      endNotice?: string;
+      carriedEdits?: readonly string[];
+    },
   ): Promise<number> => {
     let refusal: string | undefined;
     let preflights = 0;
@@ -493,6 +502,7 @@ export async function runSessionChild(
       },
       ...(opts.inputText !== undefined ? { inputText: opts.inputText } : {}),
       ...(opts.endNotice !== undefined ? { endNotice: opts.endNotice } : {}),
+      ...(opts.carriedEdits !== undefined ? { carriedEdits: opts.carriedEdits } : {}),
       onRefusal: (reason) => {
         refusal = reason;
       },
@@ -529,10 +539,17 @@ export async function runSessionChild(
     }
     // `/fork` and a rewind past this process continue as `lykos run` continues them, through a resume.
     let code = 0;
+    const carried = result.carriedEdits !== undefined ? { carriedEdits: result.carriedEdits } : {};
     if (result.forkRequested === true && result.sessionId !== undefined) {
-      code = await resume(result.sessionId, { fork: true, continuation: true, ...(result.forkAt !== undefined ? { forkAt: result.forkAt } : {}), ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}) });
+      code = await resume(result.sessionId, {
+        fork: true,
+        continuation: true,
+        ...(result.forkAt !== undefined ? { forkAt: result.forkAt } : {}),
+        ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}),
+        ...carried,
+      });
     } else if (result.rewindRebuild !== undefined && result.sessionId !== undefined) {
-      code = await resume(result.sessionId, { inputText: result.rewindRebuild.inputText, continuation: true });
+      code = await resume(result.sessionId, { inputText: result.rewindRebuild.inputText, continuation: true, ...carried });
     }
     // The session the tab ends on: a fork or a rewind's rebuild is a later one than the session this process began.
     const last = ledgerSessionId ?? result.sessionId;
