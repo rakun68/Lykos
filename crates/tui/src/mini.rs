@@ -211,7 +211,7 @@ mod tests {
             ev(app, EventData::TranscriptReset);
             for (q, a) in turns {
                 ev(app, EventData::MessageUser { text: (*q).into() });
-                ev(app, EventData::MessageDelta { text: (*a).into() });
+                ev(app, EventData::MessageDelta { text: (*a).into(), output_tokens: None });
                 ev(app, EventData::TurnEnd);
             }
             ev(app, EventData::TranscriptReplayed);
@@ -232,7 +232,7 @@ mod tests {
         replay(&mut ev, &mut app, &[("one", "first")]);
         m.take(&app, 40);
         ev(&mut app, EventData::MessageUser { text: "three".into() });
-        ev(&mut app, EventData::MessageDelta { text: "third".into() });
+        ev(&mut app, EventData::MessageDelta { text: "third".into(), output_tokens: None });
         ev(&mut app, EventData::TurnEnd);
         assert_eq!(texts(&m.take(&app, 40).0), ["three", "third"]);
         replay(&mut ev, &mut app, &[("one", "first")]);
