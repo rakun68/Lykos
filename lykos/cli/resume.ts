@@ -94,6 +94,8 @@ export interface ResumeOptions {
   onPreflight?: (preflight: ResumePreflight, endNotice?: string) => void;
   /** What the fork this resume continues said as it ended: given to `onPreflight`. */
   endNotice?: string;
+  /** The files the session this continues edited and handed on ungated: the resumed session's gate verifies them. */
+  carriedEdits?: readonly string[];
   /**
    * Asked once the preflight passes, before the conversation is shown or the row reopened: false (the engine server's
    * client closed the session meanwhile) stops the resume there, with nothing opened and nothing written. A fork or a
@@ -401,6 +403,7 @@ async function resumeOnce(
       isChild: identity.execution_shape === "subagent" || identity.parent_session_id !== null,
     });
     if (opts?.inputText !== undefined) plan.inputText = opts.inputText;
+    if (opts?.carriedEdits !== undefined && opts.carriedEdits.length > 0) plan.carriedEdits = opts.carriedEdits;
     if (opts?.fork === true) {
       // T266: the parent's task is kept, so the task's cost sums both sessions.
       plan.fork = {
@@ -454,6 +457,7 @@ async function resumeOnce(
             ...(result.forkAt !== undefined ? { forkAt: result.forkAt } : {}),
             ...(result.rewindRebuild !== undefined ? { rewindRebuild: result.rewindRebuild } : {}),
             ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}),
+            ...(result.carriedEdits !== undefined ? { carriedEdits: result.carriedEdits } : {}),
           }
         : { status: "error", message: result.message };
     });
@@ -481,17 +485,24 @@ async function resumeOnce(
   held.release?.();
   delete held.release;
   if (result.forkRequested === true && result.sessionId !== undefined) {
-    const { forkAt: _cut, inputText: _text, endNotice: _said, ...rest } = opts ?? {};
+    const { forkAt: _cut, inputText: _text, endNotice: _said, carriedEdits: _edits, ...rest } = opts ?? {};
     const at = result.forkAt !== undefined ? { forkAt: result.forkAt.turn, inputText: result.forkAt.inputText } : {};
-    return runResume(cwd, ledgerPath, result.sessionId, { ...rest, fork: true, ...at, ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}) });
+    return runResume(cwd, ledgerPath, result.sessionId, {
+      ...rest,
+      fork: true,
+      ...at,
+      ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}),
+      ...(result.carriedEdits !== undefined ? { carriedEdits: result.carriedEdits } : {}),
+    });
   }
   // T264: a rewind past the resume wrote its event and ended the session; it continues as itself, from there.
   if (result.rewindRebuild !== undefined && result.sessionId !== undefined) {
-    const { endNotice: _said, ...rest } = opts ?? {};
+    const { endNotice: _said, carriedEdits: _edits, ...rest } = opts ?? {};
     return runResume(cwd, ledgerPath, result.sessionId, {
       ...rest,
       fork: false,
       inputText: result.rewindRebuild.inputText,
+      ...(result.carriedEdits !== undefined ? { carriedEdits: result.carriedEdits } : {}),
     });
   }
   return 0;
