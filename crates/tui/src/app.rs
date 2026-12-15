@@ -324,6 +324,9 @@ struct TurnLive {
     stream_chars: u64,
     /// Provider-reported cumulative output tokens for this turn, when the provider sends them mid-stream.
     real_output_tokens: Option<u64>,
+    /// Characters streamed since `real_output_tokens` last changed: a later call that reports no count yet still moves
+    /// the footer, by the estimate added to the last real count.
+    chars_since_real: u64,
 }
 
 /// Where the input was last drawn, so the mouse can find a character.
@@ -912,7 +915,7 @@ impl App {
         let id = self.session.as_deref()?;
         let live = self.turn_live.get(id).filter(|t| !t.settled)?;
         if let Some(real) = live.real_output_tokens.filter(|n| *n > 0) {
-            return Some((real, false));
+            return Some((real + live.chars_since_real.div_ceil(4), live.chars_since_real > 0));
         }
         (live.stream_chars > 0).then(|| (live.stream_chars.div_ceil(4), true))
     }
@@ -1184,7 +1187,7 @@ impl App {
                 SessionStatus::Running | SessionStatus::Waiting => {
                     let fresh = self.turn_live.get(session_id).is_none_or(|t| t.settled);
                     if fresh {
-                        self.turn_live.insert(session_id.to_string(), TurnLive { started: now, settled: false, stream_chars: 0, real_output_tokens: None });
+                        self.turn_live.insert(session_id.to_string(), TurnLive { started: now, settled: false, stream_chars: 0, real_output_tokens: None, chars_since_real: 0 });
                     }
                 }
                 SessionStatus::Idle => {
@@ -1203,7 +1206,7 @@ impl App {
                     match self.turn_live.get_mut(session_id) {
                         Some(t) => t.settled = false,
                         None => {
-                            self.turn_live.insert(session_id.to_string(), TurnLive { started: now, settled: false, stream_chars: 0, real_output_tokens: None });
+                            self.turn_live.insert(session_id.to_string(), TurnLive { started: now, settled: false, stream_chars: 0, real_output_tokens: None, chars_since_real: 0 });
                         }
                     }
                 } else if phase == "end" && !matches!(status, Some(SessionStatus::Running | SessionStatus::Waiting)) {
@@ -1213,9 +1216,12 @@ impl App {
             EventData::MessageDelta { text, output_tokens } | EventData::ThinkingDelta { text, output_tokens } if !replaying => {
                 if let Some(t) = self.turn_live.get_mut(session_id) {
                     if !t.settled {
-                        t.stream_chars = t.stream_chars.saturating_add(text.chars().count() as u64);
+                        let chars = text.chars().count() as u64;
+                        t.stream_chars = t.stream_chars.saturating_add(chars);
+                        t.chars_since_real = t.chars_since_real.saturating_add(chars);
                         if let Some(n) = output_tokens.filter(|n| *n > 0) {
                             t.real_output_tokens = Some(t.real_output_tokens.map_or(n, |prev| prev.max(n)));
+                            t.chars_since_real = 0;
                         }
                     }
                 }
