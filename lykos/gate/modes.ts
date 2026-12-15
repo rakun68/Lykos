@@ -138,7 +138,8 @@ export function alwaysOption(always: AlwaysRemember | undefined): AlwaysOption |
     if (always.patterns.length === 0) return undefined;
     return {
       label: `Yes, and don't ask again for: ${always.patterns.join(", ")}`,
-      note: "Remembered for this project.",
+      // The label can be cut on a narrow screen; the note, shown wrapped under the chosen answer, names every pattern.
+      note: `Remembered for this project: ${always.patterns.join(", ")}.`,
     };
   }
   return {

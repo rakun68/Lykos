@@ -49,7 +49,7 @@ describe("approvalOptions (driven from ModeGate's decision)", () => {
     assert.deepEqual(a, {
       value: "a",
       label: "Yes, and don't ask again for: npm test",
-      note: "Remembered for this project.",
+      note: "Remembered for this project: npm test.",
     });
   });
 

@@ -750,7 +750,7 @@ describe("a real session on the engine server", () => {
       const rNpm = await nextRequest(mine1, "npm test request");
       const aNpm = rNpm.options.find((o) => o.value === "a");
       assert.equal(aNpm?.label, "Yes, and don't ask again for: npm test");
-      assert.equal(aNpm?.note, "Remembered for this project.");
+      assert.equal(aNpm?.note, "Remembered for this project: npm test.");
       await c.request("session.answer", { session: s1.id, requestId: rNpm.requestId, answer: "n" });
 
       // 2. rm -rf build (destructive): no 'a' option
@@ -767,7 +767,7 @@ describe("a real session on the engine server", () => {
       const rMkdir = await nextRequest(mine1, "mkdir request");
       const aMkdir = rMkdir.options.find((o) => o.value === "a");
       assert.equal(aMkdir?.label, "Yes, and don't ask again for: mkdir");
-      assert.equal(aMkdir?.note, "Remembered for this project.");
+      assert.equal(aMkdir?.note, "Remembered for this project: mkdir.");
       await c.request("session.answer", { session: s1.id, requestId: rMkdir.requestId, answer: "a" });
 
       // 5. write one.txt: offers 'a' for session edits; answering 'a' allows write two.txt without asking
