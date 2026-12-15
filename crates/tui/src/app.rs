@@ -28,6 +28,8 @@ pub enum Action {
     /// A prompt; while a turn runs, a steer.
     Prompt { session: String, text: String },
     Interrupt { session: String },
+    /// Cancels the session's running or queued compaction, and nothing else: one that ended already leaves the turn be.
+    CancelCompaction { session: String },
     /// Answers the session's oldest waiting request (an approval or a question).
     Answer { session: String, request_id: String, answer: String },
     /// A side question, on a connection of its own so the turn's requests never wait on it.
@@ -1101,6 +1103,14 @@ impl App {
     }
 
     /// A request failed. `prompt` is the text of a `session.prompt` that did not go through.
+    /// A compaction's cancel never reached the session: Esc can send it again.
+    pub fn cancel_failed(&mut self, session: &str, message: String) {
+        if self.cancelling_compaction.as_deref() == Some(session) {
+            self.cancelling_compaction = None;
+        }
+        self.failed(message, None);
+    }
+
     pub fn failed(&mut self, message: String, prompt: Option<String>) {
         self.starting = false;
         // Nothing took the prompt: put it back, as the user typed it, ahead of anything typed since.
@@ -3942,7 +3952,7 @@ impl App {
             }
             self.cancelling_compaction = Some(id.clone());
             self.armed = None;
-            return vec![Action::Interrupt { session: id }];
+            return vec![Action::CancelCompaction { session: id }];
         }
         if !matches!(self.status(), Some(SessionStatus::Running | SessionStatus::Waiting)) {
             return Vec::new();
@@ -6013,11 +6023,14 @@ two
         assert_eq!(app.queue, ["next task"]);
 
         // Esc cancels compaction immediately without arming double-Esc or exit.
-        assert_eq!(app.on_key(key(KeyCode::Esc), t, 10), vec![Action::Interrupt { session: "s1".into() }]);
+        assert_eq!(app.on_key(key(KeyCode::Esc), t, 10), vec![Action::CancelCompaction { session: "s1".into() }]);
         assert!(app.armed.is_none(), "did not arm turn interrupt");
         assert!(app.exit_armed.is_none(), "did not arm exit");
         // A second rapid Esc before compaction_end arrives does not send another interrupt.
         assert_eq!(app.on_key(key(KeyCode::Esc), t + Duration::from_millis(50), 10), vec![]);
+        // A cancel that never reached the session can be sent again.
+        app.cancel_failed("s1", "connection lost".into());
+        assert_eq!(app.on_key(key(KeyCode::Esc), t + Duration::from_millis(80), 10), vec![Action::CancelCompaction { session: "s1".into() }]);
 
         // When compaction ends, the queued prompt flushes.
         let flushed = app.on_event(&Event {
@@ -6050,7 +6063,7 @@ two
         assert!(s.contains("esc cancel compact"), "footer shows queued compact cancel:\n{s}");
 
         // Single Esc drops the queued compaction; neither armed nor exit_armed is set.
-        assert_eq!(app.on_key(key(KeyCode::Esc), t, 10), vec![Action::Interrupt { session: "s1".into() }]);
+        assert_eq!(app.on_key(key(KeyCode::Esc), t, 10), vec![Action::CancelCompaction { session: "s1".into() }]);
         assert!(app.armed.is_none());
         assert!(app.exit_armed.is_none());
         // A rapid second Esc before `dequeued` does not abort the running turn.
