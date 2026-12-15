@@ -221,6 +221,7 @@ export async function runSessionChild(
   let aside: ((question: string) => Promise<AsideAnswer>) | undefined;
   let options: (() => SessionOptions) | undefined;
   const emit = (data: EventData): void => send({ kind: "event", data });
+
   const status = (s: SessionStatus): void => send({ kind: "status", status: s });
 
   receive((msg) => {
@@ -386,13 +387,14 @@ export async function runSessionChild(
           ...(result.forkRequested ? { forkRequested: true } : {}),
           ...(result.forkAt !== undefined ? { forkAt: result.forkAt } : {}),
           ...(result.rewindRebuild !== undefined ? { rewindRebuild: result.rewindRebuild } : {}),
+          ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}),
         }
       : { status: "error", message: result.message };
   };
   /** P5 #42: `lykos resume` on these seams: the preflight's agreement is a question to the client. */
   const resume = async (
     id: string,
-    opts: { fork?: boolean; forkAt?: ForkAt; inputText?: string; show?: boolean; continuation?: boolean },
+    opts: { fork?: boolean; forkAt?: ForkAt; inputText?: string; show?: boolean; continuation?: boolean; endNotice?: string },
   ): Promise<number> => {
     let refusal: string | undefined;
     let preflights = 0;
@@ -407,7 +409,7 @@ export async function runSessionChild(
       // A session opened from the list shows its conversation so far, unless the server showed it already. A fork or a
       // rewind (this process's, or one `runResume` continues into) replaces what the tab shows with its own branch:
       // the copy cut where it was forked, not the conversation it was forked from.
-      onPreflight: (pre: ResumePreflight) => {
+      onPreflight: (pre: ResumePreflight, endNotice?: string) => {
         const first = preflights++ === 0;
         const continued = !first || opts.continuation === true;
         if (!continued && opts.show !== true) return;
@@ -416,8 +418,11 @@ export async function runSessionChild(
         for (const r of pre.branch?.records ?? []) events.record(r);
         events.endTurn();
         events.endInterrupted(pre.branch?.records ?? []);
+        // What the fork or rewind said, which the reset cleared: the tab says where it is now.
+        if (continued && endNotice !== undefined) emit({ type: "system", text: endNotice });
       },
       ...(opts.inputText !== undefined ? { inputText: opts.inputText } : {}),
+      ...(opts.endNotice !== undefined ? { endNotice: opts.endNotice } : {}),
       onRefusal: (reason) => {
         refusal = reason;
       },
@@ -455,9 +460,9 @@ export async function runSessionChild(
     // `/fork` and a rewind past this process continue as `lykos run` continues them, through a resume.
     let code = 0;
     if (result.forkRequested === true && result.sessionId !== undefined) {
-      code = await resume(result.sessionId, { fork: true, continuation: true, ...(result.forkAt !== undefined ? { forkAt: result.forkAt } : {}) });
+      code = await resume(result.sessionId, { fork: true, continuation: true, ...(result.forkAt !== undefined ? { forkAt: result.forkAt } : {}), ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}) });
     } else if (result.rewindRebuild !== undefined && result.sessionId !== undefined) {
-      code = await resume(result.sessionId, { inputText: result.rewindRebuild.inputText, continuation: true });
+      code = await resume(result.sessionId, { inputText: result.rewindRebuild.inputText, continuation: true, ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}) });
     }
     if (code === 0) send({ kind: "exit", ok: true, ...(result.sessionId !== undefined ? { ledgerSessionId: result.sessionId } : {}) });
     return code;

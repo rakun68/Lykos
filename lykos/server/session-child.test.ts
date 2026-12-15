@@ -317,7 +317,12 @@ describe("a real session on the engine server", () => {
       await c.request("session.prompt", { session: s.id, text: "/fork" });
       const reset = await until((e) => mine(e) && e.data.type === "transcript.reset", "transcript.reset");
       // The fork's history follows the reset: the turn it was copied with.
-      await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "message.user" && e.data.text === "Say apple.", "the fork's history");
+      const copied = await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "message.user" && e.data.text === "Say apple.", "the fork's history");
+      // The notice the reset cleared comes again under the history: the tab says it is in a fork now.
+      await until(
+        (e) => mine(e) && e.seq > copied.seq && e.data.type === "system" && e.data.text.includes("continuing in a fork of it"),
+        "the fork's notice after its history",
+      );
       await new Promise((r) => setTimeout(r, 500));
       assert.ok(!events.some((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed"), `the fork ended at once:\n${logs.slice(-40).join("\n")}`);
       await c.request("session.prompt", { session: s.id, text: "What did you say?" });
