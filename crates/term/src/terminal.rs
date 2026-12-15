@@ -238,13 +238,23 @@ fn push_row(out: &mut Vec<u8>, rows: &Buffer, y: u16) {
             push_style(out, style, cell.style);
             style = Some(cell.style);
         }
-        push_char(out, cell);
-        // As `diff` places it: after a symbol a terminal may draw one column wide, the next cell goes by its column,
-        // so a printed row keeps the columns it had in the footer.
-        if x + 1 < w && row[x + 1].ch == '\0' && !sure_wide(cell.ch) {
+        // As `diff` draws it: a symbol a terminal may draw one column wide gets the column after it cleared in its
+        // style first, and the next cell goes by its column, so a printed row keeps the columns and colours it had in
+        // the footer.
+        let unsure = x + 1 < w && row[x + 1].ch == '\0' && !sure_wide(cell.ch);
+        let column = |out: &mut Vec<u8>, col: usize| {
             out.extend_from_slice(b"\x1b[");
-            push_num(out, x as u32 + 3);
+            push_num(out, col as u32 + 1);
             out.push(b'G');
+        };
+        if unsure {
+            column(out, x + 1);
+            out.push(b' ');
+            column(out, x);
+        }
+        push_char(out, cell);
+        if unsure {
+            column(out, x + 2);
         }
     }
     out.extend_from_slice(b"\x1b[0m");
@@ -624,6 +634,13 @@ mod tests {
         let mut row = vec![' '; 10];
         narrow_screen(&s, &mut row);
         assert_eq!(row.iter().collect::<String>(), "⚡ ok      ", "o is in column 3, as the live frame put it: {s:?}");
+        // The column after the symbol takes the row's colours, as in the footer, whichever width it is drawn.
+        let mut lit = Buffer::new(4, 1);
+        lit.text(0, 0, 4, "⚡ok", Style { bg: Color::Indexed(4), ..Style::default() });
+        let mut out = Vec::new();
+        push_row(&mut out, &lit, 0);
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("\x1b[2G \x1b[1G⚡\x1b[3Gok"), "{out:?}");
         let mut cjk = Buffer::new(10, 1);
         cjk.text(0, 0, 10, "中ok", Style::default());
         let mut out = Vec::new();
