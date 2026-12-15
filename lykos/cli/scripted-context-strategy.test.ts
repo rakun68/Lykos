@@ -220,6 +220,41 @@ describe("an interactive continuation keeps a source that can be read again (the
     assert.deepEqual(modes, ["manual"], "the successor did not put the starting mode back");
   });
 
+  for (const when of ["before the successor boots", "while the successor boots"] as const) {
+    it(`a tab closed ${when} sends no continuation prompt`, { timeout: 90_000 }, async () => {
+      const world = await scriptedWorld({
+        files: { "package.json": "{}\n" },
+        config: config("continue"),
+        script: [TURN_ONE, reply(say("the continuation prompt was sent"))],
+      });
+      class ClosingLines extends ReopenableLines {
+        isEnded = false;
+        override reopen(): void {
+          if (when === "while the successor boots") this.isEnded = true;
+          super.reopen();
+        }
+      }
+      const lines = new ClosingLines(["write a.txt and b.txt", "/exit"]);
+      const result = await runInteractiveStandaloneSession({
+        workspace: world.workspace,
+        ledgerPath: world.ledgerPath,
+        model: SCRIPTED_MODEL,
+        nativeProviders: [world.provider],
+        lineSource: lines,
+        approvalGate: {
+          request: async () => {
+            if (when === "before the successor boots") lines.isEnded = true;
+            return "allow" as const;
+          },
+        },
+        askOutcome: false,
+      });
+      world.check();
+      assert.equal(result.status, "ok", JSON.stringify(result));
+      assert.equal(world.unusedSteps(), 1, "the successor's prompt reached no model");
+    });
+  }
+
   it("a resumed session's successor is a session of its own, linked to it, not the resumed one again", { timeout: 120_000 }, async () => {
     const world = await scriptedWorld({
       files: { "package.json": "{}\n" },

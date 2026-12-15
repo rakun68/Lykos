@@ -225,6 +225,11 @@ export interface LineSource {
    * continuation). Absent on a source that is closed for good once closed (a terminal's readline).
    */
   reopen?(): void;
+  /**
+   * The person closed what the lines come from for good (the engine server's tab): nothing more is run, a
+   * successor's own first prompt (a context continuation's) included. Absent on a source that cannot tell.
+   */
+  readonly isEnded?: boolean;
   /** Wakes any pending `next()` with null — used by the idle-Ctrl-C handler. */
   close(): void;
   /**
@@ -1466,7 +1471,9 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     let automaticWakeText: string | undefined;
 
     if (initialPrompt !== undefined) {
-      line = initialPrompt;
+      // A closed tab sends no prompt, not even the one a continuation's successor starts with: it would be a paid
+      // call nobody is there to read.
+      line = lineSource.isEnded === true ? null : initialPrompt;
       initialPrompt = undefined;
       consecutiveAutomaticTurns = 0;
     } else if (opts.jobWake !== undefined && consecutiveAutomaticTurns < maxAutomaticTurns) {
@@ -2183,6 +2190,8 @@ export async function runInteractiveStandaloneSession(
     // this session's), and in the project's mode now, not the one this session started in (`/mode` may have changed it).
     const { lineSource, approvalGate, resume: _resumed, mode: _startMode, ...freshInput } = input;
     const kept = lineSource?.reopen !== undefined ? lineSource : undefined;
+    // Closed while this session ran to its boundary: no successor is booted.
+    if (kept?.isEnded === true) return result;
     kept?.reopen?.();
     return runInteractiveStandaloneSession({
       ...freshInput,
