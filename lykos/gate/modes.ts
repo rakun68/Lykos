@@ -223,17 +223,22 @@ const ACCEPT_EDITS_COMMANDS: ReadonlySet<string> = new Set(["mkdir", "touch", "m
 /**
  * The whole policy, in one pure function.
  *
- * `allowed` is the project's persisted bash allowlist (see `permissions.ts`).
- * A remembered approval the user explicitly gave is the user's answer, not the mode's,
- * so every mode that asks (Manual, Accept Edits, Auto) consults it; `isAllowlisted`
- * still refuses destructive commands and opaque segments. `opts.allowEdits` is the
- * session-only in-memory grant for writes and edits.
+ * `allowed` is the project's persisted bash allowlist (see `permissions.ts`): Auto consults all of it.
+ * `opts.approved` is the part approved under a dialog that named the pattern and the project. That
+ * is the user's answer, not the mode's, so Manual and Accept Edits consult it too; an older answer
+ * given under "this session" is not. `isAllowlisted` still refuses destructive commands and opaque
+ * segments. `opts.allowEdits` is the session-only in-memory grant for writes and edits.
  */
 export function decideForMode(
   mode: InteractionMode,
   action: GatedAction,
   allowed: ReadonlySet<string>,
-  opts?: { readOnly?: boolean | undefined; verifyCommand?: string | undefined; allowEdits?: boolean | undefined },
+  opts?: {
+    readOnly?: boolean | undefined;
+    verifyCommand?: string | undefined;
+    allowEdits?: boolean | undefined;
+    approved?: ReadonlySet<string> | undefined;
+  },
 ): ModeDecision {
   // T107.2: the policy branches on the TIER from here down.
   const tier = tierForAction(action);
@@ -281,7 +286,7 @@ export function decideForMode(
       if (opts?.allowEdits && (action.kind === "write" || action.kind === "edit")) {
         return { verdict: "allow", tier, ...risk };
       }
-      if (action.kind === "bash" && isAllowlisted(action.command, allowed)) {
+      if (action.kind === "bash" && opts?.approved !== undefined && isAllowlisted(action.command, opts.approved)) {
         return { verdict: "allow", tier, ...risk };
       }
       return ask;
@@ -307,7 +312,7 @@ export function decideForMode(
           });
           if (allAllowed) return { verdict: "allow", tier, ...risk };
         }
-        if (isAllowlisted(action.command, allowed)) {
+        if (opts?.approved !== undefined && isAllowlisted(action.command, opts.approved)) {
           return { verdict: "allow", tier, ...risk };
         }
       }

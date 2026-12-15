@@ -44,8 +44,9 @@ describe("Manual", () => {
 
   it("allows a remembered bash pattern without asking", () => {
     const allow = new Set(["npm test"]);
-    assert.equal(decideForMode("manual", { kind: "bash", command: "npm test" }, allow).verdict, "allow");
-    assert.equal(decideForMode("manual", { kind: "bash", command: "npm test -- --watch" }, allow).verdict, "allow");
+    assert.equal(decideForMode("manual", { kind: "bash", command: "npm test" }, allow, { approved: allow }).verdict, "allow");
+    assert.equal(decideForMode("manual", { kind: "bash", command: "npm test -- --watch" }, allow, { approved: allow }).verdict, "allow");
+    assert.equal(decideForMode("manual", { kind: "bash", command: "npm test" }, allow).verdict, "ask", "a legacy entry alone is not consent here");
   });
 
   it("still asks for a destructive command even when its head is in the allowlist", () => {
@@ -99,9 +100,10 @@ describe("Accept Edits", () => {
 
   it("allows a remembered bash pattern without asking, and still refuses to allowlist destructive commands", () => {
     const allow = new Set(["npm test", "rm"]);
-    assert.equal(decideForMode("accept-edits", { kind: "bash", command: "npm test" }, allow).verdict, "allow");
-    assert.equal(decideForMode("accept-edits", { kind: "bash", command: "npm test -- --watch" }, allow).verdict, "allow");
-    const dest = decideForMode("accept-edits", { kind: "bash", command: "rm -rf build" }, allow);
+    const approved = { approved: allow };
+    assert.equal(decideForMode("accept-edits", { kind: "bash", command: "npm test" }, allow, approved).verdict, "allow");
+    assert.equal(decideForMode("accept-edits", { kind: "bash", command: "npm test -- --watch" }, allow, approved).verdict, "allow");
+    const dest = decideForMode("accept-edits", { kind: "bash", command: "rm -rf build" }, allow, approved);
     assert.equal(dest.verdict, "ask");
     assert.equal(dest.offerAlways, false);
   });
