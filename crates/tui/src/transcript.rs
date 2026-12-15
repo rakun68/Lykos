@@ -1571,8 +1571,15 @@ fix the wrap".into()) });
         push(&mut store, EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None });
         push(&mut store, EventData::TranscriptReplayed);
 
+        let s = &store.sessions["s1"];
+        assert!(
+            matches!(&s.items[1], Item::Compaction { running: false, failed: Some(f), .. } if f == "Compaction did not finish"),
+            "the replay closes the compaction it never saw end: {:?}",
+            s.items[1]
+        );
+        assert!(!s.is_compacting(), "so nothing waits on it");
         let cache = RefCell::new(Cache::default());
-        let rows = text(&layout(&cache, &store.sessions["s1"], Look::default(), 60, 0, None));
+        let rows = text(&layout(&cache, s, Look::default(), 60, 0, None));
         assert_eq!(rows, ["go", "Compaction did not finish"]);
     }
 
