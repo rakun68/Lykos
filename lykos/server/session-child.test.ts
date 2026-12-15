@@ -537,6 +537,16 @@ describe("a real session on the engine server", () => {
       ]);
       await until(closedOf(again.id), "closed again");
       assert.equal(model.bodies.length, asked, "the prompt typed before the close reached no model");
+
+      // A side question wakes it the same way: the close drops it too, and its caller hears so.
+      const third = await c.request<SessionSummary>("session.start", { cwd: w.workspace, resume: ledgerId });
+      const [aside] = await Promise.allSettled([
+        c.request("session.aside", { session: third.id, text: "Are you there?" }),
+        c.request("session.close", { session: third.id }),
+      ]);
+      await until(closedOf(third.id), "closed a third time");
+      assert.equal(aside.status, "rejected", "the side question was not answered");
+      assert.equal(model.bodies.length, asked, "the side question asked before the close reached no model");
       c.close();
     } finally {
       await server.stop("test");
