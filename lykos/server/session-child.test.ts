@@ -470,7 +470,10 @@ describe("a real session on the engine server", () => {
       await c.request("session.prompt", { session: s.id, text: "Say apple." });
       await until((e) => mine(e) && e.data.type === "turn.end", "turn.end");
       const asked = model.bodies.length;
-      // Sent together, as a person typing on and closing the tab at once: all three reach the child before it is done.
+      // Sent together, as a person typing on and closing the tab at once. The child may finish the /fork before it
+      // reads the close, and then the fork boots and ends at once: either way, nothing typed before the close runs.
+      // That the fork is not opened when the close came first (`stillWanted`) is resume.test.ts's, where it can be
+      // ordered.
       await Promise.all([
         c.request("session.prompt", { session: s.id, text: "/fork" }),
         c.request("session.prompt", { session: s.id, text: "Are you there?" }),
@@ -480,7 +483,6 @@ describe("a real session on the engine server", () => {
       assert.equal(model.bodies.length, asked, "the line typed before the close reached no model");
       const ledger = await openLedger(defaultLedgerPath(w.workspace));
       try {
-        // A close that reaches the child after the fork began to boot ends it at once: it ran nothing.
         const n = (ledger.db.prepare("SELECT COUNT(*) AS n FROM calls").get() as { n: number }).n;
         assert.equal(n, 1, "the parent's one call, and no other");
       } finally {
