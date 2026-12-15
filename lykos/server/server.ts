@@ -856,8 +856,20 @@ export class EngineServer {
   }
 
   private toChild(s: LiveSession, msg: ToChild): void {
-    // A child that is still starting takes nothing yet: what it is sent waits until it is ready.
-    if (s.held !== undefined) s.held.push(msg);
+    // A child that is still starting takes nothing yet: what it is sent waits until it is ready. A close sent
+    // meanwhile drops what would ask a model: the prompts and side questions sent before it are not run once the
+    // child is ready, and a side question's caller hears it was not.
+    if (s.held !== undefined) {
+      if (msg.kind === "close") {
+        for (const m of s.held) {
+          if (m.kind !== "aside") continue;
+          s.asides.get(m.id)?.({ kind: "aside", id: m.id, error: "the session was closed" });
+          s.asides.delete(m.id);
+        }
+        s.held = s.held.filter((m) => m.kind !== "prompt" && m.kind !== "aside");
+      }
+      s.held.push(msg);
+    }
     else if (s.child.connected) s.child.send(msg);
   }
 
