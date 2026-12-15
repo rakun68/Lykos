@@ -2179,8 +2179,9 @@ export async function runInteractiveStandaloneSession(
   if (result.status === "ok" && result.continuation !== undefined) {
     // A terminal's source was closed with the surface and the successor opens its own. A source that can be read
     // again (the engine server's) is the only way lines reach the successor, and its gate the only one with someone
-    // to ask: both are kept.
-    const { lineSource, approvalGate, ...freshInput } = input;
+    // to ask: both are kept. The successor is a new session: not the resume this one began as (its id and replay are
+    // this session's), and in the project's mode now, not the one this session started in (`/mode` may have changed it).
+    const { lineSource, approvalGate, resume: _resumed, mode: _startMode, ...freshInput } = input;
     const kept = lineSource?.reopen !== undefined ? lineSource : undefined;
     kept?.reopen?.();
     return runInteractiveStandaloneSession({
