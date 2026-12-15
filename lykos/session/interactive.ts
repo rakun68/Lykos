@@ -855,6 +855,11 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
       if (ui?.writeReport) ui.writeReport(parsed.kind, text);
       else chrome(text, parts);
     };
+    // A fork's notice: a client's tab gets it from the fork, as a line under the fork's history (`endNotice`), so a
+    // fork that is refused never claims one; the line surface prints it as it leaves.
+    const sayForking = (text: string): void => {
+      if (!ui?.writeReport) chrome(text);
+    };
     switch (parsed.kind) {
       case "exit":
         return "exit";
@@ -893,8 +898,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         }
         forkRequested = true;
         endNotice = "leaving this session and continuing in a fork of it — this one is kept as it is";
-        // A line in the transcript, not a passing answer: the fork that follows says it again under its history.
-        chrome(endNotice);
+        sayForking(endNotice);
         return "exit";
       case "fork-at": {
         if (!session.isIdle) {
@@ -911,7 +915,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         forkRequested = true;
         forkAt = { turn: point.turn, inputText: point.text };
         endNotice = "leaving this session and continuing in a fork of it from before that prompt — this one is kept as it is";
-        chrome(endNotice);
+        sayForking(endNotice);
         return "exit";
       }
       case "rename": {

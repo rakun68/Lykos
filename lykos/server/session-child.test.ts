@@ -377,6 +377,7 @@ describe("a real session on the engine server", () => {
       await c.request("session.prompt", { session: s.id, text: "/fork" });
       await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed", "closed");
       assert.ok(!events.some((e) => mine(e) && e.data.type === "transcript.reset"), "the tab keeps what it showed");
+      assert.ok(!events.some((e) => mine(e) && e.data.type === "system" && e.data.text.includes("continuing in a fork")), "and claims no fork");
       c.close();
     } finally {
       await server.stop("test");

@@ -469,7 +469,6 @@ async function resumeOnce(
       ...rest,
       fork: false,
       inputText: result.rewindRebuild.inputText,
-      ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}),
     });
   }
   return 0;

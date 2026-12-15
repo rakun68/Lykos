@@ -204,11 +204,11 @@ export function watchJobs(jobs: JobRegistry, emit: (data: EventData) => void): v
 
 /**
  * What a tab is shown from a resume's preflight: a session opened from the list, its conversation so far; a fork or a
- * rewind continuing (`continued`), a reset first, its own branch, then what the fork said, which the reset cleared. A
- * refused continuation starts nothing, so the tab keeps what it shows and the refusal follows.
+ * rewind continuing (`continued`), a reset first, its own branch, then what the fork said. A refused resume starts
+ * nothing, so the tab keeps what it shows and the refusal follows.
  */
 export function preflightEvents(pre: ResumePreflight, opts: { continued: boolean; endNotice?: string }, emit: (data: EventData) => void): void {
-  if (opts.continued && pre.overall === "refuse") return;
+  if (pre.overall === "refuse") return;
   if (opts.continued) emit({ type: "transcript.reset" });
   const events = new TranscriptEvents(emit);
   for (const r of pre.branch?.records ?? []) events.record(r);
@@ -469,7 +469,7 @@ export async function runSessionChild(
     if (result.forkRequested === true && result.sessionId !== undefined) {
       code = await resume(result.sessionId, { fork: true, continuation: true, ...(result.forkAt !== undefined ? { forkAt: result.forkAt } : {}), ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}) });
     } else if (result.rewindRebuild !== undefined && result.sessionId !== undefined) {
-      code = await resume(result.sessionId, { inputText: result.rewindRebuild.inputText, continuation: true, ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}) });
+      code = await resume(result.sessionId, { inputText: result.rewindRebuild.inputText, continuation: true });
     }
     if (code === 0) send({ kind: "exit", ok: true, ...(result.sessionId !== undefined ? { ledgerSessionId: result.sessionId } : {}) });
     return code;
