@@ -26,6 +26,7 @@ import { ingestDelegateSnapshot } from "../ledger/ingest.js";
 import { taskExceedsRunCap } from "../ledger/budget.js";
 import { loadSessionSummary, formatSessionSummary } from "../ledger/summary.js";
 import { loadConfig } from "../config/load.js";
+import { createLykosModelRuntime } from "../session/model-runtime.js";
 
 // Ticket 08: keep Engine's agent dir (lykosHomeDir) off the real ~/.lykos.
 process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
@@ -693,12 +694,19 @@ describe("choosing the delegate's model (ticket 05)", () => {
   const NO_MODEL = "description: Declares no model\n";
 
   it("criterion 1: an explicit model argument is used, whatever the configured default says", async () => {
+    // A model the catalog has today: CI regenerates the catalog, so a fixed id can drop out of it.
+    const dir = mkdtempSync(join(tmpdir(), "lykos-spawn-catalog-"));
+    const runtime = await createLykosModelRuntime({ credentialDbPath: join(dir, "credentials.db") });
+    const openai = runtime.getModels("openai")[0];
+    rmSync(dir, { recursive: true, force: true });
+    assert.ok(openai, "the catalog has an openai model");
+    const explicit = `openai/${openai.id}`;
     const { model } = await childModel({
       specialistYaml: WITH_MODEL,
       delegateSetting: "parent",
-      callerModel: "openai/gpt-5",
+      callerModel: explicit,
     });
-    assert.equal(model, "openai/gpt-5");
+    assert.equal(model, explicit);
   });
 
   it("criterion 2: with the setting at specialist, the child runs on the specialist's model", async () => {
