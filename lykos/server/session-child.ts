@@ -232,6 +232,20 @@ export function watchJobs(jobs: JobRegistry, emit: (data: EventData) => void): v
   });
 }
 
+/**
+ * What a tab is shown from a resume's preflight: a session opened from the list, its conversation so far; a fork or a
+ * rewind continuing (`continued`), a reset first, its own branch, then what the fork said. A refused resume starts
+ * nothing, so the tab keeps what it shows and the refusal follows.
+ */
+export function preflightEvents(pre: ResumePreflight, opts: { continued: boolean; endNotice?: string }, emit: (data: EventData) => void): void {
+  if (pre.overall === "refuse") return;
+  if (opts.continued) emit({ type: "transcript.reset" });
+  emitBranch(pre.branch?.records ?? [], emit);
+  if (!opts.continued) return;
+  emit({ type: "transcript.replayed" });
+  if (opts.endNotice !== undefined) emit({ type: "system", text: opts.endNotice });
+}
+
 export async function runSessionChild(
   send: (msg: FromChild) => void,
   receive: (fn: (msg: ToChild) => void) => void,
@@ -445,13 +459,14 @@ export async function runSessionChild(
           ...(result.forkRequested ? { forkRequested: true } : {}),
           ...(result.forkAt !== undefined ? { forkAt: result.forkAt } : {}),
           ...(result.rewindRebuild !== undefined ? { rewindRebuild: result.rewindRebuild } : {}),
+          ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}),
         }
       : { status: "error", message: result.message };
   };
   /** P5 #42: `lykos resume` on these seams: the preflight's agreement is a question to the client. */
   const resume = async (
     id: string,
-    opts: { fork?: boolean; forkAt?: ForkAt; inputText?: string; show?: boolean; continuation?: boolean },
+    opts: { fork?: boolean; forkAt?: ForkAt; inputText?: string; show?: boolean; continuation?: boolean; endNotice?: string },
   ): Promise<number> => {
     let refusal: string | undefined;
     let preflights = 0;
@@ -472,15 +487,12 @@ export async function runSessionChild(
       // A session opened from the list shows its conversation so far, unless the server showed it already. A fork or a
       // rewind (this process's, or one `runResume` continues into) replaces what the tab shows with its own branch:
       // the copy cut where it was forked, not the conversation it was forked from.
-      onPreflight: (pre: ResumePreflight) => {
-        const first = preflights++ === 0;
-        const continued = !first || opts.continuation === true;
-        if (!continued && opts.show !== true) return;
-        if (continued) emit({ type: "transcript.reset" });
-        emitBranch(pre.branch?.records ?? [], emit);
-        if (continued) emit({ type: "transcript.replayed" });
+      onPreflight: (pre: ResumePreflight, endNotice?: string) => {
+        const continued = preflights++ > 0 || opts.continuation === true;
+        if (continued || opts.show === true) preflightEvents(pre, { continued, ...(endNotice !== undefined ? { endNotice } : {}) }, emit);
       },
       ...(opts.inputText !== undefined ? { inputText: opts.inputText } : {}),
+      ...(opts.endNotice !== undefined ? { endNotice: opts.endNotice } : {}),
       onRefusal: (reason) => {
         refusal = reason;
       },
@@ -518,7 +530,7 @@ export async function runSessionChild(
     // `/fork` and a rewind past this process continue as `lykos run` continues them, through a resume.
     let code = 0;
     if (result.forkRequested === true && result.sessionId !== undefined) {
-      code = await resume(result.sessionId, { fork: true, continuation: true, ...(result.forkAt !== undefined ? { forkAt: result.forkAt } : {}) });
+      code = await resume(result.sessionId, { fork: true, continuation: true, ...(result.forkAt !== undefined ? { forkAt: result.forkAt } : {}), ...(result.endNotice !== undefined ? { endNotice: result.endNotice } : {}) });
     } else if (result.rewindRebuild !== undefined && result.sessionId !== undefined) {
       code = await resume(result.sessionId, { inputText: result.rewindRebuild.inputText, continuation: true });
     }

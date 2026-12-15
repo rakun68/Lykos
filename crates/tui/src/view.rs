@@ -1291,12 +1291,13 @@ fn layer_name(source: &str) -> &str {
 }
 
 /// The permission mode's label and colour for the badge: Full Access in the error colour, since it asks nothing.
-fn mode_badge(mode: &str) -> (&'static str, Style) {
+/// Manual, the default, is not named: as in Claude Code, the badge shows only when the mode asks less than that.
+fn mode_badge(mode: &str) -> Option<(&'static str, Style)> {
     match mode {
-        "full-access" => ("Full Access", Style::fg(c().love).bold()),
-        "auto" => ("Auto", Style::fg(c().gold)),
-        "accept-edits" => ("Accept Edits", Style::fg(c().accent)),
-        _ => ("Manual", theme::muted()),
+        "full-access" => Some(("Full Access", Style::fg(c().love).bold())),
+        "auto" => Some(("Auto", Style::fg(c().gold))),
+        "accept-edits" => Some(("Accept Edits", Style::fg(c().accent))),
+        _ => None,
     }
 }
 
@@ -1306,7 +1307,7 @@ fn mode_badge(mode: &str) -> (&'static str, Style) {
 fn metadata(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u16) {
     let on = |st: Style| st.on(c().surface);
     let mut end = x + width;
-    if let Some((label, style)) = app.mode_now().map(mode_badge) {
+    if let Some((label, style)) = app.mode_now().and_then(mode_badge) {
         let w = label.chars().count() as u16;
         if w + 12 <= width {
             end -= w;
@@ -1856,6 +1857,12 @@ mod tests {
         // Another project's mode is not this one's, and does not take its badge.
         app.on_reply(crate::app::Then::Mode("/other".into()), Ok(serde_json::json!({ "mode": "auto" })));
         assert_eq!(app.mode_now(), Some("full-access"));
+        // Manual, the default, shows no badge.
+        app.on_reply(crate::app::Then::Mode("/w".into()), Ok(serde_json::json!({ "mode": "manual" })));
+        let mut buf = Buffer::new(100, 24);
+        draw(&app, &mut buf);
+        let s = screen(&buf);
+        assert!(!s.contains("Manual") && !s.contains("Full Access"), "the default is not named: {s}");
     }
 
     #[test]

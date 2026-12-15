@@ -2,7 +2,7 @@
 // model server, its events over the protocol, an approval asked and answered over it, and its ledger row.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -20,6 +20,7 @@ import { runStandaloneTask } from "../session/session.js";
 import { SubagentGate } from "../gate/delegated.js";
 import { TerminalApprovalGate } from "../gate/approval.js";
 import { existsSync } from "node:fs";
+import { transcriptFilePath } from "../session/transcript.js";
 
 const PROVIDER = "fakeprov";
 let model: FakeAnthropicServer;
@@ -347,7 +348,15 @@ describe("a real session on the engine server", () => {
       assert.equal(hist.rows.find((r) => r.id === forkLedgerId)?.title, "Say apple. (fork #1)", "tab and session list agree on the fork's title");
       // The fork's history follows the reset: the turn it was copied with.
       const told = await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "message.user" && e.data.text === "Say apple.", "the fork's history");
-      await until((e) => mine(e) && e.seq > told.seq && e.data.type === "transcript.replayed", "the end of the fork's history");
+      // The notice the reset cleared comes after the history, once: the tab says it is in a fork now.
+      const replayed = await until((e) => mine(e) && e.seq > told.seq && e.data.type === "transcript.replayed", "the end of the fork's history");
+      await until(
+        (e) => mine(e) && e.seq > replayed.seq && e.data.type === "system" && e.data.text.includes("continuing in a fork of it"),
+        "the fork's notice after its history",
+      );
+      const forkNotice = (e: Event) => e.data.type === "system" && e.data.text.includes("continuing in a fork of it");
+      assert.equal(events.filter((e) => mine(e) && e.seq > reset.seq && forkNotice(e)).length, 1, "said once after the reset");
+      assert.ok(!events.some((e) => mine(e) && e.data.type === "report" && e.data.text.includes("continuing in a fork")), "a line, not a toast");
       await new Promise((r) => setTimeout(r, 500));
       assert.ok(!events.some((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed"), `the fork ended at once:\n${logs.slice(-40).join("\n")}`);
       await c.request("session.prompt", { session: s.id, text: "What did you say?" });
@@ -534,6 +543,50 @@ describe("a real session on the engine server", () => {
       assert.ok((said.data.type === "system" || said.data.type === "report") && /interaction mode is Auto/.test(said.data.text), JSON.stringify(said.data));
       await c.request("session.close", { session: s.id });
       await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed", "closed");
+      c.close();
+    } finally {
+      await server.stop("test");
+    }
+  });
+
+  it("a /fork whose copy cannot be read leaves the tab as it was: no reset, no notice under a history", async () => {
+    const w = world();
+    model.script.set("pooled-key", [{ kind: "ok", text: "apple" }]);
+    const address = engineAddress(w.dir);
+    const logs: string[] = [];
+    const server = new EngineServer({ address, idleSeconds: 60, env: w.env, log: (l) => logs.push(l), trust: async () => "flag" });
+    await server.listen();
+    try {
+      const c = await connectEngine(address, readOrCreateKey(address));
+      const events: Event[] = [];
+      c.onEvent((e) => events.push(e));
+      const until = async (pred: (e: Event) => boolean, what: string): Promise<Event> => {
+        const deadline = Date.now() + 60_000;
+        for (;;) {
+          const hit = events.find(pred);
+          if (hit) return hit;
+          if (Date.now() > deadline) throw new Error(`no ${what} in ${JSON.stringify(events.map((e) => e.data), null, 1)}\n${logs.slice(-40).join("\n")}`);
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      };
+      await c.request("subscribe");
+      const s = await c.request<SessionSummary>("session.start", { cwd: w.workspace, model: `${PROVIDER}/m1` });
+      const mine = (e: Event) => e.session === s.id;
+      await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "idle", "boot");
+      await c.request("session.prompt", { session: s.id, text: "Say apple." });
+      await until((e) => mine(e) && e.data.type === "turn.end", "turn.end");
+      const live = await until((e) => mine(e) && e.data.type === "session.status" && typeof e.data.session.ledgerSessionId === "string", "the ledger id");
+      assert.ok(live.data.type === "session.status");
+      const ledgerId = live.data.session.ledgerSessionId!;
+      // The copy cannot read a transcript with an unreadable line before its last.
+      const ledger = await openLedger(defaultLedgerPath(w.workspace));
+      const transcript = transcriptFilePath(ledger.path, ledgerId);
+      ledger.close();
+      appendFileSync(transcript, "{not json\n{}\n");
+      await c.request("session.prompt", { session: s.id, text: "/fork" });
+      await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed", "closed");
+      assert.ok(!events.some((e) => mine(e) && e.data.type === "transcript.reset"), "the tab keeps what it showed");
+      assert.ok(!events.some((e) => mine(e) && e.data.type === "system" && e.data.text.includes("continuing in a fork")), "and claims no fork");
       c.close();
     } finally {
       await server.stop("test");

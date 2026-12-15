@@ -377,6 +377,8 @@ export interface InteractiveLoopResult {
    * caller rebuilds it from its transcript, which the rewind event has cut, with `inputText` in the input box.
    */
   rewindRebuild?: { inputText: string };
+  /** What a fork said as it ended this loop: the fork says it again under the history it shows. */
+  endNotice?: string;
   /** T130: explicit browser action, not the refused `/new` command. */
   newRequested?: boolean;
   /** T129: close the current session after flushing its transcript. */
@@ -605,6 +607,7 @@ export async function runInteractiveLoop(opts: RunInteractiveLoopOpts): Promise<
   let forkRequested = false;
   let forkAt: ForkAt | undefined;
   let rewindRebuild: { inputText: string } | undefined;
+  let endNotice: string | undefined;
   let newRequested = false;
   let closeRequested = false;
   /**
@@ -983,6 +986,11 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
       if (ui?.writeReport) ui.writeReport(parsed.kind, text);
       else chrome(text, parts);
     };
+    // A fork's notice: a client's tab gets it from the fork, as a line under the fork's history (`endNotice`), so a
+    // fork that is refused never claims one; the line surface prints it as it leaves.
+    const sayForking = (text: string): void => {
+      if (!ui?.writeReport) chrome(text);
+    };
     switch (parsed.kind) {
       case "exit":
         return "exit";
@@ -1026,7 +1034,8 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         }
         if (!(await confirmStopRunningJobs("fork", say))) return "ok";
         forkRequested = true;
-        say("leaving this session and continuing in a fork of it — this one is kept as it is");
+        endNotice = "leaving this session and continuing in a fork of it — this one is kept as it is";
+        sayForking(endNotice);
         return "exit";
       case "fork-at": {
         if (!session.isIdle) {
@@ -1043,7 +1052,8 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         if (!(await confirmStopRunningJobs("fork", say))) return "ok";
         forkRequested = true;
         forkAt = { turn: point.turn, inputText: point.text };
-        say("leaving this session and continuing in a fork of it from before that prompt — this one is kept as it is");
+        endNotice = "leaving this session and continuing in a fork of it from before that prompt — this one is kept as it is";
+        sayForking(endNotice);
         return "exit";
       }
       case "rename": {
@@ -1803,6 +1813,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     ...(forkRequested ? { forkRequested: true } : {}),
     ...(forkAt !== undefined ? { forkAt } : {}),
     ...(rewindRebuild !== undefined ? { rewindRebuild } : {}),
+    ...(endNotice !== undefined ? { endNotice } : {}),
     ...(humanName !== undefined
       ? { sessionName: humanName, nameIsHuman: true }
       : derivedName !== undefined
@@ -1837,6 +1848,8 @@ export interface LaunchResult {
   forkAt?: ForkAt;
   /** T264: a rewind went back past this process's prompts: rebuild the session from its transcript. */
   rewindRebuild?: { inputText: string };
+  /** What a fork said as it ended this loop: the fork says it again under the history it shows. */
+  endNotice?: string;
 }
 
 export interface LaunchInput {
@@ -1859,8 +1872,10 @@ export type ResumeRunner = (
     /** With `fork`: the copy is cut before the prompt that started this turn. */
     forkAt?: number;
     inputText?: string;
-    /** Given each preflight once it is read: the engine server shows the conversation from it. */
-    onPreflight?: (preflight: ResumePreflight) => void;
+    /** Given each preflight once it is read, with what the fork it continues said as it ended. */
+    onPreflight?: (preflight: ResumePreflight, endNotice?: string) => void;
+    /** What the fork this resume continues said as it ended. */
+    endNotice?: string;
     /** Asked before the conversation is shown or the row reopened: false stops the resume with nothing opened. */
     stillWanted?: () => Promise<boolean>;
     /** Ask through `confirm` about a file the session edited that is gone, instead of refusing. */
@@ -2031,6 +2046,7 @@ export type RunInteractiveStandaloneSessionResult =
       forkAt?: ForkAt;
       /** T264: a rewind went back past this process's prompts. The caller resumes the session, `inputText` in its input box. */
       rewindRebuild?: { inputText: string };
+      endNotice?: string;
       newRequested?: boolean;
       closeRequested?: boolean;
       /** T109: the context threshold requested a disk-rebuilt successor. */
@@ -2759,6 +2775,7 @@ export async function finishInteractiveSession(opts: {
     ...(loopResult.forkRequested ? { forkRequested: true } : {}),
     ...(loopResult.forkAt !== undefined ? { forkAt: loopResult.forkAt } : {}),
     ...(loopResult.rewindRebuild !== undefined ? { rewindRebuild: loopResult.rewindRebuild } : {}),
+    ...(loopResult.endNotice !== undefined ? { endNotice: loopResult.endNotice } : {}),
     ...(loopResult.newRequested ? { newRequested: true } : {}),
     ...(loopResult.closeRequested ? { closeRequested: true } : {}),
   };
