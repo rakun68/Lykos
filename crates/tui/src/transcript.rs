@@ -876,44 +876,77 @@ fn push_tool_diff_body(
     if total == 0 {
         return false;
     }
-    let truncated = !open && total > DIFF_COLLAPSED_LINES + 1;
-    let shown = if truncated { &diff_data.lines[..DIFF_COLLAPSED_LINES] } else { &diff_data.lines[..] };
     let body_w = width.max(1);
-    for line in shown {
-        let clean = crate::editor::sanitize(&line.text);
-        if line.kind == "hunk" {
-            let style = crate::diff::header_style();
-            let bg = Some(Style::default().on(c().surface));
-            for piece in wrap(&clean, body_w) {
-                rows.push(Row { indent, text: piece, style, bar: None, bg, bg_inset: indent, spans: Vec::new() });
-            }
-            continue;
+    let text_w = body_w.saturating_sub(2).max(1);
+    // Collapsed, the body is bounded in rows as the shell body is: one minified line must not lay out thousands of
+    // rows, nor sanitize megabytes, on every frame. One row more than the limit fits; past that, the limit and a label.
+    let budget = if open { usize::MAX } else { DIFF_COLLAPSED_LINES + 1 };
+    let start = rows.len();
+    let mut ends = Vec::new(); // the row count after each line laid out whole
+    let mut cut = false;
+    for line in &diff_data.lines {
+        let left = budget - (rows.len() - start);
+        if left == 0 {
+            cut = true;
+            break;
         }
-        let dk = match line.kind.as_str() {
-            "add" => crate::diff::Kind::Add,
-            "del" => crate::diff::Kind::Del,
-            _ => crate::diff::Kind::Ctx,
-        };
-        let (line_bg, gutter_bg) = crate::diff::background(dk);
-        let (ch, sign_fg) = crate::diff::sign(dk);
-        let sign_style = Style::fg(sign_fg).on(gutter_bg.bg);
-        let text_style = Style::fg(c().text).on(line_bg.bg);
-        let text_w = body_w.saturating_sub(2).max(1);
-        for (idx, piece) in wrap(&clean, text_w).into_iter().enumerate() {
-            let prefix = if idx == 0 { format!("{ch} ") } else { "  ".to_string() };
-            let plain = format!("{prefix}{piece}");
-            let spans = vec![
-                Span { text: prefix, style: sign_style, link: None },
-                Span { text: piece, style: text_style, link: None },
-            ];
-            rows.push(Row { indent, text: plain, style: text_style, bar: None, bg: Some(line_bg), bg_inset: indent, spans });
+        let w = if line.kind == "hunk" { body_w } else { text_w };
+        let max_bytes = left.saturating_mul(w.max(20)).saturating_mul(8);
+        let bounded = if open || line.text.len() <= max_bytes { &line.text[..] } else { &line.text[..floor_char_boundary(&line.text, max_bytes)] };
+        let clean = crate::editor::sanitize(bounded);
+        let mut pieces = wrap(&clean, w);
+        let whole = bounded.len() == line.text.len() && pieces.len() <= left;
+        pieces.truncate(left);
+        push_diff_line(rows, line.kind.as_str(), pieces, indent);
+        if !whole {
+            cut = true;
+            break;
         }
+        ends.push(rows.len() - start);
     }
-    if truncated {
-        heads.push((rows.len(), id));
-        rows.push(Row::plain(indent, hidden_label(total - DIFF_COLLAPSED_LINES), theme::muted()));
+    if open {
+        // Open, it can still be closed when its closed form would be cut.
+        return rows.len() - start > DIFF_COLLAPSED_LINES + 1;
     }
-    total > DIFF_COLLAPSED_LINES + 1
+    if !cut {
+        return false;
+    }
+    let keep = DIFF_COLLAPSED_LINES.min(rows.len() - start);
+    rows.truncate(start + keep);
+    let whole_lines = ends.iter().filter(|&&e| e <= keep).count();
+    heads.push((rows.len(), id));
+    rows.push(Row::plain(indent, hidden_label(total - whole_lines), theme::muted()));
+    true
+}
+
+/// One diff line's wrapped pieces, coloured by its kind: a hunk header, or an added, removed or context line.
+fn push_diff_line(rows: &mut Vec<Row>, kind: &str, pieces: Vec<String>, indent: u16) {
+    if kind == "hunk" {
+        let style = crate::diff::header_style();
+        let bg = Some(Style::default().on(c().surface));
+        for piece in pieces {
+            rows.push(Row { indent, text: piece, style, bar: None, bg, bg_inset: indent, spans: Vec::new() });
+        }
+        return;
+    }
+    let dk = match kind {
+        "add" => crate::diff::Kind::Add,
+        "del" => crate::diff::Kind::Del,
+        _ => crate::diff::Kind::Ctx,
+    };
+    let (line_bg, gutter_bg) = crate::diff::background(dk);
+    let (ch, sign_fg) = crate::diff::sign(dk);
+    let sign_style = Style::fg(sign_fg).on(gutter_bg.bg);
+    let text_style = Style::fg(c().text).on(line_bg.bg);
+    for (idx, piece) in pieces.into_iter().enumerate() {
+        let prefix = if idx == 0 { format!("{ch} ") } else { "  ".to_string() };
+        let plain = format!("{prefix}{piece}");
+        let spans = vec![
+            Span { text: prefix, style: sign_style, link: None },
+            Span { text: piece, style: text_style, link: None },
+        ];
+        rows.push(Row { indent, text: plain, style: text_style, bar: None, bg: Some(line_bg), bg_inset: indent, spans });
+    }
 }
 
 /// A laid-out block: its rows, and its group lines by row within it.
@@ -1618,6 +1651,29 @@ fix the wrap".into()) });
         let t_open = text(&expanded);
         assert!(t_open.iter().any(|l| l.contains("+ new line 13")), "{t_open:?}");
         assert!(!t_open.iter().any(|l| l.starts_with("… +")), "{t_open:?}");
+    }
+
+    #[test]
+    fn a_collapsed_diff_of_a_minified_line_lays_out_ten_rows() {
+        let line = "x".repeat(2_000_000);
+        let lines = vec![
+            lykos_client::DiffLine { kind: "hunk".into(), text: "@@ -1 +1 @@".into() },
+            lykos_client::DiffLine { kind: "add".into(), text: line },
+            lykos_client::DiffLine { kind: "add".into(), text: "after".into() },
+        ];
+        let diff = lykos_client::DiffData { path: "app.min.js".into(), lines };
+        let s = session(vec![Item::User("fix".into()), tool_with("edit", "app.min.js", ToolState::Ok, None, Some(diff))], SessionStatus::Idle);
+        let cache = RefCell::new(Cache::default());
+        let medium = Look { verbosity: Verbosity::Medium, ..Look::default() };
+        let collapsed = layout(&cache, &s, medium, 80, 0, None);
+        let t = text(&collapsed);
+        let body = t.iter().filter(|l| l.starts_with("+ ") || l.starts_with("  x")).count();
+        assert_eq!(body, DIFF_COLLAPSED_LINES - 1, "the hunk and nine rows of the long line: {t:?}");
+        assert!(t.contains(&"… +2 lines".to_string()), "the long line and the one after it are hidden: {t:?}");
+        let head = (0..collapsed.total).find_map(|r| collapsed.head_at(r)).expect("the diff expands");
+        let open = layout(&cache, &s, medium, 80, 0, Some(&BTreeMap::from([(head, true)])));
+        assert!(text(&open).iter().any(|l| l.contains("+ after")), "opened, all of it shows");
+        assert!((0..open.total).find_map(|r| open.head_at(r)).is_some(), "and it closes again");
     }
 
     #[test]
