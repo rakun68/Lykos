@@ -101,7 +101,7 @@ from what the server kept: the server builds no second queue for it.
 `diff?` for a file change), `request`, `request.resolved`, `usage` (emitted at every `turn_end`, every `compaction` `end`, and HUD refresh), `system` (a notice line, including extension `ctx.ui.notify` messages), `compaction` (`{phase, aborted?, error?, summary?}`: `phase` is `queued` or `dequeued` when `/compact` waits for a running turn to end, `start` when compaction begins, or `end`, which carries
 the summary the model is sent in place of what it cut, or the shake summary when `self-compact` shook out old tool results), `turn.end`, `transcript.reset` (a fork or a rewind continued in
 a successor, or an undo or a rewind in place: drop what the tab shows, the history follows), `transcript.replayed` (the
-history a reset announced has all been sent: what follows is new) and `commands` (the slash commands the session runs, `{name, description, source}`,
+history a reset announced has all been sent: what follows is new, first, after a fork, the `system` notice that says it is one) and `commands` (the slash commands the session runs, `{name, description, source}`,
 sent once it has booted: what a client completes `/` from) and `prompt.set` (`{text}`: a prompt an undo, a
 rewind, or a refused resume put back, for the client's prompt) and `jobs` (`{jobs: [{id, command, status, startedAt, exitCode?}], foreground: [{id, command}]}`, whole, whenever a job or a running shell call starts or ends). The types
 are `lykos/server/protocol.ts`; `crates/client/src/protocol.rs` mirrors them, and reads a type it
