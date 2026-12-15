@@ -252,6 +252,14 @@ describe("an interactive continuation keeps a source that can be read again (the
       world.check();
       assert.equal(result.status, "ok", JSON.stringify(result));
       assert.equal(world.unusedSteps(), 1, "the successor's prompt reached no model");
+      const ledger = openLedgerSync(world.ledgerPath);
+      try {
+        const rows = (ledger.db.prepare("SELECT COUNT(*) AS n FROM sessions").get() as { n: number }).n;
+        // Closed before the boundary was crossed: no successor booted. Closed while it booted: it has its row.
+        assert.equal(rows, when === "before the successor boots" ? 1 : 2);
+      } finally {
+        ledger.close();
+      }
     });
   }
 
