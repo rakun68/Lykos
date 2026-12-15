@@ -483,7 +483,10 @@ describe("a real session on the engine server", () => {
       await c.request("session.prompt", { session: s.id, text: "Say apple." });
       await until((e) => mine(e) && e.data.type === "turn.end", "turn.end");
       const asked = model.bodies.length;
-      // Sent together, as a person typing on and closing the tab at once: all three reach the child before it is done.
+      // Sent together, as a person typing on and closing the tab at once. The child may finish the /fork before it
+      // reads the close, and then the fork boots and ends at once: either way, nothing typed before the close runs.
+      // That the fork is not opened when the close came first (`stillWanted`) is resume.test.ts's, where it can be
+      // ordered.
       await Promise.all([
         c.request("session.prompt", { session: s.id, text: "/fork" }),
         c.request("session.prompt", { session: s.id, text: "Are you there?" }),
@@ -493,12 +496,70 @@ describe("a real session on the engine server", () => {
       assert.equal(model.bodies.length, asked, "the line typed before the close reached no model");
       const ledger = await openLedger(defaultLedgerPath(w.workspace));
       try {
-        // A close that reaches the child after the fork began to boot ends it at once: it ran nothing.
         const n = (ledger.db.prepare("SELECT COUNT(*) AS n FROM calls").get() as { n: number }).n;
         assert.equal(n, 1, "the parent's one call, and no other");
       } finally {
         ledger.close();
       }
+      c.close();
+    } finally {
+      await server.stop("test");
+    }
+  });
+
+  it("a session opened from the list and closed as its first prompt boots it runs that prompt nowhere", async () => {
+    const w = world();
+    model.script.set("pooled-key", [
+      { kind: "ok", text: "apple" },
+      { kind: "ok", text: "should never be asked" },
+    ]);
+    const address = engineAddress(w.dir);
+    const logs: string[] = [];
+    const server = new EngineServer({ address, idleSeconds: 60, env: w.env, log: (l) => logs.push(l), trust: async () => "flag" });
+    await server.listen();
+    try {
+      const c = await connectEngine(address, readOrCreateKey(address));
+      const events: Event[] = [];
+      c.onEvent((e) => events.push(e));
+      const until = async (pred: (e: Event) => boolean, what: string): Promise<Event> => {
+        const deadline = Date.now() + 60_000;
+        for (;;) {
+          const hit = events.find(pred);
+          if (hit) return hit;
+          if (Date.now() > deadline) throw new Error(`no ${what} in ${JSON.stringify(events.map((e) => e.data), null, 1)}\n${logs.slice(-40).join("\n")}`);
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      };
+      await c.request("subscribe");
+      const first = await c.request<SessionSummary>("session.start", { cwd: w.workspace, model: `${PROVIDER}/m1` });
+      const mine = (id: string) => (e: Event) => e.session === id;
+      const closedOf = (id: string) => (e: Event) => mine(id)(e) && e.data.type === "session.status" && e.data.session.status === "closed";
+      await until((e) => mine(first.id)(e) && e.data.type === "session.status" && e.data.session.status === "idle", "boot");
+      await c.request("session.prompt", { session: first.id, text: "Say apple." });
+      await until((e) => mine(first.id)(e) && e.data.type === "turn.end", "turn.end");
+      await c.request("session.close", { session: first.id });
+      const closed = await until(closedOf(first.id), "closed");
+      const ledgerId = closed.data.type === "session.status" ? closed.data.session.ledgerSessionId! : "";
+      const asked = model.bodies.length;
+
+      const again = await c.request<SessionSummary>("session.start", { cwd: w.workspace, resume: ledgerId });
+      // Typed, then the tab closed at once: the prompt starts the session, and the close arrives while it starts.
+      await Promise.all([
+        c.request("session.prompt", { session: again.id, text: "Are you there?" }),
+        c.request("session.close", { session: again.id }),
+      ]);
+      await until(closedOf(again.id), "closed again");
+      assert.equal(model.bodies.length, asked, "the prompt typed before the close reached no model");
+
+      // A side question wakes it the same way: the close drops it too, and its caller hears so.
+      const third = await c.request<SessionSummary>("session.start", { cwd: w.workspace, resume: ledgerId });
+      const [aside] = await Promise.allSettled([
+        c.request("session.aside", { session: third.id, text: "Are you there?" }),
+        c.request("session.close", { session: third.id }),
+      ]);
+      await until(closedOf(third.id), "closed a third time");
+      assert.equal(aside.status, "rejected", "the side question was not answered");
+      assert.equal(model.bodies.length, asked, "the side question asked before the close reached no model");
       c.close();
     } finally {
       await server.stop("test");

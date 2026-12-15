@@ -4710,11 +4710,16 @@ pub(crate) fn owner_label(origin: &str) -> Option<&'static str> {
 /// Two spellings of one directory: `\\` and `/` alike, a trailing separator or none, and on Windows any case. The
 /// server resolves a session's directory, so it may not be spelled as the TUI was given it. Allocates nothing.
 pub fn same_dir(a: &str, b: &str) -> bool {
-    let trim = |s: &str| s.trim_end_matches(['/', '\\']).len();
+    // A backslash separates only on Windows: elsewhere it is a character a directory's name may hold.
+    let seps: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+    let trim = |s: &str| s.trim_end_matches(seps).len();
     let (a, b) = (&a[..trim(a)], &b[..trim(b)]);
     let norm = |c: char| {
-        let c = if c == '\\' { '/' } else { c };
-        if cfg!(windows) { c.to_ascii_lowercase() } else { c }
+        if cfg!(windows) {
+            (if c == '\\' { '/' } else { c }).to_ascii_lowercase()
+        } else {
+            c
+        }
     };
     a.chars().map(norm).eq(b.chars().map(norm))
 }
@@ -5986,6 +5991,13 @@ mod tests {
         app.on_reply(Then::Mode("/t/one".into()), Ok(json!({ "mode": "manual" })));
         let out = app.run("session.new", Instant::now(), 10).unwrap();
         assert_eq!(calls(&out), [("permissions.get", json!({ "cwd": "C:/w/" }))]);
+    }
+
+    #[test]
+    fn a_backslash_separates_directories_only_on_windows() {
+        assert!(same_dir("/tmp/a/b/", "/tmp/a/b"));
+        assert_eq!(same_dir("/tmp/a\\b", "/tmp/a/b"), cfg!(windows), "elsewhere a backslash is part of a name");
+        assert_eq!(same_dir("C:\\W\\", "c:/w"), cfg!(windows));
     }
 
     #[test]

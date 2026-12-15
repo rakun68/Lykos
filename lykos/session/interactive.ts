@@ -239,6 +239,11 @@ export interface LineSource {
    * continuation). Absent on a source that is closed for good once closed (a terminal's readline).
    */
   reopen?(): void;
+  /**
+   * The person closed what the lines come from for good (the engine server's tab): nothing more is run, a
+   * successor's own first prompt (a context continuation's) included. Absent on a source that cannot tell.
+   */
+  readonly isEnded?: boolean;
   /** Wakes any pending `next()` with null — used by the idle-Ctrl-C handler. */
   close(): void;
   /**
@@ -1592,7 +1597,9 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     let automaticWakeText: string | undefined;
 
     if (initialPrompt !== undefined) {
-      line = initialPrompt;
+      // A closed tab sends no prompt, not even the one a continuation's successor starts with: it would be a paid
+      // call nobody is there to read.
+      line = lineSource.isEnded === true ? null : initialPrompt;
       initialPrompt = undefined;
       consecutiveAutomaticTurns = 0;
     } else if (opts.jobWake !== undefined && consecutiveAutomaticTurns < maxAutomaticTurns) {
@@ -1858,6 +1865,8 @@ export interface LaunchResult {
   rewindRebuild?: { inputText: string };
   /** What a fork said as it ended this loop: the fork says it again under the history it shows. */
   endNotice?: string;
+  /** The files the ended session (and those it continued) edited: its successor's gate verifies them. */
+  carriedEdits?: readonly string[];
 }
 
 export interface LaunchInput {
@@ -1884,6 +1893,8 @@ export type ResumeRunner = (
     onPreflight?: (preflight: ResumePreflight, endNotice?: string) => void;
     /** What the fork this resume continues said as it ended. */
     endNotice?: string;
+    /** The files the session it continues edited, ungated: this one's gate verifies them. */
+    carriedEdits?: readonly string[];
     /** Asked before the conversation is shown or the row reopened: false stops the resume with nothing opened. */
     stillWanted?: () => Promise<boolean>;
     /** Ask through `confirm` about a file the session edited that is gone, instead of refusing. */
@@ -1945,6 +1956,11 @@ export interface ResumePlan {
   undos?: PendingUndos;
   /** T264: what goes back in the input box when the session starts: a rewind past a resume's prompt. */
   inputText?: string;
+  /**
+   * The files a fork's parent or a rewind's ended process edited. It handed on without its gate: this session's
+   * gate verifies them with its own, so an edit is never left unverified by a hand-off.
+   */
+  carriedEdits?: readonly string[];
 }
 
 export interface RunInteractiveStandaloneSessionInput {
@@ -2062,6 +2078,7 @@ export type RunInteractiveStandaloneSessionResult =
       /** T264: a rewind went back past this process's prompts. The caller resumes the session, `inputText` in its input box. */
       rewindRebuild?: { inputText: string };
       endNotice?: string;
+      carriedEdits?: readonly string[];
       newRequested?: boolean;
       closeRequested?: boolean;
       /** T109: the context threshold requested a disk-rebuilt successor. */
@@ -2325,9 +2342,12 @@ export async function runInteractiveStandaloneSession(
   if (result.status === "ok" && result.continuation !== undefined) {
     // A terminal's source was closed with the surface and the successor opens its own. A source that can be read
     // again (the engine server's) is the only way lines reach the successor, and its gate the only one with someone
-    // to ask: both are kept.
-    const { lineSource, approvalGate, ...freshInput } = input;
+    // to ask: both are kept. The successor is a new session: not the resume this one began as (its id and replay are
+    // this session's), and in the project's mode now, not the one this session started in (`/mode` may have changed it).
+    const { lineSource, approvalGate, resume: _resumed, mode: _startMode, ...freshInput } = input;
     const kept = lineSource?.reopen !== undefined ? lineSource : undefined;
+    // Closed while this session ran to its boundary: no successor is booted.
+    if (kept?.isEnded === true) return result;
     kept?.reopen?.();
     return runInteractiveStandaloneSession({
       ...freshInput,
@@ -2664,6 +2684,12 @@ export async function finishInteractiveSession(opts: {
   // successor's own end is gated and reviewed. Gating here would run the verification command (and the reviewer)
   // on work that is still going on, and hold the successor up while it ran.
   const handedOn = loopResult.forkRequested === true || loopResult.rewindRebuild !== undefined;
+  // What the sessions this one continues edited and handed on ungated: this session's gate covers them. A list is
+  // handed on only by a session that edited, so an empty one still says there are edits, made where no path was named
+  // (an extension tool that only says it changed the tree).
+  const carriedEdits = opts.resume?.carriedEdits;
+  const carried = carriedEdits ?? [];
+  const edited = sessionEditedFiles(state.toolCalls) || carriedEdits !== undefined;
   if (loopResult.runState === "done" && !handedOn) {
     const gatePolicy = resolveGatePolicy(cwd, config.gate);
     const changedPaths = sessionChangedPaths(cwd, booted.bootArtifacts.gitHeadAtBoot);
@@ -2671,8 +2697,8 @@ export async function finishInteractiveSession(opts: {
       policy: gatePolicy,
       sessionId,
       ledgerPath,
-      edited: sessionEditedFiles(state.toolCalls),
-      editedFiles: sessionEditedPaths(state.toolCalls, changedPaths),
+      edited,
+      editedFiles: sessionEditedPaths(state.toolCalls, [...changedPaths, ...carried]),
       // P10.9 (ticket 21, D2): `verification_verdict` fires inside
       // `runSessionGate`, which is where the outcome exists.
       events: booted.extensionHost.sink,
@@ -2709,7 +2735,7 @@ export async function finishInteractiveSession(opts: {
     isChild: false,
     model: `${model.provider}/${model.id}`,
     state: loopResult.runState,
-    edited: sessionEditedFiles(state.toolCalls),
+    edited,
     ...(gateOutcome !== undefined ? { gateOutcome } : {}),
     report: opts.outcomeWrite,
     ...(handedOn ? { handedOn: true } : {}),
@@ -2810,6 +2836,9 @@ export async function finishInteractiveSession(opts: {
     ...(loopResult.forkAt !== undefined ? { forkAt: loopResult.forkAt } : {}),
     ...(loopResult.rewindRebuild !== undefined ? { rewindRebuild: loopResult.rewindRebuild } : {}),
     ...(loopResult.endNotice !== undefined ? { endNotice: loopResult.endNotice } : {}),
+    ...(handedOn && edited
+      ? { carriedEdits: sessionEditedPaths(state.toolCalls, [...sessionChangedPaths(cwd, booted.bootArtifacts.gitHeadAtBoot), ...carried]) }
+      : {}),
     ...(loopResult.newRequested ? { newRequested: true } : {}),
     ...(loopResult.closeRequested ? { closeRequested: true } : {}),
   };
