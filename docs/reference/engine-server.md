@@ -55,7 +55,7 @@ on the address cannot pose as the server. Each step has a 5 s deadline.
 | `sessions.list` | | `SessionSummary[]` |
 | `session.start` | `{cwd, model?, mode?, autoApprove?, trust?, origin?, resume?, fork?}` | `SessionSummary`. An untrusted workspace is refused unless `trust: true`. `resume` (a ledger session id or unique prefix; an ambiguous prefix is refused listing matches) continues it as `lykos resume` does, `fork` as `lykos resume --fork`; a preflight that would need agreement (a rebuild cost, a moved working tree) is agreed to, so a resume asks nothing. A resume of a ledger session already open, or being opened, is refused |
 | `session.prompt` | `{session, text}` | `{ok: true}` |
-| `session.interrupt` | `{session}` | `{ok: true}` |
+| `session.interrupt` | `{session, target?}` | `{ok: true}`. `target: "compaction"` cancels the running or queued compaction and nothing else: sent as one ends, it leaves the turn running. A watched session ignores it |
 | `session.answer` | `{session, requestId, answer}` | `{ok: true}`: answers an approval or a question |
 | `session.close` | `{session}` | `{ok: true}` |
 | `session.aside` | `{session, text}` | `{answer, model}`: a side question (`/btw`) answered from the session's context with no tools. It enters no transcript and no turn; its call is in the session's usage and its ledger row has `phase` `aside` |

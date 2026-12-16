@@ -81,6 +81,11 @@ export class DelegatedWatch {
         return true;
       }
       case "interrupt":
+        // Esc on a compaction asks to cancel it, never to stop the session: its owner runs it, and stops it only whole.
+        if (msg.target === "compaction") {
+          this.system("a watched session's compaction is its owner's: not cancelled");
+          return true;
+        }
         this.system("stop asked, as lykos stop asks it");
         void stopElsewhere(this.opts.workspace, this.opts.id).then(
           (r) => this.system(`stopped: the session is ${r?.state ?? "gone"}`),

@@ -32,7 +32,10 @@ import { parseInteractionMode, type InteractionMode } from "./modes.js";
 import type { PathAccess, PathDecision } from "./path-rules.js";
 
 interface StoredProject {
+  /** Patterns from "always" answers given under the dialog that said "this session" and stored them for the project. */
   allow?: string[];
+  /** Patterns from "always" answers given under a dialog that named them and said "this project". */
+  approved?: string[];
   mode?: string;
   extraDirs?: string[];
   outside?: { read?: PathDecision; write?: PathDecision };
@@ -50,8 +53,14 @@ export interface PermissionsOptions {
 }
 
 export interface ProjectPermissions {
-  /** Command patterns approved with "always" in this project. */
+  /** Command patterns approved with "always" in this project, `approved` included: Auto honours them all. */
   allow: Set<string>;
+  /**
+   * The ones approved under a dialog that named the pattern and the project: every mode that asks honours these. An
+   * older "always" said "this session" and stored the pattern for the project, so Manual and Accept Edits, which never
+   * read the store then, do not take it as consent.
+   */
+  approved: Set<string>;
   /** The mode this project was last driven in, when one was recorded and is still a real mode. */
   mode?: InteractionMode;
   extraDirs: string[];
@@ -89,7 +98,9 @@ function pathFrom(opts: PermissionsOptions | undefined): string {
 
 export function loadPermissions(projectId: string, opts?: PermissionsOptions): ProjectPermissions {
   const stored = read(pathFrom(opts)).projects[projectId];
-  const allow = new Set<string>(Array.isArray(stored?.allow) ? stored.allow.filter((a) => typeof a === "string") : []);
+  const strings = (list: unknown): string[] => (Array.isArray(list) ? list.filter((a): a is string => typeof a === "string") : []);
+  const approved = new Set<string>(strings(stored?.approved));
+  const allow = new Set<string>([...strings(stored?.allow), ...approved]);
   // An unrecognised mode is DROPPED, never mapped onto a current one. A
   // store written before the rename could say `auto-edit` or legacy `plan`/`ask`, and quietly
   // resolving that to `auto` would hand a project a broader permission than
@@ -115,7 +126,7 @@ export function loadPermissions(projectId: string, opts?: PermissionsOptions): P
       ? stored.outside.write
       : "ask";
   const outside = { read: outsideRead, write: outsideWrite };
-  return mode === undefined ? { allow, extraDirs, outside } : { allow, mode, extraDirs, outside };
+  return mode === undefined ? { allow, approved, extraDirs, outside } : { allow, approved, mode, extraDirs, outside };
 }
 
 function mutate(projectId: string, opts: PermissionsOptions | undefined, fn: (p: StoredProject) => void): void {
@@ -143,15 +154,16 @@ function mutate(projectId: string, opts: PermissionsOptions | undefined, fn: (p:
 export function rememberAllow(projectId: string, patterns: readonly string[], opts?: PermissionsOptions): void {
   if (patterns.length === 0) return;
   mutate(projectId, opts, (project) => {
-    const next = new Set(project.allow ?? []);
+    const next = new Set(project.approved ?? []);
     for (const p of patterns) next.add(p);
-    project.allow = [...next].sort();
+    project.approved = [...next].sort();
   });
 }
 
 export function forgetAllow(projectId: string, pattern: string, opts?: PermissionsOptions): void {
   mutate(projectId, opts, (project) => {
     project.allow = (project.allow ?? []).filter((p) => p !== pattern);
+    project.approved = (project.approved ?? []).filter((p) => p !== pattern);
   });
 }
 
@@ -159,6 +171,7 @@ export function forgetAllow(projectId: string, pattern: string, opts?: Permissio
 export function clearAllow(projectId: string, opts?: PermissionsOptions): void {
   mutate(projectId, opts, (project) => {
     project.allow = [];
+    project.approved = [];
   });
 }
 
@@ -220,7 +233,13 @@ export function adoptPathKeyed(pathKey: string, projectId: string, opts?: Permis
     if (old === undefined) return;
     const now = file.projects[projectId] ?? {};
     const join = (a: string[] | undefined, b: string[] | undefined): string[] => [...new Set([...(a ?? []), ...(b ?? [])])].sort();
-    const merged: StoredProject = { ...old, ...now, allow: join(now.allow, old.allow), extraDirs: join(now.extraDirs, old.extraDirs) };
+    const merged: StoredProject = {
+      ...old,
+      ...now,
+      allow: join(now.allow, old.allow),
+      approved: join(now.approved, old.approved),
+      extraDirs: join(now.extraDirs, old.extraDirs),
+    };
     if (now.outside === undefined && old.outside !== undefined) merged.outside = old.outside;
     merged.updatedUtc = new Date().toISOString();
     file.projects[projectId] = merged;

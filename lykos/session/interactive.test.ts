@@ -563,6 +563,37 @@ describe("runInteractiveLoop (T34.3 Ctrl-C: abort then end)", () => {
     });
   });
 
+  it("a compaction's cancel that comes after the compaction ended leaves the running turn alone", async () => {
+    await withTempWorkspace(async (dir) => {
+      const session = new FakeSession();
+      const lineSource = new ScriptedLineSource();
+      let handle: InteractiveHandle | undefined;
+      const run = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "deepseek/deepseek-v4-flash",
+        writeReply: () => {},
+        onReady: (h) => {
+          handle = h;
+        },
+      });
+      await lineSource.onWaiting();
+      lineSource.push("long running thing");
+      await session.waitForPromptCall();
+      // Esc pressed on a compaction that ended as the press reached the session: nothing to cancel.
+      handle!.interrupt("compaction");
+      assert.equal(session.abortCalls, 0, "the turn goes on");
+      handle!.interrupt();
+      assert.equal(session.abortCalls, 1, "a plain interrupt still stops it");
+      await lineSource.onWaiting();
+      lineSource.push("/exit");
+      assert.equal((await run).runState, "done");
+    });
+  });
+
   it("an aborted turn that produced no new text does not re-print the PREVIOUS turn's reply (found live on a real DeepSeek call)", async () => {
     await withTempWorkspace(async (dir) => {
       const session = new FakeSession();

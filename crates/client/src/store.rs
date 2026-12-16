@@ -91,6 +91,8 @@ pub struct Session {
     pub compaction_queued: bool,
     /// Active retry backoff, if the session is waiting to retry a failed provider call (LIVE-3).
     pub retry: Option<RetryInfo>,
+    /// The running compaction's item, so asking whether one runs costs nothing on a long transcript.
+    open_compaction: Option<usize>,
     /// True while an assistant message is streaming into the last item.
     open_assistant: bool,
     open_thinking: bool,
@@ -98,7 +100,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(summary: SessionSummary) -> Self {
-        Session { summary, items: Vec::new(), prompt_ids: BTreeMap::new(), usage: None, requests: Vec::new(), commands: Vec::new(), last_seq: 0, tool_ends: 0, changed: Vec::new(), jobs: Vec::new(), foreground: Vec::new(), resets: 0, replaying: false, replay_end: 0, compaction_queued: false, retry: None, open_assistant: false, open_thinking: false }
+        Session { summary, items: Vec::new(), prompt_ids: BTreeMap::new(), usage: None, requests: Vec::new(), commands: Vec::new(), last_seq: 0, tool_ends: 0, changed: Vec::new(), jobs: Vec::new(), foreground: Vec::new(), resets: 0, replaying: false, replay_end: 0, compaction_queued: false, retry: None, open_compaction: None, open_assistant: false, open_thinking: false }
     }
 
     /// BFR-15: stable prompt id for `items[item]`, if it is a human prompt that can be reverted or forked.
@@ -129,9 +131,7 @@ impl Session {
 
     /// True while a compaction has started and not yet ended on a live session.
     pub fn is_compacting(&self) -> bool {
-        self.summary.status != SessionStatus::Closed
-            && !self.replaying
-            && self.items.iter().any(|it| matches!(it, Item::Compaction { running: true, .. }))
+        self.summary.status != SessionStatus::Closed && !self.replaying && self.open_compaction.is_some()
     }
 
     /// Adds a recap at the transcript's end.
@@ -162,6 +162,7 @@ impl Session {
         self.jobs.clear();
         self.foreground.clear();
         self.compaction_queued = false;
+        self.open_compaction = None;
         self.replaying = false;
         for i in 0..self.items.len() {
             if let Item::Compaction { running: running @ true, failed, .. } = &mut self.items[i] {
@@ -242,6 +243,7 @@ impl Session {
                 self.replaying = true;
                 self.compaction_queued = false;
                 self.retry = None;
+                self.open_compaction = None;
                 self.close_stream();
                 // A fork or a rebuild ended the session the footer and the jobs list were about: its successor, starting,
                 // says its own. An undo in place is the same session, whose usage and jobs go on.
@@ -254,8 +256,9 @@ impl Session {
             EventData::TranscriptReplayed => {
                 self.replaying = false;
                 self.replay_end = self.items.len();
-                for i in 0..self.items.len() {
-                    if let Item::Compaction { running: running @ true, failed, .. } = &mut self.items[i] {
+                // A compaction the history began and never ended is not running now.
+                if let Some(i) = self.open_compaction.take() {
+                    if let Some(Item::Compaction { running, failed, .. }) = self.items.get_mut(i) {
                         *running = false;
                         if failed.is_none() {
                             *failed = Some("Compaction did not finish".to_string());
@@ -348,15 +351,17 @@ impl Session {
                     self.compaction_queued = false;
                     return;
                 }
-                self.compaction_queued = false;
+                // A compaction that starts or ends is not the one `/compact` queued: an automatic one can run first, and
+                // the queued one stays queued until the server says it left the queue.
                 let failed = if *aborted { Some("cancelled".to_string()) } else { error.clone() };
                 if phase == "start" {
                     self.close_stream();
+                    self.open_compaction = Some(self.items.len());
                     self.items.push(Item::Compaction { running: true, summary: None, failed: None });
                     return;
                 }
-                let open = self.items.iter_mut().enumerate().rev().find_map(|(i, it)| match it {
-                    Item::Compaction { running: running @ true, summary, failed: f } => Some((i, running, summary, f)),
+                let open = self.open_compaction.take().and_then(|i| match self.items.get_mut(i) {
+                    Some(Item::Compaction { running: running @ true, summary, failed: f }) => Some((i, running, summary, f)),
                     _ => None,
                 });
                 match open {
@@ -546,6 +551,10 @@ mod tests {
             let event: Event = serde_json::from_value(serde_json::json!({ "event": "", "session": "s1", "seq": seq, "data": data })).unwrap();
             assert!(store.apply(&event));
         };
+        // An automatic compaction that runs while the /compact waits leaves it queued.
+        push(&mut store, serde_json::json!({ "type": "compaction", "phase": "start" }));
+        push(&mut store, serde_json::json!({ "type": "compaction", "phase": "end", "summary": "auto" }));
+        assert!(store.sessions["s1"].compaction_queued, "the queued /compact has not run");
         push(&mut store, serde_json::json!({ "type": "compaction", "phase": "dequeued" }));
         assert!(!store.sessions["s1"].compaction_queued);
 
@@ -554,7 +563,10 @@ mod tests {
 
         push(&mut store, serde_json::json!({ "type": "compaction", "phase": "end", "aborted": true }));
         assert!(!store.sessions["s1"].is_compacting());
-        assert_eq!(store.sessions["s1"].items, vec![Item::Compaction { running: false, summary: None, failed: Some("cancelled".into()) }]);
+        assert_eq!(
+            store.sessions["s1"].items[1..],
+            [Item::Compaction { running: false, summary: None, failed: Some("cancelled".into()) }]
+        );
 
         push(&mut store, serde_json::json!({ "type": "transcript.reset" }));
         push(&mut store, serde_json::json!({ "type": "compaction", "phase": "start" }));

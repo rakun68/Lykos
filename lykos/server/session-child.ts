@@ -32,7 +32,7 @@ import type { JobRegistry } from "../tools/job-runner.js";
 export type ToChild =
   | { kind: "start"; params: ChildStartParams }
   | { kind: "prompt"; text: string; images?: ImageAttachment[] }
-  | { kind: "interrupt" }
+  | { kind: "interrupt"; target?: "compaction" }
   | { kind: "answer"; requestId: string; answer: string }
   | { kind: "aside"; id: string; text: string; purpose?: AsidePurpose }
   /** `!` shell mode: the person's own command, run in the session's folder. */
@@ -288,12 +288,12 @@ export async function runSessionChild(
         break;
       case "interrupt":
         // A `!` command runs only while the session is idle, where an interrupt arms the session's exit: stopping
-        // the command is all this one does.
-        if (shells.size > 0) {
+        // the command is all this one does. A compaction's cancel is for the compaction only.
+        if (shells.size > 0 && msg.target !== "compaction") {
           for (const c of shells) c.abort();
           break;
         }
-        handle?.interrupt();
+        handle?.interrupt(msg.target);
         break;
       case "answer": {
         const resolve = answers.get(msg.requestId);
