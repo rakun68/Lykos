@@ -123,10 +123,7 @@ fn draw_screen(app: &App, buf: &mut Buffer) -> Option<(u16, u16)> {
             None => home(app, &mut left, crate::view::pad(sw)),
             Some(session) => session_screen(app, session, &mut left, crate::view::pad(sw)),
         };
-        let (bw, lw) = (buf.width as usize, sw as usize);
-        for y in 0..h.min(buf.height) as usize {
-            buf.cells[y * bw..y * bw + lw].copy_from_slice(&left.cells[y * lw..(y + 1) * lw]);
-        }
+        buf.copy_left(&left);
         // The terminal scrolls whole rows: what then differs on the right is written again, so the hint holds.
         buf.scroll = left.scroll;
         SCRATCH.with(|s| *s.borrow_mut() = left);

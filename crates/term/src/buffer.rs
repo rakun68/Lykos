@@ -131,6 +131,26 @@ impl Buffer {
         self.scroll = None;
     }
 
+    /// Copies `src` into this buffer's top-left corner, its grapheme clusters with its cells: a cell alone holds only
+    /// a cluster's first code point.
+    pub fn copy_left(&mut self, src: &Buffer) {
+        let (bw, lw) = (self.width as usize, (src.width as usize).min(self.width as usize));
+        let rows = src.height.min(self.height) as usize;
+        for y in 0..rows {
+            let from = y * src.width as usize;
+            self.cells[y * bw..y * bw + lw].copy_from_slice(&src.cells[from..from + lw]);
+        }
+        if !self.clusters.is_empty() {
+            self.clusters.retain(|&i, _| i / bw >= rows || i % bw >= lw);
+        }
+        for (&i, g) in &src.clusters {
+            let (y, x) = (i / src.width as usize, i % src.width as usize);
+            if y < rows && x < lw {
+                self.clusters.insert(y * bw + x, g.clone());
+            }
+        }
+    }
+
     #[inline]
     fn index(&self, x: u16, y: u16) -> usize {
         y as usize * self.width as usize + x as usize
@@ -268,5 +288,19 @@ mod tests {
         let mut c = Buffer::new(4, 1);
         assert_eq!(c.text(0, 0, 4, "a漢字", Style::default()), 3);
         assert_eq!(c.get(3, 0).ch, ' ');
+    }
+
+    #[test]
+    fn copy_left_keeps_each_cluster_at_its_new_place() {
+        let mut left = Buffer::new(4, 2);
+        left.text(0, 1, 4, "e\u{301}x", Style::default());
+        let mut screen = Buffer::new(10, 2);
+        screen.text(0, 0, 10, "a\u{301}", Style::default()); // under the copy: must go
+        screen.text(6, 1, 4, "o\u{308}", Style::default()); // right of it: must stay
+        screen.copy_left(&left);
+        assert_eq!(screen.cluster(10), Some("e\u{301}"), "row 1, column 0 on the wider screen");
+        assert_eq!(screen.cluster(0), None);
+        assert_eq!(screen.cluster(16), Some("o\u{308}"));
+        assert_eq!(screen.get(1, 1).ch, 'x');
     }
 }
