@@ -119,7 +119,7 @@ The approval prompt pauses the session loop when a tool request requires human c
 | **Accept Edits** | Silent allow | Silent allow (reads, writes, edits, mkdir, touch, mv, cp) | Prompts (file removals, other commands; silent for remembered patterns) | Always prompts (un-allowlistable) |
 | **Auto** | Silent allow | Silent allow | Silent allow for read-only commands, session verification command (ADR-0057), and remembered patterns; prompts once for ordinary work | Always prompts (un-allowlistable) |
 
-A remembered approval the user explicitly gave is the user's answer, not the mode's, so it applies in every mode that asks (Manual, Accept Edits and Auto).
+A remembered approval the user explicitly gave is the user's answer, not the mode's, so it applies in every mode that asks (Manual, Accept Edits and Auto). That holds for approvals given under the dialog that names the pattern and the project (`approved` in `~/.lykos/permissions.json`). An older "always" said "this session" but stored the pattern for the project (`allow`): Auto honours those as it always did, and Manual and Accept Edits ask again.
 
 When prompted, answers are:
 - `y` (or `yes`): Allow this single execution.

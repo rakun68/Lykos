@@ -31,6 +31,8 @@ pub enum Action {
     /// Reads an image from the system clipboard on a background thread (`prompt.paste`).
     PasteImage,
     Interrupt { session: String },
+    /// Cancels the session's running or queued compaction, and nothing else: one that ended already leaves the turn be.
+    CancelCompaction { session: String },
     /// Answers the session's oldest waiting request (an approval or a question).
     Answer { session: String, request_id: String, answer: String },
     /// A side question, on a connection of its own so the turn's requests never wait on it.
@@ -336,6 +338,9 @@ struct TurnLive {
     stream_chars: u64,
     /// Provider-reported cumulative output tokens for this turn, when the provider sends them mid-stream.
     real_output_tokens: Option<u64>,
+    /// Characters streamed since `real_output_tokens` last changed: a later call that reports no count yet still moves
+    /// the footer, by the estimate added to the last real count.
+    chars_since_real: u64,
 }
 
 /// Where the input was last drawn, so the mouse can find a character.
@@ -964,7 +969,7 @@ impl App {
         let id = self.session.as_deref()?;
         let live = self.turn_live.get(id).filter(|t| !t.settled)?;
         if let Some(real) = live.real_output_tokens.filter(|n| *n > 0) {
-            return Some((real, false));
+            return Some((real + live.chars_since_real.div_ceil(4), live.chars_since_real > 0));
         }
         (live.stream_chars > 0).then(|| (live.stream_chars.div_ceil(4), true))
     }
@@ -1228,6 +1233,14 @@ impl App {
     }
 
     /// A request failed. `prompt` is the text of a `session.prompt` that did not go through.
+    /// A compaction's cancel never reached the session: Esc can send it again.
+    pub fn cancel_failed(&mut self, session: &str, message: String) {
+        if self.cancelling_compaction.as_deref() == Some(session) {
+            self.cancelling_compaction = None;
+        }
+        self.failed(message, None);
+    }
+
     pub fn failed(&mut self, message: String, prompt: Option<String>) {
         self.starting = false;
         // Nothing took the prompt: put it back, as the user typed it, ahead of anything typed since.
@@ -1345,7 +1358,7 @@ impl App {
                 SessionStatus::Running | SessionStatus::Waiting => {
                     let fresh = self.turn_live.get(session_id).is_none_or(|t| t.settled);
                     if fresh {
-                        self.turn_live.insert(session_id.to_string(), TurnLive { started: now, settled: false, stream_chars: 0, real_output_tokens: None });
+                        self.turn_live.insert(session_id.to_string(), TurnLive { started: now, settled: false, stream_chars: 0, real_output_tokens: None, chars_since_real: 0 });
                     }
                 }
                 SessionStatus::Idle => {
@@ -1365,7 +1378,7 @@ impl App {
                     match self.turn_live.get_mut(session_id) {
                         Some(t) => t.settled = false,
                         None => {
-                            self.turn_live.insert(session_id.to_string(), TurnLive { started: now, settled: false, stream_chars: 0, real_output_tokens: None });
+                            self.turn_live.insert(session_id.to_string(), TurnLive { started: now, settled: false, stream_chars: 0, real_output_tokens: None, chars_since_real: 0 });
                         }
                     }
                 } else if phase == "end" && !matches!(status, Some(SessionStatus::Running | SessionStatus::Waiting)) {
@@ -1376,9 +1389,12 @@ impl App {
                 self.retry_started.remove(session_id);
                 if let Some(t) = self.turn_live.get_mut(session_id) {
                     if !t.settled {
-                        t.stream_chars = t.stream_chars.saturating_add(text.chars().count() as u64);
+                        let chars = text.chars().count() as u64;
+                        t.stream_chars = t.stream_chars.saturating_add(chars);
+                        t.chars_since_real = t.chars_since_real.saturating_add(chars);
                         if let Some(n) = output_tokens.filter(|n| *n > 0) {
                             t.real_output_tokens = Some(t.real_output_tokens.map_or(n, |prev| prev.max(n)));
+                            t.chars_since_real = 0;
                         }
                     }
                 }
@@ -4336,7 +4352,7 @@ impl App {
             }
             self.cancelling_compaction = Some(id.clone());
             self.armed = None;
-            return vec![Action::Interrupt { session: id }];
+            return vec![Action::CancelCompaction { session: id }];
         }
         if !matches!(self.status(), Some(SessionStatus::Running | SessionStatus::Waiting)) {
             return Vec::new();
@@ -6564,11 +6580,14 @@ two
         assert_eq!(app.queue, ["next task"]);
 
         // Esc cancels compaction immediately without arming double-Esc or exit.
-        assert_eq!(app.on_key(key(KeyCode::Esc), t, 10), vec![Action::Interrupt { session: "s1".into() }]);
+        assert_eq!(app.on_key(key(KeyCode::Esc), t, 10), vec![Action::CancelCompaction { session: "s1".into() }]);
         assert!(app.armed.is_none(), "did not arm turn interrupt");
         assert!(app.exit_armed.is_none(), "did not arm exit");
         // A second rapid Esc before compaction_end arrives does not send another interrupt.
         assert_eq!(app.on_key(key(KeyCode::Esc), t + Duration::from_millis(50), 10), vec![]);
+        // A cancel that never reached the session can be sent again.
+        app.cancel_failed("s1", "connection lost".into());
+        assert_eq!(app.on_key(key(KeyCode::Esc), t + Duration::from_millis(80), 10), vec![Action::CancelCompaction { session: "s1".into() }]);
 
         // When compaction ends, the queued prompt flushes.
         let flushed = app.on_event(&Event {
@@ -6601,7 +6620,7 @@ two
         assert!(s.contains("esc cancel compact"), "footer shows queued compact cancel:\n{s}");
 
         // Single Esc drops the queued compaction; neither armed nor exit_armed is set.
-        assert_eq!(app.on_key(key(KeyCode::Esc), t, 10), vec![Action::Interrupt { session: "s1".into() }]);
+        assert_eq!(app.on_key(key(KeyCode::Esc), t, 10), vec![Action::CancelCompaction { session: "s1".into() }]);
         assert!(app.armed.is_none());
         assert!(app.exit_armed.is_none());
         // A rapid second Esc before `dequeued` does not abort the running turn.

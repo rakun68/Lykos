@@ -2675,6 +2675,14 @@ mod tests {
         ev(&mut app, t1 + Duration::from_secs(2), EventData::MessageDelta { text: "hi".into(), output_tokens: Some(1200) });
         let f2 = footer(&app);
         assert!(f2.contains("↓ 1.2k tokens") && !f2.contains("~1.2k") && f2.contains("2s"), "real count has no ~ mark: {f2:?}");
+
+        // The next model call streams before its provider reports a count: the footer moves on from the last one.
+        ev(&mut app, t1 + Duration::from_secs(3), EventData::MessageDelta { text: "z".repeat(400), output_tokens: None });
+        let f3 = footer(&app);
+        assert!(f3.contains("~1.3k"), "1200 real + 100 estimated, marked: {f3:?}");
+        ev(&mut app, t1 + Duration::from_secs(4), EventData::MessageDelta { text: "z".into(), output_tokens: Some(1400) });
+        let f4 = footer(&app);
+        assert!(f4.contains("↓ 1.4k tokens") && !f4.contains('~'), "a new real count replaces the estimate: {f4:?}");
     }
 
     #[test]

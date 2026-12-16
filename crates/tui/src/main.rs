@@ -61,6 +61,8 @@ enum Msg {
     Started(String),
     /// A request failed; for a prompt, its text, to put back.
     Failed(String, Option<String>),
+    /// A compaction's cancel failed, for that session.
+    CancelFailed(String, String),
     Files(String, Vec<String>),
     /// A side question's session, prompt, and answer.
     Aside(String, String, Result<String, String>),
@@ -328,7 +330,7 @@ fn run(args: Args) -> io::Result<()> {
                     suspend(&input);
                     term.invalidate();
                 }
-                a @ (Action::Interrupt { .. } | Action::Answer { .. }) => {
+                a @ (Action::Interrupt { .. } | Action::CancelCompaction { .. } | Action::Answer { .. }) => {
                     let _ = urgent_tx.send(a);
                 }
                 a => {
@@ -444,6 +446,10 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> (bool, Vec<Action>) {
         Msg::Started(id) => (true, app.started(id)),
         Msg::Failed(m, text) => {
             app.failed(m, text);
+            (true, Vec::new())
+        }
+        Msg::CancelFailed(session, m) => {
+            app.cancel_failed(&session, m);
             (true, Vec::new())
         }
         Msg::Files(dir, files) => (true, app.on_files(dir, files)),
@@ -708,6 +714,7 @@ fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>, cancel: Arc
     for action in actions {
         let (method, params) = match &action {
             Action::Interrupt { session } => ("session.interrupt", json!({ "session": session })),
+            Action::CancelCompaction { session } => ("session.interrupt", json!({ "session": session, "target": "compaction" })),
             Action::Answer { session, request_id, answer } => ("session.answer", json!({ "session": session, "requestId": request_id, "answer": answer })),
             _ => continue,
         };
@@ -720,7 +727,11 @@ fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>, cancel: Arc
             }),
         };
         if let Err(e) = res {
-            if tx.send(Msg::Failed(e.to_string(), None)).is_err() {
+            let msg = match &action {
+                Action::CancelCompaction { session } => Msg::CancelFailed(session.clone(), e.to_string()),
+                _ => Msg::Failed(e.to_string(), None),
+            };
+            if tx.send(msg).is_err() {
                 return;
             }
         }
@@ -770,6 +781,10 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
                 client.request_with("session.prompt", params, timeout, Some(&cancel)).map(|_| Msg::Connected)
             }
             Action::Interrupt { session } => client.request_with("session.interrupt", json!({ "session": session }), timeout, Some(&cancel)).map(|_| Msg::Connected),
+            Action::CancelCompaction { session } => Ok(match client.request_with("session.interrupt", json!({ "session": session, "target": "compaction" }), timeout, Some(&cancel)) {
+                Ok(_) => Msg::Connected,
+                Err(e) => Msg::CancelFailed(session.clone(), e.to_string()),
+            }),
             Action::Answer { session, request_id, answer } => client.request_with("session.answer", json!({ "session": session, "requestId": request_id, "answer": answer }), timeout, Some(&cancel)).map(|_| Msg::Connected),
             Action::Options { session, wake } => Ok(Msg::Options(
                 client.request_with("session.options", json!({ "session": session, "wake": wake }), timeout, Some(&cancel)).map_err(|e| e.to_string()).and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())),
