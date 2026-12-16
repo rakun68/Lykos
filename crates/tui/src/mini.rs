@@ -66,11 +66,8 @@ impl Mini {
             // become or grow a markdown table (TUI-23).
             if printing && b.leaf {
                 let default_hold = b.rows.iter().rposition(|r| !r.text.trim().is_empty()).unwrap_or(0);
-                let table_hold = match s.items.get(b.first) {
-                    Some(Item::Assistant(raw)) => crate::markdown::streaming_table_hold(raw, width.saturating_sub(3)),
-                    _ => None,
-                };
-                let hold = table_hold.map_or(default_hold, |h| h.min(default_hold)).max(from);
+                // The layout found it from the tail it rendered: no frame parses the whole reply again.
+                let hold = b.table_hold.map_or(default_hold, |h| h.min(default_hold)).max(from);
                 print.extend_from_slice(&b.rows[from..hold]);
                 self.partial = hold;
                 live.extend_from_slice(&b.rows[hold..]);
@@ -320,5 +317,38 @@ mod tests {
         assert_eq!(texts(&p), ["After"]);
         assert!(texts(&live).is_empty());
         assert!(!printed.iter().any(|r| r == "| a | b |"), "raw table header never leaked into scrollback: {printed:?}");
+    }
+
+    #[test]
+    fn the_table_hold_comes_from_the_rendered_tail_and_matches_the_whole_reply() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.started("s1".into());
+        let mut seq = 1;
+        let mut ev = |app: &mut App, data| {
+            app.on_event(&Event { event: String::new(), session: "s1".into(), seq, from: None, data });
+            seq += 1;
+        };
+        let mut m = Mini::default();
+        ev(&mut app, status(SessionStatus::Running));
+        ev(&mut app, EventData::MessageUser { text: "go".into(), prompt_id: None });
+        let reply = "Intro line\n\n| a | b |\n|---|---|\n| 1 | 2 |\n| 10 | 20 |\n\nAfter it\nx | y\n\n```\ncode | here\n```\nlast | row\n|--|\n";
+        let mut sent = String::new();
+        for ch in reply.chars() {
+            sent.push(ch);
+            ev(&mut app, EventData::MessageDelta { text: ch.to_string(), output_tokens: None });
+            m.take(&app, 50);
+            let s = app.current().unwrap();
+            let lay = transcript::layout(&app.layout_cache, s, app.look(), 50, app.tick, None);
+            let (_, b) = lay.blocks().find(|(_, b)| b.leaf && matches!(s.items.get(b.first), Some(Item::Assistant(_)))).unwrap();
+            assert_eq!(b.table_hold, crate::markdown::streaming_table_hold(&sent, 47), "after {sent:?}");
+        }
+        // Frames with no new text parse nothing: the spinner ticks while a table streams.
+        crate::markdown::reset_parsed_bytes();
+        for _ in 0..20 {
+            app.tick += 1;
+            m.take(&app, 50);
+        }
+        assert_eq!(crate::markdown::parsed_bytes(), 0);
     }
 }

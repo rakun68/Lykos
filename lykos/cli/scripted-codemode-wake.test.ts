@@ -388,6 +388,62 @@ describe("P24 T319: job wake, headless waits, rewind stops jobs", () => {
     }
   });
 
+  it("/rewind stops no job when its picker is cancelled, and restores nothing under a job that did not stop", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-rewind-jobs-"));
+    let stopCalls = 0;
+    const job = { id: "j1", command: "sleep 99", status: "running" };
+    // A registry whose one job will not die: `stopAll` reports it, as a tree kill that failed does.
+    const jobs = {
+      list: () => [job],
+      stopAll: async () => {
+        stopCalls += 1;
+        return { stopped: [], notStopped: [job] };
+      },
+    } as unknown as JobRegistry;
+    try {
+      const session = new QuickFakeSession();
+      const lineSource = new ScriptedLineSource();
+      const ui = captureUi();
+      const rewind = new LiveRewind(undefined);
+      rewind.promptSent(session, "first");
+      rewind.turnStarted(1, undefined);
+      let rewound = 0;
+      const realRewind = rewind.rewind.bind(rewind);
+      rewind.rewind = (async (...args: Parameters<typeof realRewind>) => {
+        rewound += 1;
+        return realRewind(...args);
+      }) as typeof rewind.rewind;
+      const picks = [undefined, { index: 0, restore: "conversation" as const }];
+      const loopPromise = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "faux/scripted-1",
+        ui,
+        jobs,
+        rewind,
+        pickRewind: async () => picks.shift(),
+      });
+      lineSource.push("/rewind");
+      await waitFor(() => ui.systemTexts.some((n) => /rewind cancelled; nothing was changed/.test(n)));
+      assert.equal(stopCalls, 0, "cancelling the picker leaves the job running");
+
+      lineSource.push("/rewind");
+      await waitFor(() => ui.systemTexts.some((n) => /Stop 1 running job and rewind\? \(y\/N\)/.test(n)));
+      lineSource.push("y");
+      await waitFor(() => ui.systemTexts.some((n) => /j1 \(sleep 99\) did not stop/.test(n)));
+      assert.equal(stopCalls, 1);
+      assert.equal(rewound, 0, "nothing is restored while the job may still write");
+
+      lineSource.push("/exit");
+      assert.equal((await loopPromise).runState, "done");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("BFR-11 /fork, /__fork, /__rewind, /undo and /redo ask once before stopping running background jobs", async () => {
     const dir = mkdtempSync(join(tmpdir(), "lykos-bfr11-jobs-"));
     const jobWake = new JobWakeQueue();
