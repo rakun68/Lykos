@@ -31,7 +31,7 @@ Telemetry appears across three coordinated surfaces:
 
 ### 1.1 Live HUD
 
-A statusline updated per turn:
+A statusline updated on every completed model call (each call in a multi-call turn, `/btw` aside, compaction call, and spawned subagent call):
 
 ```text
 ◆ lykos  turn 14  │  ↑42.1k ↓3.8k  ⚡38.4k cached (91%)  │  6 tools  │  2m 41s  │  $0.0384
@@ -42,7 +42,8 @@ A statusline updated per turn:
 - **⚡ cached**: Cache-read tokens and the cache hit ratio.
 - **tools**: Tool calls issued.
 - **elapsed**: Wall time.
-- **cost**: Running total in USD.
+- **cost**: Running total in USD, including spawned subagents' calls in the parent's session cost (while keeping each child's own ledger row separate so Today and the ledger never double-count). Unpriced calls are never reported as `$0.0000`: all-unpriced sessions report `runUsd: null` (`$?` / `cost unknown`), and sessions mixing priced and unpriced calls report the priced sum with `runCostPartial: true` (`+?`).
+- **Today**: Built from `today.json` (finished sessions) plus open today-started sessions' `sessions/<id>/live.json` snapshots and the current session's in-process spend. `live.json` is updated and `today.json` is refreshed at most once per model call (cached across repeated HUD renders).
 
 Extended delegate line when a subagent is active:
 

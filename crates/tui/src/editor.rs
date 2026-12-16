@@ -21,11 +21,19 @@ const MAX_UNDO_BYTES: usize = 16 << 20;
 /// A pasted tab becomes this many spaces (`lykos/tui/editor.ts` `PASTE_TAB_WIDTH`).
 const PASTE_TAB_WIDTH: usize = 4;
 
+/// An image pasted from the clipboard, sent inline with the prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PastedImage {
+    pub name: String,
+    pub mime_type: String,
+    pub data: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Chip {
     Pasted { text: String, lines: usize },
-    /// An image, sent as `@path` so the session attaches it as P22's `@path` does.
-    Image { path: String, n: usize },
+    /// An image: a workspace `@path` (attached by the session from disk) or a clipboard image (sent inline).
+    Image { path: String, n: usize, inline: Option<PastedImage> },
 }
 
 impl Chip {
@@ -39,7 +47,8 @@ impl Chip {
     fn expand(&self) -> String {
         match self {
             Chip::Pasted { text, .. } => text.clone(),
-            Chip::Image { path, .. } => format!("@{path}"),
+            Chip::Image { inline: Some(_), n, .. } => format!("[Image {n}]"),
+            Chip::Image { path, inline: None, .. } => format!("@{path}"),
         }
     }
 }
@@ -357,9 +366,33 @@ impl Editor {
 
     pub fn attach_image(&mut self, path: &str) {
         let n = self.chips.iter().filter(|c| matches!(c, Chip::Image { .. })).count() + 1;
-        if self.add_chip(Chip::Image { path: path.to_string(), n }) {
+        if self.add_chip(Chip::Image { path: path.to_string(), n, inline: None }) {
             self.insert_char(' ');
         }
+    }
+
+    /// Attaches an image pasted from the clipboard as an `[Image N]` chip.
+    pub fn attach_pasted_image(&mut self, mime_type: &str, data: String, bytes: usize) -> usize {
+        let n = self.chips.iter().filter(|c| matches!(c, Chip::Image { .. })).count() + 1;
+        let size = if bytes >= 1024 { format!("{} KB", bytes.div_ceil(1024)) } else { format!("{bytes} B") };
+        let name = format!("clipboard image {n}");
+        let path = format!("{name} ({mime_type}, {size})");
+        let inline = Some(PastedImage { name, mime_type: mime_type.to_string(), data });
+        if self.add_chip(Chip::Image { path, n, inline }) {
+            self.insert_char(' ');
+        }
+        n
+    }
+
+    /// The clipboard images whose chips are still in the prompt, in order.
+    pub fn inline_images(&self) -> Vec<PastedImage> {
+        self.text
+            .chars()
+            .filter_map(|c| match self.chip(c) {
+                Some(Chip::Image { inline: Some(img), .. }) => Some(img.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Turns the chip under or just before the cursor back into its text (OpenCode `expandPastedText`).

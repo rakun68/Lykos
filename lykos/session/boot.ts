@@ -129,9 +129,11 @@ import {
   encodeContinuationPolicyEnv,
 } from "../loop/continuation.js";
 import { COMPACTION_METHODS, parseMethodOrder } from "../loop/compaction-chain.js";
+import { attachAutoCompactionBreaker, type AutoCompactionBreaker } from "../loop/compaction-breaker.js";
 import { resolveContextStrategy, type ResolvedContextStrategy } from "../loop/context-strategy.js";
 import {
   encodeSelfCompactPolicyEnv,
+  compactionRecordsOf,
   formatTokens,
   resolveSelfCompact,
   parseSelfCompactRecords,
@@ -518,6 +520,8 @@ export interface BootedStandaloneSession {
    * Optional so a stubbed booted session need not carry it.
    */
   readonly commits?: CommitLog;
+  /** CMP-10: session-scoped circuit breaker that pauses automatic compaction after 3 consecutive failures. */
+  readonly compactionBreaker?: AutoCompactionBreaker;
   /**
    * T97.2: which declared extensions this session actually loaded on this
    * host, and which were declared but absent. The `missing` half is the one
@@ -852,6 +856,55 @@ export function specialistGuardExtensionPath(): string {
 }
 
 /**
+ * GAP-3: wraps an interactive gate so a human's denial (a `"deny"` with no rule/mode `denialReason`)
+ * notifies the session to stop the current turn (or subagent run) and return control to the user.
+ * Rule/mode denials and non-interactive gates (`asksHuman !== true`) pass through untouched.
+ */
+function wrapGateForHumanDenial(gate: ApprovalGate, onHumanDenial: () => void): ApprovalGate {
+  if (gate.asksHuman !== true) return gate;
+  return {
+    inner: gate,
+    get asksHuman() {
+      return gate.asksHuman;
+    },
+    get pathRules() {
+      return gate.pathRules;
+    },
+    get pathContext() {
+      return gate.pathContext;
+    },
+    get mode() {
+      return gate.mode;
+    },
+    get denied() {
+      return gate.denied;
+    },
+    get verifyCommand() {
+      return gate.verifyCommand;
+    },
+    set verifyCommand(v: string | undefined) {
+      gate.verifyCommand = v;
+    },
+    refuses(req) {
+      return gate.refuses?.(req) === true;
+    },
+    denialReason(req) {
+      return gate.denialReason?.(req);
+    },
+    refresh() {
+      gate.refresh?.();
+    },
+    async request(req) {
+      const decision = await gate.request(req);
+      if (decision === "deny" && gate.denialReason?.(req) === undefined) {
+        onHumanDenial();
+      }
+      return decision;
+    },
+  };
+}
+
+/**
  * The shared boot sequence: resolve the head, the diet blocks, and the
  * approval-gated tool set, then call `createAgentSession`. Every write,
  * edit, and bash call from the resulting session goes through
@@ -888,7 +941,13 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
     ...(opts.delegated !== undefined ? { delegated: opts.delegated } : {}),
     ...(opts.readOnly !== undefined ? { readOnly: opts.readOnly } : {}),
   });
-  const sessionGate: ApprovalGate = gateWithExtensionEvents(gate, extensionHost.sink);
+  const abortHolder: { abort?: () => void } = {};
+  let humanDeniedTurn = false;
+  const humanDenialGate = wrapGateForHumanDenial(gate, () => {
+    humanDeniedTurn = true;
+    abortHolder.abort?.();
+  });
+  const sessionGate: ApprovalGate = gateWithExtensionEvents(humanDenialGate, extensionHost.sink);
   const events = extensionHost.sink;
   // T147 (D25): the declared Lykos extensions load HERE, straight after the
   // host exists and before the first firing site (the memory head, below) or
@@ -1071,7 +1130,6 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
   const skillRoster: SkillLike[] = [];
   const skillInvocation = newSkillInvocationState();
   const harnessObservation = newHarnessObservation();
-  const abortHolder: { abort?: () => void } = {};
   const sessionHolder: { id?: () => string } = {};
   extensionHost.setSessionId(() => sessionHolder.id?.() ?? "");
   extensionHost.setSpecialist(() => opts.specialistName);
@@ -1141,6 +1199,7 @@ ${note}
     opts.spawn && opts.spawn.allowSpawn
       ? {
           ...opts.spawn,
+          gate: humanDenialGate,
           parentSessionId: opts.spawn.parentSessionId ?? "",
           allowSpawn: true,
           bus: mailbox.bus,
@@ -1261,7 +1320,7 @@ ${note}
           breaker: codemodeBreaker,
           refusals: codemodeRefusals,
           jobs,
-          gate,
+          gate: sessionGate,
           getSessionId: () => sessionHolder.id?.() ?? "",
           onOnlyBreakerTrip: (message) => {
             codemodeBreakerTripMsg = message;
@@ -1458,6 +1517,30 @@ ${note}
       // A session already settling is not an error worth surfacing here.
     }
   };
+  // GAP-3: a human denial ends the turn. A stand-in session (boot and spawn tests) has no agent to hook.
+  const agent = (session as { agent?: typeof session.agent }).agent;
+  if (agent !== undefined && typeof session.subscribe === "function") {
+    session.subscribe((ev) => {
+      if (ev.type === "agent_start") humanDeniedTurn = false;
+    });
+    const previousFinishTurn = agent.finishTurn;
+    agent.finishTurn = async (turn, signal) => {
+      if (humanDeniedTurn) {
+        humanDeniedTurn = false;
+        return { action: "end" };
+      }
+      return (await previousFinishTurn?.(turn, signal)) ?? undefined;
+    };
+  }
+
+  const readSelfCompactRecords = (): SelfCompactRecord[] => {
+    const manager = (session as { sessionManager?: { getEntries?: () => Array<{ type: string }> } }).sessionManager;
+    return selfCompactRecordsFromEntries(manager?.getEntries?.() ?? []);
+  };
+  // CMP-10: stop automatic compaction after 3 consecutive failures in a session; manual `/compact` still runs and resets on success.
+  const compactionBreaker = attachAutoCompactionBreaker(session, {
+    compactionRecords: () => readSelfCompactRecords().filter((r) => r.kind === "compaction"),
+  });
 
   harnessObservation.contextWindow = contextWindowOf(model);
 
@@ -1554,9 +1637,9 @@ ${note}
     outputDietEnabled,
     memoryHead,
     get selfCompactRecords(): SelfCompactRecord[] {
-      const manager = (session as { sessionManager?: { getEntries?: () => Array<{ type: string }> } }).sessionManager;
-      return selfCompactRecordsFromEntries(manager?.getEntries?.() ?? []);
+      return readSelfCompactRecords();
     },
+    compactionBreaker,
     get repoMap(): RepoMap {
       const manager = (session as { sessionManager?: { getEntries?: () => Array<{ type: string }> } }).sessionManager;
       return repoMapFromEntries(manager?.getEntries?.() ?? []);
@@ -2061,13 +2144,16 @@ export function startLiveCapture(opts: {
     }
   };
   const unsubscribe = subscribe
-    ? recorder.attach({
-        subscribe: (fn) =>
-          subscribe((ev) => {
-            fn(ev);
-            copyRecord(ev);
-          }),
-      })
+    ? recorder.attach(
+        {
+          subscribe: (fn) =>
+            subscribe((ev) => {
+              fn(ev);
+              copyRecord(ev);
+            }),
+        },
+        () => compactionRecordsOf(opts.booted),
+      )
     : () => {};
   const detach = (): void => {
     unsubscribe();

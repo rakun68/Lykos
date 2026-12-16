@@ -42,10 +42,16 @@ pub struct UsageData {
     pub context_tokens: Option<f64>,
     pub context_window: Option<f64>,
     pub context_percent: Option<f64>,
+    /// True when `context_tokens`/`context_percent` is Engine's post-compaction estimate rather than provider-measured (CMP-6).
+    #[serde(default)]
+    pub context_estimated: bool,
     /// The system prompt and tool schemas, estimated: what the context holds before a message.
     #[serde(default)]
     pub head_tokens: Option<f64>,
     pub run_usd: Option<f64>,
+    /// LIVE-7: true when `run_usd` mixes priced and unpriced calls (`+?`).
+    #[serde(default)]
+    pub run_cost_partial: bool,
     pub today_usd: Option<f64>,
     pub cache_hit_ratio: Option<f64>,
     pub calls: u64,
@@ -345,8 +351,12 @@ pub struct DiffData {
 pub enum EventData {
     #[serde(rename = "session.status")]
     SessionStatus { session: SessionSummary },
-    #[serde(rename = "message.user")]
-    MessageUser { text: String },
+    #[serde(rename = "message.user", rename_all = "camelCase")]
+    MessageUser {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_id: Option<String>,
+    },
     #[serde(rename = "message.followup")]
     MessageFollowup { text: String },
     #[serde(rename = "message.delta", rename_all = "camelCase")]
@@ -385,6 +395,12 @@ pub enum EventData {
         #[serde(default)]
         parent_id: Option<String>,
     },
+    #[serde(rename = "tool.update", rename_all = "camelCase")]
+    ToolUpdate {
+        tool_id: String,
+        #[serde(default)]
+        tool_count: Option<u32>,
+    },
     #[serde(rename = "tool.end", rename_all = "camelCase")]
     ToolEnd {
         tool_id: String,
@@ -421,6 +437,23 @@ pub enum EventData {
         error: Option<String>,
         #[serde(default)]
         summary: Option<String>,
+    },
+    /// A transient provider failure entered (`phase` "start") or left ("end") retry backoff (LIVE-3 / GAP-15).
+    #[serde(rename = "retry", rename_all = "camelCase")]
+    Retry {
+        phase: String,
+        #[serde(default)]
+        attempt: u64,
+        #[serde(default)]
+        max_attempts: u64,
+        #[serde(default)]
+        delay_ms: u64,
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default)]
+        success: Option<bool>,
+        #[serde(default)]
+        error: Option<String>,
     },
     /// A slash command's answer, shown out of the conversation (#58 follow-up).
     #[serde(rename = "report")]

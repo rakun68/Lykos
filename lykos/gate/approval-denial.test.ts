@@ -62,14 +62,13 @@ describe("T87 refusal messages are written for the model", () => {
     assert.equal(denials.userRejected, 1);
   });
 
-  it("a human refusal says it is a choice, and names the target", async () => {
+  it("a human refusal stops the agent, says it was declined, and names the target (GAP-3)", async () => {
     const denials = new DenialLog();
     const ops = buildWriteOperations(CWD, new FixedGate("deny"), denials);
     const msg = await denialFrom(() => ops.writeFile(INSIDE, "x"));
     assert.ok(msg.includes("declined"));
-    assert.ok(msg.includes("a choice, not a failure"));
     assert.ok(msg.includes(INSIDE), "the model has to know WHICH target was refused");
-    assert.ok(msg.includes("different approach"));
+    assert.ok(msg.includes("wait for the user's instructions"), msg);
   });
 
   it("counts the two refusal kinds separately", async () => {

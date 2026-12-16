@@ -103,7 +103,9 @@ written to its transcript.
   on the parent, show what the replay costs, and ask unless `--yes`.
 - The fork is a new row: its own id, `forked_from` the parent's id and `forked_from_turn` the
   parent's last turn the copy carries, the parent's `task_id` (so the task's cost sums both), the
-  same working directory, the parent's task list and tool surface.
+  same working directory, the parent's task list and tool surface. Its title (`sessions.brief`) is
+  derived from the parent's title as `<parent> (fork #1)` (incrementing `#N` when forking a fork),
+  so the TUI tab and the session list agree from boot until renamed.
 - **The copy is the active branch**: the parent's transcript without the turns a conversation
   rewind undid (§2.2.1). Those records are copied into the fork's own transcript, each at its
   original time, ahead of a `resume` marker with `from` the parent and `fork: { turn }`; the
@@ -125,7 +127,10 @@ T264 across its processes: a resumed process starts one past the highest turn in
 a turn number names one turn of the session. A transcript from before T264 counts each process from
 0 again and is not renumbered. Since T264 `turn_start` also carries the `checkpoint` holding the tree
 the turn started from (the one taken then, or the ref's tip when nothing had changed), and a
-`user_message` with a notice put before the prompt carries the prompt as typed in `typed`. A
+`user_message` with a notice put before the prompt carries the prompt as typed in `typed`. Human
+`user_message` records also carry a stable `id` (absent on automatic job-wake turns and older
+transcripts, which fall back to `turn:<n>` on replay) so message-action revert and fork target the
+exact prompt without matching by text. A
 `tool_result` for a successful file-changing call — by the tool registry's one declaration — carries
 `changes_files: true` and, when the call named one, the `path` it changed.
 
@@ -195,7 +200,8 @@ checkpoint (the current tree checkpointed first, `before redo`), the conversatio
 leaf back, since the undone entries are still in Engine's tree. It writes a `redo` event (`undos`,
 `checkpoint`, `safety_checkpoint`, `redone_turns`), and the active branch is again what it was
 before the first undo. A prompt sent after an undo ends the chain and `/redo` refuses, as OpenCode's
-does; so does any other rewind. A chain from before a resume is read from the transcript: the redo
+does; so does any other rewind. Automatic background-job wake turns (`automatic: true`) are never
+undo or rewind points and do not end a pending redo chain, both live and after a resume. A chain from before a resume is read from the transcript: the redo
 is written and the session rebuilt from it, as a rewind past a resume is. `lykos show` prints an
 undo as `undo` and a redo as `redo`.
 

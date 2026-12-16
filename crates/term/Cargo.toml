@@ -8,4 +8,5 @@ publish.workspace = true
 
 [dependencies]
 crossterm.workspace = true
+unicode-segmentation.workspace = true
 unicode-width.workspace = true

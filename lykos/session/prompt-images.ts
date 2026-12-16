@@ -93,3 +93,30 @@ export async function readImage(abs: string): Promise<{ image: ImageAttachment; 
   const note = formatDimensionNote(resized);
   return { image: { path: abs, mimeType: resized.mimeType, data: resized.data }, hints: note !== undefined ? [note] : [] };
 }
+
+/**
+ * Validates and resizes inline images pasted from the clipboard, using the same magic-byte check and inline size
+ * limits as `readImage`.
+ */
+export async function prepareInlineImages(
+  raw: readonly ImageAttachment[],
+): Promise<{ images: ImageAttachment[]; problems: string[] }> {
+  const images: ImageAttachment[] = [];
+  const problems: string[] = [];
+  for (const item of raw) {
+    const label = item.path || "clipboard image";
+    const bytes = Buffer.from(item.data, "base64");
+    const mimeType = imageMimeType(bytes.subarray(0, 16));
+    if (mimeType === undefined) {
+      problems.push(`${label} was not attached: unsupported or invalid image data`);
+      continue;
+    }
+    const resized = await resizeImage(bytes, mimeType);
+    if (resized === null) {
+      problems.push(`${label} was not attached: the image could not be resized below the inline image size limit`);
+      continue;
+    }
+    images.push({ path: label, mimeType: resized.mimeType, data: resized.data });
+  }
+  return { images, problems };
+}

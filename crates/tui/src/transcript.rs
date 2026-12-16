@@ -198,7 +198,7 @@ impl Row {
     pub fn link_at(&self, col: usize) -> Option<&str> {
         let mut at = self.indent as usize;
         for s in &self.spans {
-            let w = unicode_width::UnicodeWidthStr::width(s.text.as_str());
+            let w = lykos_term::display_width(&s.text);
             if (at..at + w).contains(&col) {
                 return s.link.as_deref();
             }
@@ -488,7 +488,8 @@ fn render(ctx: &Ctx, node: &Node, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                         rows.push(edge.clone());
                         for &i in &thoughts {
                             if let Item::Thinking(t, _) = &ctx.items[i] {
-                                for line in wrap(t.trim(), box_w) {
+                                let clean = crate::editor::sanitize(t.trim());
+                                for line in wrap(&clean, box_w) {
                                     rows.push(Row { indent: text_indent, text: line, style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() });
                                 }
                             }
@@ -512,7 +513,8 @@ fn thought_style() -> Style {
 }
 
 fn push_wrapped(rows: &mut Vec<Row>, indent: u16, text: &str, width: usize, style: Style) {
-    for line in wrap(text, width) {
+    let clean = crate::editor::sanitize(text);
+    for line in wrap(&clean, width) {
         rows.push(Row::plain(indent, line, style));
     }
 }
@@ -525,7 +527,8 @@ pub fn prompt_rows(text: &str, width: usize, user: bool, rows: &mut Vec<Row>) {
     let bar = Style::fg(if user { c().accent } else { c().muted }).on(c().surface);
     let edge = Row { indent: 0, text: String::new(), style: theme::text(), bar: Some(bar), bg: Some(user_bg), bg_inset: 0, spans: Vec::new() };
     rows.push(edge.clone());
-    for line in wrap(text, width.saturating_sub(3)) {
+    let clean = crate::editor::sanitize(text);
+    for line in wrap(&clean, width.saturating_sub(3)) {
         rows.push(Row { indent: 2, text: line, style: theme::text(), bar: Some(bar), bg: Some(user_bg), bg_inset: 0, spans: Vec::new() });
     }
     rows.push(edge);
@@ -621,8 +624,7 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                     ToolState::Error => ('✗', Style::fg(c().love)),
                 };
                 let head_row = rows.len();
-                let clean_summary = crate::editor::sanitize(summary);
-                push_wrapped(rows, indent + 3, &format!("{icon} {name} {clean_summary}"), w.saturating_sub(3), style);
+                push_wrapped(rows, indent + 3, &format!("{icon} {name} {summary}"), w.saturating_sub(3), style);
                 if *state != ToolState::Running {
                     let id = (i, Kind::Tool);
                     let open = ctx.expanded(id);
@@ -692,7 +694,8 @@ fn thought_box(ctx: &Ctx, text: &str, rows: &mut Vec<Row>) {
     let box_w = ctx.width.saturating_sub(text_indent as usize + 1);
     let edge = Row { indent: 0, text: String::new(), style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() };
     rows.push(edge.clone());
-    for line in wrap(text.trim(), box_w) {
+    let clean = crate::editor::sanitize(text.trim());
+    for line in wrap(&clean, box_w) {
         rows.push(Row { indent: text_indent, text: line, style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() });
     }
     rows.push(edge);
@@ -960,6 +963,8 @@ pub struct Block {
     pub last: usize,
     pub leaf: bool,
     pub done: bool,
+    /// A streaming answer's first row that may still become or grow a markdown table (mini mode holds it back).
+    pub table_hold: Option<usize>,
 }
 
 /// Blocks in order, and the row each starts on.
@@ -1052,6 +1057,29 @@ struct Key {
     theme: u32,
 }
 
+/// Cached incremental layout for an active streaming `Item::Assistant` block.
+#[derive(Debug, Default)]
+struct StreamCache {
+    item: usize,
+    width: usize,
+    settled_bytes: usize,
+    settled_rows: Vec<Row>,
+    last_len: usize,
+    last_done: bool,
+    /// Whether the text ended in a blank line: trailing newlines change no row, but they settle a table's hold.
+    last_blank: bool,
+    last_tail: [u8; 16],
+    last_block: Option<Rc<Block>>,
+}
+
+fn tail_sample(s: &str) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    let b = s.as_bytes();
+    let take = b.len().min(16);
+    out[..take].copy_from_slice(&b[b.len() - take..]);
+    out
+}
+
 /// The kept blocks, by first item: the last item and the opened groups they were laid out with. And the settled
 /// run from the first item, as the last layout had it: the items it holds and its rows.
 #[derive(Debug, Default)]
@@ -1065,6 +1093,7 @@ pub struct Cache {
     head: Rc<Part>,
     head_items: usize,
     head_rows: usize,
+    stream: StreamCache,
 }
 
 /// A hash of which groups in `node` are open: a click lays the block out again.
@@ -1106,6 +1135,7 @@ pub fn layout(cache: &RefCell<Cache>, session: &Session, look: Look, width: usiz
         cache.resets = session.resets;
         cache.key = Key { session: session.summary.id.clone(), width, look: Some(look), theme: theme::version() };
         cache.blocks.clear();
+        cache.stream = StreamCache::default();
     } else if session.tool_ends != cache.tool_ends {
         // A tool that finished changed its own item: only the blocks from it on are laid out again.
         let from = session.changed.get(cache.tool_ends as usize..).and_then(|c| c.iter().min().copied()).unwrap_or(0);
@@ -1127,7 +1157,50 @@ pub fn layout(cache: &RefCell<Cache>, session: &Session, look: Look, width: usiz
         let settled = last + 1 < end && quiet;
         let done = (last + 1 < end || !running) && quiet;
         let kept = cache.blocks.get(&first).filter(|(l, s, _)| settled && *l == last && *s == sig).map(|(_, _, b)| b.clone());
-        let block = kept.unwrap_or_else(|| {
+        let block = if let Some(b) = kept {
+            b
+        } else if !settled && matches!(node, Node::Leaf(i) if matches!(&ctx.items[i], Item::Assistant(_))) {
+            let Node::Leaf(i) = node else { unreachable!() };
+            let Item::Assistant(text) = &ctx.items[i] else { unreachable!() };
+            let trimmed = text.trim_end();
+            let sample = tail_sample(trimmed);
+            let blank = markdown::ends_in_blank_line(text);
+            let can_reuse = cache.stream.item == i
+                && cache.stream.width == width
+                && trimmed.len() >= cache.stream.settled_bytes
+                && trimmed.is_char_boundary(cache.stream.settled_bytes);
+            if can_reuse
+                && trimmed.len() == cache.stream.last_len
+                && done == cache.stream.last_done
+                && blank == cache.stream.last_blank
+                && sample == cache.stream.last_tail
+                && cache.stream.last_block.is_some()
+            {
+                cache.stream.last_block.clone().unwrap()
+            } else {
+                if !can_reuse {
+                    cache.stream = StreamCache { item: i, width, ..StreamCache::default() };
+                }
+                let tail = &trimmed[cache.stream.settled_bytes..];
+                let rendered = markdown::render_streaming(tail, width.saturating_sub(3));
+                let table_hold = rendered.hold.filter(|_| !blank).map(|h| h + cache.stream.settled_rows.len());
+                if rendered.settled_bytes > 0 {
+                    cache.stream.settled_bytes += rendered.settled_bytes;
+                    cache.stream.settled_rows.extend(rendered.settled.into_iter().map(|s| Row::rich(3, s)));
+                }
+                let mut rows = Vec::with_capacity(cache.stream.settled_rows.len() + rendered.open.len() + 1);
+                rows.extend(cache.stream.settled_rows.iter().cloned());
+                rows.extend(rendered.open.into_iter().map(|s| Row::rich(3, s)));
+                rows.push(Row::blank());
+                let b = Rc::new(Block { first, last, leaf: true, done, rows, heads: Vec::new(), table_hold });
+                cache.stream.last_len = trimmed.len();
+                cache.stream.last_done = done;
+                cache.stream.last_blank = blank;
+                cache.stream.last_tail = sample;
+                cache.stream.last_block = Some(b.clone());
+                b
+            }
+        } else {
             let mut b = Block { first, last, leaf: matches!(node, Node::Leaf(_)), done, ..Block::default() };
             render(&ctx, &node, 0, &mut b.rows, &mut b.heads);
             if matches!(node, Node::Group { .. }) && !b.rows.is_empty() {
@@ -1135,10 +1208,13 @@ pub fn layout(cache: &RefCell<Cache>, session: &Session, look: Look, width: usiz
             }
             let b = Rc::new(b);
             if settled {
+                if cache.stream.item == first && cache.stream.last_block.is_some() {
+                    cache.stream = StreamCache::default();
+                }
                 cache.blocks.insert(first, (last, sig, b.clone()));
             }
             b
-        });
+        };
         let n = block.rows.len();
         // The run from the first item grows while each block is settled; the first that is not ends it.
         if growing && settled {
@@ -1173,7 +1249,7 @@ mod tests {
     }
 
     fn tool(name: &str, state: ToolState) -> Item {
-        Item::Tool { id: name.into(), name: name.into(), summary: "x".into(), state, preview: None, diff: None, duration_ms: None, children: Vec::new() }
+        Item::Tool { id: name.into(), name: name.into(), summary: "x".into(), state, preview: None, diff: None, duration_ms: None, children: Vec::new(), tool_count: 0 }
     }
 
     fn session(items: Vec<Item>, status: SessionStatus) -> Session {
@@ -1264,7 +1340,7 @@ mod tests {
         };
         let summary = SessionSummary { id: "s1".into(), cwd: "/w".into(), status: SessionStatus::Running, model: "m".into(), title: None, started_at: String::new(), origin: "tui".into(), ledger_session_id: None, specialist: None, effort: None };
         push(&mut store, EventData::SessionStatus { session: summary });
-        push(&mut store, EventData::MessageUser { text: "go".into() });
+        push(&mut store, EventData::MessageUser { text: "go".into(), prompt_id: None });
         assert_eq!(phase(&store.sessions["s1"]), "waiting for the model");
         push(&mut store, EventData::ThinkingDelta { text: "hm".into(), output_tokens: None });
         assert_eq!(phase(&store.sessions["s1"]), "thinking");
@@ -1315,13 +1391,18 @@ mod tests {
         assert_eq!(text(&layout(&cache, &s, look, 60, 0, None))[1], "⋯ Running command…");
         items[1] = tool("bash", ToolState::Ok);
         items.push(Item::Assistant("ok".into()));
-        let s = session(items, SessionStatus::Running);
+        let mut s = session(items, SessionStatus::Running);
         let a = layout(&cache, &s, look, 60, 0, None);
         let b = layout(&cache, &s, look, 60, 0, None);
         assert!(Rc::ptr_eq(a.block(1).0, b.block(1).0), "a finished run is laid out once");
-        assert!(!Rc::ptr_eq(a.block(2).0, b.block(2).0), "the last item may still stream");
+        assert!(Rc::ptr_eq(a.block(2).0, b.block(2).0), "unchanged streaming tail is reused across ticks");
         assert_eq!(a.item_row(2), Some(a.block(2).1));
-        drop((a, b));
+        if let Item::Assistant(t) = &mut s.items[2] {
+            t.push_str(" more");
+        }
+        let c = layout(&cache, &s, look, 60, 1, None);
+        assert!(!Rc::ptr_eq(a.block(2).0, c.block(2).0), "a new delta re-lays out the streaming tail");
+        drop((a, b, c));
         assert_eq!(cache.borrow().head_items, 2, "the settled run holds the prompt and the run");
         // A click on a group in the settled run lays it out again.
         let s = session(vec![Item::User("go".into()), tool("bash", ToolState::Ok), Item::Assistant("ok".into())], SessionStatus::Idle);
@@ -1381,7 +1462,7 @@ mod tests {
             assert!(store.apply(&lykos_client::Event { event: "e".into(), session: "s1".into(), seq, from: None, data }));
         };
         push(lykos_client::EventData::SessionStatus { session: summary });
-        push(lykos_client::EventData::MessageUser { text: "run script".into() });
+        push(lykos_client::EventData::MessageUser { text: "run script".into(), prompt_id: None });
         push(lykos_client::EventData::ToolStart {
             tool_id: "cm-1".into(),
             name: "codemode".into(),
@@ -1468,7 +1549,7 @@ mod tests {
             assert!(store.apply(&lykos_client::Event { event: "e".into(), session: "s1".into(), seq, from: None, data }));
         };
         push(&mut store, EventData::SessionStatus { session: summary });
-        push(&mut store, EventData::MessageUser { text: "go".into() });
+        push(&mut store, EventData::MessageUser { text: "go".into(), prompt_id: None });
         push(&mut store, EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None });
         let cache = RefCell::new(Cache::default());
         let running = text(&layout(&cache, &store.sessions["s1"], Look::default(), 60, 0, None));
@@ -1529,7 +1610,7 @@ fix the wrap".into()) });
             assert!(store.apply(&lykos_client::Event { event: "e".into(), session: "s1".into(), seq, from: None, data }));
         };
         push(&mut store, EventData::SessionStatus { session: make_summary(SessionStatus::Idle) });
-        push(&mut store, EventData::MessageUser { text: "go".into() });
+        push(&mut store, EventData::MessageUser { text: "go".into(), prompt_id: None });
         push(&mut store, EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None });
 
         let cache = RefCell::new(Cache::default());
@@ -1567,7 +1648,7 @@ fix the wrap".into()) });
         };
         push(&mut store, EventData::SessionStatus { session: summary });
         push(&mut store, EventData::TranscriptReset);
-        push(&mut store, EventData::MessageUser { text: "go".into() });
+        push(&mut store, EventData::MessageUser { text: "go".into(), prompt_id: None });
         push(&mut store, EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None });
         push(&mut store, EventData::TranscriptReplayed);
 
@@ -1593,6 +1674,7 @@ fix the wrap".into()) });
             diff,
             duration_ms: None,
             children: Vec::new(),
+            tool_count: 0,
         }
     }
 
@@ -1806,6 +1888,7 @@ fix the wrap".into()) });
             diff: None,
             duration_ms: Some(1200),
             children: Vec::new(),
+            tool_count: 0,
         };
         let s = session(
             vec![
@@ -1830,5 +1913,77 @@ fix the wrap".into()) });
         let lb = layout(&cache, &s, medium, 80, 0, Some(&b));
         assert!(text(&la).contains(&"1".to_string()) && !text(&lb).contains(&"1".to_string()));
         assert!(!text(&la).contains(&"→ read a.rs".to_string()) && text(&lb).contains(&"→ read a.rs".to_string()));
+    }
+
+    #[test]
+    fn non_markdown_items_strip_ansi_escapes_and_expand_tabs() {
+        let s = session(
+            vec![
+                Item::User("u\t\x1b[32mhi\x1b[0m".into()),
+                Item::Thinking("t\t\x1b[33mnote\x1b[0m".into(), None),
+                Item::System("a\tb\x1b[31mred\x1b[0m".into()),
+                Item::Compaction { running: false, summary: None, failed: Some("err\t\x1b[31mbad\x1b[0m".into()) },
+            ],
+            SessionStatus::Idle,
+        );
+        let cache = RefCell::new(Cache::default());
+        let look = Look { show_thinking: true, verbosity: Verbosity::High, ..Look::default() };
+        let l = layout(&cache, &s, look, 80, 0, None);
+        let lines = text(&l);
+        assert!(lines.contains(&"u    hi".to_string()), "user prompt sanitized: {lines:?}");
+        assert!(lines.contains(&"t    note".to_string()), "thinking text sanitized: {lines:?}");
+        assert!(lines.contains(&"a    bred".to_string()), "system line sanitized: {lines:?}");
+        assert!(lines.contains(&"err    bad".to_string()), "compaction error sanitized: {lines:?}");
+        assert!(lines.iter().all(|r| !r.contains('\x1b') && !r.contains('\t') && !r.contains("[31m")), "{lines:?}");
+    }
+
+    #[test]
+    fn streaming_reply_caches_settled_prefix_and_skips_reparse_on_ticks() {
+        let mut s = session(vec![Item::User("write a long reply".into()), Item::Assistant(String::new())], SessionStatus::Running);
+        let cache = RefCell::new(Cache::default());
+        let look = Look::default();
+
+        // Stream 20 paragraphs and a fenced code block, laying out on each delta.
+        let mut full = String::new();
+        for i in 0..20 {
+            let chunk = format!("Paragraph {i}: some streaming text with **bold** and `code`.\n\n");
+            full.push_str(&chunk);
+            if let Item::Assistant(t) = &mut s.items[1] {
+                t.push_str(&chunk);
+            }
+            let _ = layout(&cache, &s, look, 60, i as u64, None);
+        }
+        let code = "```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n\ntail line";
+        full.push_str(code);
+        if let Item::Assistant(t) = &mut s.items[1] {
+            t.push_str(code);
+        }
+        let _ = layout(&cache, &s, look, 60, 21, None);
+
+        // 10 animation ticks with no new delta must parse 0 bytes.
+        crate::markdown::reset_parsed_bytes();
+        for tick in 22..32 {
+            let _ = layout(&cache, &s, look, 60, tick, None);
+        }
+        assert_eq!(crate::markdown::parsed_bytes(), 0, "80 ms animation ticks must not re-parse an unchanged streaming reply");
+
+        // Appending a small delta to the tail must parse only the open tail, not the whole reply.
+        crate::markdown::reset_parsed_bytes();
+        if let Item::Assistant(t) = &mut s.items[1] {
+            t.push_str(" more");
+        }
+        full.push_str(" more");
+        let after_delta = layout(&cache, &s, look, 60, 32, None);
+        assert!(
+            crate::markdown::parsed_bytes() < full.len() / 4,
+            "delta should only parse the open tail, not the full {} bytes (parsed {})",
+            full.len(),
+            crate::markdown::parsed_bytes()
+        );
+
+        // Incremental layout must produce the exact same rows as a fresh full layout.
+        let fresh_cache = RefCell::new(Cache::default());
+        let fresh = layout(&fresh_cache, &s, look, 60, 32, None);
+        assert_eq!(text(&after_delta), text(&fresh), "incremental streaming layout must match full layout");
     }
 }

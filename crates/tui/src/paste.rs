@@ -122,6 +122,137 @@ pub fn ctrl_shift_held() -> bool {
     false
 }
 
+/// An image read from the system clipboard, encoded as base64.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipboardImage {
+    pub mime_type: String,
+    pub data: String,
+    pub bytes: usize,
+}
+
+/// Decoded byte count of a base64 string (without allocating a decoded buffer).
+fn base64_decoded_len(s: &str) -> Option<usize> {
+    let len = s.len();
+    if len == 0 || !len.is_multiple_of(4) {
+        return None;
+    }
+    if !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=') {
+        return None;
+    }
+    let pad = s.bytes().rev().take(2).take_while(|&b| b == b'=').count();
+    Some((len / 4) * 3 - pad)
+}
+
+/// Validates base64 PNG output from a clipboard reader (checks the 8-byte PNG signature prefix `iVBORw0KGgo`).
+pub fn parse_clipboard_png_base64(raw: &str) -> Option<ClipboardImage> {
+    let data: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    if !data.starts_with("iVBORw0KGgo") {
+        return None;
+    }
+    let bytes = base64_decoded_len(&data)?;
+    Some(ClipboardImage { mime_type: "image/png".into(), data, bytes })
+}
+
+#[cfg(not(windows))]
+fn base64_encode(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// Validates raw PNG bytes and encodes them as a [`ClipboardImage`].
+#[cfg(not(windows))]
+fn encode_png_bytes(bytes: &[u8]) -> Option<ClipboardImage> {
+    const PNG_SIG: [u8; 8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    if bytes.len() < PNG_SIG.len() || !bytes.starts_with(&PNG_SIG) {
+        return None;
+    }
+    Some(ClipboardImage { mime_type: "image/png".into(), data: base64_encode(bytes), bytes: bytes.len() })
+}
+
+/// Reads an image from the system clipboard. Runs a child process, so call only on the paste key off the UI thread.
+#[cfg(windows)]
+pub fn read_clipboard_image() -> Option<ClipboardImage> {
+    const SCRIPT: &str = "\
+Add-Type -AssemblyName System.Drawing; \
+$img = Get-Clipboard -Format Image; \
+if ($null -ne $img) { \
+  $ms = New-Object System.IO.MemoryStream; \
+  $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); \
+  [Convert]::ToBase64String($ms.ToArray()) \
+}";
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    parse_clipboard_png_base64(&text)
+}
+
+#[cfg(target_os = "macos")]
+pub fn read_clipboard_image() -> Option<ClipboardImage> {
+    if let Ok(out) = std::process::Command::new("pngpaste")
+        .arg("-")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+    {
+        if out.status.success() {
+            if let Some(img) = encode_png_bytes(&out.stdout) {
+                return Some(img);
+            }
+        }
+    }
+    let path = std::env::temp_dir().join(format!("lykos-clip-{}.png", std::process::id()));
+    let script = format!(
+        "set f to open for access POSIX file {:?} with write permission\ntry\nset d to the clipboard as «class PNGf»\nwrite d to f\nend try\nclose access f",
+        path.to_string_lossy()
+    );
+    let ok = std::process::Command::new("osascript")
+        .args(["-e", &script])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    let bytes = if ok { std::fs::read(&path).ok() } else { None };
+    let _ = std::fs::remove_file(&path);
+    bytes.and_then(|b| encode_png_bytes(&b))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn read_clipboard_image() -> Option<ClipboardImage> {
+    for (prog, args) in [
+        ("wl-paste", &["--no-newline", "--type", "image/png"][..]),
+        ("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"][..]),
+    ] {
+        if let Ok(out) = std::process::Command::new(prog)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+        {
+            if out.status.success() {
+                if let Some(img) = encode_png_bytes(&out.stdout) {
+                    return Some(img);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Reads what is already waiting; inside a burst, what comes within `BURST_GAP`. A key typed alone waits for nothing.
 pub fn waiting(keys: usize) -> io::Result<Option<Event>> {
     if crossterm::event::poll(if keys >= 2 { BURST_GAP } else { Duration::ZERO })? {
@@ -182,5 +313,17 @@ mod tests {
         assert_eq!(run(vec![key(KeyCode::Enter)]), vec![key(KeyCode::Enter)]);
         let ctrl_c = Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
         assert_eq!(run(vec![ctrl_c.clone(), key(KeyCode::Char('x'))]), vec![ctrl_c], "only the first is read here");
+    }
+
+    #[test]
+    fn clipboard_png_base64_validates_signature_and_size() {
+        // Minimal 1x1 PNG header + body, with whitespace/newlines as PowerShell can wrap it.
+        let raw = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk\r\n+A8AAQUBAScY42YAAAAASUVORK5CYII=\n";
+        let img = parse_clipboard_png_base64(raw).expect("valid PNG base64");
+        assert_eq!(img.mime_type, "image/png");
+        assert!(!img.data.contains('\n') && !img.data.contains('\r'));
+        assert!(img.bytes > 8);
+        assert!(parse_clipboard_png_base64("not a png").is_none());
+        assert!(parse_clipboard_png_base64("").is_none());
     }
 }

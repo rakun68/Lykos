@@ -8,11 +8,15 @@
 // mid-turn. Overlaying is not a second accounting path: same Snapshot
 // shape, same derive(), same renderTriadLine().
 
+import type { ExtensionUIContext } from "@lykos/coding-agent";
 import type { ResolvedConfig } from "../config/types.js";
 import type { ApprovalRequest } from "../gate/approval.js";
+import type { CompactionRecord } from "../loop/self-compact.js";
+import { resolveCompactionEnd } from "../session/live-capture.js";
 import type { StandaloneSessionState } from "../session/session.js";
 import { collect } from "./collect.js";
 import { derive } from "./derive.js";
+import { readTodayWithRunning } from "../ledger/live.js";
 import { stdoutWrite } from "../io-mode.js";
 import {
   extractDiff,
@@ -27,11 +31,11 @@ import {
 import { renderJson } from "./renderers/json.js";
 import type { ResolvedTheme } from "./theme/resolve.js";
 import { contextTokens } from "../ledger/context-tokens.js";
-import type { RunLastCall, RunSnapshot, Snapshot, ViewModel } from "./types.js";
+import type { RunLastCall, RunSnapshot, Snapshot, TodaySnapshot, ViewModel } from "./types.js";
 import type { CacheObservation } from "./cache-gauge.js";
 import type { SemanticToken } from "./theme/types.js";
 import type { ContextBreakdown } from "../session/context-breakdown.js";
-import { isOwnedName, resolveExtensionCommandName, resolvePiCommandName, resolveSkillName } from "./commands.js";
+import { closestCommands, isCommandWord, isOwnedName, resolveExtensionCommandName, resolvePiCommandName, resolveSkillName } from "./commands.js";
 
 /** One coloured run of a system line: `writeSystem`'s `parts`. */
 export interface SystemPart {
@@ -43,14 +47,22 @@ export interface StreamEvent {
   type: string;
   assistantMessageEvent?: { type?: string; delta?: string; content?: string };
   /** The assistant message an update belongs to: who wrote it and any provider usage reported on it. */
-  message?: { provider?: string; model?: string; usage?: { output?: number } };
+  message?: { role?: string; provider?: string; model?: string; usage?: { output?: number } };
   toolCallId?: string;
   /** P24 T317: the enclosing `codemode` tool call id for a nested call. */
   parentToolCallId?: string;
   toolName?: string;
   args?: unknown;
   result?: unknown;
+  partialResult?: { details?: { toolCount?: number } };
   isError?: boolean;
+  /** Retry backoff fields from Engine's auto_retry_* and summarization_retry_* events (LIVE-3). */
+  attempt?: number;
+  maxAttempts?: number;
+  delayMs?: number;
+  errorMessage?: string;
+  success?: boolean;
+  finalError?: string;
 }
 
 export interface Subscribable {
@@ -92,10 +104,12 @@ export type ParsedInput =
   | { kind: "fork" }
   /**
    * A client's message actions (OpenCode's revert and fork on a prompt): `/__rewind` rewinds code and conversation
-   * to before the prompt typed as `text`, `/__fork` continues in a copy of the session cut before it. `nth` counts
-   * prompts with the same text back from the last.
+   * to before the prompt, `/__fork` continues in a copy of the session cut before it. Targets by stable prompt `id`
+   * (`id:<id>`, BFR-15), or by `nth` + `text` for legacy callers.
    */
+  | { kind: "rewind-to"; id: string }
   | { kind: "rewind-to"; nth: number; text: string }
+  | { kind: "fork-at"; id: string }
   | { kind: "fork-at"; nth: number; text: string }
   | { kind: "new-session" }
   | { kind: "close-session" }
@@ -136,6 +150,10 @@ export type ParsedInput =
    * which one was typed, because the parser is pure and the host is not.
    */
   | { kind: "extension-command"; command: string; args: string }
+  /** `/init`: inspect the project and create or update `AGENTS.md`. */
+  | { kind: "init"; args: string }
+  /** An unrecognised `/word` (not a path like `/usr/bin`): never sent to the model. */
+  | { kind: "unknown-command"; command: string; suggestions: string[] }
   | { kind: "prompt"; text: string };
 
 /**
@@ -169,6 +187,10 @@ export function parseInteractiveInput(line: string, opts?: { continuation?: bool
   const name = (space === -1 ? trimmed.slice(1) : trimmed.slice(1, space)).toLowerCase();
   const arg = space === -1 ? "" : trimmed.slice(space + 1).trim();
   if (name === "__rewind" || name === "__fork") {
+    const byId = /^id:(\S+)$/.exec(arg);
+    if (byId !== null) {
+      return name === "__rewind" ? { kind: "rewind-to", id: byId[1]! } : { kind: "fork-at", id: byId[1]! };
+    }
     const m = /^(\d+)\s+([\s\S]+)$/.exec(arg);
     if (m !== null) {
       const at = { nth: Number(m[1]), text: m[2]! };
@@ -190,7 +212,12 @@ export function parseInteractiveInput(line: string, opts?: { continuation?: bool
   // T163: an Engine extension's command is Engine's to run — sent as text, as before
   // it was completable, so Engine's prompt path dispatches it.
   if (resolvePiCommandName(name) !== undefined) return { kind: "prompt", text: trimmed };
-  if (!isOwnedName(name)) return { kind: "prompt", text: trimmed };
+  if (!isOwnedName(name)) {
+    if (isCommandWord(name)) {
+      return { kind: "unknown-command", command: `/${name}`, suggestions: closestCommands(name) };
+    }
+    return { kind: "prompt", text: trimmed };
+  }
   if (name === "help" || name === "hotkeys") return { kind: "help" };
   if (name === "session") return { kind: "session" };
   if (name === "resume") return arg.length > 0 ? { kind: "resume", sessionId: arg } : { kind: "resume" };
@@ -213,6 +240,8 @@ export function parseInteractiveInput(line: string, opts?: { continuation?: bool
   if (name === "context") return { kind: "context" };
   if (name === "mode") return { kind: "mode", mode: arg.toLowerCase() };
   if (name === "permissions") return { kind: "permissions", args: arg };
+  if (name === "add-dir") return { kind: "permissions", args: arg.length > 0 ? `dir add ${arg}` : "dir add" };
+  if (name === "init") return { kind: "init", args: arg };
   if (name === "compact") return { kind: "compact", hint: arg };
   if (name === "followup") return { kind: "followup", text: arg };
   if (name === "specialist") return arg.length > 0 ? { kind: "specialist-switch", name: arg } : { kind: "specialist-list" };
@@ -232,7 +261,7 @@ export function parseInteractiveInput(line: string, opts?: { continuation?: bool
     const spec = arg.replace(/\s+--persist$/, "").trim();
     return { kind: "refuse-model", ...(spec ? { spec } : {}), ...(persist ? { persist: true } : {}) };
   }
-  if (name === "new") return { kind: "refuse-model" };
+  if (name === "new" || name === "clear") return { kind: "refuse-model" };
   return { kind: "prompt", text: trimmed };
 }
 
@@ -257,7 +286,35 @@ export function runFromSessionState(opts: {
         prefixChanged: false,
       }
     : null;
-  const costUsd = state.usage.calls.reduce((s, c) => s + (c.costUsd ?? 0), 0);
+  const prior = state.priorUsage;
+  let pricedSum = 0;
+  let pricedCount = 0;
+  let unpricedCount = 0;
+  for (const c of state.usage.calls) {
+    if (typeof c.costUsd === "number" && Number.isFinite(c.costUsd)) {
+      pricedSum += c.costUsd;
+      pricedCount += 1;
+    } else {
+      unpricedCount += 1;
+    }
+  }
+  if (prior !== undefined) {
+    const priorUnpriced = prior.unpricedCalls ?? 0;
+    unpricedCount += priorUnpriced;
+    if (prior.calls - priorUnpriced > 0 || prior.costUsd > 0) {
+      pricedSum += prior.costUsd;
+      pricedCount += Math.max(prior.calls - priorUnpriced, 1);
+    }
+  }
+  const subUnpriced = state.usage.subagentUnpricedCalls ?? 0;
+  const subPriced = Math.max(0, (state.usage.subagentCalls ?? 0) - subUnpriced);
+  unpricedCount += subUnpriced;
+  if (subPriced > 0 || (state.usage.subagentCostUsd ?? 0) > 0) {
+    pricedSum += state.usage.subagentCostUsd ?? 0;
+    pricedCount += Math.max(subPriced, 1);
+  }
+  const costUsd: number | null = unpricedCount > 0 && pricedCount === 0 ? null : pricedSum;
+  const costPartial = unpricedCount > 0 && pricedCount > 0;
   return {
     sessionId: opts.sessionId,
     brief: null,
@@ -268,12 +325,13 @@ export function runFromSessionState(opts: {
     outcomeSource: null,
     totals: {
       costUsd,
-      input: state.usage.input,
-      output: state.usage.output,
-      cacheRead: state.usage.cacheRead,
-      cacheWrite: state.usage.cacheWrite,
-      reasoning: state.usage.reasoning,
-      calls: state.usage.calls.length,
+      ...(costPartial ? { costPartial: true } : {}),
+      input: (prior?.input ?? 0) + state.usage.input,
+      output: (prior?.output ?? 0) + state.usage.output,
+      cacheRead: (prior?.cacheRead ?? 0) + state.usage.cacheRead,
+      cacheWrite: (prior?.cacheWrite ?? 0) + state.usage.cacheWrite,
+      reasoning: (prior?.reasoning ?? 0) + state.usage.reasoning,
+      calls: (prior?.calls ?? 0) + state.usage.calls.length,
     },
     lastCall,
     ...(state.currentModel !== undefined ? { currentModel: state.currentModel } : {}),
@@ -321,6 +379,15 @@ export function piContextFraction(percent: number | null): number | null {
   return percent === null ? null : percent / 100;
 }
 
+/** LIVE-4: this session's own direct priced spend so far (excludes subagents, which have their own live.json/ledger rows). */
+export function ownRunCostUsd(state: StandaloneSessionState): number {
+  let sum = 0;
+  for (const c of state.usage.calls) {
+    if (typeof c.costUsd === "number" && Number.isFinite(c.costUsd)) sum += c.costUsd;
+  }
+  return sum;
+}
+
 export function deriveHud(opts: {
   ledgerPath: string;
   config: ResolvedConfig;
@@ -328,8 +395,34 @@ export function deriveHud(opts: {
   startedUtc: string;
   state: StandaloneSessionState;
   live?: LiveSessionFacts;
+  /** LIVE-15: cached TodaySnapshot from the caller so deriveHud does not re-read disk on every usage event. */
+  todayOverride?: TodaySnapshot | null;
 }): ViewModel {
-  const base = collect({ ledgerPath: opts.ledgerPath, sessionId: null, config: opts.config });
+  let todayOverride = opts.todayOverride;
+  if (todayOverride === undefined) {
+    const now = new Date();
+    const todayDate = now.toISOString().slice(0, 10);
+    const rollup = readTodayWithRunning(opts.ledgerPath, { excludeSessionId: opts.sessionId, now });
+    const ownSpend = opts.startedUtc.slice(0, 10) === todayDate ? ownRunCostUsd(opts.state) : 0;
+    if (rollup !== null) {
+      todayOverride = {
+        date: rollup.date,
+        spentUsd: rollup.spentUsd + ownSpend,
+        sessions: Math.max(rollup.sessions, opts.startedUtc.slice(0, 10) === todayDate ? 1 : 0),
+        successes: rollup.successes,
+      };
+    } else if (ownSpend > 0) {
+      todayOverride = { date: todayDate, spentUsd: ownSpend, sessions: 1, successes: 0 };
+    } else {
+      todayOverride = null;
+    }
+  }
+  const base = collect({
+    ledgerPath: opts.ledgerPath,
+    sessionId: null,
+    config: opts.config,
+    todayOverride,
+  });
   const run = runFromSessionState({ sessionId: opts.sessionId, startedUtc: opts.startedUtc, state: opts.state });
   const last = run.lastCall;
   const live = opts.live;
@@ -363,13 +456,15 @@ export interface AgentUiOptions {
   startedUtc: string;
   /** P24 T317: optional Code Mode breaker status text for the TUI status line. */
   codemodeStatus?: () => string | undefined;
+  /** CMP-7: self-compact records written so far, so a shake that cancels Engine's compaction reports as completed. */
+  compactionRecords?: () => ReadonlyArray<CompactionRecord>;
 }
 
 export interface AgentUi {
   view: ConversationView;
   streamed: boolean;
-  /** `typed` is what the person typed, without the notices riding in front of it (P5 #35: the new TUI shows that). */
-  writeUser(text: string, typed?: string): void;
+  /** `typed` is what the person typed, without the notices riding in front of it (P5 #35: the new TUI shows that). `promptId` is the stable id for rewind/fork on human prompts (BFR-15). */
+  writeUser(text: string, typed?: string, promptId?: string): void;
   /**
    * Optional: the conversation was rewound in place (`/undo`, `/redo`, `/rewind`, a message's revert), and the
    * transcript records it. A surface that shows the conversation whole shows it again from there (the engine server's
@@ -496,6 +591,7 @@ export function createAgentUi(opts: AgentUiOptions): AgentUi {
     },
     attach(session, getState) {
       void getState;
+      let compactionRecordsBefore = 0;
       return session.subscribe((ev) => {
         switch (ev.type) {
           case "message_update": {
@@ -548,11 +644,24 @@ export function createAgentUi(opts: AgentUiOptions): AgentUi {
             break;
           }
           case "compaction_start":
+            compactionRecordsBefore = opts.compactionRecords?.().length ?? 0;
             emit({ kind: "system", text: "compacting…" });
             break;
-          case "compaction_end":
-            emit({ kind: "system", text: (ev as { aborted?: boolean }).aborted === true ? "compaction cancelled" : "compacted" });
+          case "compaction_end": {
+            const resolved = resolveCompactionEnd(
+              ev as { aborted?: boolean; result?: unknown; errorMessage?: string },
+              opts.compactionRecords?.().slice(compactionRecordsBefore) ?? [],
+            );
+            const text = resolved.aborted
+              ? "compaction cancelled"
+              : resolved.error !== undefined
+                ? resolved.error
+                : resolved.fromShake && resolved.summary !== undefined
+                  ? resolved.summary
+                  : "compacted";
+            emit({ kind: "system", text });
             break;
+          }
           default:
             break;
         }
@@ -566,3 +675,30 @@ export function createAgentUi(opts: AgentUiOptions): AgentUi {
 }
 
 export { S0_HELP };
+
+/**
+ * CMP-8: bind Engine's extension UI `notify` to the active surface's notice channel (`ui.writeSystem`)
+ * so extension notices (such as self-compact warnings) reach the user instead of hitting Engine's no-op UI.
+ */
+export function bindExtensionNotify(
+  session: {
+    extensionRunner?: {
+      getUIContext(): ExtensionUIContext;
+      setUIContext(uiContext?: ExtensionUIContext, mode?: "tui" | "rpc" | "json" | "print"): void;
+    };
+  },
+  ui: Pick<AgentUi, "writeSystem">,
+): void {
+  const runner = session.extensionRunner;
+  if (!runner) return;
+  const base = runner.getUIContext();
+  runner.setUIContext(
+    {
+      ...base,
+      notify(message: string): void {
+        if (message.trim().length > 0) ui.writeSystem(message);
+      },
+    },
+    "tui",
+  );
+}

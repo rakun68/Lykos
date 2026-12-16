@@ -6,7 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { ModeGate } from "../gate/mode-gate.js";
-import type { ApprovalRequest } from "../gate/approval.js";
+import {
+  authorizeCommit,
+  buildBashOperations,
+  buildWriteOperations,
+  folderOfPath,
+  TerminalApprovalGate,
+  type ApprovalRequest,
+} from "../gate/approval.js";
 import { approvalBody, approvalOptions } from "./session-child.js";
 
 describe("approvalBody", () => {
@@ -80,5 +87,51 @@ describe("approvalOptions (driven from ModeGate's decision)", () => {
       const opts = await optionsViaModeGate(req);
       assert.equal(opts.find((o) => o.value === "a"), undefined, `must not offer 'a' for ${req.kind} (${req.detail})`);
     }
+  });
+
+  it("BUG-2: offers 'f' only for real-path requests whose folder will be remembered, naming that folder", async () => {
+    // Non-path requests (bash, powershell, commit, github, eval, extension) must NOT offer 'f'.
+    const nonPath: ApprovalRequest[] = [
+      { kind: "bash", summary: "run command", detail: "npm test" },
+      { kind: "bash", summary: "run command", detail: "Get-ChildItem", shell: "powershell" },
+      { kind: "github", summary: "pr", detail: "gh pr create" },
+      { kind: "eval", summary: "eval", detail: "1+1" },
+      { kind: "extension", summary: "ext", detail: "demo" },
+    ];
+    for (const req of nonPath) {
+      const opts = await optionsViaModeGate(req);
+      assert.equal(opts.find((o) => o.value === "f"), undefined, `must not offer 'f' for ${req.kind} (${req.detail})`);
+    }
+
+    // Through real authorize(): bash and commit omit 'f', while write sets the real folder and offers 'f'.
+    const work = mkdtempSync(join(tmpdir(), "lykos-bug2-"));
+    const targetFile = join(work, "sub", "a.txt");
+    const seen: ApprovalRequest[] = [];
+    const capturingGate = {
+      async request(req: ApprovalRequest) {
+        seen.push(req);
+        return "deny" as const;
+      },
+    };
+    const bashOps = buildBashOperations(work, capturingGate);
+    await assert.rejects(() => bashOps.exec("npm test", work, { onData: () => {} }));
+    assert.equal(approvalOptions(seen.at(-1)!).find((o) => o.value === "f"), undefined, "bash authorize omits 'f'");
+
+    await assert.rejects(() => authorizeCommit(work, capturingGate, "commit", "git commit -m hi", "hi"));
+    assert.equal(approvalOptions(seen.at(-1)!).find((o) => o.value === "f"), undefined, "commit authorize omits 'f'");
+
+    const writeOps = buildWriteOperations(work, capturingGate);
+    await assert.rejects(() => writeOps.writeFile(targetFile, "hello"));
+    const writeReq = seen.at(-1)!;
+    const fOpt = approvalOptions(writeReq).find((o) => o.value === "f");
+    const expectedFolder = folderOfPath(targetFile);
+    assert.ok(fOpt, "real-path write must offer 'f'");
+    assert.ok(fOpt.note?.includes(expectedFolder), `note must name ${expectedFolder}, got: ${fOpt.note}`);
+
+    // TerminalApprovalGate's plain-text prompt also omits [f] when no folder is rememberable.
+    let bashPrompt = "";
+    const termGate = new TerminalApprovalGate(async () => "n", { write: (s) => (bashPrompt += s) });
+    await termGate.request({ kind: "bash", summary: "run command", detail: "npm test" });
+    assert.doesNotMatch(bashPrompt, /allow this folder/);
   });
 });

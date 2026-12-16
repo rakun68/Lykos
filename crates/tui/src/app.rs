@@ -2,7 +2,7 @@
 //! event goes in, and out come the requests to make (`Action`), which `main` sends. Behaviour follows OpenCode's
 //! TUI at `4332e24` (`packages/tui/src`), read from source; each place says which file.
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -10,10 +10,11 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButto
 use lykos_client::{Event, EventData, History as Past, HistoryRow, Item, Session, SessionOptions, SessionStatus, Store, Worktree};
 use serde_json::{json, Value};
 
-use crate::editor::{Chip, Editor};
+use crate::editor::{Chip, Editor, PastedImage};
 use crate::history::History;
 use crate::keymap::{self, Keymap};
 use crate::menu::{self, Local, Menu, Pick, Trigger};
+use crate::paste::ClipboardImage;
 use crate::prefs::Prefs;
 use crate::stash::Stash;
 use crate::tabs::Tabs;
@@ -25,8 +26,10 @@ use crate::transcript::{self, Cache, GroupId, Layout, Look};
 pub enum Action {
     /// `session.start`; `model` is the one chosen in the model list before any session ran.
     Start { model: Option<String> },
-    /// A prompt; while a turn runs, a steer.
-    Prompt { session: String, text: String },
+    /// A prompt; while a turn runs, a steer. `images` holds clipboard images attached as chips.
+    Prompt { session: String, text: String, images: Vec<PastedImage> },
+    /// Reads an image from the system clipboard on a background thread (`prompt.paste`).
+    PasteImage,
     Interrupt { session: String },
     /// Cancels the session's running or queued compaction, and nothing else: one that ended already leaves the turn be.
     CancelCompaction { session: String },
@@ -39,10 +42,14 @@ pub enum Action {
     ListFiles(String),
     /// Puts text on the system clipboard (OSC 52).
     Copy(String),
+    /// Sends a terminal notification (OSC 9 / OSC 777 / BEL) when unfocused.
+    Notify { title: String, body: String },
     /// Opens a link of the transcript in the system's browser.
     OpenUrl(String),
     /// Opens the prompt in the external editor; its text comes back as `App::edited_externally`.
     Editor(String),
+    /// Opens a file (such as `AGENTS.md` for `/memory`) in the external editor.
+    OpenFile(std::path::PathBuf),
     /// Asks the session what the lists show (`session.options`); the answer comes back as `App::on_options`.
     Options { session: String, wake: bool },
     /// Any other request; its answer comes back as `App::on_reply` with `then` (P5 #42).
@@ -197,6 +204,13 @@ pub enum Dialog {
     Permissions { selected: usize, confirm: Option<String> },
     /// Prompted when `session.start` is refused for an untrusted workspace.
     Trust { cwd: String },
+}
+
+/// A `/btw` answer held until its session is shown and no other dialog is open.
+#[derive(Clone, Debug, PartialEq)]
+struct PendingAside {
+    title: String,
+    answer: Result<String, String>,
 }
 
 /// Persisted permission settings for the current project (`permissions.get` / `permissions.set`).
@@ -358,11 +372,18 @@ pub struct App {
     pub search: Option<Search>,
     /// Prompts waiting for the turn to end (OpenCode `prompt.queue`), or for the connection or a session.
     pub queue: Vec<String>,
+    /// Clipboard images attached to each entry of `queue`, kept in lockstep with `queue`.
+    queue_images: Vec<Vec<PastedImage>>,
     /// The session the queue was typed for; None while it waits for a session to start. Switching tabs never moves a
     /// queued prompt to another conversation: it goes to this one when it is idle.
     pub queue_owner: Option<String>,
     /// Undone prompts a background tab sent back (P5 #42): they reach the box when that tab is shown.
     drafts: BTreeMap<String, String>,
+    /// The session and draft a clipboard read was asked for: an image that comes back after the draft was sent or
+    /// the tab changed is not attached to whatever prompt is there now.
+    paste_for: Option<(Option<String>, u64)>,
+    /// Counts sent drafts, so a draft can be told apart from the next one in the same session.
+    draft_gen: u64,
     /// Tabs opened on an existing session (reopened, watched, moved): the next session's picks are not theirs.
     existing: BTreeSet<String>,
     /// Sessions that have run (been idle, running or waiting): one that ends while it starts again, as a fork or a
@@ -379,6 +400,8 @@ pub struct App {
     pub leader: Option<Instant>,
     /// Side questions waiting on an answer.
     pub asides: usize,
+    /// `/btw` answers held until their session is shown and no other dialog is open, per session (FIFO).
+    pending_asides: BTreeMap<String, VecDeque<PendingAside>>,
     /// The workspace's files, once listed; `Some(empty)` while listing.
     pub files: Option<Vec<String>>,
     /// The directory `files` lists: the shown session's, which a switch to another project or worktree changes.
@@ -386,6 +409,8 @@ pub struct App {
     /// The input's width in columns, as last drawn: what up and down move through.
     pub input_cols: usize,
     pub input_area: Cell<Option<InputArea>>,
+    /// Whether the terminal window currently has OS focus (tracked via FocusGained/FocusLost).
+    pub terminal_focused: bool,
     pub tick: u64,
     starting: bool,
     /// The start under way opens a session of the list (the footer says "Opening..."), not a new one.
@@ -485,6 +510,12 @@ pub struct App {
     now: Instant,
     /// Per-session turn clock and streamed token count (LIVE-1), keyed by session id so background tabs keep their own.
     turn_live: BTreeMap<String, TurnLive>,
+    /// Per-session start instant of the active retry backoff countdown (LIVE-3).
+    retry_started: BTreeMap<String, Instant>,
+    /// Sessions lost to an engine server restart that can be resumed with a single Enter keypress.
+    lost_sessions: BTreeSet<String>,
+    /// LIVE-6: monotonic start instant for each running top-level tool `(session_id, tool_id)`.
+    tool_starts: BTreeMap<(String, String), Instant>,
 }
 
 /// One palette row: an action (`id`), or a slash command (`slash`, with `id` empty).
@@ -576,8 +607,11 @@ impl App {
             dialog: None,
             search: None,
             queue: Vec::new(),
+            queue_images: Vec::new(),
             queue_owner: None,
             drafts: BTreeMap::new(),
+            paste_for: None,
+            draft_gen: 0,
             existing: BTreeSet::new(),
             ran: BTreeSet::new(),
             link: Link::Connecting,
@@ -587,10 +621,12 @@ impl App {
             armed: None,
             leader: None,
             asides: 0,
+            pending_asides: BTreeMap::new(),
             files: None,
             files_dir: None,
             input_cols: 80,
             input_area: Cell::new(None),
+            terminal_focused: true,
             tick: 0,
             starting: false,
             opening: false,
@@ -644,6 +680,9 @@ impl App {
             cancelling_compaction: None,
             now: Instant::now(),
             turn_live: BTreeMap::new(),
+            retry_started: BTreeMap::new(),
+            lost_sessions: BTreeSet::new(),
+            tool_starts: BTreeMap::new(),
         }
     }
 
@@ -669,6 +708,7 @@ impl App {
             "session.sidebar.toggle" => pick(crate::sidebar::place(self, self.side.width.get()).is_some(), "Hide sidebar", "Show sidebar"),
             "terminal.toggle" => pick(self.terminal_shown(), "Hide terminal pane", "Show terminal pane"),
             "terminal.title.toggle" => pick(p.terminal_title, "Disable terminal title", "Enable terminal title"),
+            "terminal.notifications.toggle" => pick(p.notifications, "Disable notifications", "Enable notifications"),
             _ => d.title.to_string(),
         }
     }
@@ -743,6 +783,7 @@ impl App {
             "app.toggle.animations" => p.animations = !p.animations,
             "app.toggle.diffwrap" => p.diff_wrap = !p.diff_wrap,
             "terminal.title.toggle" => p.terminal_title = !p.terminal_title,
+            "terminal.notifications.toggle" => p.notifications = !p.notifications,
             _ => return None,
         }
         self.prefs.save();
@@ -759,11 +800,12 @@ impl App {
             let (from, to) = (if r == r0 { c0 } else { 0 }, if r == r1 { c1 + 1 } else { usize::MAX });
             let mut line = String::new();
             let mut col = row.indent as usize;
-            for ch in row.text.chars() {
-                if col >= from && col < to {
-                    line.push(ch);
+            for g in unicode_segmentation::UnicodeSegmentation::graphemes(row.text.as_str(), true) {
+                let w = lykos_term::grapheme_width(g);
+                if w > 0 && col + w > from && col < to {
+                    line.push_str(g);
                 }
-                col += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                col += w;
             }
             out.push(line.trim_end().to_string());
         }
@@ -899,7 +941,20 @@ impl App {
 
     pub fn animating(&self) -> bool {
         self.running() || self.status() == Some(SessionStatus::Starting) || matches!(self.dialog, Some(Dialog::Login(_))) || self.armed.is_some() || self.leader.is_some() || self.exit_armed.is_some() || !self.toasts.is_empty() || self.asides > 0 || self.link == Link::Connecting || matches!(self.dialog, Some(Dialog::Output { .. }))
-            || self.current().is_some_and(|s| !s.foreground.is_empty())
+            || self.current().is_some_and(|s| !s.foreground.is_empty() || s.retry.is_some())
+    }
+
+    /// Live retry backoff label for the footer (LIVE-3 / GAP-15), counting down seconds from `delay_ms`.
+    pub fn retry_label(&self) -> Option<String> {
+        let id = self.session.as_deref()?;
+        let retry = self.store.sessions.get(id)?.retry.as_ref()?;
+        let elapsed_ms = self.retry_started.get(id).map_or(0, |t| self.now.saturating_duration_since(*t).as_millis() as u64);
+        let rem_secs = retry.delay_ms.saturating_sub(elapsed_ms).div_ceil(1000);
+        if retry.reason.is_empty() {
+            Some(format!("retrying in {rem_secs}s (attempt {}/{})", retry.attempt, retry.max_attempts))
+        } else {
+            Some(format!("retrying in {rem_secs}s (attempt {}/{}): {}", retry.attempt, retry.max_attempts, retry.reason))
+        }
     }
 
     /// Elapsed time of the current session's active turn (or compaction), from the injected/frame clock.
@@ -907,6 +962,12 @@ impl App {
         let id = self.session.as_deref()?;
         let live = self.turn_live.get(id).filter(|t| !t.settled)?;
         Some(self.now.saturating_duration_since(live.started))
+    }
+
+    /// LIVE-6: elapsed time of a running top-level tool (e.g. an `agent` subagent) in the given session.
+    pub fn tool_elapsed(&self, session_id: &str, tool_id: &str) -> Option<Duration> {
+        let started = self.tool_starts.get(&(session_id.to_string(), tool_id.to_string()))?;
+        Some(self.now.saturating_duration_since(*started))
     }
 
     /// Streamed output tokens of the current turn so far: `(tokens, estimated)`.
@@ -954,6 +1015,76 @@ impl App {
         out
     }
 
+    /// When the active tab was lost to an engine server restart and has a ledger session id, returns `(tab_id, ledger_id, cwd)`.
+    pub fn resumable_lost(&self) -> Option<(String, String, String)> {
+        let id = self.session.as_ref()?;
+        if !self.lost_sessions.contains(id) {
+            return None;
+        }
+        let s = self.store.sessions.get(id)?;
+        if s.summary.status != SessionStatus::Closed {
+            return None;
+        }
+        let ledger_id = s.summary.ledger_session_id.clone()?;
+        Some((id.clone(), ledger_id, s.summary.cwd.clone()))
+    }
+
+    /// Reconnected to the engine server. When `new_server` is true (the server died and restarted), every
+    /// previously live session absent from `live_sessions` is marked closed, any lost running turn is reported,
+    /// and resumable tabs can be resumed in one keypress (`Enter`).
+    pub fn reconnected(&mut self, new_server: bool, live_sessions: &[String]) -> Vec<Action> {
+        if new_server {
+            self.starting = false;
+            let dead: Vec<String> = self
+                .store
+                .sessions
+                .iter()
+                .filter(|(id, s)| s.summary.status != SessionStatus::Closed && !live_sessions.iter().any(|live| live == *id))
+                .map(|(id, _)| id.clone())
+                .collect();
+            let mut lost_running = 0usize;
+            let mut lost_any = 0usize;
+            for id in dead {
+                let Some(s) = self.store.sessions.get_mut(&id) else { continue };
+                let was_running = matches!(s.summary.status, SessionStatus::Running | SessionStatus::Waiting) || s.is_compacting();
+                let resumable = s.summary.ledger_session_id.is_some();
+                let notice = match (was_running, resumable) {
+                    (true, true) => "The engine server restarted; the running turn was lost. Press Enter to resume this session.",
+                    (true, false) => "The engine server restarted; the running turn was lost. Send a message to start a new session.",
+                    (false, true) => "The engine server restarted; this session ended. Press Enter to resume it.",
+                    (false, false) => "The engine server restarted; this session ended. Send a message to start a new session.",
+                };
+                s.mark_lost(notice.into());
+                self.turn_live.remove(&id);
+                self.ran.remove(&id);
+                if self.cancelling_compaction.as_deref() == Some(id.as_str()) {
+                    self.cancelling_compaction = None;
+                }
+                if resumable {
+                    self.lost_sessions.insert(id.clone());
+                }
+                if self.tabs.open.contains(&id) || self.session.as_ref() == Some(&id) {
+                    lost_any += 1;
+                    if was_running {
+                        lost_running += 1;
+                    }
+                }
+            }
+            if lost_running > 0 {
+                let msg = if lost_running == 1 {
+                    "Engine server restarted: running turn was lost. Press Enter to resume."
+                } else {
+                    "Engine server restarted: running turns were lost. Press Enter to resume."
+                };
+                self.toast(ToastKind::Error, msg.into());
+            } else if lost_any > 0 {
+                self.toast(ToastKind::Warning, "Engine server restarted; press Enter to resume.".into());
+            }
+            self.prune();
+        }
+        self.connected()
+    }
+
     /// `session.start` answered: this is the session the prompt goes to once it is idle.
     pub fn started(&mut self, id: String) -> Vec<Action> {
         self.show_started(id, true)
@@ -978,9 +1109,11 @@ impl App {
         if fresh {
             if let Some(e) = self.next_effort.take() {
                 self.queue.insert(0, format!("/effort {e}"));
+                self.queue_images.insert(0, Vec::new());
             }
             if let Some(name) = self.next_specialist.take() {
                 self.queue.insert(0, format!("/specialist {name}"));
+                self.queue_images.insert(0, Vec::new());
             }
         }
         let mut out = self.flush();
@@ -1002,6 +1135,7 @@ impl App {
         if let Some(text) = held {
             self.put_back(&text);
         }
+        self.flush_pending_aside();
         let mut out: Vec<Action> = self.live().map(|session| vec![Action::Options { session, wake: false }]).unwrap_or_default();
         // A tab on another project shows that project's mode.
         out.extend(self.mode_refresh());
@@ -1117,13 +1251,23 @@ impl App {
     pub fn failed(&mut self, message: String, prompt: Option<String>) {
         self.starting = false;
         // Nothing took the prompt: put it back, as the user typed it, ahead of anything typed since.
-        let lost = prompt.or_else(|| if self.session.is_none() && !self.queue.is_empty() { Some(self.queue.drain(..).collect::<Vec<_>>().join("\n")) } else { None });
+        let lost = prompt.or_else(|| {
+            if self.session.is_none() && !self.queue.is_empty() {
+                self.queue_images.clear();
+                Some(self.queue.drain(..).collect::<Vec<_>>().join("\n"))
+            } else {
+                None
+            }
+        });
         if let Some(text) = lost {
             let now = self.editor.text().to_string();
             self.editor.set(&if now.is_empty() { text } else { format!("{text}\n{now}") });
         }
         if message.contains("untrusted workspace") {
             self.dialog = Some(Dialog::Trust { cwd: self.cwd.clone() });
+        }
+        if message.contains("timed out") {
+            self.toast(ToastKind::Error, message.clone());
         }
         self.notice = Some(message);
     }
@@ -1154,13 +1298,18 @@ impl App {
         for id in gone {
             self.store.sessions.remove(&id);
             self.drafts.remove(&id);
+            self.pending_asides.remove(&id);
             self.opened.remove(&id);
             self.existing.remove(&id);
             self.turn_live.remove(&id);
+            self.retry_started.remove(&id);
+            self.lost_sessions.remove(&id);
+            self.tool_starts.retain(|(sid, _), _| sid != &id);
         }
     }
 
     fn handle_event(&mut self, event: &Event, now: Instant) -> Vec<Action> {
+        let replaying = self.store.sessions.get(&event.session).is_some_and(|s| s.replaying);
         let mut out = self.apply_event(event, now);
         // The shown session said where it works (the server's spelling of it, a worktree): the badge is that project's.
         if matches!(event.data, EventData::SessionStatus { .. }) && self.session.as_ref() == Some(&event.session) {
@@ -1170,6 +1319,26 @@ impl App {
         if let EventData::System { text } = &event.data {
             if text.starts_with("mode: ") || text.starts_with("permission mode is now ") {
                 out.push(self.mode_call());
+            }
+        }
+        if !replaying && self.prefs.notifications && !self.terminal_focused {
+            match &event.data {
+                EventData::TurnEnd => {
+                    let body = self
+                        .store
+                        .sessions
+                        .get(&event.session)
+                        .and_then(|s| s.summary.title.as_deref())
+                        .filter(|t| !t.is_empty())
+                        .map_or_else(|| "Turn finished".into(), |t| format!("Turn finished — {t}"));
+                    out.push(Action::Notify { title: "Lykos".into(), body });
+                }
+                EventData::Request { request } => {
+                    let prefix = if request.kind == "approval" { "Approval needed" } else { "Question" };
+                    let body = if request.title.is_empty() { prefix.into() } else { format!("{prefix}: {}", request.title) };
+                    out.push(Action::Notify { title: "Lykos".into(), body });
+                }
+                _ => {}
             }
         }
         out
@@ -1182,6 +1351,14 @@ impl App {
         match data {
             EventData::TranscriptReset => {
                 self.turn_live.remove(session_id);
+                self.retry_started.remove(session_id);
+            }
+            EventData::Retry { phase, .. } if !replaying => {
+                if phase == "start" {
+                    self.retry_started.insert(session_id.to_string(), now);
+                } else {
+                    self.retry_started.remove(session_id);
+                }
             }
             EventData::SessionStatus { session } => match session.status {
                 SessionStatus::Running | SessionStatus::Waiting => {
@@ -1199,6 +1376,7 @@ impl App {
                 }
                 SessionStatus::Starting | SessionStatus::Closed => {
                     self.turn_live.remove(session_id);
+                    self.retry_started.remove(session_id);
                 }
             },
             EventData::Compaction { phase, .. } if !replaying => {
@@ -1214,6 +1392,7 @@ impl App {
                 }
             }
             EventData::MessageDelta { text, output_tokens } | EventData::ThinkingDelta { text, output_tokens } if !replaying => {
+                self.retry_started.remove(session_id);
                 if let Some(t) = self.turn_live.get_mut(session_id) {
                     if !t.settled {
                         let chars = text.chars().count() as u64;
@@ -1227,8 +1406,20 @@ impl App {
                 }
             }
             EventData::TurnEnd => {
+                self.retry_started.remove(session_id);
                 if !compacting {
                     self.turn_live.remove(session_id);
+                }
+            }
+            EventData::ToolStart { tool_id, parent_id, .. } => {
+                self.retry_started.remove(session_id);
+                if !replaying && parent_id.is_none() {
+                    self.tool_starts.insert((session_id.to_string(), tool_id.clone()), now);
+                }
+            }
+            EventData::ToolEnd { tool_id, parent_id, .. } => {
+                if parent_id.is_none() {
+                    self.tool_starts.remove(&(session_id.to_string(), tool_id.clone()));
                 }
             }
             _ => {}
@@ -1288,6 +1479,10 @@ impl App {
             if never_ran && session.status == SessionStatus::Closed {
                 let why = self.start_error.take().unwrap_or_else(|| "The session could not start".into());
                 self.toast(ToastKind::Error, why);
+                // BFR-12: a refused resume that returned a held prompt while another tab was active must not drop it.
+                if let Some(text) = self.drafts.remove(&event.session) {
+                    self.put_back(&text);
+                }
                 let next = self.tabs.close(&event.session);
                 self.tabs.forget_closed(&event.session);
                 if self.session.as_ref() == Some(&event.session) {
@@ -1396,9 +1591,40 @@ impl App {
         }
     }
 
-    pub fn on_aside(&mut self, question: String, answer: Result<String, String>) {
+    pub fn on_aside(&mut self, session: String, question: String, answer: Result<String, String>) {
         self.asides = self.asides.saturating_sub(1);
-        self.dialog = Some(Dialog::Aside { title: format!("/btw {}", first_line(&question)), answer, scroll: 0 });
+        let title = format!("/btw {}", first_line(&question));
+        let shown = self.session.as_deref() == Some(session.as_str());
+        if shown && self.dialog.is_none() {
+            self.dialog = Some(Dialog::Aside { title, answer, scroll: 0 });
+            return;
+        }
+        self.pending_asides.entry(session.clone()).or_default().push_back(PendingAside { title, answer });
+        if shown {
+            self.toast(ToastKind::Info, "/btw answer ready".into());
+        } else {
+            self.tabs.finished(&session, self.session.as_deref());
+        }
+    }
+
+    /// Opens the next held `/btw` answer for the active session, if no dialog is open.
+    pub(crate) fn flush_pending_aside(&mut self) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let Some(session) = self.session.as_deref() else { return };
+        let next = self.pending_asides.get_mut(session).and_then(VecDeque::pop_front);
+        if self.pending_asides.get(session).is_some_and(VecDeque::is_empty) {
+            self.pending_asides.remove(session);
+        }
+        if let Some(PendingAside { title, answer }) = next {
+            self.dialog = Some(Dialog::Aside { title, answer, scroll: 0 });
+        }
+    }
+
+    /// Whether `session` has a `/btw` answer waiting to be shown.
+    pub fn has_pending_aside(&self, session: &str) -> bool {
+        self.pending_asides.get(session).is_some_and(|q| !q.is_empty())
     }
 
     /// A slash command this TUI sent answered: one line is a toast, more a popup; a second answer to the same command
@@ -1566,7 +1792,7 @@ impl App {
                     return Vec::new();
                 }
                 self.reporting = text.starts_with('/').then(|| (text.split_whitespace().next().unwrap_or("").to_string(), Instant::now()));
-                vec![Action::Prompt { session, text }]
+                vec![Action::Prompt { session, text, images: Vec::new() }]
             }
             None => self.without_session(&text),
         }
@@ -1593,7 +1819,19 @@ impl App {
             }
             ("/login", false) => self.login_command(arg),
             _ => {
-                self.toast(ToastKind::Info, format!("{command} needs a conversation: send a message first"));
+                let cmds = self.current().map_or(&[][..], |s| &s.commands);
+                if !menu::is_known_command(command, cmds) {
+                    let word = command.trim_start_matches('/');
+                    let matches = menu::closest_commands(word, cmds, 3);
+                    let msg = if matches.is_empty() {
+                        format!("Unknown command {command}")
+                    } else {
+                        format!("Unknown command {command} — did you mean {}?", matches.join(", "))
+                    };
+                    self.toast(ToastKind::Warning, msg);
+                } else {
+                    self.toast(ToastKind::Info, format!("{command} needs a conversation: send a message first"));
+                }
                 Vec::new()
             }
         }
@@ -1867,6 +2105,15 @@ impl App {
 
     /// An answer to `Action::Call`.
     pub fn on_reply(&mut self, then: Then, result: Result<Value, String>) -> Vec<Action> {
+        let had_dialog = self.dialog.is_some();
+        let out = self.handle_reply(then, result);
+        if had_dialog && self.dialog.is_none() {
+            self.flush_pending_aside();
+        }
+        out
+    }
+
+    fn handle_reply(&mut self, then: Then, result: Result<Value, String>) -> Vec<Action> {
         let v = match result {
             Ok(v) => v,
             Err(e) => {
@@ -1942,6 +2189,7 @@ impl App {
             }
             Then::Started { replaces } => {
                 if let Some(old) = replaces {
+                    self.lost_sessions.remove(&old);
                     self.tabs.close(&old);
                 }
                 return self.opened_existing(v["id"].as_str().unwrap_or_default().to_string());
@@ -2072,8 +2320,11 @@ impl App {
                 }
             }
             // Never a made-up Manual with empty lists: the popup says the settings could not be read or saved.
-            Then::Permissions(_) => {
+            Then::Permissions(dir) => {
                 self.permissions_error = Some(e.to_string());
+                if self.mode.as_ref().is_some_and(|(d, _)| same_dir(d, dir)) {
+                    self.mode = self.permissions.as_ref().map(|p| (dir.clone(), p.mode.clone()));
+                }
                 self.toast(ToastKind::Error, format!("Permissions: {e}"));
             }
             Then::History | Then::Navigate(_) => {
@@ -2563,7 +2814,7 @@ impl App {
         self.command(format!("/effort {}", efforts[next]))
     }
 
-    /// `agent.cycle`: the old TUI's Shift+Tab, through the primary specialists.
+    /// `agent.cycle`: `F3` / `Shift+F3`, through the primary specialists.
     fn cycle_specialist(&mut self, direction: isize) -> Vec<Action> {
         let Some(o) = self.offered() else { return vec![self.preview_call()] };
         let names: Vec<String> = o.specialists.iter().map(|s| s.name.clone()).collect();
@@ -2577,6 +2828,23 @@ impl App {
             None => 0,
         };
         self.switch_specialist(names[next as usize].clone())
+    }
+
+    /// `lykos.mode.cycle`: `Shift+Tab`, cycling the project's permission mode (`manual -> accept-edits -> auto`).
+    /// Full access is never reached by a key: as in Claude Code, where the cycle includes the bypass mode only when
+    /// the session was started with it, it takes `/permissions`. From full access the cycle goes back to manual.
+    fn cycle_mode(&mut self) -> Vec<Action> {
+        const MODES: [&str; 3] = ["manual", "accept-edits", "auto"];
+        let Some(cur) = self.mode_now() else {
+            return if self.link == Link::Ready { vec![self.mode_call()] } else { Vec::new() };
+        };
+        let next = match MODES.iter().position(|m| *m == cur) {
+            Some(i) => MODES[(i + 1) % MODES.len()],
+            None => MODES[0],
+        };
+        let dir = self.work_dir();
+        self.mode = Some((dir, next.to_string()));
+        self.set_permission(format!("mode {next}"))
     }
 
     /// `theme.switch_mode`: the light or dark palette paired with this one.
@@ -2625,16 +2893,16 @@ impl App {
         if let Some(owner) = self.queue_owner.clone() {
             match self.store.sessions.get(&owner).map(|s| (s.summary.status, s.is_compacting())) {
                 Some((SessionStatus::Idle, false)) => {
-                    let text = self.queue.remove(0);
+                    let (text, images) = self.pop_queue(0);
                     if self.queue.is_empty() {
                         self.queue_owner = None;
                     }
-                    return vec![Action::Prompt { session: owner, text }];
+                    return vec![Action::Prompt { session: owner, text, images }];
                 }
                 // Closed: what was queued for it comes back to the prompt rather than going to another session.
                 Some((SessionStatus::Closed, _)) => {
-                    let text = self.queue.drain(..).collect::<Vec<_>>().join("
-");
+                    let text = self.queue.drain(..).collect::<Vec<_>>().join("\n");
+                    self.queue_images.clear();
                     self.queue_owner = None;
                     let now = self.editor.text().to_string();
                     self.editor.set(&if now.is_empty() { text } else { format!("{text}
@@ -2660,8 +2928,36 @@ impl App {
         if self.status() != Some(SessionStatus::Idle) || self.compacting() {
             return Vec::new();
         }
-        let text = self.queue.remove(0);
-        vec![Action::Prompt { session: id, text }]
+        let (text, images) = self.pop_queue(0);
+        vec![Action::Prompt { session: id, text, images }]
+    }
+
+    /// Removes and returns the queued prompt at `index` along with its attached clipboard images.
+    fn pop_queue(&mut self, index: usize) -> (String, Vec<PastedImage>) {
+        let text = self.queue.remove(index);
+        let images = if index < self.queue_images.len() { self.queue_images.remove(index) } else { Vec::new() };
+        (text, images)
+    }
+
+    /// Attaches an image read from the system clipboard on `prompt.paste`, or falls back to the kill register.
+    pub fn on_clipboard_image(&mut self, img: Option<ClipboardImage>) -> Vec<Action> {
+        if self.paste_for != Some((self.session.clone(), self.draft_gen)) {
+            if img.is_some() {
+                self.toast(ToastKind::Info, "Image not attached: the prompt it was pasted into was sent or left".into());
+            }
+            return Vec::new();
+        }
+        if let Some(img) = img {
+            self.editor.attach_pasted_image(&img.mime_type, img.data, img.bytes);
+            return self.refresh_menu();
+        }
+        let r = self.editor.register.clone();
+        if !r.is_empty() {
+            self.editor.insert_str(&r);
+            return self.refresh_menu();
+        }
+        self.toast(ToastKind::Info, "No image in clipboard".into());
+        Vec::new()
     }
 
     /// A paste read on Windows (`paste.rs`): the key typed just before that was its first character comes out of the
@@ -2844,6 +3140,43 @@ impl App {
         Vec::new()
     }
 
+    /// Mouse event handler that also reports whether any visible state changed (TUI-7).
+    pub fn on_mouse_changed(&mut self, m: MouseEvent, now: Instant) -> (bool, Vec<Action>) {
+        match m.kind {
+            crossterm::event::MouseEventKind::Moved => {
+                let old_hover = self.hover.clone();
+                let old_dialog = self.dialog.as_ref().and_then(dialog_selected);
+                let old_menu = self.menu.as_ref().map(|m| (m.selected, m.pinned));
+                let old_req = self.req.selected;
+                let old_skip = self.mouse_skip;
+                let actions = self.on_mouse(m, now);
+                let changed = !actions.is_empty()
+                    || self.hover != old_hover
+                    || self.dialog.as_ref().and_then(dialog_selected) != old_dialog
+                    || self.menu.as_ref().map(|m| (m.selected, m.pinned)) != old_menu
+                    || self.req.selected != old_req
+                    || self.mouse_skip != old_skip;
+                (changed, actions)
+            }
+            crossterm::event::MouseEventKind::Drag(_) | crossterm::event::MouseEventKind::Up(_)
+                if self.selection.is_none() && self.clicks.is_none() && self.dialog.is_none() =>
+            {
+                let actions = self.on_mouse(m, now);
+                let changed = !actions.is_empty() || self.selection.is_some() || self.clicks.is_some();
+                (changed, actions)
+            }
+            _ => (true, self.on_mouse(m, now)),
+        }
+    }
+
+    /// Key event handler that also reports whether any visible state changed (TUI-7).
+    pub fn on_key_changed(&mut self, key: KeyEvent, now: Instant, page: usize) -> (bool, Vec<Action>) {
+        if key.kind == KeyEventKind::Release {
+            return (false, Vec::new());
+        }
+        (true, self.on_key(key, now, page))
+    }
+
     /// Keys, as OpenCode binds them by default (`config/keybind.ts`), then the old TUI's that do not collide.
     pub fn on_key(&mut self, key: KeyEvent, now: Instant, page: usize) -> Vec<Action> {
         self.now = now;
@@ -2871,7 +3204,11 @@ impl App {
             }
         }
         if self.dialog.is_some() {
-            return self.dialog_key(&key, now, page);
+            let out = self.dialog_key(&key, now, page);
+            if self.dialog.is_none() {
+                self.flush_pending_aside();
+            }
+            return out;
         }
         // A focused terminal takes every key but the leader (`terminal-pane.tsx`).
         if self.terms.focused && self.terminal_shown() {
@@ -2911,6 +3248,9 @@ impl App {
             }
         }
         for id in self.keymap.matches(&key, false) {
+            if id == "session.interrupt" && key.code == KeyCode::Esc && key.modifiers.is_empty() {
+                return self.escape(now);
+            }
             if let Some(out) = self.run(id, now, page) {
                 return out;
             }
@@ -3013,10 +3353,15 @@ impl App {
                 }
                 self.exit_armed = Some(now);
                 let key = self.keymap.first("app.exit");
-                self.toast(ToastKind::Warning, format!("Press {key} again to exit"));
+                let msg = if self.running_sessions() > 0 {
+                    format!("Turn still running — press {key} again to exit (turn keeps running on server)")
+                } else {
+                    format!("Press {key} again to exit")
+                };
+                self.toast(ToastKind::Warning, msg);
                 return Some(Vec::new());
             }
-            "session.interrupt" => return Some(self.escape(now)),
+            "session.interrupt" => return self.interrupt_now(),
             "session.page.up" => self.on_scroll(true, page),
             "session.page.down" => self.on_scroll(false, page),
             "session.line.up" => self.on_scroll(true, 1),
@@ -3051,6 +3396,7 @@ impl App {
             "provider.connect" => return Some(self.open_list(List::Providers)),
             "app.server.restart" => return Some(self.restart_server()),
             "lykos.mode" => return Some(self.command("/mode".into())),
+            "lykos.mode.cycle" => return Some(self.cycle_mode()),
             "lykos.permissions" => return Some(self.open_permissions()),
             "lykos.output_style" => return Some(self.command("/output-style".into())),
             "lykos.codemode" => return Some(self.command("/codemode".into())),
@@ -3067,10 +3413,10 @@ impl App {
             "prompt.stash" => return Some(self.run_local(Local::Stash)),
             "prompt.stash.pop" => return Some(self.run_local(Local::StashPop)),
             "prompt.stash.list" => return Some(self.run_local(Local::StashList)),
-            // The old TUI's ctrl+v when the terminal sends the key, not a paste: the register.
+            // Read an image from the system clipboard off the UI thread; falls back to the kill register if none.
             "prompt.paste" => {
-                let r = e.register.clone();
-                e.insert_str(&r);
+                self.paste_for = Some((self.session.clone(), self.draft_gen));
+                return Some(vec![Action::PasteImage]);
             }
             // The old TUI's history keys: from anywhere in the prompt.
             "prompt.history.previous" => self.recall(-1),
@@ -3245,22 +3591,23 @@ impl App {
                     self.dialog = Some(Dialog::Queue { selected: step(selected, n, prev) });
                 } else if has("dialog.select.submit") {
                     // Steers the turn with it now.
-                    let text = self.queue.remove(selected);
+                    let (text, images) = self.pop_queue(selected);
                     self.close_if_empty(n - 1, selected);
                     return match (self.queue_owner.clone().or_else(|| self.session.clone()), self.link == Link::Ready) {
-                        (Some(session), true) => vec![Action::Prompt { session, text }],
+                        (Some(session), true) => vec![Action::Prompt { session, text, images }],
                         _ => {
                             self.queue.insert(0, text);
+                            self.queue_images.insert(0, images);
                             Vec::new()
                         }
                     };
                 } else if has("queued_prompt.undo") {
                     // Back into the prompt box.
-                    let text = self.queue.remove(selected);
+                    let (text, _) = self.pop_queue(selected);
                     self.editor.set(&text);
                     self.dialog = None;
                 } else if has("queued_prompt.delete") {
-                    self.queue.remove(selected);
+                    self.pop_queue(selected);
                     self.close_if_empty(n - 1, selected);
                 }
             }
@@ -3465,6 +3812,7 @@ impl App {
             "session.sidebar.toggle" => ("Sidebar", shown(crate::sidebar::place(self, self.side.width.get()).is_some())),
             "terminal.toggle" => ("Terminal pane", shown(self.terminal_shown())),
             "terminal.title.toggle" => ("Terminal title", on(p.terminal_title)),
+            "terminal.notifications.toggle" => ("Notifications", on(p.notifications)),
             _ => return None,
         })
     }
@@ -3593,20 +3941,32 @@ impl App {
         1 + keymap::GROUPS.len() + keymap::DEFS.len()
     }
 
-    /// Message action `action` on prompt `item`: the session finds the prompt by its text, and by how many prompts
-    /// with the same text came after it (`/__rewind`, `/__fork`).
+    /// Message action `action` on prompt `item`: Revert and Fork target the prompt by its stable `prompt_id`
+    /// (`/__rewind id:<id>`, `/__fork id:<id>`, BFR-15) so steers and automatic job-wake turns never shift the target.
     fn message_action(&mut self, item: usize, action: usize) -> Vec<Action> {
         let Some(s) = self.current() else { return Vec::new() };
         let Some(Item::User(text)) = s.items.get(item) else { return Vec::new() };
         let text = text.clone();
-        let nth = s.items[item + 1..].iter().filter(|i| matches!(i, Item::User(t) if t.trim() == text.trim())).count();
+        let prompt_id = s.prompt_id(item).map(str::to_string);
         match MESSAGE_ACTIONS.get(action).map(|a| a.0) {
-            Some("Revert") => self.command(format!("/__rewind {nth} {text}")),
+            Some("Revert") => match prompt_id {
+                Some(id) => self.command(format!("/__rewind id:{id}")),
+                None => {
+                    self.toast(ToastKind::Error, "Only user prompts can be reverted".into());
+                    Vec::new()
+                }
+            },
             Some("Copy") => {
                 self.toast(ToastKind::Success, "Copied to clipboard".into());
                 vec![Action::Copy(text)]
             }
-            Some("Fork") => self.command(format!("/__fork {nth} {text}")),
+            Some("Fork") => match prompt_id {
+                Some(id) => self.command(format!("/__fork id:{id}")),
+                None => {
+                    self.toast(ToastKind::Error, "Only user prompts can be forked".into());
+                    Vec::new()
+                }
+            },
             _ => Vec::new(),
         }
     }
@@ -3770,6 +4130,7 @@ impl App {
             Local::Images if self.editor.images().is_empty() => self.toast(ToastKind::Info, "no images attached".into()),
             Local::Images => self.dialog = Some(Dialog::Images { index: 0 }),
             Local::Editor => return vec![Action::Editor(self.editor.expanded())],
+            Local::Memory => return vec![Action::OpenFile(self.memory_file())],
             Local::Btw => self.toast(ToastKind::Info, "/btw needs a question".into()),
             Local::Help => self.dialog = Some(Dialog::Help { scroll: 0 }),
             Local::Models => return self.open_list(List::Models),
@@ -3792,7 +4153,7 @@ impl App {
     fn open_context(&mut self) -> Vec<Action> {
         self.dialog = Some(Dialog::Context { data: None, scroll: 0 });
         match (self.session.clone(), self.status()) {
-            (Some(session), Some(SessionStatus::Idle)) if self.link == Link::Ready => vec![Action::Prompt { session, text: "/context".into() }],
+            (Some(session), Some(SessionStatus::Idle)) if self.link == Link::Ready => vec![Action::Prompt { session, text: "/context".into(), images: Vec::new() }],
             _ => Vec::new(),
         }
     }
@@ -3950,6 +4311,55 @@ impl App {
         }
     }
 
+    /// Immediate interrupt (Ctrl+C or command palette): interrupts a running turn or cancels compaction on one press.
+    /// Returns `None` when nothing is running so shared keys (Ctrl+C) fall through to `prompt.clear` / `app.exit`.
+    fn interrupt_now(&mut self) -> Option<Vec<Action>> {
+        let id = self.session.clone()?;
+        if self.compacting() || self.compaction_queued() {
+            if self.cancelling_compaction.as_deref() == Some(id.as_str()) {
+                return Some(Vec::new());
+            }
+            self.cancelling_compaction = Some(id.clone());
+            self.armed = None;
+            self.exit_armed = None;
+            // The compaction's own cancel, as Esc sends it: it never stops the turn, and a failure clears the flag.
+            return Some(vec![Action::CancelCompaction { session: id }]);
+        }
+        if !matches!(self.status(), Some(SessionStatus::Running | SessionStatus::Waiting)) {
+            return None;
+        }
+        self.armed = None;
+        self.exit_armed = None;
+        Some(vec![Action::Interrupt { session: id }])
+    }
+
+    /// Open sessions in this TUI that still have a turn or compaction running.
+    pub fn running_sessions(&self) -> usize {
+        self.store
+            .sessions
+            .iter()
+            .filter(|(id, s)| {
+                (self.tabs.open.contains(id) || self.session.as_deref() == Some(id.as_str()))
+                    && (matches!(s.summary.status, SessionStatus::Running | SessionStatus::Waiting)
+                        || s.is_compacting()
+                        || s.compaction_queued)
+            })
+            .count()
+    }
+
+    /// Plain-text notice printed after leaving the terminal when quitting while a turn still runs on the server.
+    pub fn exit_running_notice(&self) -> Option<String> {
+        let n = self.running_sessions();
+        if n == 0 {
+            return None;
+        }
+        if n == 1 {
+            Some("Note: 1 turn is still running on the engine server (reopen `lykos` to watch or stop it).".into())
+        } else {
+            Some(format!("Note: {n} turns are still running on the engine server (reopen `lykos` to watch or stop them)."))
+        }
+    }
+
     fn escape(&mut self, now: Instant) -> Vec<Action> {
         let Some(id) = self.session.clone() else { return Vec::new() };
         if self.compacting() || self.compaction_queued() {
@@ -3971,8 +4381,9 @@ impl App {
         Vec::new()
     }
 
-    /// Takes the prompt out of the box, recording it in history. `None` when there is nothing to send.
-    fn take_prompt(&mut self) -> Option<String> {
+    /// Takes the prompt out of the box, recording it in history, together with any clipboard images still in it.
+    fn take_prompt(&mut self) -> Option<(String, Vec<PastedImage>)> {
+        let images = self.editor.inline_images();
         let text = self.editor.expanded().trim().to_string();
         if text.is_empty() {
             return None;
@@ -3982,11 +4393,12 @@ impl App {
         self.menu = None;
         self.notice = None;
         self.scroll = 0;
-        Some(text)
+        Some((text, images))
     }
 
     /// Enter: a command of the prompt's own runs; otherwise the prompt goes now, steering a running turn.
     fn submit(&mut self) -> Vec<Action> {
+        self.draft_gen += 1;
         let typed = self.editor.expanded();
         let trimmed = typed.trim();
         if let Some(local) = menu::local(trimmed).filter(|l| *l != Local::Btw).or_else(|| menu::bare(trimmed)) {
@@ -3996,7 +4408,20 @@ impl App {
         if trimmed == "/btw" || trimmed.starts_with("/btw ") || trimmed.starts_with("/btw\n") {
             return self.ask_aside();
         }
-        let Some(text) = self.take_prompt() else { return Vec::new() };
+        let Some((text, images)) = self.take_prompt() else {
+            if let Some((old_id, ledger_id, cwd)) = self.resumable_lost() {
+                if !self.starting && self.link == Link::Ready {
+                    self.starting = true;
+                    self.opening = true;
+                    return vec![Action::Call {
+                        method: "session.start",
+                        params: json!({ "cwd": cwd, "origin": "tui", "resume": ledger_id }),
+                        then: Then::Started { replaces: Some(old_id) },
+                    }];
+                }
+            }
+            return Vec::new();
+        };
         if self.status() == Some(SessionStatus::Closed) {
             self.session = None;
         }
@@ -4007,35 +4432,69 @@ impl App {
         self.reporting = text.starts_with('/').then(|| (text.split_whitespace().next().unwrap_or("").to_string(), Instant::now()));
         if let (Some(id), Some(SessionStatus::Idle | SessionStatus::Running | SessionStatus::Waiting)) = (self.session.clone(), self.status()) {
             if self.link == Link::Ready && !self.compacting() {
-                return vec![Action::Prompt { session: id, text }];
+                return vec![Action::Prompt { session: id, text, images }];
             }
         }
-        self.enqueue(text);
+        self.enqueue(text, images);
         self.flush()
     }
 
     /// Queues a prompt for the session shown now (or for the one about to start).
-    fn enqueue(&mut self, text: String) {
+    fn enqueue(&mut self, text: String, images: Vec<PastedImage>) {
         if self.queue.is_empty() {
             self.queue_owner = self.session.clone().filter(|_| self.status() != Some(SessionStatus::Closed));
         }
         self.queue.push(text);
+        self.queue_images.push(images);
     }
 
     /// <leader>return: the prompt waits for the turn to end, then goes as the next one.
     fn submit_queued(&mut self) -> Vec<Action> {
-        let Some(text) = self.take_prompt() else { return Vec::new() };
+        let Some((text, images)) = self.take_prompt() else {
+            if let Some((old_id, ledger_id, cwd)) = self.resumable_lost() {
+                if !self.starting && self.link == Link::Ready {
+                    self.starting = true;
+                    self.opening = true;
+                    return vec![Action::Call {
+                        method: "session.start",
+                        params: json!({ "cwd": cwd, "origin": "tui", "resume": ledger_id }),
+                        then: Then::Started { replaces: Some(old_id) },
+                    }];
+                }
+            }
+            return Vec::new();
+        };
         if let Some(out) = self.slash_here(&text) {
             return out;
         }
-        self.enqueue(text);
+        self.enqueue(text, images);
         self.flush()
     }
 
+    /// The project memory file `/memory` opens: existing `AGENTS.md` or `CLAUDE.md`, defaulting to `AGENTS.md`.
+    fn memory_file(&self) -> std::path::PathBuf {
+        let dir = std::path::PathBuf::from(self.work_dir());
+        for name in ["AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"] {
+            let p = dir.join(name);
+            if p.is_file() {
+                return p;
+            }
+        }
+        dir.join("AGENTS.md")
+    }
+
     /// A slash command that runs here and never goes to a session: `/login` opens its popup, and with no session open
-    /// none starts for a command. A skill is a prompt, and goes as one.
+    /// none starts for a command. A skill, `/init`, or a filesystem path like `/usr/bin` is a prompt and goes as one.
     fn slash_here(&mut self, text: &str) -> Option<Vec<Action>> {
-        if !text.starts_with('/') || text.starts_with("/skill:") {
+        if !text.starts_with('/') {
+            return None;
+        }
+        let first = text.split_whitespace().next().unwrap_or(text);
+        let word = &first[1..];
+        if !menu::is_command_word(word) {
+            return None;
+        }
+        if text.starts_with("/skill:") || first.eq_ignore_ascii_case("/init") {
             return None;
         }
         if let Some(provider) = text.strip_prefix("/login ").map(str::trim).filter(|p| !p.is_empty() && !p.contains(char::is_whitespace)) {
@@ -4132,6 +4591,25 @@ pub fn utc_date(secs: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+fn dialog_selected(d: &Dialog) -> Option<usize> {
+    match d {
+        Dialog::Queue { selected }
+        | Dialog::Stash { selected }
+        | Dialog::Message { selected, .. }
+        | Dialog::Palette { selected, .. }
+        | Dialog::Skills { selected, .. }
+        | Dialog::Sessions { selected, .. }
+        | Dialog::Timeline { selected, .. }
+        | Dialog::Worktrees { selected, .. }
+        | Dialog::Permissions { selected, .. }
+        | Dialog::Accounts { selected, .. }
+        | Dialog::ModelPicker { selected, .. }
+        | Dialog::List { selected, .. } => Some(*selected),
+        Dialog::Provider(f) => Some(f.focus),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4198,7 +4676,7 @@ mod tests {
         let s: String = draw(&app).cells.iter().map(|c| c.ch).collect();
         assert!(s.contains("hello") && !s.contains("starting the session") && !s.contains("queued:"), "{s}");
         assert!(app.running(), "the footer's spinner says it is starting");
-        assert_eq!(status(&mut app, 2, SessionStatus::Idle), vec![Action::Prompt { session: "s1".into(), text: "hello".into() }]);
+        assert_eq!(status(&mut app, 2, SessionStatus::Idle), vec![Action::Prompt { session: "s1".into(), text: "hello".into(), images: Vec::new() }]);
         assert!(app.queue.is_empty());
     }
 
@@ -4303,7 +4781,7 @@ mod tests {
     fn a_failed_prompt_puts_its_text_back_ahead_of_what_was_typed_since() {
         let mut app = idle();
         typed(&mut app, "first");
-        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Prompt { session: "s1".into(), text: "first".into() }]);
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Prompt { session: "s1".into(), text: "first".into(), images: Vec::new() }]);
         typed(&mut app, "second");
         app.failed("Closed".into(), Some("first".into()));
         assert_eq!(app.editor.text(), "first\nsecond");
@@ -4423,7 +4901,7 @@ mod tests {
         assert_eq!(app.queue, ["for s1"]);
         app.started("s2".into());
         assert_eq!(status_of(&mut app, "s2", 1, SessionStatus::Idle), vec![], "the shown tab never takes another's queue");
-        assert_eq!(status_of(&mut app, "s1", 3, SessionStatus::Idle), vec![Action::Prompt { session: "s1".into(), text: "for s1".into() }]);
+        assert_eq!(status_of(&mut app, "s1", 3, SessionStatus::Idle), vec![Action::Prompt { session: "s1".into(), text: "for s1".into(), images: Vec::new() }]);
         assert!(app.queue.is_empty() && app.queue_owner.is_none());
     }
 
@@ -4444,7 +4922,7 @@ mod tests {
         let mut app = idle();
         status(&mut app, 2, SessionStatus::Running);
         typed(&mut app, "steer");
-        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Prompt { session: "s1".into(), text: "steer".into() }]);
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Prompt { session: "s1".into(), text: "steer".into(), images: Vec::new() }]);
         typed(&mut app, "later");
         press(&mut app, ctrl('x'));
         assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![]);
@@ -4452,7 +4930,7 @@ mod tests {
         press(&mut app, ctrl('x'));
         press(&mut app, key(KeyCode::Enter));
         assert_eq!(app.queue, ["later", "after"]);
-        assert_eq!(status(&mut app, 3, SessionStatus::Idle), vec![Action::Prompt { session: "s1".into(), text: "later".into() }]);
+        assert_eq!(status(&mut app, 3, SessionStatus::Idle), vec![Action::Prompt { session: "s1".into(), text: "later".into(), images: Vec::new() }]);
         // The queue dialog: ctrl+u puts one back in the box.
         press(&mut app, ctrl('x'));
         press(&mut app, key(KeyCode::Char('q')));
@@ -4532,7 +5010,7 @@ mod tests {
         assert_eq!(app.notice, None);
         typed(&mut app, "hi");
         assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![], "return no longer submits");
-        assert_eq!(press(&mut app, ctrl('s')), vec![Action::Prompt { session: "s1".into(), text: "hi".into() }]);
+        assert_eq!(press(&mut app, ctrl('s')), vec![Action::Prompt { session: "s1".into(), text: "hi".into(), images: Vec::new() }]);
         assert_eq!(press(&mut app, ctrl('c')), vec![], "exit unbound: ctrl+c on an empty prompt does nothing");
         assert_eq!(press(&mut app, key(KeyCode::F(4))), vec![Action::Editor(String::new())]);
         press(&mut app, ctrl('q'));
@@ -4654,10 +5132,54 @@ mod tests {
         assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Aside { session: "s1".into(), text: "why?".into() }]);
         assert_eq!(app.asides, 1);
         assert!(app.animating(), "the footer spins while it waits");
-        app.on_aside("why?".into(), Ok("because".into()));
+        app.on_aside("s1".into(), "why?".into(), Ok("because".into()));
         assert_eq!(press(&mut app, key(KeyCode::Char('c'))), vec![Action::Copy("because".into())]);
         press(&mut app, key(KeyCode::Esc));
         assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn btw_answer_does_not_replace_open_dialog_and_shows_when_it_closes() {
+        let mut app = idle();
+        typed(&mut app, "/btw why?");
+        press(&mut app, key(KeyCode::Enter));
+        let purpose = Purpose::Rename { id: "s1".into(), cwd: "/w".into(), all: None };
+        app.dialog = Some(Dialog::Input { title: "Rename session".into(), text: "half-typed".into(), purpose: purpose.clone() });
+        app.on_aside("s1".into(), "why?".into(), Ok("because".into()));
+        assert_eq!(
+            app.dialog,
+            Some(Dialog::Input { title: "Rename session".into(), text: "half-typed".into(), purpose }),
+            "open form dialog and typed text must stay intact"
+        );
+        assert_eq!(said(&app), Some("/btw answer ready"));
+        press(&mut app, key(KeyCode::Esc));
+        assert_eq!(
+            app.dialog,
+            Some(Dialog::Aside { title: "/btw why?".into(), answer: Ok("because".into()), scroll: 0 }),
+            "held aside answer opens once the dialog closes"
+        );
+    }
+
+    #[test]
+    fn btw_answer_for_background_session_waits_for_tab_switch() {
+        let mut app = idle();
+        typed(&mut app, "/btw from s1?");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Aside { session: "s1".into(), text: "from s1?".into() }]);
+        // Open and switch to a second tab s2.
+        app.started("s2".into());
+        assert_eq!(app.session.as_deref(), Some("s2"));
+        // Answer for s1 arrives while viewing s2.
+        app.on_aside("s1".into(), "from s1?".into(), Ok("for s1".into()));
+        assert!(app.dialog.is_none(), "background aside must not pop over current tab");
+        assert!(app.tabs.unread.contains("s1"), "background tab must be marked unread");
+        // Switch back to s1 (Alt+Up cycles to previous tab).
+        press(&mut app, KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+        assert_eq!(app.session.as_deref(), Some("s1"));
+        assert_eq!(
+            app.dialog,
+            Some(Dialog::Aside { title: "/btw from s1?".into(), answer: Ok("for s1".into()), scroll: 0 }),
+            "held aside opens when switching to its tab"
+        );
     }
 
     #[test]
@@ -4745,12 +5267,12 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_t_cycles_effort_shift_tab_the_specialist_and_f2_the_recent_models() {
+    fn ctrl_t_cycles_effort_f3_the_specialist_and_f2_the_recent_models() {
         let mut app = with_options();
         assert_eq!(sent(&press(&mut app, ctrl('t'))), ["/effort high"]);
         assert_eq!(sent(&press(&mut app, ctrl('t'))), ["/effort off"], "past the last, the first");
-        assert_eq!(sent(&press(&mut app, KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))), ["/specialist plan"]);
-        assert_eq!(sent(&press(&mut app, KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))), ["/specialist build"]);
+        assert_eq!(sent(&press(&mut app, key(KeyCode::F(3)))), ["/specialist plan"]);
+        assert_eq!(sent(&press(&mut app, key(KeyCode::F(3)))), ["/specialist build"]);
         assert!(press(&mut app, key(KeyCode::F(2))).is_empty(), "no recent models, nothing to cycle");
         app.prefs.recent = vec!["p/a".into(), "q/c".into(), "gone/x".into()];
         assert_eq!(sent(&press(&mut app, key(KeyCode::F(2)))), ["/model q/c"], "a model no longer listed is skipped");
@@ -5214,6 +5736,35 @@ mod tests {
         assert!(app.toasts.iter().any(|t| t.text.contains("unknown model")));
     }
 
+    #[test]
+    fn a_refused_resume_returns_the_typed_prompt_to_the_composer_with_the_reason() {
+        // Active tab case: opened from the list (Idle), prompt triggers Starting, refusal sends System + PromptSet + Closed.
+        let mut app = App::new("/w".into());
+        app.connected();
+        event(&mut app, "s1", 1, summary("s1", Some("L1"), SessionStatus::Idle));
+        app.started("s1".into());
+        event(&mut app, "s1", 2, summary("s1", Some("L1"), SessionStatus::Starting));
+        event(&mut app, "s1", 3, EventData::System { text: "the session could not start: claimed elsewhere".into() });
+        event(&mut app, "s1", 4, EventData::PromptSet { text: "keep this long prompt".into() });
+        event(&mut app, "s1", 5, summary("s1", Some("L1"), SessionStatus::Closed));
+        assert_eq!(app.editor.text(), "keep this long prompt");
+        assert!(app.toasts.iter().any(|t| t.text.contains("claimed elsewhere")));
+
+        // Background tab case: user switched to s2 while s1 was starting; s1's refused prompt still lands in the composer.
+        let mut bg = App::new("/w".into());
+        bg.connected();
+        event(&mut bg, "s1", 1, summary("s1", Some("L1"), SessionStatus::Idle));
+        bg.started("s1".into());
+        event(&mut bg, "s2", 1, summary("s2", Some("L2"), SessionStatus::Idle));
+        bg.started("s2".into());
+        event(&mut bg, "s1", 2, summary("s1", Some("L1"), SessionStatus::Starting));
+        event(&mut bg, "s1", 3, EventData::System { text: "the session could not start: claimed elsewhere".into() });
+        event(&mut bg, "s1", 4, EventData::PromptSet { text: "background prompt".into() });
+        event(&mut bg, "s1", 5, summary("s1", Some("L1"), SessionStatus::Closed));
+        assert_eq!(bg.editor.text(), "background prompt");
+        assert!(bg.toasts.iter().any(|t| t.text.contains("claimed elsewhere")));
+    }
+
     /// A session's status as the server sends it: in `cwd`, as the server spelled it.
     fn status_in(app: &mut App, id: &str, seq: u64, status: SessionStatus, cwd: &str) -> Vec<Action> {
         let mut data = summary(id, Some("L1"), status);
@@ -5241,7 +5792,7 @@ mod tests {
     #[test]
     fn a_reset_drops_where_the_timeline_jumped() {
         let mut app = idle();
-        event(&mut app, "s1", 2, EventData::MessageUser { text: "first prompt".into() });
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "first prompt".into(), prompt_id: None });
         event(&mut app, "s1", 3, EventData::MessageDelta { text: "answer".into(), output_tokens: None });
         app.jumped.set(Some(7));
         app.jump.set(Some(0));
@@ -5545,7 +6096,7 @@ mod tests {
         let mut app = idle();
         let mut seq = 2;
         for i in 0..n {
-            event(&mut app, "s1", seq, EventData::MessageUser { text: format!("prompt {i}") });
+            event(&mut app, "s1", seq, EventData::MessageUser { text: format!("prompt {i}"), prompt_id: None });
             event(&mut app, "s1", seq + 1, EventData::MessageDelta { text: format!("answer {i}"), output_tokens: None });
             event(&mut app, "s1", seq + 2, EventData::MessageEnd { model: None, duration_ms: None });
             seq += 3;
@@ -5569,7 +6120,7 @@ mod tests {
         event(&mut app, "s1", 32, EventData::TurnEnd);
         assert!(app.scroll > 0);
         // A new prompt is a new block: it brings the end back.
-        event(&mut app, "s1", 33, EventData::MessageUser { text: "next".into() });
+        event(&mut app, "s1", 33, EventData::MessageUser { text: "next".into(), prompt_id: None });
         assert_eq!(app.scroll_now(), 0);
         event(&mut app, "s1", 34, EventData::MessageDelta { text: "an answer".into(), output_tokens: None });
         // More text for the reply already open keeps the place being read.
@@ -5610,7 +6161,7 @@ mod tests {
         let now = Instant::now();
         assert_eq!(app.run("messages.copy", now, 10).unwrap(), Vec::new());
         assert_eq!(said(&app), Some("No assistant messages found"));
-        event(&mut app, "s1", 2, EventData::MessageUser { text: "hi".into() });
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "hi".into(), prompt_id: None });
         event(&mut app, "s1", 3, EventData::MessageDelta { text: "  hello  ".into(), output_tokens: None });
         assert_eq!(app.run("messages.copy", now, 10).unwrap(), vec![Action::Copy("hello".into())]);
         assert_eq!(said(&app), Some("Message copied to clipboard!"));
@@ -5641,7 +6192,7 @@ mod tests {
     #[test]
     fn an_answer_is_drawn_as_markdown_and_a_click_on_its_link_opens_it() {
         let mut app = idle();
-        event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into() });
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into(), prompt_id: None });
         event(&mut app, "s1", 3, EventData::MessageDelta { text: "## Done\nsee **the** [docs](https://example.com) now".into(), output_tokens: None });
         let s: String = draw(&app).cells.iter().map(|c| c.ch).collect();
         assert!(s.contains("Done") && !s.contains("## Done") && s.contains("see the docs now"), "{s}");
@@ -5672,9 +6223,9 @@ mod tests {
     #[test]
     fn a_double_click_or_ctrl_click_on_a_prompt_opens_its_message_actions() {
         let mut app = idle();
-        event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into() });
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into(), prompt_id: Some("p_1".into()) });
         event(&mut app, "s1", 3, EventData::MessageDelta { text: "done".into(), output_tokens: None });
-        event(&mut app, "s1", 4, EventData::MessageUser { text: "go".into() });
+        event(&mut app, "s1", 4, EventData::MessageUser { text: "go".into(), prompt_id: Some("p_2".into()) });
         draw(&app);
         let lay = app.laid.borrow().clone().unwrap();
         let f = app.frame.get().unwrap();
@@ -5690,20 +6241,37 @@ mod tests {
         assert_eq!(app.dialog, Some(Dialog::Message { item: 0, selected: 0 }));
         let s: String = draw(&app).cells.iter().map(|c| c.ch).collect();
         assert!(s.contains("Message actions") && s.contains("Revert") && s.contains("Copy") && s.contains("Fork"), "{s}");
-        // Revert names the prompt by its text and the one alike after it.
-        assert_eq!(sent(&press(&mut app, key(KeyCode::Enter))), ["/__rewind 1 go"]);
+        // BFR-15: Revert and Fork target the prompt by its stable id, not by text + count.
+        assert_eq!(sent(&press(&mut app, key(KeyCode::Enter))), ["/__rewind id:p_1"]);
         app.on_mouse(MouseEvent { modifiers: KeyModifiers::CONTROL, ..at }, t + Duration::from_secs(5));
         press(&mut app, key(KeyCode::Down));
         assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Copy("go".into())]);
         app.on_mouse(MouseEvent { modifiers: KeyModifiers::CONTROL, ..at }, t + Duration::from_secs(9));
         press(&mut app, key(KeyCode::Up));
-        assert_eq!(sent(&press(&mut app, key(KeyCode::Enter))), ["/__fork 1 go"]);
+        assert_eq!(sent(&press(&mut app, key(KeyCode::Enter))), ["/__fork id:p_1"]);
+    }
+
+    #[test]
+    fn bfr15_revert_and_fork_use_stable_prompt_id_and_ignore_steers_and_job_wakes() {
+        let mut app = idle();
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "continue".into(), prompt_id: Some("p_first".into()) });
+        event(&mut app, "s1", 3, EventData::MessageUser { text: "continue".into(), prompt_id: None }); // steer
+        event(&mut app, "s1", 4, EventData::MessageUser { text: "job exited".into(), prompt_id: None }); // job-wake
+        event(&mut app, "s1", 5, EventData::MessageUser { text: "continue".into(), prompt_id: Some("p_second".into()) });
+        // Reverting the second prompt targets p_second even though a steer had the same text.
+        assert_eq!(sent(&app.message_action(3, 0)), ["/__rewind id:p_second"]);
+        // Forking the first prompt targets p_first.
+        assert_eq!(sent(&app.message_action(0, 2)), ["/__fork id:p_first"]);
+        // Steer and job-wake items (prompt_id: None) refuse Revert and Fork, while Copy still works.
+        assert!(sent(&app.message_action(1, 0)).is_empty());
+        assert!(sent(&app.message_action(2, 2)).is_empty());
+        assert_eq!(app.message_action(1, 1), vec![Action::Copy("continue".into())]);
     }
 
     #[test]
     fn a_click_opens_a_group_and_a_drag_selects_and_copies() {
         let mut app = idle();
-        event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into() });
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into(), prompt_id: None });
         event(&mut app, "s1", 3, EventData::ToolStart { tool_id: "t1".into(), name: "bash".into(), summary: "ls".into(), args: Value::Null, parent_id: None });
         event(&mut app, "s1", 4, EventData::ToolEnd { tool_id: "t1".into(), name: "bash".into(), ok: true, preview: None, diff: None, parent_id: None, duration_ms: None });
         event(&mut app, "s1", 5, EventData::MessageDelta { text: "done here".into(), output_tokens: None });
@@ -5747,7 +6315,7 @@ mod tests {
         let mut app = idle();
         app.prefs.verbosity = crate::transcript::Verbosity::Medium;
         let out = (1..=8).map(|n| format!("out-{n}")).collect::<Vec<_>>().join("\n");
-        event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into() });
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into(), prompt_id: None });
         event(&mut app, "s1", 3, EventData::ToolStart { tool_id: "t1".into(), name: "bash".into(), summary: "seq 8".into(), args: Value::Null, parent_id: None });
         event(&mut app, "s1", 4, EventData::ToolEnd { tool_id: "t1".into(), name: "bash".into(), ok: true, preview: Some(out), diff: None, parent_id: None, duration_ms: None });
         event(&mut app, "s1", 5, EventData::MessageDelta { text: "done".into(), output_tokens: None });
@@ -5779,9 +6347,9 @@ mod tests {
     #[test]
     fn the_timeline_jumps_to_a_prompt_and_copy_export_and_the_worktrees_ask_the_server() {
         let mut app = idle();
-        event(&mut app, "s1", 2, EventData::MessageUser { text: "first prompt".into() });
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "first prompt".into(), prompt_id: None });
         event(&mut app, "s1", 3, EventData::MessageDelta { text: "answer".into(), output_tokens: None });
-        event(&mut app, "s1", 4, EventData::MessageUser { text: "second prompt".into() });
+        event(&mut app, "s1", 4, EventData::MessageUser { text: "second prompt".into(), prompt_id: None });
         press(&mut app, ctrl('x'));
         press(&mut app, key(KeyCode::Char('g')));
         let titles: Vec<String> = app.timeline_rows("").into_iter().map(|r| r.title).collect();
@@ -6046,7 +6614,7 @@ two
             from: None,
             data: EventData::Compaction { phase: "end".into(), aborted: true, error: None, summary: None },
         });
-        assert_eq!(flushed, vec![Action::Prompt { session: "s1".into(), text: "next task".into() }]);
+        assert_eq!(flushed, vec![Action::Prompt { session: "s1".into(), text: "next task".into(), images: Vec::new() }]);
         assert!(!app.running());
     }
 
@@ -6085,5 +6653,270 @@ two
         // Now Esc arms turn interrupt as usual.
         assert_eq!(app.on_key(key(KeyCode::Esc), t + Duration::from_millis(100), 10), vec![]);
         assert!(app.armed.is_some());
+    }
+
+    #[test]
+    fn ctrl_c_on_a_compaction_sends_its_cancel_and_can_resend_it_after_a_failure() {
+        let mut app = idle();
+        app.on_event(&Event {
+            event: "e".into(),
+            session: "s1".into(),
+            seq: 2,
+            from: None,
+            data: EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None },
+        });
+        let cancel = vec![Action::CancelCompaction { session: "s1".into() }];
+        assert_eq!(press(&mut app, ctrl('c')), cancel, "the compaction's cancel, never a turn interrupt");
+        assert_eq!(press(&mut app, ctrl('c')), vec![], "sent once");
+        app.cancel_failed("s1", "connection lost".into());
+        assert_eq!(press(&mut app, ctrl('c')), cancel, "a failed cancel can be sent again");
+    }
+
+    #[test]
+    fn ctrl_c_interrupts_running_turn_before_clearing_or_quitting() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        // Even with typed text in the composer, Ctrl+C interrupts the running turn immediately.
+        typed(&mut app, "draft");
+        assert_eq!(press(&mut app, ctrl('c')), vec![Action::Interrupt { session: "s1".into() }]);
+        assert!(app.exit_armed.is_none(), "Ctrl+C while running must not arm exit");
+        assert_eq!(app.editor.text(), "draft", "interrupting preserves draft text");
+
+        // With an empty composer while running, Ctrl+C still interrupts rather than arming exit or quitting.
+        app.editor.set("");
+        assert_eq!(press(&mut app, ctrl('c')), vec![Action::Interrupt { session: "s1".into() }]);
+        assert!(app.exit_armed.is_none());
+
+        // Quitting via Ctrl+D while a turn runs warns in the toast and surfaces an exit notice.
+        assert_eq!(press(&mut app, ctrl('d')), vec![]);
+        assert!(app.exit_armed.is_some());
+        assert!(
+            app.toasts.last().is_some_and(|t| t.text.contains("Turn still running") && t.text.contains("keeps running on server")),
+            "expected running-turn warning toast, got {:?}",
+            app.toasts.last()
+        );
+        assert!(app.exit_running_notice().is_some_and(|n| n.contains("1 turn is still running")));
+        assert_eq!(press(&mut app, ctrl('d')), vec![Action::Quit]);
+
+        // Once idle, Ctrl+C clears the composer, then arms exit, then quits with no running-turn notice.
+        app.exit_armed = None;
+        status(&mut app, 3, SessionStatus::Idle);
+        assert!(app.exit_running_notice().is_none());
+        typed(&mut app, "draft");
+        assert_eq!(press(&mut app, ctrl('c')), vec![]);
+        assert_eq!(app.editor.text(), "");
+        assert!(app.exit_armed.is_none());
+        assert_eq!(press(&mut app, ctrl('c')), vec![]);
+        assert!(app.exit_armed.is_some());
+        assert_eq!(press(&mut app, ctrl('c')), vec![Action::Quit]);
+    }
+
+    #[test]
+    fn shift_tab_cycles_permission_mode_and_f3_cycles_specialist() {
+        let mut app = with_options();
+        app.on_reply(Then::Mode("/w".into()), Ok(json!({ "mode": "manual" })));
+        let shift_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
+
+        let out = press(&mut app, shift_tab);
+        assert_eq!(app.mode_now(), Some("accept-edits"));
+        assert!(matches!(&out[..], [Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode accept-edits"));
+
+        let out = press(&mut app, shift_tab);
+        assert_eq!(app.mode_now(), Some("auto"));
+        assert!(matches!(&out[..], [Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode auto"));
+
+        let out = press(&mut app, shift_tab);
+        assert_eq!(app.mode_now(), Some("manual"), "full access is never reached by Shift+Tab");
+        assert!(matches!(&out[..], [Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode manual"));
+
+        app.on_reply(Then::Mode("/w".into()), Ok(json!({ "mode": "full-access" })));
+        press(&mut app, shift_tab);
+        assert_eq!(app.mode_now(), Some("manual"), "from full access the cycle goes back to manual");
+
+        // Specialist cycling is now on F3 / Shift+F3.
+        assert_eq!(sent(&press(&mut app, key(KeyCode::F(3)))), ["/specialist plan"]);
+        assert_eq!(sent(&press(&mut app, KeyEvent::new(KeyCode::F(3), KeyModifiers::SHIFT))), ["/specialist build"]);
+    }
+
+    #[test]
+    fn server_restart_reports_lost_turn_and_offers_one_key_resume() {
+        let mut app = two_tabs();
+        // Switch to s1 so s1 is the active tab with a running turn (ledger L1); s2 is background idle (ledger L2).
+        app.activate("s1".into());
+        session_event(&mut app, "s1", 2, SessionStatus::Running, "L1", "first");
+        assert_eq!(app.status(), Some(SessionStatus::Running));
+        assert!(app.running());
+
+        // Same-server reconnect (new_server = false) must NOT close open tabs.
+        app.reconnected(false, &["s1".into(), "s2".into()]);
+        assert_eq!(app.status(), Some(SessionStatus::Running));
+        assert!(app.running());
+
+        // Reconnect to a new server instance that has no live sessions.
+        app.reconnected(true, &[]);
+
+        // Active tab s1 is closed, reports the lost running turn in its transcript, and stops spinning.
+        assert_eq!(app.status(), Some(SessionStatus::Closed));
+        assert!(!app.running());
+        assert!(app.toasts.iter().any(|t| t.kind == ToastKind::Error && t.text.contains("running turn was lost")));
+        let s1_sys: Vec<&str> = app.store.sessions["s1"]
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::System(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            s1_sys.iter().any(|t| t.contains("restarted") && t.contains("running turn was lost") && t.contains("Enter to resume")),
+            "expected lost-turn notice in s1 transcript, got {s1_sys:?}"
+        );
+
+        // Background tab s2 is also closed and reports its session ended.
+        assert_eq!(app.store.sessions["s2"].summary.status, SessionStatus::Closed);
+        let s2_sys: Vec<&str> = app.store.sessions["s2"]
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::System(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            s2_sys.iter().any(|t| t.contains("restarted") && t.contains("Enter to resume")),
+            "expected session-ended notice in s2 transcript, got {s2_sys:?}"
+        );
+
+        // One Enter keypress on s1 resumes L1 and replaces the dead tab.
+        let out = press(&mut app, key(KeyCode::Enter));
+        assert_eq!(
+            calls(&out),
+            [("session.start", json!({ "cwd": "/w", "origin": "tui", "resume": "L1" }))]
+        );
+        assert!(matches!(
+            &out[..],
+            [Action::Call { then: Then::Started { replaces: Some(old) }, .. }] if old == "s1"
+        ));
+
+        // When the resumed session answers, it replaces s1 in the tab bar and clears lost_sessions.
+        app.on_reply(Then::Started { replaces: Some("s1".into()) }, Ok(json!({ "id": "s3" })));
+        assert_eq!(app.session.as_deref(), Some("s3"));
+        assert!(!app.tabs.open.iter().any(|t| t == "s1"));
+        assert!(app.resumable_lost().is_none());
+    }
+
+    #[test]
+    fn paste_key_reads_clipboard_image_and_sends_it_with_prompt() {
+        let mut app = idle();
+        assert_eq!(press(&mut app, ctrl('v')), vec![Action::PasteImage]);
+        let png = ClipboardImage { mime_type: "image/png".into(), data: "iVBORw0KGgo=".into(), bytes: 8 };
+        app.on_clipboard_image(Some(png));
+        assert_eq!(app.editor.images().len(), 1);
+        typed(&mut app, "describe this");
+        let sent = press(&mut app, key(KeyCode::Enter));
+        assert_eq!(
+            sent,
+            vec![Action::Prompt {
+                session: "s1".into(),
+                text: "[Image 1] describe this".into(),
+                images: vec![PastedImage { name: "clipboard image 1".into(), mime_type: "image/png".into(), data: "iVBORw0KGgo=".into() }],
+            }]
+        );
+        // When the clipboard holds no image, fall back to the kill register if non-empty.
+        app.editor.register = "killed".into();
+        assert_eq!(press(&mut app, ctrl('v')), vec![Action::PasteImage]);
+        app.on_clipboard_image(None);
+        assert_eq!(app.editor.text(), "killed");
+    }
+
+    #[test]
+    fn a_clipboard_image_that_comes_back_after_its_draft_was_sent_is_not_attached_to_the_next() {
+        let mut app = idle();
+        typed(&mut app, "first");
+        assert_eq!(press(&mut app, ctrl('v')), vec![Action::PasteImage]);
+        assert!(matches!(&press(&mut app, key(KeyCode::Enter))[..], [Action::Prompt { images, .. }] if images.is_empty()));
+        typed(&mut app, "second");
+        let png = ClipboardImage { mime_type: "image/png".into(), data: "iVBORw0KGgo=".into(), bytes: 8 };
+        app.on_clipboard_image(Some(png));
+        assert!(app.editor.images().is_empty(), "the image was asked for the sent draft");
+        assert!(app.toasts.last().is_some_and(|t| t.text.contains("Image not attached")));
+    }
+
+    #[test]
+    fn notifications_fire_only_when_unfocused_and_enabled() {
+        let mut app = idle();
+        assert!(app.prefs.notifications, "notifications are on by default");
+        assert!(app.terminal_focused, "starts focused");
+
+        let turn_end = Event { event: "e".into(), session: "s1".into(), seq: 2, from: None, data: EventData::TurnEnd };
+        let req = Event {
+            event: "e".into(),
+            session: "s1".into(),
+            seq: 3,
+            from: None,
+            data: EventData::Request {
+                request: lykos_client::RequestData {
+                    request_id: "r1".into(),
+                    kind: "approval".into(),
+                    title: "bash: rm -rf tmp".into(),
+                    detail: String::new(),
+                    body: None,
+                    patch: None,
+                    options: Vec::new(),
+                    assumption: None,
+                    secret: false,
+                },
+            },
+        };
+
+        // Focused: no notifications.
+        assert!(!app.on_event(&turn_end).iter().any(|a| matches!(a, Action::Notify { .. })));
+        assert!(!app.on_event(&req).iter().any(|a| matches!(a, Action::Notify { .. })));
+
+        // Unfocused: both turn end and waiting approval notify.
+        app.terminal_focused = false;
+        let a1 = app.on_event(&Event { seq: 4, ..turn_end.clone() });
+        assert!(a1.iter().any(|a| matches!(a, Action::Notify { title, body } if title == "Lykos" && body.contains("Turn finished"))), "{a1:?}");
+        let a2 = app.on_event(&Event { seq: 5, ..req.clone() });
+        assert!(a2.iter().any(|a| matches!(a, Action::Notify { title, body } if title == "Lykos" && body.contains("Approval needed: bash: rm -rf tmp"))), "{a2:?}");
+
+        // Toggle setting off: no notifications even when unfocused.
+        app.run_view("terminal.notifications.toggle");
+        assert!(!app.prefs.notifications);
+        assert_eq!(app.setting("terminal.notifications.toggle"), Some(("Notifications", "off".into())));
+        assert!(!app.on_event(&Event { seq: 6, ..turn_end }).iter().any(|a| matches!(a, Action::Notify { .. })));
+    }
+
+    #[test]
+    fn gap19_unknown_command_clear_memory_and_paths() {
+        // Without a session: unknown /word shows closest matches and does not start a session.
+        let mut app = App::new("/w".into());
+        app.link = Link::Ready;
+        typed(&mut app, "/modle");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![], "unknown command must not start a session");
+        assert!(
+            app.toasts.iter().any(|t| t.text.contains("Unknown command /modle") && t.text.contains("/model")),
+            "expected Unknown command with /model suggestion, got {:?}",
+            app.toasts
+        );
+
+        // A filesystem path like /usr/bin IS sent as a prompt (starts a session when none is open).
+        typed(&mut app, "/usr/bin is missing");
+        assert!(
+            press(&mut app, key(KeyCode::Enter)).iter().any(|a| matches!(a, Action::Start { .. })),
+            "a path like /usr/bin must go to the model, not be rejected as a command"
+        );
+
+        // /clear aliases /new; /memory opens the project memory file in the editor.
+        let mut app = idle();
+        typed(&mut app, "/memory");
+        let actions = press(&mut app, key(KeyCode::Enter));
+        assert!(
+            actions.iter().any(|a| matches!(a, Action::OpenFile(p) if p.ends_with("AGENTS.md"))),
+            "/memory should open AGENTS.md: {actions:?}"
+        );
+        typed(&mut app, "/clear");
+        let clear_actions = press(&mut app, key(KeyCode::Enter));
+        assert!(clear_actions.is_empty() && app.session.is_none(), "/clear starts a new session like /new");
     }
 }

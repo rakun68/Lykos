@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { Ledger } from "./ledger.js";
-import { liveSnapshotPath, readLiveSnapshot, readTodayRollup, writeLiveSnapshot, type LiveSnapshot } from "./live.js";
+import { liveSnapshotPath, readLiveSnapshot, readRunningSessionsSpendToday, readTodayRollup, writeLiveSnapshot, type LiveSnapshot } from "./live.js";
 
 function tempLedgerPath(): string {
   const dir = mkdtempSync(join(tmpdir(), "lykos-live-"));
@@ -97,5 +97,28 @@ describe("atomic write (D15)", () => {
     writeFileSync(join(target, "keep"), "x");
     assert.throws(() => writeLiveSnapshot(path, { sessionId: "s1" } as LiveSnapshot));
     assert.deepEqual(readdirSync(join(target, "..")), ["live.json"]);
+  });
+
+  it("reads only today's sessions when their ids carry their creation time", () => {
+    const path = tempLedgerPath();
+    const now = new Date("2026-12-16T12:00:00.000Z");
+    const v7 = (at: Date, tail: string): string => {
+      const hex = at.getTime().toString(16).padStart(12, "0");
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-7000-8000-${tail}`;
+    };
+    const open = (id: string, costUsd: number): void =>
+      writeLiveSnapshot(path, {
+        schemaVersion: 1,
+        sessionId: id,
+        startedUtc: now.toISOString(),
+        heartbeatUtc: now.toISOString(),
+        endedUtc: null,
+        totals: { costUsd, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 1 },
+      } as LiveSnapshot);
+    open(v7(new Date("2026-12-16T08:00:00.000Z"), "000000000001"), 1);
+    open("3f1c2b9a-1d2e-4f3a-9b8c-000000000002", 2); // a v4 id says nothing of its time: it is read
+    // Made yesterday, by its id: never read, so not counted, whatever its file says.
+    open(v7(new Date("2026-12-15T23:59:59.000Z"), "000000000003"), 4);
+    assert.deepEqual(readRunningSessionsSpendToday(path, { now }), { spentUsd: 3, sessions: 2 });
   });
 });

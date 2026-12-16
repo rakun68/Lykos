@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { TranscriptRecord } from "../session/replay.js";
 import type { EventData } from "./protocol.js";
-import { TranscriptEvents } from "./transcript-events.js";
+import { emitBranch, TranscriptEvents } from "./transcript-events.js";
 
 const at = { ts_utc: "2026-12-07T00:00:00.000Z", turn_index: 0 };
 
@@ -43,6 +43,41 @@ describe("PR 88 audit: an archived reply keeps its model and time (findings 38, 
       { type: "compaction", phase: "end", aborted: true },
       { type: "compaction", phase: "start" },
       { type: "compaction", phase: "end", error: "Compaction did not finish" },
+    ]);
+  });
+
+  it("BFR-15: carries promptId on human user_message events, never on steers or automatic job-wake turns", () => {
+    const out: EventData[] = [];
+    const events = new TranscriptEvents((d) => out.push(d));
+    events.record({ ...at, kind: "user_message", text: "continue", id: "p_1" } as TranscriptRecord);
+    events.record({ ...at, kind: "steer", text: "continue", mode: "steer" } as TranscriptRecord);
+    events.record({ ...at, kind: "user_message", text: "job exited", automatic: true } as TranscriptRecord);
+    events.record({ ...at, kind: "user_message", text: "continue", id: "p_2" } as TranscriptRecord);
+    assert.deepEqual(out, [
+      { type: "message.user", text: "continue", promptId: "p_1" },
+      { type: "message.user", text: "continue" },
+      { type: "message.user", text: "job exited" },
+      { type: "message.user", text: "continue", promptId: "p_2" },
+    ]);
+  });
+
+  it("BFR-15: emitBranch assigns deterministic turn:<n> fallback promptIds for legacy transcripts without stored id", () => {
+    const out: EventData[] = [];
+    const branch: TranscriptRecord[] = [
+      { ...at, kind: "user_message", text: "continue" } as TranscriptRecord,
+      { ...at, kind: "turn_start", turn: 0 } as TranscriptRecord,
+      { ...at, kind: "steer", text: "continue", mode: "steer" } as TranscriptRecord,
+      { ...at, kind: "user_message", text: "job exited", automatic: true } as TranscriptRecord,
+      { ...at, kind: "turn_start", turn: 1 } as TranscriptRecord,
+      { ...at, kind: "user_message", text: "continue" } as TranscriptRecord,
+      { ...at, kind: "turn_start", turn: 2 } as TranscriptRecord,
+    ];
+    emitBranch(branch, (d) => out.push(d));
+    assert.deepEqual(out, [
+      { type: "message.user", text: "continue", promptId: "turn:0" },
+      { type: "message.user", text: "continue" },
+      { type: "message.user", text: "job exited" },
+      { type: "message.user", text: "continue", promptId: "turn:2" },
     ]);
   });
 });
