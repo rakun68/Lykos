@@ -165,7 +165,7 @@ export interface InteractiveSession extends RewindableSession {
    */
   prompt(text: string, options?: { preflightResult?: (disposition: string) => void; images?: Array<{ type: "image"; mimeType: string; data: string }> }): Promise<void>;
   /** Engine resolves whether the line was handled or queued; this loop does not read it. */
-  steer(text: string): Promise<unknown>;
+  steer(text: string, images?: Array<{ type: "image"; mimeType: string; data: string }>): Promise<unknown>;
   abort(): Promise<void>;
   waitForIdle(): Promise<void>;
   getActiveToolNames(): string[];
@@ -1765,8 +1765,16 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         // chronological scrollback places it right where it happened, next
         // to whatever tool/thinking block the running turn produces next,
         // rather than as a disconnected new conversation entry.
+        // A clipboard image pasted with a steer goes with it, as with a prompt.
+        const inline = lineSource.takeImages?.() ?? [];
+        const attached = inline.length > 0 && opts.attachImages !== undefined ? await opts.attachImages(steerText, inline) : undefined;
+        for (const problem of attached?.problems ?? []) chrome(`lykos: ${problem}`);
+        if (attached?.refused !== undefined) {
+          chrome(`lykos: ${attached.refused}`);
+          continue;
+        }
         ui?.writeUser(steerText);
-        await session.steer(steerText);
+        await session.steer(steerText, attached !== undefined && attached.images.length > 0 ? attached.images : undefined);
         opts.recorder?.steer(steerText, "steer");
         state.humanInterventions += 1;
       }
