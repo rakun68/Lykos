@@ -379,6 +379,11 @@ pub struct App {
     pub queue_owner: Option<String>,
     /// Undone prompts a background tab sent back (P5 #42): they reach the box when that tab is shown.
     drafts: BTreeMap<String, String>,
+    /// The session and draft a clipboard read was asked for: an image that comes back after the draft was sent or
+    /// the tab changed is not attached to whatever prompt is there now.
+    paste_for: Option<(Option<String>, u64)>,
+    /// Counts sent drafts, so a draft can be told apart from the next one in the same session.
+    draft_gen: u64,
     /// Tabs opened on an existing session (reopened, watched, moved): the next session's picks are not theirs.
     existing: BTreeSet<String>,
     /// Sessions that have run (been idle, running or waiting): one that ends while it starts again, as a fork or a
@@ -605,6 +610,8 @@ impl App {
             queue_images: Vec::new(),
             queue_owner: None,
             drafts: BTreeMap::new(),
+            paste_for: None,
+            draft_gen: 0,
             existing: BTreeSet::new(),
             ran: BTreeSet::new(),
             link: Link::Connecting,
@@ -2934,6 +2941,12 @@ impl App {
 
     /// Attaches an image read from the system clipboard on `prompt.paste`, or falls back to the kill register.
     pub fn on_clipboard_image(&mut self, img: Option<ClipboardImage>) -> Vec<Action> {
+        if self.paste_for != Some((self.session.clone(), self.draft_gen)) {
+            if img.is_some() {
+                self.toast(ToastKind::Info, "Image not attached: the prompt it was pasted into was sent or left".into());
+            }
+            return Vec::new();
+        }
         if let Some(img) = img {
             self.editor.attach_pasted_image(&img.mime_type, img.data, img.bytes);
             return self.refresh_menu();
@@ -3401,7 +3414,10 @@ impl App {
             "prompt.stash.pop" => return Some(self.run_local(Local::StashPop)),
             "prompt.stash.list" => return Some(self.run_local(Local::StashList)),
             // Read an image from the system clipboard off the UI thread; falls back to the kill register if none.
-            "prompt.paste" => return Some(vec![Action::PasteImage]),
+            "prompt.paste" => {
+                self.paste_for = Some((self.session.clone(), self.draft_gen));
+                return Some(vec![Action::PasteImage]);
+            }
             // The old TUI's history keys: from anywhere in the prompt.
             "prompt.history.previous" => self.recall(-1),
             "prompt.history.next" => self.recall(1),
@@ -4382,6 +4398,7 @@ impl App {
 
     /// Enter: a command of the prompt's own runs; otherwise the prompt goes now, steering a running turn.
     fn submit(&mut self) -> Vec<Action> {
+        self.draft_gen += 1;
         let typed = self.editor.expanded();
         let trimmed = typed.trim();
         if let Some(local) = menu::local(trimmed).filter(|l| *l != Local::Btw).or_else(|| menu::bare(trimmed)) {
@@ -6807,8 +6824,22 @@ two
         );
         // When the clipboard holds no image, fall back to the kill register if non-empty.
         app.editor.register = "killed".into();
+        assert_eq!(press(&mut app, ctrl('v')), vec![Action::PasteImage]);
         app.on_clipboard_image(None);
         assert_eq!(app.editor.text(), "killed");
+    }
+
+    #[test]
+    fn a_clipboard_image_that_comes_back_after_its_draft_was_sent_is_not_attached_to_the_next() {
+        let mut app = idle();
+        typed(&mut app, "first");
+        assert_eq!(press(&mut app, ctrl('v')), vec![Action::PasteImage]);
+        assert!(matches!(&press(&mut app, key(KeyCode::Enter))[..], [Action::Prompt { images, .. }] if images.is_empty()));
+        typed(&mut app, "second");
+        let png = ClipboardImage { mime_type: "image/png".into(), data: "iVBORw0KGgo=".into(), bytes: 8 };
+        app.on_clipboard_image(Some(png));
+        assert!(app.editor.images().is_empty(), "the image was asked for the sent draft");
+        assert!(app.toasts.last().is_some_and(|t| t.text.contains("Image not attached")));
     }
 
     #[test]
