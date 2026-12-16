@@ -92,17 +92,20 @@ fn is_word(c: char) -> bool {
 
 /// What the old editor's `sanitizePastedText` does: CR to LF, escape sequences out, tabs to spaces, other controls out.
 pub fn sanitize(text: &str) -> String {
+    if !text.bytes().any(|b| (b < 0x20 && b != b'\n') || b == 0x7f || b == 0xc2) {
+        return text.to_string();
+    }
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut out = String::with_capacity(text.len());
     let mut it = text.chars().peekable();
     while let Some(c) = it.next() {
         match c {
             '\x1b' => match it.peek() {
-                // OSC: up to BEL or ST.
-                Some(']') => {
-                    it.next();
+                // OSC / DCS / APC / PM / SOS: up to BEL (OSC) or ST (`ESC \`).
+                Some(']' | 'P' | '_' | '^' | 'X') => {
+                    let osc = it.next() == Some(']');
                     while let Some(c) = it.next() {
-                        if c == '\x07' || (c == '\x1b' && it.peek() == Some(&'\\')) {
+                        if (osc && c == '\x07') || (c == '\x1b' && it.peek() == Some(&'\\')) {
                             if c == '\x1b' {
                                 it.next();
                             }
@@ -119,6 +122,11 @@ pub fn sanitize(text: &str) -> String {
                             break;
                         }
                     }
+                }
+                // Character-set designation (`ESC ( B`, etc.).
+                Some('(' | ')' | '*' | '+') => {
+                    it.next();
+                    it.next();
                 }
                 Some(&c) if ('@'..='_').contains(&c) => {
                     it.next();

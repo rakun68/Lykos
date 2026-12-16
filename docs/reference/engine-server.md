@@ -55,7 +55,7 @@ on the address cannot pose as the server. Each step has a 5 s deadline.
 | `sessions.list` | | `SessionSummary[]` |
 | `session.start` | `{cwd, model?, mode?, autoApprove?, trust?, origin?, resume?, fork?}` | `SessionSummary`. An untrusted workspace is refused unless `trust: true`. `resume` (a ledger session id) continues it as `lykos resume` does, `fork` as `lykos resume --fork`; a preflight that would need agreement (a rebuild cost, a moved working tree) is agreed to, so a resume asks nothing. A resume of a ledger session already open, or being opened, is refused |
 | `session.prompt` | `{session, text}` | `{ok: true}` |
-| `session.interrupt` | `{session}` | `{ok: true}` |
+| `session.interrupt` | `{session, target?}` | `{ok: true}`. `target: "compaction"` cancels the running or queued compaction and nothing else: sent as one ends, it leaves the turn running. A watched session ignores it |
 | `session.answer` | `{session, requestId, answer}` | `{ok: true}`: answers an approval or a question |
 | `session.close` | `{session}` | `{ok: true}` |
 | `session.aside` | `{session, text}` | `{answer, model}`: a side question (`/btw`) answered from the session's context with no tools. It enters no transcript and no turn; its call is in the session's usage and its ledger row has `phase` `aside` |
@@ -94,9 +94,9 @@ A client whose socket stops taking writes gets nothing more until it drains, the
 from what the server kept: the server builds no second queue for it.
 
 `data.type`: `session.status` (with the whole `SessionSummary`), `message.user`, `message.followup`,
-`message.delta`, `thinking.delta`, `thinking.end` (`{durationMs?}`: the block's time from its start), `message.end`
+`message.delta` (`{text, outputTokens?}`: optional `outputTokens` is the provider's cumulative mid-stream output token count for the current turn when the provider updates `usage.output` during streaming; folded runs keep the latest value), `thinking.delta` (`{text, outputTokens?}`), `thinking.end` (`{durationMs?}`: the block's time from its start), `message.end`
 (`{model?, durationMs?}`: the `provider/model` that wrote the reply and its turn's time so far), `tool.start`, `tool.end` (preview capped at 8 KB,
-`diff?` for a file change), `request`, `request.resolved`, `usage`, `system` (a notice line), `compaction` (`{phase, aborted?, error?, summary?}`: an end carries
+`diff?` for a file change), `request`, `request.resolved`, `usage`, `system` (a notice line), `compaction` (`{phase, aborted?, error?, summary?}`: `phase` is `queued` or `dequeued` when `/compact` waits for a running turn to end, `start` when compaction begins, or `end`, which carries
 the summary the model is sent in place of what it cut), `turn.end`, `transcript.reset` (a fork or a rewind continued in
 a successor, or an undo or a rewind in place: drop what the tab shows, the history follows), `transcript.replayed` (the
 history a reset announced has all been sent: what follows is new, first, after a fork, the `system` notice that says it is one) and `commands` (the slash commands the session runs, `{name, description, source}`,

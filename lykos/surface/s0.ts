@@ -42,8 +42,8 @@ export interface SystemPart {
 export interface StreamEvent {
   type: string;
   assistantMessageEvent?: { type?: string; delta?: string; content?: string };
-  /** The assistant message an update belongs to: who wrote it. */
-  message?: { provider?: string; model?: string };
+  /** The assistant message an update belongs to: who wrote it and any provider usage reported on it. */
+  message?: { provider?: string; model?: string; usage?: { output?: number } };
   toolCallId?: string;
   /** P24 T317: the enclosing `codemode` tool call id for a nested call. */
   parentToolCallId?: string;
@@ -391,6 +391,8 @@ export interface AgentUi {
   writeReport?(command: string, text: string, context?: ContextBreakdown): void;
   /** T124: display a queued follow-up without pretending it is a new turn. */
   writeFollowup?(text: string): void;
+  /** Optional: a `/compact` arrived mid-turn and waits for the turn to end (`queued: true`), or left the queue (`queued: false`). */
+  writeCompactionQueued?(queued: boolean): void;
   writeHud(state: StandaloneSessionState, sessionId: string): ViewModel;
   renderApproval(req: ApprovalRequest): string;
   attach(session: Subscribable, getState: () => StandaloneSessionState): () => void;
@@ -401,6 +403,19 @@ export interface AgentUi {
 export function previewResult(result: unknown): string | undefined {
   if (result === undefined || result === null) return undefined;
   if (typeof result === "string") return result;
+  if (typeof result === "object") {
+    const content = (result as { content?: unknown }).content;
+    if (Array.isArray(content)) {
+      const parts: string[] = [];
+      for (const block of content) {
+        if (block === null || typeof block !== "object") continue;
+        const b = block as { type?: unknown; text?: unknown; mimeType?: unknown };
+        if (b.type === "text" && typeof b.text === "string") parts.push(b.text);
+        else if (b.type === "image") parts.push(`[image${typeof b.mimeType === "string" ? ` ${b.mimeType}` : ""}]`);
+      }
+      return parts.length > 0 ? parts.join("\n") : undefined;
+    }
+  }
   try {
     return JSON.stringify(result);
   } catch {

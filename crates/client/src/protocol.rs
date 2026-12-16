@@ -349,8 +349,12 @@ pub enum EventData {
     MessageUser { text: String },
     #[serde(rename = "message.followup")]
     MessageFollowup { text: String },
-    #[serde(rename = "message.delta")]
-    MessageDelta { text: String },
+    #[serde(rename = "message.delta", rename_all = "camelCase")]
+    MessageDelta {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_tokens: Option<u64>,
+    },
     /// A reply closed: the model that wrote it and how long its turn took, where the server knew.
     #[serde(rename = "message.end", rename_all = "camelCase")]
     MessageEnd {
@@ -359,8 +363,12 @@ pub enum EventData {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration_ms: Option<u64>,
     },
-    #[serde(rename = "thinking.delta")]
-    ThinkingDelta { text: String },
+    #[serde(rename = "thinking.delta", rename_all = "camelCase")]
+    ThinkingDelta {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_tokens: Option<u64>,
+    },
     /// A thinking block closed, with how long it took where the server saw it start.
     #[serde(rename = "thinking.end", rename_all = "camelCase")]
     ThinkingEnd {
@@ -401,8 +409,9 @@ pub enum EventData {
     TranscriptReplayed,
     #[serde(rename = "system")]
     System { text: String },
-    /// A compaction began (`phase` "start") or ended; an end carries the summary the model is sent in place of what
-    /// it cut, or why it has none.
+    /// A compaction was queued for turn end (`phase` "queued"), dropped from that queue ("dequeued"), began
+    /// ("start") or ended ("end"); an end carries the summary the model is sent in place of what it cut, or why it
+    /// has none.
     #[serde(rename = "compaction")]
     Compaction {
         phase: String,

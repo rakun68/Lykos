@@ -128,7 +128,9 @@ describe("a real session on the engine server", () => {
       assert.ok(req.data.request.options.some((o) => o.value === "y"));
       // P5 #46: a write shows its change as a diff, and the standing decisions say what they keep allowing.
       assert.match(req.data.request.patch ?? "", /^@@ -0,0 \+1(,1)? @@\n\+hi$/m, "a new file's lines are all added");
-      assert.match(req.data.request.options.find((o) => o.value === "a")?.note ?? "", /every write for the rest of this session/);
+      const alwaysOpt = req.data.request.options.find((o) => o.value === "a");
+      assert.equal(alwaysOpt?.label, "Yes, allow all edits this session");
+      assert.match(alwaysOpt?.note ?? "", /every write and edit for the rest of this session/);
       await c.request("session.answer", { session: s.id, requestId: req.data.request.requestId, answer: "y" });
       await until((e) => e.data.type === "request.resolved", "request.resolved");
       await until((e) => e.data.type === "tool.end" && e.data.ok, "the write finishing");
@@ -684,6 +686,123 @@ describe("a real session on the engine server", () => {
       assert.ok(!events.some((e) => mine(again.id)(e) && e.data.type === "system" && /could not start/.test(e.data.text)), "no refusal");
       await c.request("session.close", { session: again.id });
       await until((e) => mine(again.id)(e) && e.data.type === "session.status" && e.data.session.status === "closed", "closed again");
+      c.close();
+    } finally {
+      await server.stop("test");
+    }
+  });
+
+  it("approval options match what ModeGate remembers: bash patterns persist per project, edits stay per session, un-rememberable requests omit 'a'", async () => {
+    const w = world();
+    model.script.set("pooled-key", [
+      // Session 1 (Manual mode): inspect options for npm test, rm -rf, opaque node, then remember mkdir and edits.
+      { kind: "tool", name: "bash", input: { command: "npm test" } },
+      { kind: "tool", name: "bash", input: { command: "rm -rf build" } },
+      { kind: "tool", name: "bash", input: { command: 'node -e "1"' } },
+      { kind: "tool", name: "bash", input: { command: "mkdir -p ./sub1" } },
+      { kind: "tool", name: "bash", input: { command: "mkdir -p ./sub2" } },
+      { kind: "tool", name: "write", input: { path: "one.txt", content: "1\n" } },
+      { kind: "tool", name: "write", input: { path: "two.txt", content: "2\n" } },
+      { kind: "ok", text: "session1-done" },
+      // Session 2 (Manual mode, same workspace): mkdir is still allowed, write asks again.
+      { kind: "tool", name: "bash", input: { command: "mkdir -p ./sub3" } },
+      { kind: "tool", name: "write", input: { path: "three.txt", content: "3\n" } },
+      { kind: "ok", text: "session2-done" },
+    ]);
+    const address = engineAddress(w.dir);
+    const server = new EngineServer({ address, idleSeconds: 60, env: w.env, log: () => {}, trust: async () => "flag" });
+    await server.listen();
+    try {
+      const c = await connectEngine(address, readOrCreateKey(address));
+      const events: Event[] = [];
+      const waiters: Array<() => void> = [];
+      c.onEvent((e) => {
+        events.push(e);
+        for (const fn of waiters.splice(0)) fn();
+      });
+      const until = async (pred: (e: Event) => boolean, what: string): Promise<Event> => {
+        const deadline = Date.now() + 60_000;
+        for (;;) {
+          const hit = events.find(pred);
+          if (hit) return hit;
+          if (Date.now() > deadline) throw new Error(`no ${what} in ${JSON.stringify(events.map((e) => e.data), null, 1)}`);
+          await new Promise<void>((r) => {
+            waiters.push(r);
+            setTimeout(r, 200);
+          });
+        }
+      };
+      await c.request("subscribe");
+      const s1 = await c.request<SessionSummary>("session.start", { cwd: w.workspace, model: `${PROVIDER}/m1`, mode: "manual" });
+      const mine1 = (e: Event) => e.session === s1.id;
+      await until((e) => mine1(e) && e.data.type === "session.status" && e.data.session.status === "idle", "s1 boot");
+      await c.request("session.prompt", { session: s1.id, text: "Run the scripted approvals." });
+
+      let cursor = 0;
+      const nextRequest = async (mine: (e: Event) => boolean, what: string) => {
+        const ev = await until((e) => e.seq > cursor && mine(e) && e.data.type === "request", what);
+        cursor = ev.seq;
+        assert.equal(ev.data.type, "request");
+        return ev.data.request;
+      };
+
+      // 1. npm test: offers 'a' naming the pattern and project scope
+      const rNpm = await nextRequest(mine1, "npm test request");
+      const aNpm = rNpm.options.find((o) => o.value === "a");
+      assert.equal(aNpm?.label, "Yes, and don't ask again for: npm test");
+      assert.equal(aNpm?.note, "Remembered for this project: npm test.");
+      await c.request("session.answer", { session: s1.id, requestId: rNpm.requestId, answer: "n" });
+
+      // 2. rm -rf build (destructive): no 'a' option
+      const rRm = await nextRequest(mine1, "rm -rf request");
+      assert.equal(rRm.options.find((o) => o.value === "a"), undefined, "destructive command must not offer 'a'");
+      await c.request("session.answer", { session: s1.id, requestId: rRm.requestId, answer: "n" });
+
+      // 3. node -e "1" (opaque, no pattern): no 'a' option
+      const rNode = await nextRequest(mine1, "opaque node request");
+      assert.equal(rNode.options.find((o) => o.value === "a"), undefined, "opaque command with no pattern must not offer 'a'");
+      await c.request("session.answer", { session: s1.id, requestId: rNode.requestId, answer: "n" });
+
+      // 4. mkdir -p ./sub1: offers 'a' for 'mkdir'; answering 'a' allows mkdir -p ./sub2 without asking
+      const rMkdir = await nextRequest(mine1, "mkdir request");
+      const aMkdir = rMkdir.options.find((o) => o.value === "a");
+      assert.equal(aMkdir?.label, "Yes, and don't ask again for: mkdir");
+      assert.equal(aMkdir?.note, "Remembered for this project: mkdir.");
+      await c.request("session.answer", { session: s1.id, requestId: rMkdir.requestId, answer: "a" });
+
+      // 5. write one.txt: offers 'a' for session edits; answering 'a' allows write two.txt without asking
+      const rWrite1 = await nextRequest(mine1, "write one.txt request");
+      assert.equal(rWrite1.detail.endsWith("one.txt"), true, `expected one.txt, got ${rWrite1.detail}`);
+      const aWrite = rWrite1.options.find((o) => o.value === "a");
+      assert.equal(aWrite?.label, "Yes, allow all edits this session");
+      assert.equal(aWrite?.note, "Allows every write and edit for the rest of this session.");
+      await c.request("session.answer", { session: s1.id, requestId: rWrite1.requestId, answer: "a" });
+
+      await until((e) => mine1(e) && e.data.type === "message.delta" && e.data.text === "session1-done", "session1 done");
+      await until((e) => mine1(e) && e.data.type === "turn.end", "session1 turn.end");
+      // Exactly 5 requests total in session 1: mkdir sub2 and write two.txt did not ask.
+      assert.equal(events.filter((e) => mine1(e) && e.data.type === "request").length, 5);
+
+      await c.request("session.close", { session: s1.id });
+      await until((e) => mine1(e) && e.data.type === "session.status" && e.data.session.status === "closed", "s1 closed");
+
+      // Session 2 (new ModeGate, Manual mode): remembered 'mkdir' runs without asking, while write asks again.
+      cursor = 0;
+      const s2 = await c.request<SessionSummary>("session.start", { cwd: w.workspace, model: `${PROVIDER}/m1`, mode: "manual" });
+      const mine2 = (e: Event) => e.session === s2.id;
+      await until((e) => mine2(e) && e.data.type === "session.status" && e.data.session.status === "idle", "s2 boot");
+      await c.request("session.prompt", { session: s2.id, text: "Run session 2." });
+
+      const rWrite3 = await nextRequest(mine2, "write three.txt request");
+      assert.equal(rWrite3.detail.endsWith("three.txt"), true, `new session must ask for write, not mkdir; got ${rWrite3.detail}`);
+      await c.request("session.answer", { session: s2.id, requestId: rWrite3.requestId, answer: "y" });
+
+      await until((e) => mine2(e) && e.data.type === "message.delta" && e.data.text === "session2-done", "session2 done");
+      await until((e) => mine2(e) && e.data.type === "turn.end", "session2 turn.end");
+      assert.equal(events.filter((e) => mine2(e) && e.data.type === "request").length, 1);
+
+      await c.request("session.close", { session: s2.id });
+      await until((e) => mine2(e) && e.data.type === "session.status" && e.data.session.status === "closed", "s2 closed");
       c.close();
     } finally {
       await server.stop("test");

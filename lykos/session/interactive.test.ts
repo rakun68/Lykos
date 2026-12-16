@@ -124,12 +124,50 @@ class FakeSession implements InteractiveSession {
   readonly systemPrompt = "fake";
   promptCalls: string[] = [];
   steerCalls: string[] = [];
+  compactCalls: Array<string | undefined> = [];
   abortCalls = 0;
+  abortCompactionCalls = 0;
   disposed = false;
   private idle = true;
+  compactingNow = false;
+  private compactGate: { promise: Promise<void>; resolve: () => void; reject: (err: Error) => void } | undefined;
 
   get isIdle(): boolean {
     return this.idle;
+  }
+
+  get isCompacting(): boolean {
+    return this.compactingNow;
+  }
+
+  /** Simulates AgentSession.compact(): aborts any running turn first, then runs until resolved or aborted. */
+  async compact(instructions?: string): Promise<void> {
+    if (!this.idle) await this.abort();
+    this.compactCalls.push(instructions);
+    this.compactingNow = true;
+    const gate = this.compactGate;
+    try {
+      if (gate !== undefined) await gate.promise;
+    } finally {
+      this.compactingNow = false;
+      if (this.compactGate === gate) this.compactGate = undefined;
+    }
+  }
+
+  holdNextCompact(): { resolve: () => void; reject: (err: Error) => void } {
+    let resolve!: () => void;
+    let reject!: (err: Error) => void;
+    const promise = new Promise<void>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    this.compactGate = { promise, resolve, reject };
+    return { resolve, reject };
+  }
+
+  abortCompaction(): void {
+    this.abortCompactionCalls += 1;
+    this.compactGate?.reject(new Error("Compaction cancelled"));
   }
   private idleWaiters: Array<() => void> = [];
   private promptSignal = defer<void>();
@@ -520,6 +558,37 @@ describe("runInteractiveLoop (T34.3 Ctrl-C: abort then end)", () => {
       const result = await run;
       assert.equal(result.runState, "done", "a turn-abort must not end the session by itself");
       assert.equal(state.humanInterventions, 0, "an abort is not counted as a steering intervention (T34.3's own text)");
+    });
+  });
+
+  it("a compaction's cancel that comes after the compaction ended leaves the running turn alone", async () => {
+    await withTempWorkspace(async (dir) => {
+      const session = new FakeSession();
+      const lineSource = new ScriptedLineSource();
+      let handle: InteractiveHandle | undefined;
+      const run = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "deepseek/deepseek-v4-flash",
+        writeReply: () => {},
+        onReady: (h) => {
+          handle = h;
+        },
+      });
+      await lineSource.onWaiting();
+      lineSource.push("long running thing");
+      await session.waitForPromptCall();
+      // Esc pressed on a compaction that ended as the press reached the session: nothing to cancel.
+      handle!.interrupt("compaction");
+      assert.equal(session.abortCalls, 0, "the turn goes on");
+      handle!.interrupt();
+      assert.equal(session.abortCalls, 1, "a plain interrupt still stops it");
+      await lineSource.onWaiting();
+      lineSource.push("/exit");
+      assert.equal((await run).runState, "done");
     });
   });
 
@@ -1317,6 +1386,176 @@ describe("runInteractiveLoop (PR 88 audit: mentioned images, finding 40)", () =>
       await run;
       assert.deepEqual(session.promptImages[0], [image]);
       assert.ok(said.includes("lykos: @big.png was not attached: too large"), JSON.stringify(said));
+    });
+  });
+});
+
+describe("runInteractiveLoop (CMP-3 / CMP-4: compaction queueing and cancel)", () => {
+  it("/compact during a running turn does not abort it and runs after the turn ends", async () => {
+    await withTempWorkspace(async (dir) => {
+      const session = new FakeSession();
+      const lineSource = new ScriptedLineSource();
+      const said: string[] = [];
+      const queuedEvents: boolean[] = [];
+      const run = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "deepseek/deepseek-v4-flash",
+        ui: {
+          ...fakeUi(),
+          writeSystem: (t: string) => void said.push(t),
+          writeCompactionQueued: (q: boolean) => void queuedEvents.push(q),
+        },
+      });
+
+      await lineSource.onWaiting();
+      lineSource.push("long task");
+      await session.waitForPromptCall();
+      await lineSource.onWaiting();
+
+      lineSource.push("/compact focus on tests");
+      await lineSource.onWaiting();
+
+      assert.equal(session.abortCalls, 0, "must not abort the running turn");
+      assert.equal(session.compactCalls.length, 0, "must wait until the turn ends");
+      assert.deepEqual(queuedEvents, [true]);
+      assert.ok(said.some((s) => /queued/i.test(s)), JSON.stringify(said));
+
+      session.resolveIdle();
+      await flush();
+
+      assert.equal(session.abortCalls, 0, "still never aborted");
+      assert.deepEqual(session.compactCalls, ["focus on tests"]);
+      assert.deepEqual(queuedEvents, [true, false]);
+
+      await lineSource.onWaiting();
+      lineSource.push("/exit");
+      const result = await run;
+      assert.equal(result.runState, "done");
+    });
+  });
+
+  it("interrupt() drops a queued compaction without aborting the running turn", async () => {
+    await withTempWorkspace(async (dir) => {
+      const session = new FakeSession();
+      const lineSource = new ScriptedLineSource();
+      const said: string[] = [];
+      const queuedEvents: boolean[] = [];
+      let handle: InteractiveHandle | undefined;
+      const run = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "deepseek/deepseek-v4-flash",
+        ui: {
+          ...fakeUi(),
+          writeSystem: (t: string) => void said.push(t),
+          writeCompactionQueued: (q: boolean) => void queuedEvents.push(q),
+        },
+        onReady: (h) => {
+          handle = h;
+        },
+      });
+
+      await lineSource.onWaiting();
+      lineSource.push("long task");
+      await session.waitForPromptCall();
+      await lineSource.onWaiting();
+
+      lineSource.push("/compact");
+      await lineSource.onWaiting();
+      assert.deepEqual(queuedEvents, [true]);
+
+      handle!.interrupt();
+      assert.equal(session.abortCalls, 0, "dropping queued compaction does not abort the turn");
+      assert.deepEqual(queuedEvents, [true, false]);
+
+      session.resolveIdle();
+      await flush();
+      assert.equal(session.compactCalls.length, 0, "dropped compaction never ran");
+
+      await lineSource.onWaiting();
+      lineSource.push("/exit");
+      const result = await run;
+      assert.equal(result.runState, "done");
+    });
+  });
+
+  it("interrupt() during an idle manual /compact calls abortCompaction and does not close the session", async () => {
+    await withTempWorkspace(async (dir) => {
+      const session = new FakeSession();
+      const lineSource = new ScriptedLineSource();
+      let handle: InteractiveHandle | undefined;
+      const run = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "deepseek/deepseek-v4-flash",
+        ui: fakeUi(),
+        onReady: (h) => {
+          handle = h;
+        },
+      });
+
+      await lineSource.onWaiting();
+      session.holdNextCompact();
+      lineSource.push("/compact");
+      await flush();
+
+      assert.equal(session.isCompacting, true);
+      handle!.interrupt();
+      handle!.interrupt();
+      assert.equal(session.abortCompactionCalls, 1, "first cancel aborts compaction");
+
+      await lineSource.onWaiting();
+      lineSource.push("/exit");
+      const result = await run;
+      assert.equal(result.runState, "done", "session stayed open after cancelling compaction");
+    });
+  });
+
+  it("interrupt() during post-run auto-compaction calls abortCompaction without aborting the turn", async () => {
+    await withTempWorkspace(async (dir) => {
+      const session = new FakeSession();
+      const lineSource = new ScriptedLineSource();
+      let handle: InteractiveHandle | undefined;
+      const run = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "deepseek/deepseek-v4-flash",
+        ui: fakeUi(),
+        onReady: (h) => {
+          handle = h;
+        },
+      });
+
+      await lineSource.onWaiting();
+      lineSource.push("turn");
+      await session.waitForPromptCall();
+      await lineSource.onWaiting();
+
+      // Simulate Engine running post-run auto-compaction while session is still not idle.
+      session.compactingNow = true;
+      handle!.interrupt();
+      assert.equal(session.abortCompactionCalls, 1);
+      assert.equal(session.abortCalls, 0);
+
+      session.compactingNow = false;
+      session.resolveIdle();
+      await lineSource.onWaiting();
+      lineSource.push("/exit");
+      const result = await run;
+      assert.equal(result.runState, "done");
     });
   });
 });

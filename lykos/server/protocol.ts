@@ -223,10 +223,10 @@ export type EventData =
   | { type: "session.status"; session: SessionSummary }
   | { type: "message.user"; text: string }
   | { type: "message.followup"; text: string }
-  | { type: "message.delta"; text: string }
+  | { type: "message.delta"; text: string; outputTokens?: number }
   /** A reply closed: the model that wrote it and how long its turn took, where the stream said. */
   | { type: "message.end"; model?: string; durationMs?: number }
-  | { type: "thinking.delta"; text: string }
+  | { type: "thinking.delta"; text: string; outputTokens?: number }
   /** A thinking block closed, with how long it took where the stream marked its start. */
   | { type: "thinking.end"; durationMs?: number }
   | { type: "tool.start"; toolId: string; name: string; summary: string; args: unknown; parentId?: string }
@@ -237,8 +237,8 @@ export type EventData =
   /** The history a `transcript.reset` announced has all been sent: what follows is new. */
   | { type: "transcript.replayed" }
   | { type: "system"; text: string }
-  /** A compaction began or ended. An end carries the summary the model is sent in place of what it cut, or why it has none. */
-  | { type: "compaction"; phase: "start" | "end"; aborted?: boolean; error?: string; summary?: string }
+  /** A compaction was queued for turn end, dropped from that queue, began, or ended. An end carries the summary the model is sent in place of what it cut, or why it has none. */
+  | { type: "compaction"; phase: "queued" | "dequeued" | "start" | "end"; aborted?: boolean; error?: string; summary?: string }
   /** A slash command's answer: the TUI shows it in a popup (one line: a toast), out of the conversation. `/context` carries its parts. */
   | { type: "report"; command: string; text: string; context?: ContextBreakdown }
   | { type: "usage"; usage: UsageData }

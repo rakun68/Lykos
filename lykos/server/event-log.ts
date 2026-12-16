@@ -76,13 +76,20 @@ export class EventLog {
         this.kept.push(open[i]!);
       } else {
         let text = "";
+        let outputTokens: number | undefined;
         const ends: number[] = [];
         for (let k = i; k <= j; k += 1) {
-          text += (open[k]!.data as Extract<EventData, { type: DeltaType }>).text;
+          const d = open[k]!.data as Extract<EventData, { type: DeltaType }>;
+          text += d.text;
+          if (d.outputTokens !== undefined) outputTokens = d.outputTokens;
           ends.push(text.length);
         }
         const last = open[j]!;
-        const folded: Event = { ...last, from: open[i]!.seq, data: { type: type as DeltaType, text } };
+        const folded: Event = {
+          ...last,
+          from: open[i]!.seq,
+          data: { type: type as DeltaType, text, ...(outputTokens !== undefined ? { outputTokens } : {}) },
+        };
         this.folds.set(folded, { firstSeq: open[i]!.seq, ends });
         this.kept.push(folded);
       }

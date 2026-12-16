@@ -120,7 +120,7 @@ fn a_folded_event_that_does_not_start_right_after_the_last_is_not_applied() {
 fn a_run_of_deltas_folded_mid_run_completes_the_reply() {
     let status = recorded()[0].clone();
     let at = |seq: u64, data: lykos_client::EventData| Event { event: String::new(), session: status.session.clone(), seq, from: None, data };
-    let delta = |seq: u64, text: &str| Event { event: "message.delta".into(), ..at(seq, lykos_client::EventData::MessageDelta { text: text.into() }) };
+    let delta = |seq: u64, text: &str| Event { event: "message.delta".into(), ..at(seq, lykos_client::EventData::MessageDelta { text: text.into(), output_tokens: None }) };
     let live = vec![status.clone(), delta(2, "Hel"), delta(3, "lo "), delta(4, "there"), at(5, lykos_client::EventData::MessageEnd { model: None, duration_ms: None })];
     let whole = fed(&live);
     let mut store = fed(&live[..2]);
@@ -139,9 +139,9 @@ fn a_reply_keeps_its_model_and_time_and_a_thought_its_duration() {
     let at = |seq: u64, data: EventData| Event { event: String::new(), session: status.session.clone(), seq, from: None, data };
     let mut store = fed(std::slice::from_ref(&status));
     for e in [
-        at(2, EventData::ThinkingDelta { text: "hm".into() }),
+        at(2, EventData::ThinkingDelta { text: "hm".into(), output_tokens: None }),
         at(3, EventData::ThinkingEnd { duration_ms: Some(1_500) }),
-        at(4, EventData::MessageDelta { text: "a".into() }),
+        at(4, EventData::MessageDelta { text: "a".into(), output_tokens: None }),
         at(5, EventData::MessageEnd { model: Some("p/m".into()), duration_ms: Some(4_200) }),
         at(6, EventData::MessageEnd { model: Some("p/m".into()), duration_ms: Some(1) }),
     ] {
@@ -155,4 +155,8 @@ fn a_reply_keeps_its_model_and_time_and_a_thought_its_duration() {
     );
     let wire: Event = serde_json::from_str(r#"{"event":"x","session":"s","seq":1,"data":{"type":"message.end"}}"#).unwrap();
     assert_eq!(wire.data, EventData::MessageEnd { model: None, duration_ms: None }, "a bare end still parses");
+    let with_tokens: Event = serde_json::from_str(r#"{"event":"x","session":"s","seq":2,"data":{"type":"message.delta","text":"hi","outputTokens":42}}"#).unwrap();
+    assert_eq!(with_tokens.data, EventData::MessageDelta { text: "hi".into(), output_tokens: Some(42) });
+    let bare_delta: Event = serde_json::from_str(r#"{"event":"x","session":"s","seq":3,"data":{"type":"thinking.delta","text":"hm"}}"#).unwrap();
+    assert_eq!(bare_delta.data, EventData::ThinkingDelta { text: "hm".into(), output_tokens: None });
 }

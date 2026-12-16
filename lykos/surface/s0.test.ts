@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { SHIPPED_DEFAULTS } from "../config/defaults.js";
 import type { StandaloneSessionState } from "../session/session.js";
 import { resolveTheme } from "./theme/resolve.js";
-import { createAgentUi, parseInteractiveInput, piContextFraction, runFromSessionState, type StreamEvent } from "./s0.js";
+import { createAgentUi, parseInteractiveInput, piContextFraction, previewResult, runFromSessionState, type StreamEvent } from "./s0.js";
 import { contextSegment } from "./renderers/line.js";
 
 function freshState(): StandaloneSessionState {
@@ -149,6 +149,14 @@ describe("createAgentUi — streaming and HUD", () => {
     assert.equal(run.totals.cacheRead, 9000);
     assert.equal(run.totals.cacheWrite, 500);
     assert.notEqual(run.totals.cacheRead, run.totals.input);
+  });
+
+  it("previewResult unwraps Engine content text blocks instead of stringifying raw JSON", () => {
+    assert.equal(
+      previewResult({ content: [{ type: "text", text: "line 1\nline 2" }], details: { exitCode: 0 } }),
+      "line 1\nline 2",
+    );
+    assert.equal(previewResult({ ok: true }), '{"ok":true}');
   });
 });
 

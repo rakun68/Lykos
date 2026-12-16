@@ -283,7 +283,8 @@ export class EngineServer {
         return { ok: true };
       }
       case "session.interrupt":
-        this.toChild(this.session(params), { kind: "interrupt" });
+        // `target: "compaction"` cancels a compaction and never the turn: the TUI's Esc on a compaction sends it.
+        this.toChild(this.session(params), { kind: "interrupt", ...(params.target === "compaction" ? { target: "compaction" as const } : {}) });
         return { ok: true };
       case "session.answer": {
         if (typeof params.requestId !== "string" || typeof params.answer !== "string") throw new Error("session.answer needs requestId and answer");

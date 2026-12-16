@@ -199,10 +199,10 @@ export function extractDiff(name: string, args: unknown, result: unknown): DiffV
   const rec = asRecord(result);
   const details = rec ? asRecord(rec.details) : null;
   const patch =
-    (typeof rec?.diff === "string" ? rec.diff : undefined) ??
     (typeof rec?.patch === "string" ? rec.patch : undefined) ??
-    (typeof details?.diff === "string" ? details.diff : undefined) ??
-    (typeof details?.patch === "string" ? details.patch : undefined);
+    (typeof details?.patch === "string" ? details.patch : undefined) ??
+    (typeof rec?.diff === "string" ? rec.diff : undefined) ??
+    (typeof details?.diff === "string" ? details.diff : undefined);
   const arg = asRecord(args);
   const path = typeof arg?.path === "string" ? arg.path : name;
   if (typeof patch === "string" && (patch.includes("\n+") || patch.includes("\n-") || patch.startsWith("@@"))) {

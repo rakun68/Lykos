@@ -28,6 +28,8 @@ pub enum Action {
     /// A prompt; while a turn runs, a steer.
     Prompt { session: String, text: String },
     Interrupt { session: String },
+    /// Cancels the session's running or queued compaction, and nothing else: one that ended already leaves the turn be.
+    CancelCompaction { session: String },
     /// Answers the session's oldest waiting request (an approval or a question).
     Answer { session: String, request_id: String, answer: String },
     /// A side question, on a connection of its own so the turn's requests never wait on it.
@@ -311,6 +313,22 @@ impl Selection {
 /// click or ctrl+c copies it (`app.tsx`).
 const COPY_ON_SELECT: bool = !cfg!(windows);
 
+/// Per-session live turn clock and streamed output-token counter (LIVE-1).
+#[derive(Clone, Copy, Debug)]
+struct TurnLive {
+    started: Instant,
+    /// True once `session.status: idle` arrived without an active compaction; kept until `turn.end` so post-run
+    /// compaction inherits the turn's clock, while a new `running` turn without `turn.end` starts a fresh one.
+    settled: bool,
+    /// Characters streamed across `message.delta` and `thinking.delta` in this turn, for the `~` fallback estimate.
+    stream_chars: u64,
+    /// Provider-reported cumulative output tokens for this turn, when the provider sends them mid-stream.
+    real_output_tokens: Option<u64>,
+    /// Characters streamed since `real_output_tokens` last changed: a later call that reports no count yet still moves
+    /// the footer, by the estimate added to the last real count.
+    chars_since_real: u64,
+}
+
 /// Where the input was last drawn, so the mouse can find a character.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct InputArea {
@@ -461,6 +479,12 @@ pub struct App {
     pub last_mouse: Option<(u16, u16)>,
     /// What a starting session said before it closed: the toast its failed start shows.
     start_error: Option<String>,
+    /// Session id for which a compaction cancel (running or queued) is in flight, so rapid Esc does not double-send.
+    cancelling_compaction: Option<String>,
+    /// Current clock for live turn timers; updated on ticks, events and input so view drawing stays pure and testable.
+    now: Instant,
+    /// Per-session turn clock and streamed token count (LIVE-1), keyed by session id so background tabs keep their own.
+    turn_live: BTreeMap<String, TurnLive>,
 }
 
 /// One palette row: an action (`id`), or a slash command (`slash`, with `id` empty).
@@ -617,6 +641,9 @@ impl App {
             mouse_skip: None,
             last_mouse: None,
             start_error: None,
+            cancelling_compaction: None,
+            now: Instant::now(),
+            turn_live: BTreeMap::new(),
         }
     }
 
@@ -849,8 +876,19 @@ impl App {
         self.current().map(|s| s.summary.status)
     }
 
+    pub fn compacting(&self) -> bool {
+        self.current().is_some_and(Session::is_compacting)
+    }
+
+    pub fn compaction_queued(&self) -> bool {
+        self.current().is_some_and(|s| s.compaction_queued)
+    }
+
     pub fn running(&self) -> bool {
-        matches!(self.status(), Some(SessionStatus::Running | SessionStatus::Waiting)) || self.starting || (!self.queue.is_empty() && self.session.is_some())
+        matches!(self.status(), Some(SessionStatus::Running | SessionStatus::Waiting))
+            || self.compacting()
+            || self.starting
+            || (!self.queue.is_empty() && self.session.is_some())
     }
 
     /// Whether the screen changes with time alone: a spinner, or an armed key that will lapse.
@@ -864,9 +902,28 @@ impl App {
             || self.current().is_some_and(|s| !s.foreground.is_empty())
     }
 
+    /// Elapsed time of the current session's active turn (or compaction), from the injected/frame clock.
+    pub fn turn_elapsed(&self) -> Option<Duration> {
+        let id = self.session.as_deref()?;
+        let live = self.turn_live.get(id).filter(|t| !t.settled)?;
+        Some(self.now.saturating_duration_since(live.started))
+    }
+
+    /// Streamed output tokens of the current turn so far: `(tokens, estimated)`.
+    /// Uses provider-reported tokens when present mid-stream, else a 4-characters-per-token ceiling estimate.
+    pub fn turn_stream_tokens(&self) -> Option<(u64, bool)> {
+        let id = self.session.as_deref()?;
+        let live = self.turn_live.get(id).filter(|t| !t.settled)?;
+        if let Some(real) = live.real_output_tokens.filter(|n| *n > 0) {
+            return Some((real + live.chars_since_real.div_ceil(4), live.chars_since_real > 0));
+        }
+        (live.stream_chars > 0).then(|| (live.stream_chars.div_ceil(4), true))
+    }
+
     /// Time passed: the spinner moves, an armed interrupt or leader lapses, the ctrl+b hint comes up and the output
     /// view reads more.
     pub fn on_tick(&mut self, now: Instant) -> Vec<Action> {
+        self.now = now;
         self.tick = self.tick.wrapping_add(1);
         // `BackgroundToolHint`: 3 s after a shell call began holding the turn.
         let holding = self.current().is_some_and(|s| !s.foreground.is_empty());
@@ -1049,6 +1106,14 @@ impl App {
     }
 
     /// A request failed. `prompt` is the text of a `session.prompt` that did not go through.
+    /// A compaction's cancel never reached the session: Esc can send it again.
+    pub fn cancel_failed(&mut self, session: &str, message: String) {
+        if self.cancelling_compaction.as_deref() == Some(session) {
+            self.cancelling_compaction = None;
+        }
+        self.failed(message, None);
+    }
+
     pub fn failed(&mut self, message: String, prompt: Option<String>) {
         self.starting = false;
         // Nothing took the prompt: put it back, as the user typed it, ahead of anything typed since.
@@ -1064,7 +1129,12 @@ impl App {
     }
 
     pub fn on_event(&mut self, event: &Event) -> Vec<Action> {
-        let out = self.handle_event(event);
+        self.on_event_at(event, Instant::now())
+    }
+
+    pub fn on_event_at(&mut self, event: &Event, now: Instant) -> Vec<Action> {
+        self.now = now;
+        let out = self.handle_event(event, now);
         if matches!(event.data, EventData::SessionStatus { .. }) {
             self.prune();
         }
@@ -1086,11 +1156,12 @@ impl App {
             self.drafts.remove(&id);
             self.opened.remove(&id);
             self.existing.remove(&id);
+            self.turn_live.remove(&id);
         }
     }
 
-    fn handle_event(&mut self, event: &Event) -> Vec<Action> {
-        let mut out = self.apply_event(event);
+    fn handle_event(&mut self, event: &Event, now: Instant) -> Vec<Action> {
+        let mut out = self.apply_event(event, now);
         // The shown session said where it works (the server's spelling of it, a worktree): the badge is that project's.
         if matches!(event.data, EventData::SessionStatus { .. }) && self.session.as_ref() == Some(&event.session) {
             out.extend(self.mode_refresh());
@@ -1104,12 +1175,75 @@ impl App {
         out
     }
 
-    fn apply_event(&mut self, event: &Event) -> Vec<Action> {
+    fn update_turn_live(&mut self, session_id: &str, data: &EventData, now: Instant) {
+        let replaying = self.store.sessions.get(session_id).is_some_and(|s| s.replaying);
+        let compacting = self.store.sessions.get(session_id).is_some_and(Session::is_compacting);
+        let status = self.store.sessions.get(session_id).map(|s| s.summary.status);
+        match data {
+            EventData::TranscriptReset => {
+                self.turn_live.remove(session_id);
+            }
+            EventData::SessionStatus { session } => match session.status {
+                SessionStatus::Running | SessionStatus::Waiting => {
+                    let fresh = self.turn_live.get(session_id).is_none_or(|t| t.settled);
+                    if fresh {
+                        self.turn_live.insert(session_id.to_string(), TurnLive { started: now, settled: false, stream_chars: 0, real_output_tokens: None, chars_since_real: 0 });
+                    }
+                }
+                SessionStatus::Idle => {
+                    if let Some(t) = self.turn_live.get_mut(session_id) {
+                        if !compacting {
+                            t.settled = true;
+                        }
+                    }
+                }
+                SessionStatus::Starting | SessionStatus::Closed => {
+                    self.turn_live.remove(session_id);
+                }
+            },
+            EventData::Compaction { phase, .. } if !replaying => {
+                if phase == "start" {
+                    match self.turn_live.get_mut(session_id) {
+                        Some(t) => t.settled = false,
+                        None => {
+                            self.turn_live.insert(session_id.to_string(), TurnLive { started: now, settled: false, stream_chars: 0, real_output_tokens: None, chars_since_real: 0 });
+                        }
+                    }
+                } else if phase == "end" && !matches!(status, Some(SessionStatus::Running | SessionStatus::Waiting)) {
+                    self.turn_live.remove(session_id);
+                }
+            }
+            EventData::MessageDelta { text, output_tokens } | EventData::ThinkingDelta { text, output_tokens } if !replaying => {
+                if let Some(t) = self.turn_live.get_mut(session_id) {
+                    if !t.settled {
+                        let chars = text.chars().count() as u64;
+                        t.stream_chars = t.stream_chars.saturating_add(chars);
+                        t.chars_since_real = t.chars_since_real.saturating_add(chars);
+                        if let Some(n) = output_tokens.filter(|n| *n > 0) {
+                            t.real_output_tokens = Some(t.real_output_tokens.map_or(n, |prev| prev.max(n)));
+                            t.chars_since_real = 0;
+                        }
+                    }
+                }
+            }
+            EventData::TurnEnd => {
+                if !compacting {
+                    self.turn_live.remove(session_id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_event(&mut self, event: &Event, now: Instant) -> Vec<Action> {
         let was_starting = self.store.sessions.get(&event.session).is_some_and(|s| s.summary.status == SessionStatus::Starting);
         let mine = self.session.as_ref() == Some(&event.session);
         let blocks = |app: &Self| if mine { app.current().map_or(0, |s| s.items.len()) } else { 0 };
         let before = blocks(self);
-        self.store.apply(event);
+        let applied = self.store.apply(event);
+        if applied {
+            self.update_turn_live(&event.session, &event.data, now);
+        }
         // Something new on the open session (a message, a tool call, a line, a question) brings a scrolled-up transcript
         // back to its end, as Claude Code's terminal does. More text for the block already open does not, so the
         // transcript can still be read further up while a reply streams.
@@ -1175,7 +1309,17 @@ impl App {
                 return Vec::new();
             }
         }
-        if Some(&event.session) != self.session.as_ref() && self.queue_owner.as_ref() == Some(&event.session) && matches!(event.data, EventData::SessionStatus { .. }) {
+        if matches!(event.data, EventData::Compaction { .. })
+            || matches!(&event.data, EventData::SessionStatus { session } if session.status == SessionStatus::Closed)
+        {
+            if self.cancelling_compaction.as_deref() == Some(event.session.as_str()) {
+                self.cancelling_compaction = None;
+            }
+        }
+        if Some(&event.session) != self.session.as_ref()
+            && self.queue_owner.as_ref() == Some(&event.session)
+            && matches!(event.data, EventData::SessionStatus { .. } | EventData::Compaction { .. })
+        {
             return self.flush();
         }
         if Some(&event.session) == self.session.as_ref() {
@@ -1417,6 +1561,10 @@ impl App {
     pub(crate) fn command(&mut self, text: String) -> Vec<Action> {
         match self.live() {
             Some(session) => {
+                if (text == "/compact" || text.starts_with("/compact ")) && self.compacting() {
+                    self.toast(ToastKind::Info, "Compaction is already running".into());
+                    return Vec::new();
+                }
                 self.reporting = text.starts_with('/').then(|| (text.split_whitespace().next().unwrap_or("").to_string(), Instant::now()));
                 vec![Action::Prompt { session, text }]
             }
@@ -2475,8 +2623,8 @@ impl App {
         }
         // The queue goes to the session it was typed for, whichever tab is shown.
         if let Some(owner) = self.queue_owner.clone() {
-            match self.store.sessions.get(&owner).map(|s| s.summary.status) {
-                Some(SessionStatus::Idle) => {
+            match self.store.sessions.get(&owner).map(|s| (s.summary.status, s.is_compacting())) {
+                Some((SessionStatus::Idle, false)) => {
                     let text = self.queue.remove(0);
                     if self.queue.is_empty() {
                         self.queue_owner = None;
@@ -2484,7 +2632,7 @@ impl App {
                     return vec![Action::Prompt { session: owner, text }];
                 }
                 // Closed: what was queued for it comes back to the prompt rather than going to another session.
-                Some(SessionStatus::Closed) => {
+                Some((SessionStatus::Closed, _)) => {
                     let text = self.queue.drain(..).collect::<Vec<_>>().join("
 ");
                     self.queue_owner = None;
@@ -2509,7 +2657,7 @@ impl App {
             self.opening = false;
             return vec![Action::Start { model: self.next_model.clone() }];
         };
-        if self.status() != Some(SessionStatus::Idle) {
+        if self.status() != Some(SessionStatus::Idle) || self.compacting() {
             return Vec::new();
         }
         let text = self.queue.remove(0);
@@ -2617,6 +2765,7 @@ impl App {
     /// The old TUI's mouse in the prompt box: a click puts the cursor, a drag selects, a double click selects a
     /// word and a triple click the whole prompt. The wheel scrolls the transcript.
     pub fn on_mouse(&mut self, m: MouseEvent, now: Instant) -> Vec<Action> {
+        self.now = now;
         if m.kind == MouseEventKind::Moved {
             self.hover = None;
         }
@@ -2697,6 +2846,7 @@ impl App {
 
     /// Keys, as OpenCode binds them by default (`config/keybind.ts`), then the old TUI's that do not collide.
     pub fn on_key(&mut self, key: KeyEvent, now: Instant, page: usize) -> Vec<Action> {
+        self.now = now;
         if key.kind == KeyEventKind::Release {
             return Vec::new();
         }
@@ -3802,6 +3952,14 @@ impl App {
 
     fn escape(&mut self, now: Instant) -> Vec<Action> {
         let Some(id) = self.session.clone() else { return Vec::new() };
+        if self.compacting() || self.compaction_queued() {
+            if self.cancelling_compaction.as_deref() == Some(id.as_str()) {
+                return Vec::new();
+            }
+            self.cancelling_compaction = Some(id.clone());
+            self.armed = None;
+            return vec![Action::CancelCompaction { session: id }];
+        }
         if !matches!(self.status(), Some(SessionStatus::Running | SessionStatus::Waiting)) {
             return Vec::new();
         }
@@ -3848,7 +4006,7 @@ impl App {
         // A command's answer comes back as a report: it shows here only while this is what was asked.
         self.reporting = text.starts_with('/').then(|| (text.split_whitespace().next().unwrap_or("").to_string(), Instant::now()));
         if let (Some(id), Some(SessionStatus::Idle | SessionStatus::Running | SessionStatus::Waiting)) = (self.session.clone(), self.status()) {
-            if self.link == Link::Ready {
+            if self.link == Link::Ready && !self.compacting() {
                 return vec![Action::Prompt { session: id, text }];
             }
         }
@@ -5084,7 +5242,7 @@ mod tests {
     fn a_reset_drops_where_the_timeline_jumped() {
         let mut app = idle();
         event(&mut app, "s1", 2, EventData::MessageUser { text: "first prompt".into() });
-        event(&mut app, "s1", 3, EventData::MessageDelta { text: "answer".into() });
+        event(&mut app, "s1", 3, EventData::MessageDelta { text: "answer".into(), output_tokens: None });
         app.jumped.set(Some(7));
         app.jump.set(Some(0));
         event(&mut app, "s1", 4, EventData::TranscriptReset);
@@ -5388,7 +5546,7 @@ mod tests {
         let mut seq = 2;
         for i in 0..n {
             event(&mut app, "s1", seq, EventData::MessageUser { text: format!("prompt {i}") });
-            event(&mut app, "s1", seq + 1, EventData::MessageDelta { text: format!("answer {i}") });
+            event(&mut app, "s1", seq + 1, EventData::MessageDelta { text: format!("answer {i}"), output_tokens: None });
             event(&mut app, "s1", seq + 2, EventData::MessageEnd { model: None, duration_ms: None });
             seq += 3;
         }
@@ -5413,12 +5571,12 @@ mod tests {
         // A new prompt is a new block: it brings the end back.
         event(&mut app, "s1", 33, EventData::MessageUser { text: "next".into() });
         assert_eq!(app.scroll_now(), 0);
-        event(&mut app, "s1", 34, EventData::MessageDelta { text: "an answer".into() });
+        event(&mut app, "s1", 34, EventData::MessageDelta { text: "an answer".into(), output_tokens: None });
         // More text for the reply already open keeps the place being read.
         draw(&app);
         app.scroll_chat(true, 6);
         assert!(app.scroll > 0);
-        event(&mut app, "s1", 35, EventData::MessageDelta { text: " and more".into() });
+        event(&mut app, "s1", 35, EventData::MessageDelta { text: " and more".into(), output_tokens: None });
         assert!(app.scroll > 0);
         event(&mut app, "s1", 36, EventData::ToolStart { tool_id: "t1".into(), name: "read".into(), summary: "a.rs".into(), args: serde_json::Value::Null, parent_id: None });
         assert_eq!(app.scroll_now(), 0);
@@ -5453,7 +5611,7 @@ mod tests {
         assert_eq!(app.run("messages.copy", now, 10).unwrap(), Vec::new());
         assert_eq!(said(&app), Some("No assistant messages found"));
         event(&mut app, "s1", 2, EventData::MessageUser { text: "hi".into() });
-        event(&mut app, "s1", 3, EventData::MessageDelta { text: "  hello  ".into() });
+        event(&mut app, "s1", 3, EventData::MessageDelta { text: "  hello  ".into(), output_tokens: None });
         assert_eq!(app.run("messages.copy", now, 10).unwrap(), vec![Action::Copy("hello".into())]);
         assert_eq!(said(&app), Some("Message copied to clipboard!"));
         assert!(crate::menu::LOCAL.iter().any(|(l, name, _)| *name == "/copy" && *l == Local::Run("messages.copy")));
@@ -5484,7 +5642,7 @@ mod tests {
     fn an_answer_is_drawn_as_markdown_and_a_click_on_its_link_opens_it() {
         let mut app = idle();
         event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into() });
-        event(&mut app, "s1", 3, EventData::MessageDelta { text: "## Done\nsee **the** [docs](https://example.com) now".into() });
+        event(&mut app, "s1", 3, EventData::MessageDelta { text: "## Done\nsee **the** [docs](https://example.com) now".into(), output_tokens: None });
         let s: String = draw(&app).cells.iter().map(|c| c.ch).collect();
         assert!(s.contains("Done") && !s.contains("## Done") && s.contains("see the docs now"), "{s}");
         let lay = app.laid.borrow().clone().unwrap();
@@ -5515,7 +5673,7 @@ mod tests {
     fn a_double_click_or_ctrl_click_on_a_prompt_opens_its_message_actions() {
         let mut app = idle();
         event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into() });
-        event(&mut app, "s1", 3, EventData::MessageDelta { text: "done".into() });
+        event(&mut app, "s1", 3, EventData::MessageDelta { text: "done".into(), output_tokens: None });
         event(&mut app, "s1", 4, EventData::MessageUser { text: "go".into() });
         draw(&app);
         let lay = app.laid.borrow().clone().unwrap();
@@ -5548,7 +5706,7 @@ mod tests {
         event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into() });
         event(&mut app, "s1", 3, EventData::ToolStart { tool_id: "t1".into(), name: "bash".into(), summary: "ls".into(), args: Value::Null, parent_id: None });
         event(&mut app, "s1", 4, EventData::ToolEnd { tool_id: "t1".into(), name: "bash".into(), ok: true, preview: None, diff: None, parent_id: None, duration_ms: None });
-        event(&mut app, "s1", 5, EventData::MessageDelta { text: "done here".into() });
+        event(&mut app, "s1", 5, EventData::MessageDelta { text: "done here".into(), output_tokens: None });
         draw(&app);
         let f = app.frame.get().unwrap();
         let lay = app.laid.borrow().clone().unwrap();
@@ -5585,10 +5743,44 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_a_tool_or_its_more_lines_row_toggles_full_output() {
+        let mut app = idle();
+        app.prefs.verbosity = crate::transcript::Verbosity::Medium;
+        let out = (1..=8).map(|n| format!("out-{n}")).collect::<Vec<_>>().join("\n");
+        event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into() });
+        event(&mut app, "s1", 3, EventData::ToolStart { tool_id: "t1".into(), name: "bash".into(), summary: "seq 8".into(), args: Value::Null, parent_id: None });
+        event(&mut app, "s1", 4, EventData::ToolEnd { tool_id: "t1".into(), name: "bash".into(), ok: true, preview: Some(out), diff: None, parent_id: None, duration_ms: None });
+        event(&mut app, "s1", 5, EventData::MessageDelta { text: "done".into(), output_tokens: None });
+        let before: String = draw(&app).cells.iter().map(|c| c.ch).collect();
+        assert!(before.contains("… +5 lines") && before.contains("out-8") && !before.contains("out-1"), "{before}");
+
+        let f = app.frame.get().unwrap();
+        let lay = app.laid.borrow().clone().unwrap();
+        let more_row = (0..lay.total).find(|&r| lay.row(r).is_some_and(|x| x.text == "… +5 lines")).expect("truncation row");
+        let click = |app: &mut App, r: usize| {
+            let f = app.frame.get().unwrap();
+            let pos = (f.x + 5, f.y + (r - f.top) as u16);
+            let m = |kind| MouseEvent { kind, column: pos.0, row: pos.1, modifiers: KeyModifiers::NONE };
+            app.on_mouse(m(MouseEventKind::Down(MouseButton::Left)), Instant::now());
+            app.on_mouse(m(MouseEventKind::Up(MouseButton::Left)), Instant::now());
+        };
+        let _ = f;
+        click(&mut app, more_row);
+        let expanded: String = draw(&app).cells.iter().map(|c| c.ch).collect();
+        assert!(expanded.contains("out-1") && expanded.contains("out-8") && !expanded.contains("… +5 lines"), "{expanded}");
+
+        let lay = app.laid.borrow().clone().unwrap();
+        let tool_row = (0..lay.total).find(|&r| lay.row(r).is_some_and(|x| x.text == "$ bash seq 8")).expect("tool header row");
+        click(&mut app, tool_row);
+        let collapsed: String = draw(&app).cells.iter().map(|c| c.ch).collect();
+        assert!(collapsed.contains("… +5 lines") && !collapsed.contains("out-1"), "{collapsed}");
+    }
+
+    #[test]
     fn the_timeline_jumps_to_a_prompt_and_copy_export_and_the_worktrees_ask_the_server() {
         let mut app = idle();
         event(&mut app, "s1", 2, EventData::MessageUser { text: "first prompt".into() });
-        event(&mut app, "s1", 3, EventData::MessageDelta { text: "answer".into() });
+        event(&mut app, "s1", 3, EventData::MessageDelta { text: "answer".into(), output_tokens: None });
         event(&mut app, "s1", 4, EventData::MessageUser { text: "second prompt".into() });
         press(&mut app, ctrl('x'));
         press(&mut app, key(KeyCode::Char('g')));
@@ -5809,5 +6001,89 @@ two
         report(&mut app, 13, "thinking hidden");
         assert_eq!(said(&app), Some("thinking hidden"));
         assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn idle_compaction_animates_queues_prompts_and_esc_cancels_without_arming_exit() {
+        let mut app = idle();
+        let t = Instant::now();
+        app.on_event(&Event {
+            event: "e".into(),
+            session: "s1".into(),
+            seq: 2,
+            from: None,
+            data: EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None },
+        });
+        assert!(app.running(), "busy while compacting at idle");
+        assert!(app.animating(), "spinner ticks while compacting at idle");
+
+        // Footer shows compacting and esc cancel.
+        let mut buf = lykos_term::Buffer::new(80, 20);
+        crate::view::draw(&app, &mut buf);
+        let s = (0..20).map(|y| (0..80).map(|x| buf.get(x, y).ch).collect::<String>()).collect::<Vec<_>>().join("\n");
+        assert!(s.contains("Compacting") && s.contains("esc cancel"), "footer while compacting:\n{s}");
+
+        // A prompt typed while compacting waits visibly in the queue until compaction ends.
+        typed(&mut app, "next task");
+        assert_eq!(app.on_key(key(KeyCode::Enter), t, 10), vec![], "waits for compaction");
+        assert_eq!(app.queue, ["next task"]);
+
+        // Esc cancels compaction immediately without arming double-Esc or exit.
+        assert_eq!(app.on_key(key(KeyCode::Esc), t, 10), vec![Action::CancelCompaction { session: "s1".into() }]);
+        assert!(app.armed.is_none(), "did not arm turn interrupt");
+        assert!(app.exit_armed.is_none(), "did not arm exit");
+        // A second rapid Esc before compaction_end arrives does not send another interrupt.
+        assert_eq!(app.on_key(key(KeyCode::Esc), t + Duration::from_millis(50), 10), vec![]);
+        // A cancel that never reached the session can be sent again.
+        app.cancel_failed("s1", "connection lost".into());
+        assert_eq!(app.on_key(key(KeyCode::Esc), t + Duration::from_millis(80), 10), vec![Action::CancelCompaction { session: "s1".into() }]);
+
+        // When compaction ends, the queued prompt flushes.
+        let flushed = app.on_event(&Event {
+            event: "e".into(),
+            session: "s1".into(),
+            seq: 3,
+            from: None,
+            data: EventData::Compaction { phase: "end".into(), aborted: true, error: None, summary: None },
+        });
+        assert_eq!(flushed, vec![Action::Prompt { session: "s1".into(), text: "next task".into() }]);
+        assert!(!app.running());
+    }
+
+    #[test]
+    fn esc_on_a_queued_compaction_drops_it_without_arming_interrupt() {
+        let mut app = idle();
+        let t = Instant::now();
+        status(&mut app, 2, SessionStatus::Running);
+        app.on_event(&Event {
+            event: "e".into(),
+            session: "s1".into(),
+            seq: 3,
+            from: None,
+            data: EventData::Compaction { phase: "queued".into(), aborted: false, error: None, summary: None },
+        });
+
+        let mut buf = lykos_term::Buffer::new(100, 20);
+        crate::view::draw(&app, &mut buf);
+        let s = (0..20).map(|y| (0..100).map(|x| buf.get(x, y).ch).collect::<String>()).collect::<Vec<_>>().join("\n");
+        assert!(s.contains("esc cancel compact"), "footer shows queued compact cancel:\n{s}");
+
+        // Single Esc drops the queued compaction; neither armed nor exit_armed is set.
+        assert_eq!(app.on_key(key(KeyCode::Esc), t, 10), vec![Action::CancelCompaction { session: "s1".into() }]);
+        assert!(app.armed.is_none());
+        assert!(app.exit_armed.is_none());
+        // A rapid second Esc before `dequeued` does not abort the running turn.
+        assert_eq!(app.on_key(key(KeyCode::Esc), t + Duration::from_millis(50), 10), vec![]);
+
+        app.on_event(&Event {
+            event: "e".into(),
+            session: "s1".into(),
+            seq: 4,
+            from: None,
+            data: EventData::Compaction { phase: "dequeued".into(), aborted: false, error: None, summary: None },
+        });
+        // Now Esc arms turn interrupt as usual.
+        assert_eq!(app.on_key(key(KeyCode::Esc), t + Duration::from_millis(100), 10), vec![]);
+        assert!(app.armed.is_some());
     }
 }

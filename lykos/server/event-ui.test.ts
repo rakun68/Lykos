@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { InteractiveSession } from "../session/interactive.js";
 import type { AgentUi, AgentUiOptions, StreamEvent } from "../surface/s0.js";
-import { createEventUi } from "./event-ui.js";
+import { createEventUi, toolEndData } from "./event-ui.js";
 import type { EventData } from "./protocol.js";
 
 describe("the status line during a run", () => {
@@ -48,6 +48,8 @@ describe("the status line during a run", () => {
     listener?.({ type: "compaction_end", reason: "manual", aborted: false, result: { summary: "## Goal" } } as unknown as StreamEvent);
     listener?.({ type: "compaction_end", reason: "manual", aborted: true, result: undefined } as unknown as StreamEvent);
     listener?.({ type: "compaction_end", reason: "manual", aborted: false, result: undefined, errorMessage: "Compaction failed: x" } as unknown as StreamEvent);
+    ui.writeCompactionQueued?.(true);
+    ui.writeCompactionQueued?.(false);
     assert.deepEqual(
       events.filter((e) => e.type === "compaction"),
       [
@@ -55,6 +57,118 @@ describe("the status line during a run", () => {
         { type: "compaction", phase: "end", summary: "## Goal" },
         { type: "compaction", phase: "end", aborted: true },
         { type: "compaction", phase: "end", error: "Compaction failed: x" },
+        { type: "compaction", phase: "queued" },
+        { type: "compaction", phase: "dequeued" },
+      ],
+    );
+  });
+
+  it("keeps the tail of large shell output, omits diff on error, and remembers tool_execution_start args", (t) => {
+    const big = `${"head-line\n".repeat(1200)}final-tail-line`;
+    const bashEnd = toolEndData("t1", "bash", { command: "big" }, { content: [{ type: "text", text: big }] }, false);
+    assert.equal(bashEnd.type, "tool.end");
+    if (bashEnd.type === "tool.end") {
+      assert.ok(bashEnd.preview?.endsWith("final-tail-line"), `shell preview keeps tail: ${bashEnd.preview?.slice(-80)}`);
+      assert.ok(bashEnd.preview?.startsWith("… "), `shell preview notes omitted prefix: ${bashEnd.preview?.slice(0, 80)}`);
+    }
+
+    const failedEdit = toolEndData(
+      "t2",
+      "edit",
+      { path: "a.ts", edits: [{ oldText: "old", newText: "new" }] },
+      { content: [{ type: "text", text: "oldText not found" }] },
+      true,
+    );
+    assert.equal(failedEdit.type, "tool.end");
+    if (failedEdit.type === "tool.end") {
+      assert.equal(failedEdit.ok, false);
+      assert.equal(failedEdit.preview, "oldText not found");
+      assert.equal(failedEdit.diff, undefined, "a failed edit does not attach a diff");
+    }
+
+    const dir = mkdtempSync(join(tmpdir(), "lykos-event-ui-args-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const session = { getContextUsage: () => undefined, systemPrompt: "", sessionId: "s1" } as unknown as InteractiveSession;
+    const opts = { header: { model: "p/m" }, ledgerPath: join(dir, "ledger.db"), config: { budget: {} }, startedUtc: new Date().toISOString() } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    const ui = createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+    let listener: ((ev: StreamEvent) => void) | undefined;
+    ui.attach({ subscribe: (l) => ((listener = l), () => {}) }, () => ({}) as unknown as Parameters<AgentUi["writeHud"]>[0]);
+    listener?.({ type: "tool_execution_start", toolCallId: "w1", toolName: "write", args: { path: "hello.txt", content: "one\ntwo" } });
+    // Engine's tool_execution_end omits args.
+    listener?.({ type: "tool_execution_end", toolCallId: "w1", toolName: "write", isError: false, result: { content: [{ type: "text", text: "Successfully wrote to hello.txt" }] } });
+    const writeEnd = events.find((e): e is Extract<EventData, { type: "tool.end" }> => e.type === "tool.end");
+    assert.ok(writeEnd?.diff, "write keeps its diff from tool_execution_start args");
+    assert.equal(writeEnd?.diff?.path, "hello.txt");
+    assert.equal(writeEnd?.diff?.lines.length, 2);
+  });
+
+  it("forwards growing mid-stream provider outputTokens across calls in a turn without emitting usage", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-event-ui-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const session = { getContextUsage: () => undefined, systemPrompt: "", sessionId: "s1" } as unknown as InteractiveSession;
+    const opts = { header: { model: "p/m" }, ledgerPath: join(dir, "ledger.db"), config: { budget: {} }, startedUtc: new Date().toISOString() } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    const ui = createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+    let listener: ((ev: StreamEvent) => void) | undefined;
+    ui.attach({ subscribe: (l) => ((listener = l), () => {}) }, () => ({}) as unknown as Parameters<AgentUi["writeHud"]>[0]);
+
+    // First model call in the turn (Google-style chunk.usageMetadata growing mid-stream)
+    listener?.({ type: "agent_start" });
+    listener?.({ type: "message_start", message: { usage: { output: 0 } } });
+    listener?.({ type: "message_update", assistantMessageEvent: { type: "text_start" }, message: { usage: { output: 0 } } });
+    listener?.({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "hi " }, message: { usage: { output: 0 } } });
+    listener?.({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "there" }, message: { usage: { output: 15 } } });
+    listener?.({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "!" }, message: { usage: { output: 42 } } });
+    listener?.({ type: "message_update", assistantMessageEvent: { type: "text_end" }, message: { usage: { output: 42 } } });
+    listener?.({ type: "message_end", message: { usage: { output: 50 } } });
+
+    // Second model call in the same turn (after a tool): accumulates on top of the first call's 50 tokens
+    listener?.({ type: "message_start", message: { usage: { output: 0 } } });
+    listener?.({ type: "message_update", assistantMessageEvent: { type: "thinking_start" }, message: { usage: { output: 0 } } });
+    listener?.({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: "hm" }, message: { usage: { output: 12 } } });
+    listener?.({ type: "message_update", assistantMessageEvent: { type: "thinking_end" }, message: { usage: { output: 12 } } });
+    listener?.({ type: "message_update", assistantMessageEvent: { type: "text_start" }, message: { usage: { output: 12 } } });
+    listener?.({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "done" }, message: { usage: { output: 28 } } });
+    listener?.({ type: "agent_end" });
+
+    assert.deepEqual(
+      events.filter((e) => e.type === "message.delta" || e.type === "thinking.delta"),
+      [
+        { type: "message.delta", text: "hi " },
+        { type: "message.delta", text: "there", outputTokens: 15 },
+        { type: "message.delta", text: "!", outputTokens: 42 },
+        { type: "thinking.delta", text: "hm", outputTokens: 62 },
+        { type: "message.delta", text: "done", outputTokens: 78 },
+      ],
+    );
+    assert.equal(events.filter((e) => e.type === "usage").length, 0, "streaming never triggers deriveHud/usage");
+  });
+
+  it("omits outputTokens when a provider sends only a frozen initial count or zero mid-stream", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-event-ui-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const session = { getContextUsage: () => undefined, systemPrompt: "", sessionId: "s1" } as unknown as InteractiveSession;
+    const opts = { header: { model: "p/m" }, ledgerPath: join(dir, "ledger.db"), config: { budget: {} }, startedUtc: new Date().toISOString() } as unknown as AgentUiOptions;
+    const events: EventData[] = [];
+    const ui = createEventUi(opts, session, { emit: (e) => events.push(e), status: () => {} });
+    let listener: ((ev: StreamEvent) => void) | undefined;
+    ui.attach({ subscribe: (l) => ((listener = l), () => {}) }, () => ({}) as unknown as Parameters<AgentUi["writeHud"]>[0]);
+
+    // Anthropic-style: message_start sets output_tokens=1, deltas never update it.
+    listener?.({ type: "agent_start" });
+    listener?.({ type: "message_start", message: { usage: { output: 0 } } });
+    listener?.({ type: "message_update", assistantMessageEvent: { type: "text_start" }, message: { usage: { output: 1 } } });
+    listener?.({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "a" }, message: { usage: { output: 1 } } });
+    listener?.({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "b" }, message: { usage: { output: 1 } } });
+    listener?.({ type: "message_end", message: { usage: { output: 200 } } });
+    listener?.({ type: "agent_end" });
+
+    assert.deepEqual(
+      events.filter((e) => e.type === "message.delta"),
+      [
+        { type: "message.delta", text: "a" },
+        { type: "message.delta", text: "b" },
       ],
     );
   });

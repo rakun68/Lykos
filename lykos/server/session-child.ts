@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { createTwoFilesPatch } from "diff";
 import { folderOfPath, projectIdForCwd, TerminalApprovalGate, type ApprovalRequest } from "../gate/approval.js";
 import { holdGitAnswers, resolveProject } from "../session/identity.js";
-import type { InteractionMode } from "../gate/modes.js";
+import { alwaysOption, type InteractionMode } from "../gate/modes.js";
 import { resolveApprovalGate } from "../session/session.js";
 import type { ForkAt, InteractiveHandle, LaunchResult, LineSource, ResumePlan, ResumeRunner } from "../session/interactive.js";
 import { defaultLedgerPath } from "../ledger/ledger.js";
@@ -30,7 +30,7 @@ import type { JobRegistry } from "../tools/job-runner.js";
 export type ToChild =
   | { kind: "start"; params: ChildStartParams }
   | { kind: "prompt"; text: string }
-  | { kind: "interrupt" }
+  | { kind: "interrupt"; target?: "compaction" }
   | { kind: "answer"; requestId: string; answer: string }
   | { kind: "aside"; id: string; text: string }
   | { kind: "options"; id: string }
@@ -138,16 +138,19 @@ class QueuedLines implements LineSource {
 }
 
 /** The approval decisions `TerminalApprovalGate` reads, per request shape; the gate's own prompt lists the same. */
-function approvalOptions(req: { kind: string; detail: string; pathAsk?: { protected?: boolean } }): RequestData["options"] {
+export function approvalOptions(
+  req: Pick<ApprovalRequest, "kind" | "detail" | "pathAsk" | "always">,
+): RequestData["options"] {
   if ((req.kind === "bash" && req.pathAsk !== undefined) || req.pathAsk?.protected) {
     return [
       { value: "y", label: req.pathAsk?.protected ? "Allow for this session" : "Allow once" },
       { value: "n", label: "Deny" },
     ];
   }
+  const always = alwaysOption(req.always);
   return [
     { value: "y", label: "Allow once" },
-    { value: "a", label: `Always allow ${req.kind} this session`, note: `This will allow every ${req.kind} for the rest of this session.` },
+    ...(always !== undefined ? [{ value: "a", label: always.label, note: always.note }] : []),
     { value: "f", label: "Allow this folder", note: `This will allow every ${req.kind} in ${folderOfPath(req.detail)} for this project.` },
     { value: "n", label: "Deny" },
   ];
@@ -262,7 +265,7 @@ export async function runSessionChild(
         lines.push(msg.text);
         break;
       case "interrupt":
-        handle?.interrupt();
+        handle?.interrupt(msg.target);
         break;
       case "answer": {
         const resolve = answers.get(msg.requestId);

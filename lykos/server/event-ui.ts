@@ -16,8 +16,9 @@ import { ReplyClock, replyModel } from "../session/reply-clock.js";
 
 /** A tool's output is shown, not stored, here: the transcript keeps all of it. */
 const PREVIEW_MAX = 8 * 1024;
+const SHELL_TOOLS = new Set(["bash", "powershell", "shell"]);
 
-/** A tool call's end as the TUI draws it: its output's head and, for an edit, its diff. */
+/** A tool call's end as the TUI draws it: its output's head (or tail for shell commands) and, for a succeeded edit, its diff. */
 export function toolEndData(
   toolId: string,
   name: string,
@@ -26,9 +27,14 @@ export function toolEndData(
   isError: boolean,
   extra?: { parentId?: string; durationMs?: number },
 ): EventData {
-  const diff = extractDiff(name, args, result);
+  const diff = isError ? undefined : extractDiff(name, args, result);
   const full = previewResult(result);
-  const preview = full !== undefined && full.length > PREVIEW_MAX ? `${full.slice(0, PREVIEW_MAX)}\n… ${full.length - PREVIEW_MAX} more characters in the transcript` : full;
+  const preview =
+    full !== undefined && full.length > PREVIEW_MAX
+      ? SHELL_TOOLS.has(name)
+        ? `… ${full.length - PREVIEW_MAX} earlier characters in the transcript\n${full.slice(-PREVIEW_MAX)}`
+        : `${full.slice(0, PREVIEW_MAX)}\n… ${full.length - PREVIEW_MAX} more characters in the transcript`
+      : full;
   return {
     type: "tool.end",
     toolId,
@@ -49,12 +55,38 @@ export interface EventUiHooks {
 export function createEventUi(opts: AgentUiOptions, session: InteractiveSession, hooks: EventUiHooks): AgentUi {
   const view: ConversationView = { blocks: [], hud: null, toolsCollapsed: true, thinkingCollapsed: false };
   const toolNames = new Map<string, string>();
+  const toolArgs = new Map<string, unknown>();
   const toolParents = new Map<string, string>();
   const toolStarts = new Map<string, number>();
   let streamed = false;
   let assistantOpen = false;
   const clock = new ReplyClock();
   let toolSeq = 0;
+  // Live mid-stream provider output tokens (LIVE-1): accumulated across assistant calls in one turn, emitted only when
+  // a provider actually advances `message.usage.output` during streaming (never a frozen `message_start` stub).
+  let turnBaseOutput = 0;
+  let msgInitialOutput: number | undefined;
+  let msgLiveOutput = false;
+  const resetMessageOutput = (): void => {
+    msgInitialOutput = undefined;
+    msgLiveOutput = false;
+  };
+  const resetTurnOutput = (): void => {
+    turnBaseOutput = 0;
+    resetMessageOutput();
+  };
+  const liveOutputTokens = (message: StreamEvent["message"]): number | undefined => {
+    const raw = message?.usage?.output;
+    if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) return undefined;
+    if (msgInitialOutput === undefined) {
+      msgInitialOutput = raw;
+      return undefined;
+    }
+    if (raw > msgInitialOutput) msgLiveOutput = true;
+    if (!msgLiveOutput) return undefined;
+    const total = Math.round(turnBaseOutput + raw);
+    return total > 0 ? total : undefined;
+  };
 
   // The head's estimate, worked out again only when the prompt or the tool set changes.
   let head: { key: string; tokens: number } | undefined;
@@ -120,6 +152,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
     endTurn() {
       if (assistantOpen) hooks.emit({ type: "message.end" });
       assistantOpen = false;
+      resetTurnOutput();
       hooks.emit({ type: "turn.end" });
     },
     writeSystem(text) {
@@ -131,6 +164,9 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
     writeFollowup(text) {
       hooks.emit({ type: "message.followup", text });
     },
+    writeCompactionQueued(queued) {
+      hooks.emit({ type: "compaction", phase: queued ? "queued" : "dequeued" });
+    },
     writeHud: usage,
     renderApproval(req: ApprovalRequest) {
       return `${req.kind}: ${req.summary}`;
@@ -140,20 +176,33 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
         const took = clock.observe(ev.type, ev.assistantMessageEvent?.type);
         switch (ev.type) {
           case "agent_start":
+            resetTurnOutput();
             hooks.status("running");
             break;
           case "agent_end":
             if (assistantOpen) hooks.emit({ type: "message.end" });
             assistantOpen = false;
+            resetTurnOutput();
             hooks.status("idle");
             break;
+          case "turn_start":
+          case "message_start":
+            resetMessageOutput();
+            break;
+          case "message_end": {
+            const out = ev.message?.usage?.output;
+            if (typeof out === "number" && Number.isFinite(out) && out > 0) turnBaseOutput += out;
+            resetMessageOutput();
+            break;
+          }
           case "message_update": {
             const ame = ev.assistantMessageEvent;
             if (!ame) break;
+            const outputTokens = liveOutputTokens(ev.message);
             if (ame.type === "text_delta" && typeof ame.delta === "string") {
               streamed = true;
               assistantOpen = true;
-              hooks.emit({ type: "message.delta", text: ame.delta });
+              hooks.emit({ type: "message.delta", text: ame.delta, ...(outputTokens !== undefined ? { outputTokens } : {}) });
             } else if (ame.type === "text_end") {
               if (assistantOpen) {
                 const model = replyModel(ev.message);
@@ -161,7 +210,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
               }
               assistantOpen = false;
             } else if (ame.type === "thinking_delta" && typeof ame.delta === "string") {
-              hooks.emit({ type: "thinking.delta", text: ame.delta });
+              hooks.emit({ type: "thinking.delta", text: ame.delta, ...(outputTokens !== undefined ? { outputTokens } : {}) });
             } else if (ame.type === "thinking_end") {
               hooks.emit({ type: "thinking.end", ...(took !== undefined ? { durationMs: took } : {}) });
             }
@@ -171,6 +220,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
             const name = ev.toolName ?? "tool";
             const toolId = ev.toolCallId ?? `tool-${++toolSeq}`;
             toolNames.set(toolId, name);
+            if (ev.args !== undefined) toolArgs.set(toolId, ev.args);
             toolStarts.set(toolId, Date.now());
             if (ev.parentToolCallId !== undefined) toolParents.set(toolId, ev.parentToolCallId);
             hooks.emit({
@@ -186,14 +236,16 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
           case "tool_execution_end": {
             const toolId = ev.toolCallId ?? [...toolNames.keys()].reverse().find((id) => toolNames.get(id) === ev.toolName) ?? `tool-${toolSeq}`;
             const name = toolNames.get(toolId) ?? ev.toolName ?? "tool";
+            const args = ev.args ?? toolArgs.get(toolId);
             const parentId = ev.parentToolCallId ?? toolParents.get(toolId);
             const startedAt = toolStarts.get(toolId);
             const durationMs = startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : undefined;
             toolNames.delete(toolId);
+            toolArgs.delete(toolId);
             toolParents.delete(toolId);
             toolStarts.delete(toolId);
             hooks.emit(
-              toolEndData(toolId, name, ev.args, ev.result, ev.isError === true, {
+              toolEndData(toolId, name, args, ev.result, ev.isError === true, {
                 ...(parentId !== undefined ? { parentId } : {}),
                 ...(durationMs !== undefined ? { durationMs } : {}),
               }),

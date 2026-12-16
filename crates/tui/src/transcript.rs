@@ -73,6 +73,9 @@ pub fn busy_word(turn: usize) -> &'static str {
 /// What a running session waits on: any running tool in the current turn (including parallel ones), an open
 /// thought, an open reply, or the model.
 pub fn phase(session: &Session) -> String {
+    if session.is_compacting() {
+        return "compacting".into();
+    }
     for item in session.items.iter().rev() {
         match item {
             Item::Tool { state: ToolState::Running, name, children, .. } => {
@@ -149,6 +152,13 @@ impl Default for Look {
     }
 }
 
+/// Collapsed shell output lines, as Claude Code shows.
+const SHELL_COLLAPSED_LINES: usize = 3;
+/// Collapsed inline diff lines, as Claude Code shows.
+const DIFF_COLLAPSED_LINES: usize = 10;
+/// Collapsed error output lines, as Claude Code shows.
+const ERROR_COLLAPSED_LINES: usize = 10;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
     Activity,
@@ -156,6 +166,7 @@ pub enum Kind {
     Reasoning,
     Codemode,
     Compaction,
+    Tool,
 }
 
 /// A group, by its first item and kind: what a click opens and closes.
@@ -301,6 +312,7 @@ struct Ctx<'a> {
     /// it, and the block above it still grows.
     end: usize,
     running: bool,
+    closed: bool,
     open_thinking: bool,
     look: Look,
     width: usize,
@@ -326,6 +338,7 @@ impl Ctx<'_> {
         match &self.items[i] {
             Item::Thinking(..) => !self.done(i),
             Item::Tool { state, .. } => *state == ToolState::Running,
+            Item::Compaction { running, .. } => *running && !self.closed,
             _ => false,
         }
     }
@@ -484,7 +497,7 @@ fn render(ctx: &Ctx, node: &Node, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                         rows.push(Row::blank());
                     }
                 }
-                Kind::Codemode | Kind::Compaction => {}
+                Kind::Codemode | Kind::Compaction | Kind::Tool => {}
             }
         }
     }
@@ -565,7 +578,7 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
             rows.push(Row { indent: indent + 2, text: header, style: gold, bar: None, bg: None, bg_inset: 0, spans });
             thought_box(ctx, text, rows);
         }
-        Item::Tool { name, summary, state, duration_ms, children, .. } => {
+        Item::Tool { name, summary, state, preview, diff, duration_ms, children, .. } => {
             if name == "codemode" || !children.is_empty() {
                 let id = (i, Kind::Codemode);
                 let open = ctx.expanded(id);
@@ -596,13 +609,47 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                         push_wrapped(rows, indent + 5, &format!("{c_icon} {} {c_status}{c_dur}", child.name), w.saturating_sub(5), c_style);
                     }
                 }
+                if *state == ToolState::Error {
+                    if let Some(p) = preview.as_deref() {
+                        push_tool_text_body(rows, heads, id, p, indent + 5, w.saturating_sub(5), Style::fg(c().love), ERROR_COLLAPSED_LINES, false, open);
+                    }
+                }
             } else {
                 let (icon, style) = match state {
                     ToolState::Running => (ctx.spinner(), Style::fg(c().accent)),
                     ToolState::Ok => (tool_icon(name), theme::muted()),
                     ToolState::Error => ('✗', Style::fg(c().love)),
                 };
-                push_wrapped(rows, indent + 3, &format!("{icon} {name} {summary}"), w.saturating_sub(3), style);
+                let head_row = rows.len();
+                let clean_summary = crate::editor::sanitize(summary);
+                push_wrapped(rows, indent + 3, &format!("{icon} {name} {clean_summary}"), w.saturating_sub(3), style);
+                if *state != ToolState::Running {
+                    let id = (i, Kind::Tool);
+                    let open = ctx.expanded(id);
+                    let body_indent = indent + 5;
+                    let body_w = w.saturating_sub(5);
+                    let expandable = if *state == ToolState::Error {
+                        preview.as_deref().is_some_and(|p| {
+                            push_tool_text_body(rows, heads, id, p, body_indent, body_w, Style::fg(c().love), ERROR_COLLAPSED_LINES, is_shell_tool(name), open)
+                        })
+                    } else if let Some(d) = diff.as_ref().filter(|d| !d.lines.is_empty()) {
+                        push_tool_diff_body(rows, heads, id, d, body_indent, body_w, open)
+                    } else if is_shell_tool(name) {
+                        preview.as_deref().is_some_and(|p| {
+                            push_tool_text_body(rows, heads, id, p, body_indent, body_w, theme::muted(), SHELL_COLLAPSED_LINES, true, open)
+                        })
+                    } else if let Some(p) = preview.as_deref().filter(|p| !p.trim().is_empty()) {
+                        if open {
+                            push_tool_text_body(rows, heads, id, p, body_indent, body_w, theme::muted(), SHELL_COLLAPSED_LINES, false, true);
+                        }
+                        true
+                    } else {
+                        false
+                    };
+                    if expandable {
+                        heads.push((head_row, id));
+                    }
+                }
             }
         }
         Item::System(text) => push_wrapped(rows, indent + 3, text, w.saturating_sub(3), theme::muted()),
@@ -611,7 +658,7 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
         Item::Compaction { running, summary, failed } => {
             let style = compaction_style();
             let header = match (running, failed, summary) {
-                (true, ..) if ctx.running => format!("{} Compacting…", ctx.spinner()),
+                (true, ..) if !ctx.closed => format!("{} Compacting…", ctx.spinner()),
                 (true, ..) => "Compaction did not finish".to_string(),
                 (false, Some(why), _) if why == "cancelled" => "Compaction cancelled".to_string(),
                 (false, Some(why), _) => why.clone(),
@@ -661,6 +708,244 @@ fn tool_icon(name: &str) -> char {
         "web_fetch" | "web_search" => '%',
         "bash" | "powershell" => '$',
         _ => '⚙',
+    }
+}
+
+fn is_shell_tool(name: &str) -> bool {
+    matches!(name, "bash" | "powershell" | "shell")
+}
+
+/// Counts logical lines in `s` (`\r\n`, `\n`, or lone `\r`) without allocating.
+fn count_lines(s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let mut count = 1usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\n' || (b == b'\r' && bytes.get(i + 1) != Some(&b'\n')) {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Byte offset where the last `n` logical lines of `s` start.
+fn tail_lines_start(s: &str, n: usize) -> usize {
+    let bytes = s.as_bytes();
+    let mut seen = 0usize;
+    let mut i = bytes.len();
+    while i > 0 {
+        i -= 1;
+        if bytes[i] == b'\n' || (bytes[i] == b'\r' && bytes.get(i + 1) != Some(&b'\n')) {
+            seen += 1;
+            if seen == n {
+                return i + 1;
+            }
+        }
+    }
+    0
+}
+
+/// Byte offset right before the `n`-th line break of `s`, so `&s[..end]` holds the first `n` logical lines.
+fn head_lines_end(s: &str, n: usize) -> usize {
+    let bytes = s.as_bytes();
+    let mut seen = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\n' {
+            seen += 1;
+            if seen == n {
+                return if i > 0 && bytes[i - 1] == b'\r' { i - 1 } else { i };
+            }
+        } else if b == b'\r' && bytes.get(i + 1) != Some(&b'\n') {
+            seen += 1;
+            if seen == n {
+                return i;
+            }
+        }
+    }
+    bytes.len()
+}
+
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
+fn hidden_label(n: usize) -> String {
+    format!("… +{n} {}", if n == 1 { "line" } else { "lines" })
+}
+
+/// Renders a tool's text output (bash tail, error text, or expanded preview).
+/// Cuts huge collapsed output before sanitizing and wrapping; returns whether the tool can toggle open/closed.
+#[allow(clippy::too_many_arguments)]
+fn push_tool_text_body(
+    rows: &mut Vec<Row>,
+    heads: &mut Vec<(usize, GroupId)>,
+    id: GroupId,
+    raw: &str,
+    indent: u16,
+    width: usize,
+    style: Style,
+    limit: usize,
+    tail: bool,
+    open: bool,
+) -> bool {
+    let trimmed = raw.trim_end_matches(['\r', '\n']);
+    if trimmed.is_empty() {
+        return false;
+    }
+    let body_w = width.max(1);
+    if open {
+        let clean = crate::editor::sanitize(trimmed);
+        if clean.trim().is_empty() {
+            return false;
+        }
+        push_wrapped(rows, indent, &clean, body_w, style);
+        return true;
+    }
+    let total_raw = count_lines(trimmed);
+    let take_raw = if total_raw <= limit + 1 { total_raw } else { limit };
+    let hidden_raw = total_raw.saturating_sub(take_raw);
+    let raw_slice = if hidden_raw == 0 {
+        trimmed
+    } else if tail {
+        &trimmed[tail_lines_start(trimmed, take_raw)..]
+    } else {
+        &trimmed[..head_lines_end(trimmed, take_raw)]
+    };
+    let max_bytes = (limit + 1) * body_w.max(20) * 8;
+    let byte_cut = raw_slice.len() > max_bytes;
+    let bounded = if !byte_cut {
+        raw_slice
+    } else if tail {
+        &raw_slice[ceil_char_boundary(raw_slice, raw_slice.len() - max_bytes)..]
+    } else {
+        &raw_slice[..floor_char_boundary(raw_slice, max_bytes)]
+    };
+    let clean = crate::editor::sanitize(bounded);
+    if clean.trim().is_empty() && hidden_raw == 0 && !byte_cut {
+        return false;
+    }
+    let wrapped = wrap(&clean, body_w);
+    if hidden_raw == 0 && !byte_cut && wrapped.len() <= limit + 1 {
+        for line in wrapped {
+            rows.push(Row::plain(indent, line, style));
+        }
+        return false;
+    }
+    let keep = limit.min(wrapped.len());
+    let extra_wrapped = wrapped.len().saturating_sub(keep);
+    let extra_bytes = if byte_cut { (raw_slice.len() - bounded.len()).div_ceil(body_w) } else { 0 };
+    let hidden = (hidden_raw + extra_wrapped + extra_bytes).max(1);
+    if tail {
+        heads.push((rows.len(), id));
+        rows.push(Row::plain(indent, hidden_label(hidden), theme::muted()));
+        for line in &wrapped[wrapped.len() - keep..] {
+            rows.push(Row::plain(indent, line.clone(), style));
+        }
+    } else {
+        for line in &wrapped[..keep] {
+            rows.push(Row::plain(indent, line.clone(), style));
+        }
+        heads.push((rows.len(), id));
+        rows.push(Row::plain(indent, hidden_label(hidden), theme::muted()));
+    }
+    true
+}
+
+/// Renders an edit/write tool's inline diff using `diff.rs`'s colouring helpers.
+fn push_tool_diff_body(
+    rows: &mut Vec<Row>,
+    heads: &mut Vec<(usize, GroupId)>,
+    id: GroupId,
+    diff_data: &lykos_client::DiffData,
+    indent: u16,
+    width: usize,
+    open: bool,
+) -> bool {
+    let total = diff_data.lines.len();
+    if total == 0 {
+        return false;
+    }
+    let body_w = width.max(1);
+    let text_w = body_w.saturating_sub(2).max(1);
+    // Collapsed, the body is bounded in rows as the shell body is: one minified line must not lay out thousands of
+    // rows, nor sanitize megabytes, on every frame. One row more than the limit fits; past that, the limit and a label.
+    let budget = if open { usize::MAX } else { DIFF_COLLAPSED_LINES + 1 };
+    let start = rows.len();
+    let mut ends = Vec::new(); // the row count after each line laid out whole
+    let mut cut = false;
+    for line in &diff_data.lines {
+        let left = budget - (rows.len() - start);
+        if left == 0 {
+            cut = true;
+            break;
+        }
+        let w = if line.kind == "hunk" { body_w } else { text_w };
+        let max_bytes = left.saturating_mul(w.max(20)).saturating_mul(8);
+        let bounded = if open || line.text.len() <= max_bytes { &line.text[..] } else { &line.text[..floor_char_boundary(&line.text, max_bytes)] };
+        let clean = crate::editor::sanitize(bounded);
+        let mut pieces = wrap(&clean, w);
+        let whole = bounded.len() == line.text.len() && pieces.len() <= left;
+        pieces.truncate(left);
+        push_diff_line(rows, line.kind.as_str(), pieces, indent);
+        if !whole {
+            cut = true;
+            break;
+        }
+        ends.push(rows.len() - start);
+    }
+    if open {
+        // Open, it can still be closed when its closed form would be cut.
+        return rows.len() - start > DIFF_COLLAPSED_LINES + 1;
+    }
+    if !cut {
+        return false;
+    }
+    let keep = DIFF_COLLAPSED_LINES.min(rows.len() - start);
+    rows.truncate(start + keep);
+    let whole_lines = ends.iter().filter(|&&e| e <= keep).count();
+    heads.push((rows.len(), id));
+    rows.push(Row::plain(indent, hidden_label(total - whole_lines), theme::muted()));
+    true
+}
+
+/// One diff line's wrapped pieces, coloured by its kind: a hunk header, or an added, removed or context line.
+fn push_diff_line(rows: &mut Vec<Row>, kind: &str, pieces: Vec<String>, indent: u16) {
+    if kind == "hunk" {
+        let style = crate::diff::header_style();
+        let bg = Some(Style::default().on(c().surface));
+        for piece in pieces {
+            rows.push(Row { indent, text: piece, style, bar: None, bg, bg_inset: indent, spans: Vec::new() });
+        }
+        return;
+    }
+    let dk = match kind {
+        "add" => crate::diff::Kind::Add,
+        "del" => crate::diff::Kind::Del,
+        _ => crate::diff::Kind::Ctx,
+    };
+    let (line_bg, gutter_bg) = crate::diff::background(dk);
+    let (ch, sign_fg) = crate::diff::sign(dk);
+    let sign_style = Style::fg(sign_fg).on(gutter_bg.bg);
+    let text_style = Style::fg(c().text).on(line_bg.bg);
+    for (idx, piece) in pieces.into_iter().enumerate() {
+        let prefix = if idx == 0 { format!("{ch} ") } else { "  ".to_string() };
+        let plain = format!("{prefix}{piece}");
+        let spans = vec![
+            Span { text: prefix, style: sign_style, link: None },
+            Span { text: piece, style: text_style, link: None },
+        ];
+        rows.push(Row { indent, text: plain, style: text_style, bar: None, bg: Some(line_bg), bg_inset: indent, spans });
     }
 }
 
@@ -789,6 +1074,7 @@ fn opened_sig(ctx: &Ctx, node: &Node) -> u64 {
             Item::Tool { name, children, .. } if name == "codemode" || !children.is_empty() => {
                 (u64::from(ctx.expanded((*i, Kind::Codemode))) << 4) ^ (children.len() as u64)
             }
+            Item::Tool { .. } => u64::from(ctx.expanded((*i, Kind::Tool))) << 6,
             Item::Compaction { .. } => u64::from(ctx.expanded((*i, Kind::Compaction))) << 5,
             _ => 0,
         },
@@ -803,14 +1089,15 @@ fn opened_sig(ctx: &Ctx, node: &Node) -> u64 {
 pub fn layout(cache: &RefCell<Cache>, session: &Session, look: Look, width: usize, tick: u64, opened: Option<&BTreeMap<GroupId, bool>>) -> Layout {
     let items = &session.items;
     let running = matches!(session.summary.status, SessionStatus::Running | SessionStatus::Waiting | SessionStatus::Starting);
+    let closed = session.summary.status == SessionStatus::Closed;
     let end = if session.is_writing() || session.is_thinking() {
         items.iter().rposition(|i| !matches!(i, Item::Followup(_))).map_or(items.len(), |i| i + 1)
     } else {
         items.len()
     };
-    let ctx = Ctx { items, end, running, open_thinking: session.is_thinking(), look, width, tick, opened };
+    let ctx = Ctx { items, end, running, closed, open_thinking: session.is_thinking(), look, width, tick, opened };
     let mut cache = cache.borrow_mut();
-    let opened_hash = opened.map_or(0, |o| o.iter().fold(17u64, |h, ((i, k), on)| h.wrapping_mul(1_000_003) ^ ((*i as u64) << 3 | (*k as u64) << 1 | u64::from(*on))));
+    let opened_hash = opened.map_or(0, |o| o.iter().fold(17u64, |h, ((i, k), on)| h.wrapping_mul(1_000_003) ^ (((*i as u64) << 5) | ((*k as u64) << 1) | u64::from(*on))));
     let same = cache.key.session == session.summary.id && cache.key.width == width && cache.key.look == Some(look) && cache.key.theme == theme::version();
     // A session rebuilt shorter (an undo) has new items where the kept ones were.
     // A transcript replaced (a fork) may come back as long as it was: its count says so.
@@ -979,7 +1266,7 @@ mod tests {
         push(&mut store, EventData::SessionStatus { session: summary });
         push(&mut store, EventData::MessageUser { text: "go".into() });
         assert_eq!(phase(&store.sessions["s1"]), "waiting for the model");
-        push(&mut store, EventData::ThinkingDelta { text: "hm".into() });
+        push(&mut store, EventData::ThinkingDelta { text: "hm".into(), output_tokens: None });
         assert_eq!(phase(&store.sessions["s1"]), "thinking");
         // Even a bare ThinkingEnd (no duration) closes thinking immediately in both phase and transcript layout.
         push(&mut store, EventData::ThinkingEnd { duration_ms: None });
@@ -987,7 +1274,7 @@ mod tests {
         let cache = RefCell::new(Cache::default());
         let shown = Look { verbosity: Verbosity::Medium, show_thinking: true, animations: false, ..Look::default() };
         assert_eq!(text(&layout(&cache, &store.sessions["s1"], shown, 60, 0, None))[1], "Thought");
-        push(&mut store, EventData::MessageDelta { text: "a".into() });
+        push(&mut store, EventData::MessageDelta { text: "a".into(), output_tokens: None });
         assert_eq!(phase(&store.sessions["s1"]), "writing");
         // Even a bare MessageEnd (no model/duration) closes writing.
         push(&mut store, EventData::MessageEnd { model: None, duration_ms: None });
@@ -1131,7 +1418,7 @@ mod tests {
             parent_id: None,
             duration_ms: Some(1500),
         });
-        push(lykos_client::EventData::MessageDelta { text: "finished".into() });
+        push(lykos_client::EventData::MessageDelta { text: "finished".into(), output_tokens: None });
 
         let s = &store.sessions["s1"];
         let cm_children = match &s.items[1] {
@@ -1218,5 +1505,330 @@ fix the wrap".into()) });
             }
         }
         theme::set("sky");
+    }
+
+    #[test]
+    fn idle_compaction_spins_until_end_or_session_close() {
+        use lykos_client::EventData;
+        let mut store = lykos_client::Store::default();
+        let make_summary = |status| SessionSummary {
+            id: "s1".into(),
+            cwd: "/w".into(),
+            status,
+            model: "m".into(),
+            title: None,
+            started_at: String::new(),
+            origin: "tui".into(),
+            ledger_session_id: None,
+            specialist: None,
+            effort: None,
+        };
+        let mut seq = 0u64;
+        let mut push = |store: &mut lykos_client::Store, data: EventData| {
+            seq += 1;
+            assert!(store.apply(&lykos_client::Event { event: "e".into(), session: "s1".into(), seq, from: None, data }));
+        };
+        push(&mut store, EventData::SessionStatus { session: make_summary(SessionStatus::Idle) });
+        push(&mut store, EventData::MessageUser { text: "go".into() });
+        push(&mut store, EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None });
+
+        let cache = RefCell::new(Cache::default());
+        let t0 = text(&layout(&cache, &store.sessions["s1"], Look::default(), 60, 0, None));
+        let t1 = text(&layout(&cache, &store.sessions["s1"], Look::default(), 60, 1, None));
+        assert_eq!(t0.last().map(String::as_str), Some("⠋ Compacting…"), "idle compaction shows spinner: {t0:?}");
+        assert_eq!(t1.last().map(String::as_str), Some("⠙ Compacting…"), "spinner ticks across frames: {t1:?}");
+
+        // Once the session ends without an end event, it reads "Compaction did not finish".
+        push(&mut store, EventData::SessionStatus { session: make_summary(SessionStatus::Closed) });
+        let closed = text(&layout(&cache, &store.sessions["s1"], Look::default(), 60, 2, None));
+        assert_eq!(closed.last().map(String::as_str), Some("Compaction did not finish"), "{closed:?}");
+    }
+
+    #[test]
+    fn replayed_interrupted_compaction_shows_did_not_finish() {
+        use lykos_client::EventData;
+        let mut store = lykos_client::Store::default();
+        let summary = SessionSummary {
+            id: "s1".into(),
+            cwd: "/w".into(),
+            status: SessionStatus::Idle,
+            model: "m".into(),
+            title: None,
+            started_at: String::new(),
+            origin: "tui".into(),
+            ledger_session_id: None,
+            specialist: None,
+            effort: None,
+        };
+        let mut seq = 0u64;
+        let mut push = |store: &mut lykos_client::Store, data: EventData| {
+            seq += 1;
+            assert!(store.apply(&lykos_client::Event { event: "e".into(), session: "s1".into(), seq, from: None, data }));
+        };
+        push(&mut store, EventData::SessionStatus { session: summary });
+        push(&mut store, EventData::TranscriptReset);
+        push(&mut store, EventData::MessageUser { text: "go".into() });
+        push(&mut store, EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None });
+        push(&mut store, EventData::TranscriptReplayed);
+
+        let s = &store.sessions["s1"];
+        assert!(
+            matches!(&s.items[1], Item::Compaction { running: false, failed: Some(f), .. } if f == "Compaction did not finish"),
+            "the replay closes the compaction it never saw end: {:?}",
+            s.items[1]
+        );
+        assert!(!s.is_compacting(), "so nothing waits on it");
+        let cache = RefCell::new(Cache::default());
+        let rows = text(&layout(&cache, s, Look::default(), 60, 0, None));
+        assert_eq!(rows, ["go", "Compaction did not finish"]);
+    }
+
+    fn tool_with(name: &str, summary: &str, state: ToolState, preview: Option<&str>, diff: Option<lykos_client::DiffData>) -> Item {
+        Item::Tool {
+            id: format!("id-{name}"),
+            name: name.into(),
+            summary: summary.into(),
+            state,
+            preview: preview.map(str::to_string),
+            diff,
+            duration_ms: None,
+            children: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn bash_tool_shows_collapsed_tail_and_expands_on_toggle() {
+        let out = (1..=10).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        let s = session(
+            vec![Item::User("run".into()), tool_with("bash", "seq 10", ToolState::Ok, Some(&out), None), Item::Assistant("done".into())],
+            SessionStatus::Idle,
+        );
+        let cache = RefCell::new(Cache::default());
+        let medium = Look { verbosity: Verbosity::Medium, ..Look::default() };
+        let collapsed = layout(&cache, &s, medium, 60, 0, None);
+        let t = text(&collapsed);
+        assert_eq!(t, ["run", "$ bash seq 10", "… +7 lines", "line 8", "line 9", "line 10", "done"]);
+        let head = (0..collapsed.total).find_map(|r| collapsed.head_at(r)).expect("bash tool is expandable");
+        let opened = BTreeMap::from([(head, true)]);
+        let expanded = layout(&cache, &s, medium, 60, 0, Some(&opened));
+        let t_open = text(&expanded);
+        assert!(t_open.contains(&"line 1".to_string()) && t_open.contains(&"line 10".to_string()), "{t_open:?}");
+        assert!(!t_open.iter().any(|l| l.starts_with("… +")), "{t_open:?}");
+        // Collapsing again restores the 3-line tail.
+        let closed = layout(&cache, &s, medium, 60, 0, Some(&BTreeMap::from([(head, false)])));
+        assert_eq!(text(&closed), t);
+
+        // 4 lines: showing the 4th line avoids wasting a row on "… +1 line".
+        let four = "a\nb\nc\nd";
+        let s4 = session(vec![Item::User("run".into()), tool_with("bash", "four", ToolState::Ok, Some(four), None)], SessionStatus::Idle);
+        let l4 = layout(&cache, &s4, medium, 60, 0, None);
+        assert_eq!(text(&l4), ["run", "$ bash four", "a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn edit_and_write_tools_show_coloured_inline_diff_and_expand() {
+        let mut lines = vec![lykos_client::DiffLine { kind: "hunk".into(), text: "@@ -1,1 +1,14 @@".into() }];
+        lines.push(lykos_client::DiffLine { kind: "del".into(), text: "old line".into() });
+        for n in 1..=13 {
+            lines.push(lykos_client::DiffLine { kind: "add".into(), text: format!("new line {n}") });
+        }
+        let diff = lykos_client::DiffData { path: "src/lib.rs".into(), lines };
+        let s = session(
+            vec![Item::User("fix".into()), tool_with("edit", "src/lib.rs", ToolState::Ok, None, Some(diff)), Item::Assistant("ok".into())],
+            SessionStatus::Idle,
+        );
+        let cache = RefCell::new(Cache::default());
+        let medium = Look { verbosity: Verbosity::Medium, ..Look::default() };
+        let collapsed = layout(&cache, &s, medium, 80, 0, None);
+        let t = text(&collapsed);
+        assert!(t.contains(&"← edit src/lib.rs".to_string()), "{t:?}");
+        assert!(t.contains(&"@@ -1,1 +1,14 @@".to_string()), "{t:?}");
+        assert!(t.iter().any(|l| l.contains("- old line")), "{t:?}");
+        assert!(t.iter().any(|l| l.contains("+ new line 1")), "{t:?}");
+        assert!(t.contains(&"… +5 lines".to_string()), "15 diff lines -> 10 shown + 5 hidden: {t:?}");
+        assert!(!t.iter().any(|l| l.contains("new line 13")), "{t:?}");
+
+        let del_row = (0..collapsed.total).filter_map(|r| collapsed.row(r)).find(|r| r.text.contains("- old line")).expect("del row");
+        assert_eq!(del_row.bg, Some(crate::diff::background(crate::diff::Kind::Del).0));
+        let add_row = (0..collapsed.total).filter_map(|r| collapsed.row(r)).find(|r| r.text.contains("+ new line 1")).expect("add row");
+        assert_eq!(add_row.bg, Some(crate::diff::background(crate::diff::Kind::Add).0));
+
+        let head = (0..collapsed.total).find_map(|r| collapsed.head_at(r)).expect("edit diff is expandable");
+        let expanded = layout(&cache, &s, medium, 80, 0, Some(&BTreeMap::from([(head, true)])));
+        let t_open = text(&expanded);
+        assert!(t_open.iter().any(|l| l.contains("+ new line 13")), "{t_open:?}");
+        assert!(!t_open.iter().any(|l| l.starts_with("… +")), "{t_open:?}");
+    }
+
+    #[test]
+    fn a_collapsed_diff_of_a_minified_line_lays_out_ten_rows() {
+        let line = "x".repeat(2_000_000);
+        let lines = vec![
+            lykos_client::DiffLine { kind: "hunk".into(), text: "@@ -1 +1 @@".into() },
+            lykos_client::DiffLine { kind: "add".into(), text: line },
+            lykos_client::DiffLine { kind: "add".into(), text: "after".into() },
+        ];
+        let diff = lykos_client::DiffData { path: "app.min.js".into(), lines };
+        let s = session(vec![Item::User("fix".into()), tool_with("edit", "app.min.js", ToolState::Ok, None, Some(diff))], SessionStatus::Idle);
+        let cache = RefCell::new(Cache::default());
+        let medium = Look { verbosity: Verbosity::Medium, ..Look::default() };
+        let collapsed = layout(&cache, &s, medium, 80, 0, None);
+        let t = text(&collapsed);
+        let body = t.iter().filter(|l| l.starts_with("+ ") || l.starts_with("  x")).count();
+        assert_eq!(body, DIFF_COLLAPSED_LINES - 1, "the hunk and nine rows of the long line: {t:?}");
+        assert!(t.contains(&"… +2 lines".to_string()), "the long line and the one after it are hidden: {t:?}");
+        let head = (0..collapsed.total).find_map(|r| collapsed.head_at(r)).expect("the diff expands");
+        let open = layout(&cache, &s, medium, 80, 0, Some(&BTreeMap::from([(head, true)])));
+        assert!(text(&open).iter().any(|l| l.contains("+ after")), "opened, all of it shows");
+        assert!((0..open.total).find_map(|r| open.head_at(r)).is_some(), "and it closes again");
+    }
+
+    #[test]
+    fn failed_tool_shows_error_text_in_error_colour_and_expands() {
+        let err = (1..=15).map(|n| format!("err line {n}")).collect::<Vec<_>>().join("\n");
+        let s = session(
+            vec![
+                Item::User("go".into()),
+                tool_with("read", "missing.rs", ToolState::Error, Some(&err), None),
+                tool_with("bash", "false", ToolState::Error, Some(&err), None),
+            ],
+            SessionStatus::Idle,
+        );
+        let cache = RefCell::new(Cache::default());
+        let ungrouped = Look { verbosity: Verbosity::Medium, grouping: false, ..Look::default() };
+        let collapsed = layout(&cache, &s, ungrouped, 80, 0, None);
+        let t = text(&collapsed);
+        // Non-shell error shows head (first 10 lines + "… +5 lines").
+        assert!(t.contains(&"err line 1".to_string()) && t.contains(&"err line 10".to_string()), "{t:?}");
+        // Shell error shows tail (last 10 lines including err line 15).
+        assert!(t.contains(&"err line 15".to_string()), "{t:?}");
+        assert!(t.contains(&"… +5 lines".to_string()), "{t:?}");
+        let err_row = (0..collapsed.total).filter_map(|r| collapsed.row(r)).find(|r| r.text == "err line 1").expect("error row");
+        assert_eq!(err_row.style, Style::fg(c().love));
+
+        let heads: Vec<GroupId> = (0..collapsed.total).filter_map(|r| collapsed.head_at(r)).collect();
+        let read_head = heads.iter().copied().find(|(i, _)| *i == 1).expect("failed read is expandable");
+        let expanded = layout(&cache, &s, ungrouped, 80, 0, Some(&BTreeMap::from([(read_head, true)])));
+        let read_block_rows: Vec<&str> = expanded.block(1).0.rows.iter().map(|r| r.text.as_str()).collect();
+        assert!(read_block_rows.contains(&"err line 15"), "expanding failed read shows all lines: {read_block_rows:?}");
+    }
+
+    #[test]
+    fn read_tool_shows_no_body_by_default_and_expands_on_toggle() {
+        let s = session(
+            vec![Item::User("inspect".into()), tool_with("read", "src/main.rs", ToolState::Ok, Some("fn main() {}\n// line 2"), None)],
+            SessionStatus::Idle,
+        );
+        let cache = RefCell::new(Cache::default());
+        let high = Look { verbosity: Verbosity::High, ..Look::default() };
+        let collapsed = layout(&cache, &s, high, 80, 0, None);
+        let t = text(&collapsed);
+        assert_eq!(t, ["inspect", "→ Explored: 1 read", "→ read src/main.rs"], "read has no body by default: {t:?}");
+
+        let read_head = (0..collapsed.total).filter_map(|r| collapsed.head_at(r)).find(|(_, k)| *k != Kind::Exploration).expect("read with preview can be toggled");
+        let expanded = layout(&cache, &s, high, 80, 0, Some(&BTreeMap::from([(read_head, true)])));
+        let t_open = text(&expanded);
+        assert!(t_open.contains(&"fn main() {}".to_string()) && t_open.contains(&"// line 2".to_string()), "{t_open:?}");
+    }
+
+    #[test]
+    fn tool_output_strips_ansi_escapes_and_expands_tabs() {
+        let dirty = "\x1b[31mred\x1b[0m\tcol\x1b]0;window title\x07\x07";
+        let s = session(
+            vec![Item::User("go".into()), tool_with("bash", "echo", ToolState::Ok, Some(dirty), None)],
+            SessionStatus::Idle,
+        );
+        let cache = RefCell::new(Cache::default());
+        let medium = Look { verbosity: Verbosity::Medium, ..Look::default() };
+        let t = text(&layout(&cache, &s, medium, 80, 0, None));
+        assert_eq!(t, ["go", "$ bash echo", "red    col"]);
+    }
+
+    #[test]
+    fn collapsed_body_for_10000_line_output_renders_bounded_rows_and_caches() {
+        let huge = (1..=10_000).map(|n| format!("output line {n}")).collect::<Vec<_>>().join("\n");
+        let long_single = "x".repeat(50_000);
+        let s = session(
+            vec![
+                Item::User("go".into()),
+                tool_with("bash", "huge", ToolState::Ok, Some(&huge), None),
+                tool_with("bash", "wide", ToolState::Ok, Some(&long_single), None),
+                Item::Assistant("done".into()),
+            ],
+            SessionStatus::Idle,
+        );
+        let cache = RefCell::new(Cache::default());
+        let medium = Look { verbosity: Verbosity::Medium, ..Look::default() };
+        let a = layout(&cache, &s, medium, 60, 0, None);
+        let b = layout(&cache, &s, medium, 60, 0, None);
+        assert!(a.block(1).0.rows.len() <= 5, "10,000-line collapsed bash renders bounded rows, got {}", a.block(1).0.rows.len());
+        assert!(a.block(2).0.rows.len() <= 5, "50,000-char single-line collapsed bash renders bounded rows, got {}", a.block(2).0.rows.len());
+        let t1: Vec<&str> = a.block(1).0.rows.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(t1, ["$ bash huge", "… +9997 lines", "output line 9998", "output line 9999", "output line 10000"]);
+        assert!(Rc::ptr_eq(a.block(1).0, b.block(1).0), "settled tool block with body is cached across frames");
+    }
+
+    #[test]
+    fn low_verbosity_activity_group_shows_tool_bodies_when_opened() {
+        let out = (1..=6).map(|n| format!("row {n}")).collect::<Vec<_>>().join("\n");
+        let s = session(
+            vec![Item::User("go".into()), tool_with("bash", "cmd", ToolState::Ok, Some(&out), None), Item::Assistant("done".into())],
+            SessionStatus::Idle,
+        );
+        let cache = RefCell::new(Cache::default());
+        let shut = layout(&cache, &s, Look::default(), 60, 0, None);
+        assert_eq!(text(&shut), ["go", "+ 1 command", "done"]);
+        let opened_act = BTreeMap::from([((1, Kind::Activity), true)]);
+        let act_open = layout(&cache, &s, Look::default(), 60, 0, Some(&opened_act));
+        let t = text(&act_open);
+        assert!(t.contains(&"$ bash cmd".to_string()) && t.contains(&"… +3 lines".to_string()) && t.contains(&"row 6".to_string()), "{t:?}");
+        let tool_head = (0..act_open.total).filter_map(|r| act_open.head_at(r)).find(|(_, k)| *k != Kind::Activity).expect("nested bash head");
+        let both = BTreeMap::from([((1, Kind::Activity), true), (tool_head, true)]);
+        let full = text(&layout(&cache, &s, Look::default(), 60, 0, Some(&both)));
+        assert!(full.contains(&"row 1".to_string()) && full.contains(&"row 6".to_string()), "{full:?}");
+    }
+
+    #[test]
+    fn write_diff_and_failed_codemode_show_bodies_and_opened_hash_separates_tool_kind() {
+        let write_diff = lykos_client::DiffData {
+            path: "new.rs".into(),
+            lines: vec![
+                lykos_client::DiffLine { kind: "add".into(), text: "pub fn a() {}".into() },
+                lykos_client::DiffLine { kind: "add".into(), text: "pub fn b() {}".into() },
+            ],
+        };
+        let cm_err = Item::Tool {
+            id: "cm".into(),
+            name: "codemode".into(),
+            summary: "script".into(),
+            state: ToolState::Error,
+            preview: Some("script timed out".into()),
+            diff: None,
+            duration_ms: Some(1200),
+            children: Vec::new(),
+        };
+        let s = session(
+            vec![
+                tool_with("bash", "seq 6", ToolState::Ok, Some("1\n2\n3\n4\n5\n6"), None),
+                tool_with("read", "a.rs", ToolState::Ok, Some("hello"), None),
+                tool_with("write", "new.rs", ToolState::Ok, None, Some(write_diff)),
+                cm_err,
+            ],
+            SessionStatus::Idle,
+        );
+        let cache = RefCell::new(Cache::default());
+        let medium = Look { verbosity: Verbosity::Medium, ..Look::default() };
+        let base = layout(&cache, &s, medium, 80, 0, None);
+        let t = text(&base);
+        assert!(t.iter().any(|l| l.contains("+ pub fn a() {}")), "write shows inline diff: {t:?}");
+        assert!(t.contains(&"script timed out".to_string()), "failed codemode shows error: {t:?}");
+
+        // TUI-18 guard: ((0, Kind::Tool), false) and ((1, Kind::Exploration), false) must not hash equal.
+        let a = BTreeMap::from([((0, Kind::Tool), true)]);
+        let b = BTreeMap::from([((1, Kind::Exploration), true)]);
+        let la = layout(&cache, &s, medium, 80, 0, Some(&a));
+        let lb = layout(&cache, &s, medium, 80, 0, Some(&b));
+        assert!(text(&la).contains(&"1".to_string()) && !text(&lb).contains(&"1".to_string()));
+        assert!(!text(&la).contains(&"→ read a.rs".to_string()) && text(&lb).contains(&"→ read a.rs".to_string()));
     }
 }

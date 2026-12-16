@@ -41,7 +41,7 @@ import {
 } from "@lykos/coding-agent";
 import { resolveProject } from "../session/identity.js";
 import { classifyCommandRisk } from "./command-safety.js";
-import { decideForMode, type GatedAction, type InteractionMode } from "./modes.js";
+import { alwaysOption, decideForMode, type AlwaysRemember, type GatedAction, type InteractionMode } from "./modes.js";
 import { localExecutor, type ProjectExecutor } from "../tools/executor.js";
 import type { AdoptedJob, JobRegistry } from "../tools/job-runner.js";
 import { decideCommandPaths } from "./bash-paths.js";
@@ -136,6 +136,11 @@ export interface ApprovalRequest {
    * `rule` names what asked, for the denial message. `protected` marks protected writes.
    */
   pathAsk?: { rule: string; protected?: boolean };
+  /**
+   * What answering `a` ("always") will actually remember, populated by `ModeGate` from the same decision it acts on.
+   * Absent when nothing can be stored (destructive or opaque command, path-rule ask, other kinds, or no ModeGate).
+   */
+  always?: AlwaysRemember | undefined;
 }
 
 /** Protected paths a person allowed for this session, per gate: one gate is one session, so another session never inherits it. Never persisted. */
@@ -461,10 +466,12 @@ export class TerminalApprovalGate implements ApprovalGate {
             `  [y] allow for this session   [n] deny (default)\n`,
         );
       } else {
+        const always = alwaysOption(req.always);
+        const alwaysHint = always !== undefined ? `   [a] ${always.label}` : "";
         this.output.write(
           `\nlykos approval — ${req.kind}: ${req.summary}\n` +
             `  ${req.detail}\n` +
-            `  [y] allow once   [n] deny (default)   [a] always allow ${req.kind} this session   [f] allow this folder\n`,
+            `  [y] allow once   [n] deny (default)${alwaysHint}   [f] allow this folder\n`,
         );
       }
     }

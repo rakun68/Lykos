@@ -175,6 +175,10 @@ export interface InteractiveSession extends RewindableSession {
   ): Promise<void>;
   followUp?(text: string): Promise<unknown>;
   compact?(instructions?: string): Promise<unknown>;
+  /** Engine's in-progress compaction flag (manual or auto). */
+  readonly isCompacting?: boolean;
+  /** Cancel an in-progress manual or automatic compaction without aborting the turn. */
+  abortCompaction?(): void;
   executeBash?(
     command: string,
     onChunk?: (chunk: string) => void,
@@ -330,7 +334,11 @@ export class DoublePressExit {
 
 /** Handed to `opts.onReady` before the loop starts consuming input — the CLI wires real SIGINT to it; tests call it directly at a scripted moment. */
 export interface InteractiveHandle {
-  interrupt: () => void;
+  /**
+   * Ctrl-C or Esc. With `target: "compaction"` it cancels the running or queued compaction and nothing else: sent as a
+   * compaction ended, it must not stop the turn that goes on.
+   */
+  interrupt: (target?: "compaction") => void;
   /**
    * The project's saved permissions changed elsewhere (the engine server's permissions popup): the gate reads its
    * remembered approvals again, and takes `mode` when one was set. Absent on a session with no modes.
@@ -585,6 +593,9 @@ export async function runInteractiveLoop(opts: RunInteractiveLoopOpts): Promise<
   };
 
   let turnRunning = false;
+  let compacting = false;
+  let compactionAborted = false;
+  let queuedCompact: { hint: string } | undefined;
   let endRequested = false;
   let resumeRequested = false;
   /** T114: set when the session browser chose the row, so the caller does not ask again. */
@@ -620,7 +631,25 @@ export async function runInteractiveLoop(opts: RunInteractiveLoopOpts): Promise<
 
   const exitArm = new DoublePressExit();
   const handle: InteractiveHandle = {
-    interrupt: () => {
+    interrupt: (target) => {
+      if (compacting || session.isCompacting === true) {
+        // Cancelling a running compaction never arms the double-press exit or aborts the session.
+        exitArm.reset();
+        if (compacting) {
+          if (compactionAborted) return;
+          compactionAborted = true;
+        }
+        session.abortCompaction?.();
+        return;
+      }
+      if (queuedCompact !== undefined) {
+        exitArm.reset();
+        queuedCompact = undefined;
+        ui?.writeCompactionQueued?.(false);
+        chrome("Queued compaction cancelled");
+        return;
+      }
+      if (target === "compaction") return;
       if (turnRunning) {
         // A runaway turn is still stopped by ONE press: the double-press
         // rule below is about ending the SESSION, which is the
@@ -860,6 +889,47 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     const note = (await nextLine())?.trim();
     consumeLine();
     return { index, restore, ...(note ? { note } : {}) };
+  }
+
+  async function runCompact(hint: string, report: (text: string) => void): Promise<void> {
+    if (!session.compact) {
+      report("lykos: compact is not available on this session");
+      return;
+    }
+    // T191: `/compact shake <text>` is refused here, before anything runs; the extension refuses it too
+    // (a surface that is not this one), but its notice reaches nobody in this session.
+    const asked = parseCompactArgs(hint);
+    if ("error" in asked) {
+      report(asked.error);
+      return;
+    }
+    const seen = opts.compactionRecords?.().length ?? 0;
+    let failure: Error | undefined;
+    compacting = true;
+    compactionAborted = false;
+    try {
+      await session.compact(hint || undefined);
+    } catch (error) {
+      failure = error instanceof Error ? error : new Error(String(error));
+    } finally {
+      compacting = false;
+    }
+    if (compactionAborted) return;
+    const made = asked.method !== undefined ? opts.compactionRecords?.().slice(seen) : undefined;
+    const last = made?.[made.length - 1];
+    if (last !== undefined) {
+      const figures =
+        last.tokens_before !== null && last.tokens_after !== null
+          ? `, about ${last.tokens_before} to ${last.tokens_after} tokens (an estimate)`
+          : "";
+      report(
+        last.result === "ok"
+          ? `compacted by ${last.method ?? asked.method}${figures}`
+          : `lykos: /compact ${asked.method} did not compact (${last.result}${last.error !== undefined ? `: ${last.error}` : ""})`,
+      );
+    } else if (failure !== undefined) {
+      report(`lykos: compact: ${failure.message}`);
+    }
   }
 
   async function handleOwned(
@@ -1111,35 +1181,23 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           say("lykos: compact is not available on this session");
           return "ok";
         }
-        // T191: `/compact shake <text>` is refused here, before anything runs; the extension refuses it too
-        // (a surface that is not this one), but its notice reaches nobody in this session.
         const asked = parseCompactArgs(parsed.hint);
         if ("error" in asked) {
           say(asked.error);
           return "ok";
         }
-        const seen = opts.compactionRecords?.().length ?? 0;
-        let failure: Error | undefined;
-        try {
-          await session.compact(parsed.hint || undefined);
-        } catch (error) {
-          failure = error instanceof Error ? error : new Error(String(error));
+        if (compacting || session.isCompacting === true) {
+          say("lykos: compaction is already running");
+          return "ok";
         }
-        const made = asked.method !== undefined ? opts.compactionRecords?.().slice(seen) : undefined;
-        const last = made?.[made.length - 1];
-        if (last !== undefined) {
-          const figures =
-            last.tokens_before !== null && last.tokens_after !== null
-              ? `, about ${last.tokens_before} to ${last.tokens_after} tokens (an estimate)`
-              : "";
-          say(
-            last.result === "ok"
-              ? `compacted by ${last.method ?? asked.method}${figures}`
-              : `lykos: /compact ${asked.method} did not compact (${last.result}${last.error !== undefined ? `: ${last.error}` : ""})`,
-          );
-        } else if (failure !== undefined) {
-          say(`lykos: compact: ${failure.message}`);
+        if (turnRunning || !session.isIdle) {
+          // CMP-4: never abort an in-flight turn; queue compaction until the turn ends.
+          queuedCompact = { hint: parsed.hint };
+          ui?.writeCompactionQueued?.(true);
+          say("Compaction queued until this turn ends");
+          return "ok";
         }
+        await runCompact(parsed.hint, say);
         return "ok";
       }
       case "effort": {
@@ -1651,6 +1709,10 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     ui?.endTurn?.();
 
     if (opts.continuationRequested?.()) {
+      if (queuedCompact !== undefined) {
+        queuedCompact = undefined;
+        ui?.writeCompactionQueued?.(false);
+      }
       // The idle branch of the steering race may have left one top-level
       // `next()` pending. A successor gets a fresh interactive surface, so
       // close this source to release that read before returning.
@@ -1659,15 +1721,31 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
       break;
     }
     if (endRequested) {
+      if (queuedCompact !== undefined) {
+        queuedCompact = undefined;
+        ui?.writeCompactionQueued?.(false);
+      }
       await session.abort();
       runState = "aborted";
       break;
     }
-    if (sawError !== undefined) break;
+    if (sawError !== undefined) {
+      if (queuedCompact !== undefined) {
+        queuedCompact = undefined;
+        ui?.writeCompactionQueued?.(false);
+      }
+      break;
+    }
     if (ui) ui.writeHud(state, session.sessionId);
     if (!ui?.streamed && state.lastText && state.lastText !== lastPrintedText) {
       writeReply(`\n${state.lastText}\n`);
       lastPrintedText = state.lastText;
+    }
+    if (queuedCompact !== undefined) {
+      const next = queuedCompact;
+      queuedCompact = undefined;
+      ui?.writeCompactionQueued?.(false);
+      await runCompact(next.hint, chrome);
     }
   }
 

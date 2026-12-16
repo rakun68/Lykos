@@ -165,20 +165,21 @@ impl<W: Write> Terminal<W> {
         self.bytes.clear();
         self.bytes.extend_from_slice(b"\x1b[?2026h\x1b[?25l");
         let origin = self.origin();
-        if self.screen_h.is_some() {
+        let pending = !self.pending.is_empty();
+        if pending {
             self.bytes.append(&mut self.pending);
-            if self.full {
+        }
+        if self.full {
+            if self.screen_h.is_some() {
                 push_move(&mut self.bytes, 0, origin);
                 self.bytes.extend_from_slice(b"\x1b[0m\x1b[J");
+            } else {
+                self.bytes.extend_from_slice(b"\x1b[0m\x1b[2J");
             }
-        } else if self.full {
-            self.bytes.extend_from_slice(b"\x1b[0m\x1b[2J");
         }
-        if let Some(s) = self.back.scroll.filter(|_| !self.full) {
-            scroll(&mut self.front, s, origin, &mut self.bytes);
-        }
+        let scrolled = self.back.scroll.filter(|_| !self.full).is_some_and(|s| scroll(&mut self.front, s, origin, &mut self.bytes));
         let changed = diff(&self.front, &self.back, self.full, origin, &mut self.bytes);
-        if !changed && cursor == self.cursor && !self.full {
+        if !changed && !scrolled && !pending && cursor == self.cursor && !self.full {
             return Ok(0);
         }
         if let Some((x, y)) = cursor {
@@ -200,12 +201,13 @@ impl<W: Write> Terminal<W> {
 }
 
 /// Scrolls the screen's rows `s.top..s.top + s.rows` by `s.by` inside a scroll region (DECSTBM, then SU or SD),
-/// and `front` with them: the rows that came in are blank, as the terminal leaves them.
-fn scroll(front: &mut Buffer, s: Scroll, origin: u16, out: &mut Vec<u8>) {
+/// and `front` with them: the rows that came in are blank, as the terminal leaves them. Returns whether a scroll
+/// was emitted.
+fn scroll(front: &mut Buffer, s: Scroll, origin: u16, out: &mut Vec<u8>) -> bool {
     let n = s.by.unsigned_abs() as usize;
     let (top, rows, w) = (s.top as usize, s.rows as usize, front.width as usize);
     if n == 0 || n >= rows || top + rows > front.height as usize {
-        return;
+        return false;
     }
     out.extend_from_slice(b"\x1b[0m\x1b[");
     push_num(out, (top + origin as usize + 1) as u32);
@@ -223,6 +225,7 @@ fn scroll(front: &mut Buffer, s: Scroll, origin: u16, out: &mut Vec<u8>) {
         region.rotate_right(n * w);
         region[..n * w].fill(Cell::default());
     }
+    true
 }
 
 /// One row of `rows`, every cell, as `diff` writes a changed one, then the attributes reset.
@@ -668,5 +671,129 @@ mod tests {
         hello(&mut t, "hallo");
         let s = String::from_utf8(t.writer().clone()).unwrap();
         assert_eq!(s, "\x1b[?2026h\x1b[?25l\x1b[1;2H\x1b[0ma\x1b[0m\x1b[?2026l");
+    }
+
+    /// Minimal VT emulator supporting CUP, ED(2), DECSTBM, SU and SD.
+    fn emulate(bytes: &str, screen: &mut [Vec<char>]) {
+        let (h, w) = (screen.len(), screen[0].len());
+        let (mut line, mut col) = (0usize, 0usize);
+        let (mut r_top, mut r_bot) = (0usize, h);
+        let mut chars = bytes.chars();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                let mut seq = String::new();
+                for d in chars.by_ref() {
+                    seq.push(d);
+                    if d.is_ascii_alphabetic() && d != '[' {
+                        break;
+                    }
+                }
+                if let Some(rest) = seq.strip_prefix('[') {
+                    let (body, cmd) = rest.split_at(rest.len().saturating_sub(1));
+                    match cmd {
+                        "H" => {
+                            let mut at = body.split(';').map(|x| x.parse::<usize>().unwrap_or(1).saturating_sub(1));
+                            (line, col) = (at.next().unwrap_or(0), at.next().unwrap_or(0));
+                        }
+                        "J" if body == "2" => {
+                            for row in screen.iter_mut() {
+                                row.fill(' ');
+                            }
+                        }
+                        "r" => {
+                            if body.is_empty() {
+                                (r_top, r_bot) = (0, h);
+                            } else {
+                                let mut at = body.split(';').map(|x| x.parse::<usize>().unwrap_or(1));
+                                r_top = at.next().unwrap_or(1).saturating_sub(1);
+                                r_bot = at.next().unwrap_or(h).min(h);
+                            }
+                            (line, col) = (0, 0);
+                        }
+                        "S" => {
+                            let n = body.parse::<usize>().unwrap_or(1).min(r_bot - r_top);
+                            screen[r_top..r_bot].rotate_left(n);
+                            for row in &mut screen[r_bot - n..r_bot] {
+                                row.fill(' ');
+                            }
+                        }
+                        "T" => {
+                            let n = body.parse::<usize>().unwrap_or(1).min(r_bot - r_top);
+                            screen[r_top..r_bot].rotate_right(n);
+                            for row in &mut screen[r_top..r_top + n] {
+                                row.fill(' ');
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                continue;
+            }
+            if line < h && col < w {
+                screen[line][col] = c;
+            }
+            col += 1;
+        }
+    }
+
+    #[test]
+    fn a_scroll_into_blank_rows_writes_the_scroll_escape() {
+        let mut t = Terminal::new(Vec::new(), 4, 3);
+        let draw_rows = |t: &mut Terminal<Vec<u8>>, rows: [&str; 3], by: Option<i32>| {
+            let n = t
+                .draw(|b| {
+                    for (y, s) in rows.iter().enumerate() {
+                        b.text(0, y as u16, 4, s, Style::default());
+                    }
+                    b.scroll = by.map(|by| Scroll { top: 0, rows: 3, by });
+                    None
+                })
+                .unwrap();
+            (n, String::from_utf8(std::mem::take(t.writer())).unwrap())
+        };
+        draw_rows(&mut t, ["a", "b", "c"], None);
+        let (n, s) = draw_rows(&mut t, ["b", "c", ""], Some(1));
+        assert!(n > 0, "scroll into blank rows must write the scroll escape");
+        assert_eq!(s, "\x1b[?2026h\x1b[?25l\x1b[0m\x1b[1;3r\x1b[1S\x1b[r\x1b[?2026l");
+    }
+
+    #[test]
+    fn scrolling_into_a_blank_row_and_back_leaves_the_screen_intact() {
+        let mut t = Terminal::new(Vec::new(), 4, 3);
+        let mut screen = vec![vec![' '; 4]; 3];
+        let rows = |screen: &[Vec<char>]| -> Vec<String> {
+            screen.iter().map(|r| r.iter().collect::<String>().trim_end().to_string()).collect()
+        };
+        let mut step = |lines: [&str; 3], by: Option<i32>| -> Vec<String> {
+            t.draw(|b| {
+                for (y, s) in lines.iter().enumerate() {
+                    b.text(0, y as u16, 4, s, Style::default());
+                }
+                b.scroll = by.map(|by| Scroll { top: 0, rows: 3, by });
+                None
+            })
+            .unwrap();
+            let s = String::from_utf8(std::mem::take(t.writer())).unwrap();
+            emulate(&s, &mut screen);
+            rows(&screen)
+        };
+        step(["a", "b", "c"], None);
+        let after_down = step(["b", "c", ""], Some(1));
+        let after_up = step(["a", "b", "c"], Some(-1));
+        assert_eq!(after_up, ["a", "b", "c"]);
+        assert_eq!(after_down, ["b", "c", ""]);
+    }
+
+    #[test]
+    fn a_frame_with_only_pending_bytes_writes_them() {
+        let mut t = Terminal::inline(Vec::new(), 4, 5, 1, 2);
+        hello(&mut t, "ab");
+        t.writer().clear();
+        t.pending.extend_from_slice(b"\x1b[1;1Hnote");
+        let n = hello(&mut t, "ab");
+        assert!(n > 0, "pending bytes must be flushed even when the footer cells are unchanged");
+        assert!(t.pending.is_empty());
+        let s = String::from_utf8(std::mem::take(t.writer())).unwrap();
+        assert_eq!(s, "\x1b[?2026h\x1b[?25l\x1b[1;1Hnote\x1b[?2026l");
     }
 }

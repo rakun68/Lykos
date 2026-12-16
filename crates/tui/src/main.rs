@@ -59,6 +59,8 @@ enum Msg {
     Started(String),
     /// A request failed; for a prompt, its text, to put back.
     Failed(String, Option<String>),
+    /// A compaction's cancel failed, for that session.
+    CancelFailed(String, String),
     Files(String, Vec<String>),
     /// A side question and its answer.
     Aside(String, Result<String, String>),
@@ -298,7 +300,7 @@ fn run(args: Args) -> io::Result<()> {
                     suspend(&input);
                     term.invalidate();
                 }
-                a @ (Action::Interrupt { .. } | Action::Answer { .. }) => {
+                a @ (Action::Interrupt { .. } | Action::CancelCompaction { .. } | Action::Answer { .. }) => {
                     let _ = urgent_tx.send(a);
                 }
                 a => {
@@ -394,6 +396,10 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> Vec<Action> {
         Msg::Started(id) => app.started(id),
         Msg::Failed(m, text) => {
             app.failed(m, text);
+            Vec::new()
+        }
+        Msg::CancelFailed(session, m) => {
+            app.cancel_failed(&session, m);
             Vec::new()
         }
         Msg::Files(dir, files) => app.on_files(dir, files),
@@ -600,6 +606,7 @@ fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>) {
     for action in actions {
         let (method, params) = match &action {
             Action::Interrupt { session } => ("session.interrupt", json!({ "session": session })),
+            Action::CancelCompaction { session } => ("session.interrupt", json!({ "session": session, "target": "compaction" })),
             Action::Answer { session, request_id, answer } => ("session.answer", json!({ "session": session, "requestId": request_id, "answer": answer })),
             _ => continue,
         };
@@ -612,7 +619,11 @@ fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>) {
             }),
         };
         if let Err(e) = res {
-            if tx.send(Msg::Failed(e.to_string(), None)).is_err() {
+            let msg = match &action {
+                Action::CancelCompaction { session } => Msg::CancelFailed(session.clone(), e.to_string()),
+                _ => Msg::Failed(e.to_string(), None),
+            };
+            if tx.send(msg).is_err() {
                 return;
             }
         }
@@ -652,6 +663,10 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
             }
             Action::Prompt { session, text } => client.request("session.prompt", json!({ "session": session, "text": text })).map(|_| Msg::Connected),
             Action::Interrupt { session } => client.request("session.interrupt", json!({ "session": session })).map(|_| Msg::Connected),
+            Action::CancelCompaction { session } => Ok(match client.request("session.interrupt", json!({ "session": session, "target": "compaction" })) {
+                Ok(_) => Msg::Connected,
+                Err(e) => Msg::CancelFailed(session.clone(), e.to_string()),
+            }),
             Action::Answer { session, request_id, answer } => client.request("session.answer", json!({ "session": session, "requestId": request_id, "answer": answer })).map(|_| Msg::Connected),
             Action::Options { session, wake } => Ok(Msg::Options(
                 client.request("session.options", json!({ "session": session, "wake": wake })).map_err(|e| e.to_string()).and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())),
@@ -713,7 +728,7 @@ fn bench(app: &mut App, term: &mut Terminal<io::Stdout>) {
         push(app, EventData::SessionStatus { session: summary });
         for i in 0..messages / 2 {
             push(app, EventData::MessageUser { text: format!("Question {i}: where does the time go in frame {i}?") });
-            push(app, EventData::MessageDelta { text: format!("Answer {i}: the frame is drawn into a buffer of cells, diffed against the last one, and written once.") });
+            push(app, EventData::MessageDelta { text: format!("Answer {i}: the frame is drawn into a buffer of cells, diffed against the last one, and written once."), output_tokens: None });
             push(app, EventData::MessageEnd { model: None, duration_ms: None });
         }
         let mut times = Vec::with_capacity(frames);
@@ -777,7 +792,7 @@ fn bench(app: &mut App, term: &mut Terminal<io::Stdout>) {
         if i % 40 == 39 {
             text.push_str("\n\n");
         }
-        push(app, EventData::MessageDelta { text });
+        push(app, EventData::MessageDelta { text, output_tokens: None });
         app.on_tick(Instant::now());
         let t = Instant::now();
         let _ = term.draw(|b| view::draw(app, b));

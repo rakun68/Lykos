@@ -144,8 +144,20 @@ describe("the file on disk", () => {
     const raw = readFileSync(path, "utf8");
     assert.ok(raw.includes("\n  "), "pretty-printed");
     assert.ok(raw.endsWith("\n"), "newline-terminated");
-    const parsed = JSON.parse(raw) as { projects: Record<string, { allow: string[] }> };
-    assert.deepEqual(parsed.projects["proj-a"]?.allow, ["npm test", "tsc"], "sorted, so diffs stay small");
+    const parsed = JSON.parse(raw) as { projects: Record<string, { approved: string[] }> };
+    assert.deepEqual(parsed.projects["proj-a"]?.approved, ["npm test", "tsc"], "sorted, so diffs stay small");
+  });
+
+  it("keeps what an older 'always' stored apart from what a dialog naming the pattern approved", () => {
+    const path = tempStore();
+    writeFileSync(path, JSON.stringify({ version: 1, projects: { p: { allow: ["npm run"] } } }));
+    rememberAllow("p", ["npm test"], { permissionsPath: path });
+    const perms = loadPermissions("p", { permissionsPath: path });
+    assert.deepEqual([...perms.allow].sort(), ["npm run", "npm test"], "Auto reads both");
+    assert.deepEqual([...perms.approved], ["npm test"], "every mode reads only this one");
+    forgetAllow("p", "npm run", { permissionsPath: path });
+    clearAllow("p", { permissionsPath: path });
+    assert.equal(loadPermissions("p", { permissionsPath: path }).allow.size, 0, "forgetting clears both");
   });
 });
 
