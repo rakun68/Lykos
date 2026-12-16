@@ -30,7 +30,7 @@ import type { JobRegistry } from "../tools/job-runner.js";
 export type ToChild =
   | { kind: "start"; params: ChildStartParams }
   | { kind: "prompt"; text: string }
-  | { kind: "interrupt" }
+  | { kind: "interrupt"; target?: "compaction" }
   | { kind: "answer"; requestId: string; answer: string }
   | { kind: "aside"; id: string; text: string }
   | { kind: "options"; id: string }
@@ -265,7 +265,7 @@ export async function runSessionChild(
         lines.push(msg.text);
         break;
       case "interrupt":
-        handle?.interrupt();
+        handle?.interrupt(msg.target);
         break;
       case "answer": {
         const resolve = answers.get(msg.requestId);

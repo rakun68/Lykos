@@ -29,6 +29,7 @@ function actionOf(req: ApprovalRequest): GatedAction {
 export class ModeGate implements ApprovalGate {
   private current: InteractionMode = DEFAULT_INTERACTION_MODE;
   private allowlist: ReadonlySet<string> = new Set();
+  private approved: ReadonlySet<string> = new Set();
   /** Session-only in-memory grant for writes and edits; never persisted and dies with this gate instance. */
   private allowEdits = false;
   verifyCommand?: string | undefined;
@@ -48,8 +49,9 @@ export class ModeGate implements ApprovalGate {
   }
 
   /** Replace the remembered approvals, e.g. after one is added by answering "always". */
-  setAllowlist(allow: ReadonlySet<string>): void {
+  setAllowlist(allow: ReadonlySet<string>, approved: ReadonlySet<string> = new Set()): void {
     this.allowlist = allow;
+    this.approved = approved;
   }
 
   /** The single mode decision used both to gate the request and to tell the prompt what `a` will remember. */
@@ -57,6 +59,7 @@ export class ModeGate implements ApprovalGate {
     let decision: ModeDecision = decideForMode(this.current, actionOf(req), this.allowlist, {
       verifyCommand: this.verifyCommand,
       allowEdits: this.allowEdits,
+      approved: this.approved,
     });
     // T210/T211: a path rule's ask reaches the person in every mode but Full Access, which asks nothing.
     // No mode allow (Auto's, a remembered command approval, or session edits) silences it, and it never offers "always".

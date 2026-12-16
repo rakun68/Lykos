@@ -334,7 +334,11 @@ export class DoublePressExit {
 
 /** Handed to `opts.onReady` before the loop starts consuming input — the CLI wires real SIGINT to it; tests call it directly at a scripted moment. */
 export interface InteractiveHandle {
-  interrupt: () => void;
+  /**
+   * Ctrl-C or Esc. With `target: "compaction"` it cancels the running or queued compaction and nothing else: sent as a
+   * compaction ended, it must not stop the turn that goes on.
+   */
+  interrupt: (target?: "compaction") => void;
   /**
    * The project's saved permissions changed elsewhere (the engine server's permissions popup): the gate reads its
    * remembered approvals again, and takes `mode` when one was set. Absent on a session with no modes.
@@ -627,7 +631,7 @@ export async function runInteractiveLoop(opts: RunInteractiveLoopOpts): Promise<
 
   const exitArm = new DoublePressExit();
   const handle: InteractiveHandle = {
-    interrupt: () => {
+    interrupt: (target) => {
       if (compacting || session.isCompacting === true) {
         // Cancelling a running compaction never arms the double-press exit or aborts the session.
         exitArm.reset();
@@ -645,6 +649,7 @@ export async function runInteractiveLoop(opts: RunInteractiveLoopOpts): Promise<
         chrome("Queued compaction cancelled");
         return;
       }
+      if (target === "compaction") return;
       if (turnRunning) {
         // A runaway turn is still stopped by ONE press: the double-press
         // rule below is about ending the SESSION, which is the

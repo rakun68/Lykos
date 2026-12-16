@@ -243,6 +243,11 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     });
   const projectId = projectIdForCwd(cwd, input.permissionsOpts);
   const permissionsOpts = input.permissionsOpts;
+  /** The project's remembered approvals, as the mode gate takes them: all, and those given under a dialog that named them. */
+  const remembered = (): [ReadonlySet<string>, ReadonlySet<string>] => {
+    const p = loadPermissions(projectId, permissionsOpts);
+    return [p.allow, p.approved];
+  };
   // T131 / P5 #55: the interaction modes, in front of the gate that asks. Never in front of `--yes`: a gate
   // that allows everything has no mode to apply.
   const approvals = input.interactionModes === true && !(gate instanceof AutoApproveGate) ? new ApprovalMetrics() : undefined;
@@ -256,7 +261,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       onDenied: (req, reason) => ui?.writeSystem(`${MODE_INFO[modeGate.mode].label} mode refused ${req.kind}: ${req.detail}\n${reason}`),
       onRemember: (patterns) => {
         rememberAllow(projectId, patterns, permissionsOpts);
-        modeGate.setAllowlist(loadPermissions(projectId, permissionsOpts).allow);
+        modeGate.setAllowlist(...remembered());
         ui?.writeSystem(`remembered for this project: ${patterns.join(", ")}`);
       },
       onRememberSessionEdits: () => {
@@ -264,7 +269,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       },
     });
     modeGate.verifyCommand = policy.enabled && policy.command ? policy.command : undefined;
-    modeGate.setAllowlist(loadPermissions(projectId, permissionsOpts).allow);
+    modeGate.setAllowlist(...remembered());
     // T209 / ADR-0041: Manual on first run, then remembered per project. An explicit --mode is remembered.
     if (input.mode !== undefined) rememberMode(projectId, input.mode, permissionsOpts);
     const initial = input.mode ?? startingMode(projectId, permissionsOpts);
@@ -490,7 +495,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
               pendingModeNotice = undefined;
               return notice;
             },
-            onPermissionsChange: () => modes.setAllowlist(loadPermissions(projectId, permissionsOpts).allow),
+            onPermissionsChange: () => modes.setAllowlist(...remembered()),
           }
         : {}),
       runExtensionCommand: (name, args) => booted.extensionHost.runCommand(name, args),
@@ -574,7 +579,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
                   ? {
                       reloadPermissions: (mode?: InteractionMode) => {
                         if (mode !== undefined && mode !== modes.mode) applyMode(mode);
-                        modes.setAllowlist(loadPermissions(projectId, permissionsOpts).allow);
+                        modes.setAllowlist(...remembered());
                       },
                     }
                   : {}),
