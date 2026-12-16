@@ -17,9 +17,11 @@ import type { ForkAt, InteractiveHandle, LaunchResult, LineSource, ResumePlan, R
 import { defaultLedgerPath } from "../ledger/ledger.js";
 import { TerminalAsk, type AskRequest } from "../tools/ask.js";
 import { slashCandidates } from "../surface/commands.js";
-import type { AsideAnswer } from "../session/aside.js";
+import type { AsideAnswer, AsidePurpose } from "../session/aside.js";
 import type { SessionOptions } from "../session/session-options.js";
-import { createEventUi } from "./event-ui.js";
+import { createEventUi, toolEndData } from "./event-ui.js";
+import { toolSummary } from "../surface/s0.js";
+import type { ShellRun } from "../session/shell-mode.js";
 import { emitBranch, emitHistory } from "./transcript-events.js";
 import type { ProviderAddQuestion } from "../config/provider-add.js";
 import type { ResumePreflight } from "../session/resume-preflight.js";
@@ -32,7 +34,9 @@ export type ToChild =
   | { kind: "prompt"; text: string; images?: ImageAttachment[] }
   | { kind: "interrupt"; target?: "compaction" }
   | { kind: "answer"; requestId: string; answer: string }
-  | { kind: "aside"; id: string; text: string }
+  | { kind: "aside"; id: string; text: string; purpose?: AsidePurpose }
+  /** `!` shell mode: the person's own command, run in the session's folder. */
+  | { kind: "shell"; id: string; command: string }
   | { kind: "options"; id: string }
   /** P5 #48: a job's log, a job's stop, or the running shell calls to the background. */
   | { kind: "job"; id: string; op: "logs" | "stop" | "background"; jobId?: string; offset?: number }
@@ -45,6 +49,7 @@ export type FromChild =
   | { kind: "event"; data: EventData }
   | { kind: "status"; status: SessionStatus; ledgerSessionId?: string; model?: string; title?: string | null }
   | { kind: "aside"; id: string; answer?: string; model?: string; error?: string }
+  | { kind: "shell"; id: string; exitCode?: number | null; error?: string }
   | { kind: "options"; id: string; options?: SessionOptions; error?: string }
   | { kind: "job"; id: string; result?: unknown; error?: string }
   | { kind: "exit"; ok: boolean; message?: string; ledgerSessionId?: string };
@@ -262,8 +267,11 @@ export async function runSessionChild(
   let handle: InteractiveHandle | undefined;
   let requestSeq = 0;
   let current: string | undefined;
-  let aside: ((question: string) => Promise<AsideAnswer>) | undefined;
+  let aside: ((question: string, purpose?: AsidePurpose) => Promise<AsideAnswer>) | undefined;
   let options: (() => SessionOptions) | undefined;
+  let shell: ((command: string, signal?: AbortSignal) => Promise<ShellRun>) | undefined;
+  // The `!` commands still running: an interrupt stops them.
+  const shells = new Set<AbortController>();
   /** The ledger session running now: a fork's own once it booted, not the one it was forked from. */
   let ledgerSessionId: string | undefined;
   /** Only the first process applies the mode the client started with; a fork or a rewind keeps the project's, which `/mode` may have changed since. */
@@ -279,6 +287,12 @@ export async function runSessionChild(
         lines.push(msg.text, msg.images);
         break;
       case "interrupt":
+        // A `!` command runs only while the session is idle, where an interrupt arms the session's exit: stopping
+        // the command is all this one does. A compaction's cancel is for the compaction only.
+        if (shells.size > 0 && msg.target !== "compaction") {
+          for (const c of shells) c.abort();
+          break;
+        }
         handle?.interrupt(msg.target);
         break;
       case "answer": {
@@ -295,9 +309,39 @@ export async function runSessionChild(
           send({ kind: "aside", id, error: "the session has not started" });
           break;
         }
-        aside(msg.text).then(
+        aside(msg.text, msg.purpose).then(
           (a) => send({ kind: "aside", id, answer: a.answer, model: a.model }),
           (err: unknown) => send({ kind: "aside", id, error: err instanceof Error ? err.message : String(err) }),
+        );
+        break;
+      }
+      case "shell": {
+        const { id, command } = msg;
+        if (shell === undefined) {
+          send({ kind: "shell", id, error: "the session has not started" });
+          break;
+        }
+        // Shown as the shell call it is: its command, then its output once it ends.
+        const toolId = `shell-${id}`;
+        const args = { command };
+        const controller = new AbortController();
+        shells.add(controller);
+        const started = Date.now();
+        emit({ type: "tool.start", toolId, name: "bash", summary: toolSummary("bash", args), args });
+        shell(command, controller.signal).then(
+          (run) => {
+            shells.delete(controller);
+            const output = run.truncated ? `… earlier output cut\n${run.output}` : run.output;
+            const text = run.exitCode === 0 ? output : `${output}${output.length > 0 && !output.endsWith("\n") ? "\n" : ""}exit code ${run.exitCode ?? "none"}`;
+            emit(toolEndData(toolId, "bash", args, { content: [{ type: "text", text }] }, run.exitCode !== 0, { durationMs: Date.now() - started }));
+            send({ kind: "shell", id, exitCode: run.exitCode });
+          },
+          (err: unknown) => {
+            shells.delete(controller);
+            const message = err instanceof Error ? err.message : String(err);
+            emit(toolEndData(toolId, "bash", args, message, true, { durationMs: Date.now() - started }));
+            send({ kind: "shell", id, error: message });
+          },
         );
         break;
       }
@@ -417,9 +461,10 @@ export async function runSessionChild(
       lineSource: lines,
       approvalGate: gate,
       askHuman: ask,
-      createUi: (opts, session, askAside, listOptions) => {
+      createUi: (opts, session, askAside, listOptions, runShell) => {
         aside = askAside;
         options = listOptions;
+        shell = runShell;
         ledgerSessionId = session.sessionId;
         releaseGit();
         send({
@@ -450,6 +495,7 @@ export async function runSessionChild(
     handle = undefined;
     aside = undefined;
     options = undefined;
+    shell = undefined;
     // A fork or a rewind continues in a successor: until it is idle, the session is starting, not idle.
     if (result.status === "ok" && (result.forkRequested === true || result.rewindRebuild !== undefined) && !lines.isEnded) status("starting");
     return result.status === "ok"

@@ -221,6 +221,39 @@ fn session_screen(app: &App, session: &Session, buf: &mut Buffer, pad: u16) -> O
                 tail.rows.push(Row::plain(3, format!("queued: {}", first_line(q)), theme::muted()));
             }
         }
+        // Claude Code's task list under the spinner, here at the transcript's end: the `todo`
+        // tool's latest list while any of it is open, unless the sidebar beside shows it or `session.todos.toggle`
+        // hid it.
+        if app.todo_panel_open() && crate::sidebar::place(app, w) != Some(crate::sidebar::Place::Beside) {
+            let content = crate::sidebar::content(app, session);
+            let open = content.todos.iter().any(|t| matches!(t.status, crate::sidebar::Status::Pending | crate::sidebar::Status::Doing));
+            if open {
+                let rows = crate::sidebar::panel_rows(&content.todos, h);
+                if !rows.is_empty() {
+                    tail.rows.push(Row::plain(3, String::new(), theme::muted()));
+                }
+                let room = (text_w as usize).saturating_sub(5);
+                for (mark, status, text) in rows {
+                    let (mark_style, style) = match status {
+                        crate::sidebar::Status::Done => {
+                            let m = theme::muted();
+                            (Style::fg(c().pine), Style { attr: m.attr.with(Attr::STRIKE), ..m })
+                        }
+                        crate::sidebar::Status::Doing => (Style::fg(c().accent), Style::fg(c().text).bold()),
+                        crate::sidebar::Status::Pending => (Style::fg(c().text), Style::fg(c().text)),
+                        crate::sidebar::Status::Dropped => (theme::muted(), theme::muted()),
+                    };
+                    if mark == ' ' {
+                        tail.rows.push(Row::rich(3, vec![transcript_span(text, style)]));
+                        continue;
+                    }
+                    for (i, piece) in wrap(&text, room.max(1)).into_iter().enumerate() {
+                        let lead = if i == 0 { transcript_span(format!("{mark} "), mark_style) } else { transcript_span("  ".into(), style) };
+                        tail.rows.push(Row::rich(3, vec![lead, transcript_span(piece, style)]));
+                    }
+                }
+            }
+        }
         // `BackgroundToolHint` (P5 #48): a shell call has held the turn for 3 s.
         // It goes with the call: a tick may not come once nothing runs.
         if app.bg_hint && !session.foreground.is_empty() {
@@ -468,7 +501,8 @@ fn prompt_box(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u16, screen_h:
         return None;
     }
     let raised = Style::default().on(c().surface);
-    let bar = Style::fg(if app.running() { c().gold } else { c().accent }).on(c().surface);
+    // `!` shell mode draws the box in its own colour, as Claude Code's bash mode does.
+    let bar = Style::fg(if app.running() { c().gold } else if app.shell_mode() { c().love } else { c().accent }).on(c().surface);
     let iw = input_width(width);
     let rows = app.editor.layout(iw);
     let (crow, ccol) = app.editor.locate(&rows, app.editor.cursor());
@@ -1306,6 +1340,11 @@ fn mode_badge(mode: &str) -> Option<(&'static str, Style)> {
 /// then the permission mode.
 fn metadata(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u16) {
     let on = |st: Style| st.on(c().surface);
+    if app.shell_mode() {
+        let col = buf.text(x, y, width, "Shell", on(Style::fg(c().love).bold()));
+        buf.text(col, y, (x + width).saturating_sub(col), "  runs here; its output goes with your next message", on(theme::muted()));
+        return;
+    }
     let mut end = x + width;
     if let Some((label, style)) = app.mode_now().and_then(mode_badge) {
         let w = label.chars().count() as u16;
@@ -1681,7 +1720,8 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
             } else if let Some(n) = &app.notice {
                 (n.clone(), Style::fg(c().love))
             } else {
-                (app.cwd.clone(), theme::muted())
+                // Where it is: home as `~`, cut from the front so the folder's own name stays.
+                (crate::sidebar::cut_left(&crate::sidebar::location(&app.cwd), usize::from(left_w)), theme::muted())
             };
             buf.text(x + 1, y, left_w, &text, style);
         }
@@ -2244,6 +2284,16 @@ mod tests {
     }
 
     #[test]
+    fn a_long_directory_keeps_its_own_folder_in_the_footer() {
+        let mut app = App::new("C:/a/very/long/path/that/goes/on/and/on/past/the/width/of/the/footer/lykos-project".into());
+        app.connected();
+        let mut buf = Buffer::new(60, 20);
+        draw(&app, &mut buf);
+        let s = screen(&buf);
+        assert!(s.contains("…") && s.contains("lykos-project"), "{s}");
+    }
+
+    #[test]
     fn the_home_screen_names_the_default_specialist_model_and_effort_and_a_toast_shows_over_it() {
         let mut app = App::new("C:/work".into());
         app.connected();
@@ -2254,6 +2304,90 @@ mod tests {
         let s = screen(&buf);
         assert!(s.contains("Build · deepseek-v4-flash · low"), "{s}");
         assert!(s.lines().nth(1).is_some_and(|l| l.contains("┃ Copied to clipboard")), "{s}");
+    }
+
+    fn push_todo(app: &mut App, id: &str, list: &str, seq: u64) {
+        let start = EventData::ToolStart { tool_id: id.into(), name: "todo".into(), summary: "add".into(), args: serde_json::Value::Null, parent_id: None };
+        let end: EventData = serde_json::from_value(serde_json::json!({ "type": "tool.end", "toolId": id, "name": "todo", "ok": true, "preview": list }))
+            .unwrap_or_else(|e| panic!("tool.end: {e}"));
+        for (i, data) in [start, end].into_iter().enumerate() {
+            app.on_event(&Event { event: "x".into(), session: "s1".into(), seq: seq + i as u64, from: None, data });
+        }
+    }
+
+    #[test]
+    fn shell_mode_marks_the_prompt_and_its_command_shows_as_a_shell_call() {
+        let mut app = app_with_session();
+        app.editor.set("!git status");
+        let mut buf = Buffer::new(100, 30);
+        draw(&app, &mut buf);
+        assert!(screen(&buf).contains("Shell  runs here; its output goes with your next message"), "{}", screen(&buf));
+        app.editor.reset();
+        app.on_event(&Event { event: "x".into(), session: "s1".into(), seq: 6, from: None, data: EventData::TurnEnd });
+        let start = EventData::ToolStart { tool_id: "shell-1".into(), name: "bash".into(), summary: "git status".into(), args: serde_json::json!({ "command": "git status" }), parent_id: None };
+        let end: EventData = serde_json::from_value(serde_json::json!({ "type": "tool.end", "toolId": "shell-1", "name": "bash", "ok": true, "preview": "nothing to commit" })).unwrap_or_else(|e| panic!("tool.end: {e}"));
+        for (i, data) in [start, end].into_iter().enumerate() {
+            app.on_event(&Event { event: "x".into(), session: "s1".into(), seq: 7 + i as u64, from: None, data });
+        }
+        let mut buf = Buffer::new(100, 30);
+        draw(&app, &mut buf);
+        let s = screen(&buf);
+        assert!(s.contains("! git status") && s.contains("nothing to commit") && !s.contains("1 command") && !s.contains("Shell  runs here"), "{s}");
+    }
+
+    #[test]
+    fn a_recap_shows_dim_under_the_reference_mark() {
+        let mut app = app_with_session();
+        app.on_recap("s1".into(), false, Ok("Fixing the parser. Next: run the tests.".into()));
+        let mut buf = Buffer::new(100, 30);
+        draw(&app, &mut buf);
+        assert!(screen(&buf).contains("※ Fixing the parser. Next: run the tests."), "{}", screen(&buf));
+    }
+
+    #[test]
+    fn the_todo_panel_shows_open_work_hides_on_its_key_and_returns_with_a_new_list() {
+        let mut app = app_with_session();
+        push_todo(&mut app, "t2", "task list (2 open of 3):\n1 [x] Read the parser\n2 [>] Fix the off-by-one\n3 [ ] Run the tests", 6);
+        // 100 columns: the sidebar is not beside the session, so the panel shows.
+        let mut buf = Buffer::new(100, 30);
+        draw(&app, &mut buf);
+        let s = screen(&buf);
+        for want in ["✔ Read the parser", "◼ Fix the off-by-one", "◻ Run the tests"] {
+            assert!(s.contains(want), "missing {want:?}\n{s}");
+        }
+        app.toggle_todos();
+        let mut buf = Buffer::new(100, 30);
+        draw(&app, &mut buf);
+        assert!(!screen(&buf).contains("◼ Fix the off-by-one"), "hidden by its key\n{}", screen(&buf));
+        push_todo(&mut app, "t3", "task list (1 open of 3):\n1 [x] Read the parser\n2 [x] Fix the off-by-one\n3 [>] Run the tests", 8);
+        let mut buf = Buffer::new(100, 30);
+        draw(&app, &mut buf);
+        assert!(screen(&buf).contains("◼ Run the tests"), "a new list shows the panel again\n{}", screen(&buf));
+        // Past 120 columns the sidebar beside shows the list: the panel steps aside.
+        let mut wide = Buffer::new(160, 30);
+        draw(&app, &mut wide);
+        assert!(!screen(&wide).contains("◼ Run the tests"), "{}", screen(&wide));
+        // All done: nothing left to show.
+        push_todo(&mut app, "t4", "task list (0 open of 3):\n1 [x] Read the parser\n2 [x] Fix the off-by-one\n3 [x] Run the tests", 10);
+        let mut buf = Buffer::new(100, 30);
+        draw(&app, &mut buf);
+        assert!(!screen(&buf).contains("✔ Run the tests"), "{}", screen(&buf));
+    }
+
+    #[test]
+    fn the_todo_panel_keeps_the_work_in_progress_and_counts_what_it_leaves_out() {
+        use crate::sidebar::{panel_rows, Status, Todo};
+        let mut todos: Vec<Todo> = (1..=8).map(|i| Todo { status: Status::Done, text: format!("done {i}") }).collect();
+        todos.push(Todo { status: Status::Doing, text: "now".into() });
+        todos.extend((1..=4).map(|i| Todo { status: Status::Pending, text: format!("next {i}") }));
+        todos.push(Todo { status: Status::Dropped, text: "gone".into() });
+        // 20 rows: 6 shown.
+        let rows = panel_rows(&todos, 20);
+        assert_eq!(rows.len(), 7, "{rows:?}");
+        assert_eq!(rows[0].2, "now");
+        assert_eq!(rows[6].2, "… +7 completed");
+        assert!(rows.iter().all(|r| r.2 != "gone"));
+        assert!(panel_rows(&todos, 10).is_empty(), "no room under 11 rows");
     }
 
     #[test]

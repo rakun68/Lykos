@@ -66,6 +66,10 @@ enum Msg {
     Files(String, Vec<String>),
     /// A side question's session, prompt, and answer.
     Aside(String, String, Result<String, String>),
+    /// A recap's answer: the session, whether it was asked while away, and the text.
+    Recap(String, bool, Result<String, String>),
+    /// A `!` command ended: the session, and whether it could be run.
+    Shell(String, Result<(), String>),
     /// `config.keybinds`' answer.
     Keybinds(Result<Value, String>),
     /// `session.options`' answer.
@@ -236,8 +240,10 @@ fn run(args: Args) -> io::Result<()> {
     let mut title = String::new();
     let mut last_tick = Instant::now();
     loop {
-        let first = if app.animating() {
-            match rx.recv_timeout(TICK.saturating_sub(last_tick.elapsed())) {
+        // Asleep with nothing to animate, the loop still wakes when a recap falls due.
+        let wake = if app.animating() { Some(TICK.saturating_sub(last_tick.elapsed())) } else { app.recap_due().map(|at| at.saturating_duration_since(Instant::now())) };
+        let first = if let Some(wait) = wake {
+            match rx.recv_timeout(wait) {
                 Ok(m) => Some(m),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -267,6 +273,7 @@ fn run(args: Args) -> io::Result<()> {
             last_tick = Instant::now();
             dirty = true;
         }
+        actions.extend(app.poll_recap(Instant::now()));
         if !actions.is_empty() {
             dirty = true;
         }
@@ -300,6 +307,23 @@ fn run(args: Args) -> io::Result<()> {
                             .map(|v| v["answer"].as_str().unwrap_or_default().to_string())
                             .map_err(|e| e.to_string());
                         let _ = tx.send(Msg::Aside(session, text, answer));
+                    });
+                }
+                Action::Shell { session, command } => {
+                    let (opts, tx) = (side.0.clone(), side.1.clone());
+                    let _ = thread::Builder::new().name("lykos-shell".into()).spawn(move || {
+                        let result = Client::connect(opts).and_then(|mut c| c.request("session.shell", json!({ "session": &session, "command": &command }))).map(|_| ()).map_err(|e| e.to_string());
+                        let _ = tx.send(Msg::Shell(session, result));
+                    });
+                }
+                Action::Recap { session, away } => {
+                    let (opts, tx) = (side.0.clone(), side.1.clone());
+                    let _ = thread::Builder::new().name("lykos-recap".into()).spawn(move || {
+                        let answer = Client::connect(opts)
+                            .and_then(|mut c| c.request("session.recap", json!({ "session": &session })))
+                            .map(|v| v["answer"].as_str().unwrap_or_default().to_string())
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(Msg::Recap(session, away, answer));
                     });
                 }
                 Action::Editor(text) => {
@@ -416,11 +440,11 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> (bool, Vec<Action>) {
         Msg::ClipboardImage(img) => (true, app.on_clipboard_image(img)),
         Msg::Input(TermEvent::Mouse(m)) => app.on_mouse_changed(m, Instant::now()),
         Msg::Input(TermEvent::FocusGained) => {
-            app.terminal_focused = true;
+            app.focus_changed(true, Instant::now());
             (false, Vec::new())
         }
         Msg::Input(TermEvent::FocusLost) => {
-            app.terminal_focused = false;
+            app.focus_changed(false, Instant::now());
             (false, Vec::new())
         }
         Msg::Input(_) => (false, Vec::new()),
@@ -455,6 +479,14 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> (bool, Vec<Action>) {
         Msg::Files(dir, files) => (true, app.on_files(dir, files)),
         Msg::Aside(session, question, answer) => {
             app.on_aside(session, question, answer);
+            (true, Vec::new())
+        }
+        Msg::Shell(session, result) => {
+            app.on_shell(&session, result);
+            (true, Vec::new())
+        }
+        Msg::Recap(session, away, answer) => {
+            app.on_recap(session, away, answer);
             (true, Vec::new())
         }
         Msg::Keybinds(result) => {
@@ -694,16 +726,19 @@ fn open_file_in_editor(input: &Input, path: &std::path::Path) -> Option<String> 
 }
 
 fn external_editor(input: &Input, text: &str) -> (Option<String>, Option<String>) {
-    let path = std::env::temp_dir().join(format!("lykos-prompt-{}.md", std::process::id()));
-    if let Err(e) = std::fs::write(&path, text) {
+    // Created exclusively under a random name, so no other user can plant or read it first; removed when dropped.
+    let temp = match paste::clip_temp::create_in(&std::env::temp_dir(), || paste::clip_temp::name("lykos-prompt", "md")) {
+        Ok(t) => t,
+        Err(e) => return (None, Some(format!("cannot create a temp file for the editor: {e}"))),
+    };
+    let path = &temp.path;
+    if let Err(e) = std::fs::write(path, text) {
         return (None, Some(format!("cannot write {}: {e}", path.display())));
     }
-    let result = match run_editor_on_path(input, &path) {
-        Ok(()) => (std::fs::read_to_string(&path).ok(), None),
+    match run_editor_on_path(input, path) {
+        Ok(()) => (std::fs::read_to_string(path).ok(), None),
         Err(e) => (None, Some(e)),
-    };
-    let _ = std::fs::remove_file(&path);
-    result
+    }
 }
 
 /// Interrupts and answers, on their own connection, made at the first one (the request thread has started the server
@@ -802,7 +837,7 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
             }
             Action::Quit => return,
             // The main loop does these itself.
-            Action::Aside { .. } | Action::ListFiles(_) | Action::Copy(_) | Action::Notify { .. } | Action::OpenUrl(_) | Action::PasteImage | Action::Editor(_) | Action::OpenFile(_) | Action::NewTerminal | Action::Suspend => continue,
+            Action::Aside { .. } | Action::Recap { .. } | Action::Shell { .. } | Action::ListFiles(_) | Action::Copy(_) | Action::Notify { .. } | Action::OpenUrl(_) | Action::PasteImage | Action::Editor(_) | Action::OpenFile(_) | Action::NewTerminal | Action::Suspend => continue,
         };
         let msg = match reply {
             Ok(Msg::Connected) => continue,

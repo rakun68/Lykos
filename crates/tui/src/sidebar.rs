@@ -51,6 +51,8 @@ pub struct Changed {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Content {
     pub todos: Vec<Todo>,
+    /// The item the latest list came from: a new list shows the panel again after it was hidden.
+    pub todo_at: Option<usize>,
     pub files: Vec<Changed>,
 }
 
@@ -149,12 +151,13 @@ fn relative(path: &str, cwd: &str) -> String {
 
 fn read(s: &Session) -> Content {
     // `util/todo.ts` `sessionTodos`: the latest finished list.
-    let todos = s
+    let (todo_at, todos) = s
         .items
         .iter()
+        .enumerate()
         .rev()
-        .find_map(|it| match it {
-            Item::Tool { name, preview: Some(p), .. } if name == "todo" && p.contains("task list") => Some(parse_todos(p)),
+        .find_map(|(i, it)| match it {
+            Item::Tool { name, preview: Some(p), .. } if name == "todo" && p.contains("task list") => Some((Some(i), parse_todos(p))),
             _ => None,
         })
         .unwrap_or_default();
@@ -175,7 +178,7 @@ fn read(s: &Session) -> Content {
             None => files.push(Changed { path, added: a, removed: r }),
         }
     }
-    Content { todos, files }
+    Content { todos, todo_at, files }
 }
 
 /// What the sections show, read again only when the session's items or finished tools change.
@@ -191,6 +194,49 @@ pub fn content(app: &App, s: &Session) -> Rc<Content> {
     c
 }
 
+/// The rows the todo panel shows: at most 10, fewer on a short screen, none under 11 rows, as in
+/// Claude Code. Past that the work in progress comes first, then what waits, then what is done, and one row
+/// counts what is left out. Dropped items are not shown.
+pub fn panel_rows(todos: &[Todo], screen_h: u16) -> Vec<(char, Status, String)> {
+    let max = if screen_h <= 10 { 0 } else { (screen_h as usize).saturating_sub(14).clamp(3, 10) };
+    let live: Vec<&Todo> = todos.iter().filter(|t| t.status != Status::Dropped).collect();
+    if max == 0 || live.is_empty() {
+        return Vec::new();
+    }
+    let rank = |t: &&Todo| match t.status {
+        Status::Doing => 0,
+        Status::Pending => 1,
+        _ => 2,
+    };
+    let mut shown = live.clone();
+    let mut hidden: Vec<&Todo> = Vec::new();
+    if live.len() > max {
+        shown.sort_by_key(rank);
+        hidden = shown.split_off(max);
+    }
+    let mut out: Vec<(char, Status, String)> = shown
+        .iter()
+        .map(|t| {
+            let mark = match t.status {
+                Status::Done => '✔',
+                Status::Doing => '◼',
+                _ => '◻',
+            };
+            (mark, t.status, t.text.clone())
+        })
+        .collect();
+    if !hidden.is_empty() {
+        let n = |st: Status| hidden.iter().filter(|t| t.status == st).count();
+        let parts: Vec<String> = [(n(Status::Doing), "in progress"), (n(Status::Pending), "pending"), (n(Status::Done), "completed")]
+            .into_iter()
+            .filter(|(k, _)| *k > 0)
+            .map(|(k, what)| format!("{k} {what}"))
+            .collect();
+        out.push((' ', Status::Dropped, format!("… +{}", parts.join(", "))));
+    }
+    out
+}
+
 /// One row: spans from the left, spans flush right.
 #[derive(Default)]
 struct Row {
@@ -204,7 +250,7 @@ fn row(text: impl Into<String>, style: Style) -> Row {
 }
 
 /// The text cut from the left to `max` columns, as `FilePath` cuts a long path.
-fn cut_left(text: &str, max: usize) -> String {
+pub(crate) fn cut_left(text: &str, max: usize) -> String {
     if text.width() <= max {
         return text.to_string();
     }
@@ -300,7 +346,7 @@ fn rows(app: &App, s: &Session, width: usize, bg: Color) -> Vec<Row> {
 }
 
 /// The working directory with the home directory as `~`.
-fn location(cwd: &str) -> String {
+pub(crate) fn location(cwd: &str) -> String {
     static HOME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     let home = HOME.get_or_init(|| std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok().map(|h| h.replace('\\', "/")));
     let cwd = cwd.replace('\\', "/");
@@ -383,6 +429,20 @@ pub fn draw(app: &App, buf: &mut Buffer) {
 }
 
 impl App {
+    /// The todo panel is not hidden for the current session's latest list.
+    pub fn todo_panel_open(&self) -> bool {
+        let Some(s) = self.current() else { return false };
+        let at = content(self, s).todo_at;
+        at.is_some() && self.todos_hidden_at != at
+    }
+
+    /// `app:toggleTodos` (Claude Code's `ctrl+t`): hide the panel until the list changes, or show it again.
+    pub fn toggle_todos(&mut self) {
+        let Some(s) = self.current() else { return };
+        let at = content(self, s).todo_at;
+        self.todos_hidden_at = if self.todos_hidden_at == at { None } else { at };
+    }
+
     /// `session-frame.tsx` `toggleSidebar`: hide what shows, and remember it; show what does not, over a narrow
     /// screen too, closing the pane in its place.
     pub fn toggle_sidebar(&mut self) {

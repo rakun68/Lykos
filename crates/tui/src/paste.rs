@@ -200,8 +200,8 @@ if ($null -ne $img) { \
     parse_clipboard_png_base64(&text)
 }
 
-#[cfg(any(target_os = "macos", test))]
-mod clip_temp {
+/// Temp files nobody can guess or plant first: the clipboard's PNG, the external editor's prompt.
+pub(crate) mod clip_temp {
     use std::collections::hash_map::RandomState;
     use std::fs::{self, OpenOptions};
     use std::hash::{BuildHasher, Hasher};
@@ -213,7 +213,13 @@ mod clip_temp {
     static SEQ: AtomicU64 = AtomicU64::new(0);
 
     /// Unpredictable filename for a clipboard PNG temp file (avoids a predictable `lykos-clip-{pid}.png`).
+    #[cfg(any(target_os = "macos", test))]
     pub fn next_name() -> String {
+        name("lykos-clip", "png")
+    }
+
+    /// `{prefix}-{pid}-{32 hex digits}.{ext}`: the hex is random per call, so the name cannot be guessed.
+    pub fn name(prefix: &str, ext: &str) -> String {
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
@@ -225,7 +231,7 @@ mod clip_temp {
         h2.write_u128(nanos);
         h2.write_u64(seq);
         h2.write_u32(pid);
-        format!("lykos-clip-{pid}-{:016x}{:016x}.png", h1.finish(), h2.finish())
+        format!("{prefix}-{pid}-{:016x}{:016x}.{ext}", h1.finish(), h2.finish())
     }
 
     /// A newly created temp file removed automatically when dropped.

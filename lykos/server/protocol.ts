@@ -81,6 +81,10 @@ export type Method =
   | "session.close"
   /** A side question (`/btw`): one answer from the session's context, with no tools, kept out of the conversation. */
   | "session.aside"
+  /** A recap for a user coming back (Claude Code's away summary): 1-3 sentences, the task then the next step. */
+  | "session.recap"
+  /** `!` shell mode: the person's own command, run in the session's folder; its output goes with the next prompt. */
+  | "session.shell"
   /** `lykos-tui`'s key bindings for a workspace, each with the layer that set it (P5 #39). */
   | "config.keybinds"
   /** Every provider `/connect` offers, `{ cwd }`: a `ProvidersResult`. Needs no session. */

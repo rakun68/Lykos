@@ -26,6 +26,7 @@ import { listCredentials, readCredentialById } from "../credentials/pool.js";
 import { createCredentialCommands } from "../surface/credential-commands.js";
 import { runProviderAdd, type ProviderAddQuestion } from "../config/provider-add.js";
 import { createOutputStyleSwitcher } from "../config/output-styles.js";
+import { ShellNotes } from "./shell-mode.js";
 
 /** Only the surface `runInteractiveLoop` itself calls (writeUser/writeSystem/writeHud/renderApproval/view/streamed) — attach()/snapshotJson() belong to the caller that constructs a real AgentUi, not to this loop. */
 function fakeUi(): AgentUi & { userTexts: string[] } {
@@ -999,6 +1000,45 @@ describe("runInteractiveLoop (specialists ticket 04: mid-session switching)", ()
       assert.equal(session.promptCalls.length, 0);
       assert.equal(state.specialistSwitches ?? 0, 0, "a failed switch must not be recorded");
       assert.ok(reports.some((r) => r.includes("refused") && r.includes("typo")));
+    });
+  });
+});
+
+describe("runInteractiveLoop (`!` shell mode)", () => {
+  it("the person's shell runs go on the front of the next prompt, once, and the transcript keeps what they typed", async () => {
+    await withTempWorkspace(async (dir) => {
+      const session = new FakeSession();
+      const lineSource = new ScriptedLineSource();
+      const notes = new ShellNotes();
+      notes.add("git status", { output: "nothing to commit\n", exitCode: 0, truncated: false });
+      notes.add("false", { output: "", exitCode: 1, truncated: false });
+      const run = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "deepseek/deepseek-v4-flash",
+        writeReply: () => {},
+        shellNotes: notes,
+        ui: fakeUi(),
+      });
+      await lineSource.onWaiting();
+      lineSource.push("why is it clean?");
+      await session.waitForPromptCall();
+      session.resolveIdle();
+      await lineSource.onWaiting();
+      lineSource.push("and now?");
+      await session.waitForPromptCall();
+      session.resolveIdle();
+      await lineSource.onWaiting();
+      lineSource.push("/exit");
+      await run;
+      assert.equal(
+        session.promptCalls[0],
+        "<bash-input>git status</bash-input>\n<bash-stdout>nothing to commit</bash-stdout>\n\n<bash-input>false</bash-input>\n<bash-stdout></bash-stdout>\n<bash-exit-code>1</bash-exit-code>\n\nwhy is it clean?",
+      );
+      assert.equal(session.promptCalls[1], "and now?", "sent once");
     });
   });
 });

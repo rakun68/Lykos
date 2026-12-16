@@ -46,6 +46,9 @@ pub enum Item {
     Compaction { running: bool, summary: Option<String>, failed: Option<String> },
     /// Under a reply: the model that wrote it and how long its turn took.
     ReplyEnd { model: Option<String>, duration_ms: Option<u64> },
+    /// A recap for a user coming back (Claude Code's away summary). The client adds it: no event carries it, so
+    /// a replay of the session's events leaves it out.
+    Recap(String),
 }
 
 /// Active provider retry backoff state (LIVE-3 / GAP-15).
@@ -129,6 +132,24 @@ impl Session {
     /// True while a compaction has started and not yet ended on a live session.
     pub fn is_compacting(&self) -> bool {
         self.summary.status != SessionStatus::Closed && !self.replaying && self.open_compaction.is_some()
+    }
+
+    /// Adds a recap at the transcript's end.
+    pub fn push_recap(&mut self, text: String) {
+        self.close_stream();
+        self.items.push(Item::Recap(text));
+    }
+
+    /// Whether a recap was added since the user last wrote (`hasSummarySinceLastUserTurn`).
+    pub fn recapped_since_user(&self) -> bool {
+        for it in self.items.iter().rev() {
+            match it {
+                Item::Recap(_) => return true,
+                Item::User(_) | Item::Followup(_) => return false,
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Marks a session dead after the engine server restarted without it: closes any open stream, clears
