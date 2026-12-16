@@ -100,11 +100,10 @@ function runningMarkerPath(ledgerPath: string, sessionId: string): string {
 }
 
 function markSessionRunning(ledgerPath: string, sessionId: string): void {
-  const dir = runningSessionsDir(ledgerPath);
-  const marker = join(dir, sessionId);
+  const marker = runningMarkerPath(ledgerPath, sessionId);
   if (existsSync(marker)) return;
   try {
-    mkdirSync(dir, { recursive: true });
+    ensureRunningIndex(ledgerPath);
     writeFileSync(marker, "", "utf8");
   } catch {
     // Index is a best-effort cache; a filesystem hiccup must not fail a session write.
@@ -112,43 +111,38 @@ function markSessionRunning(ledgerPath: string, sessionId: string): void {
 }
 
 function unmarkSessionRunning(ledgerPath: string, sessionId: string): void {
-  const dir = runningSessionsDir(ledgerPath);
+  // No index yet means nothing to remove: creating it empty here would stop the seed from ever running.
+  if (!existsSync(runningSessionsDir(ledgerPath))) return;
   try {
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    rmSync(join(dir, sessionId), { force: true });
+    rmSync(runningMarkerPath(ledgerPath, sessionId), { force: true });
   } catch {
     // Index is a best-effort cache; stale entries are dropped on read.
   }
 }
 
-/** One-time seed of `running/` from `sessions/` for workspaces created before the index existed. */
-function seedRunningIndex(ledgerPath: string): string[] {
-  const dir = sessionsDir(ledgerPath);
+/**
+ * Builds `running/` once, from `sessions/`, for a workspace whose sessions predate the index. The first writer
+ * or reader to find it missing seeds it, so a session opened before the upgrade is never left out. The markers
+ * are written in a scratch directory and renamed into place, so no reader sees a partial index; a process that
+ * loses the rename to another one drops its copy.
+ */
+function ensureRunningIndex(ledgerPath: string): void {
   const runningDir = runningSessionsDir(ledgerPath);
-  const openIds: string[] = [];
-  if (existsSync(dir)) {
-    let entries: string[];
-    try {
-      entries = readdirSync(dir);
-    } catch {
-      entries = [];
-    }
-    for (const id of entries) {
-      const snap = readLiveSnapshot(ledgerPath, id);
-      if (snap !== null && snap.endedUtc === null) {
-        openIds.push(id);
-      }
-    }
-  }
+  if (existsSync(runningDir)) return;
+  const scratch = join(dirname(ledgerPath), "cache", `running-seed-${process.pid}-${Date.now()}`);
   try {
-    mkdirSync(runningDir, { recursive: true });
-    for (const id of openIds) {
-      writeFileSync(join(runningDir, id), "", "utf8");
+    mkdirSync(scratch, { recursive: true });
+    const dir = sessionsDir(ledgerPath);
+    for (const id of existsSync(dir) ? readdirSync(dir) : []) {
+      const snap = readLiveSnapshot(ledgerPath, id);
+      if (snap !== null && snap.endedUtc === null) writeFileSync(join(scratch, id), "", "utf8");
     }
+    renameSync(scratch, runningDir);
   } catch {
-    // Best-effort cache seed.
+    // Another process seeded it first, or the disk refused: the index is a best-effort cache.
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
-  return openIds;
 }
 
 /** Write-temp-then-rename so a reader never observes a half-written file. */
@@ -250,16 +244,13 @@ export function readRunningSessionsSpendToday(
   opts?: { excludeSessionId?: string; now?: Date },
 ): { spentUsd: number; sessions: number } {
   const runningDir = runningSessionsDir(ledgerPath);
+  if (!existsSync(sessionsDir(ledgerPath))) return { spentUsd: 0, sessions: 0 };
+  ensureRunningIndex(ledgerPath);
   let entries: string[];
-  if (!existsSync(runningDir)) {
-    if (!existsSync(sessionsDir(ledgerPath))) return { spentUsd: 0, sessions: 0 };
-    entries = seedRunningIndex(ledgerPath);
-  } else {
-    try {
-      entries = readdirSync(runningDir);
-    } catch {
-      return { spentUsd: 0, sessions: 0 };
-    }
+  try {
+    entries = readdirSync(runningDir);
+  } catch {
+    return { spentUsd: 0, sessions: 0 };
   }
   const todayDate = (opts?.now ?? new Date()).toISOString().slice(0, 10);
   let spentUsd = 0;
@@ -267,7 +258,12 @@ export function readRunningSessionsSpendToday(
   for (const id of entries) {
     if (opts?.excludeSessionId !== undefined && id === opts.excludeSessionId) continue;
     const snap = readLiveSnapshot(ledgerPath, id);
-    if (snap === null || snap.endedUtc !== null) {
+    const startedToday = snap !== null && snap.startedUtc.slice(0, 10) === todayDate;
+    const todayCost = liveSnapshotTodaySpend(snap, todayDate);
+    if (snap === null || snap.endedUtc !== null || (!startedToday && todayCost <= 0)) {
+      // An ended session, or one that adds nothing to today, such as a session that crashed on an earlier day and
+      // never wrote its end: its marker goes, so the index stays as small as what runs today. A session that is
+      // still open writes its marker back with its next snapshot.
       try {
         rmSync(runningMarkerPath(ledgerPath, id), { force: true });
       } catch {
@@ -275,9 +271,6 @@ export function readRunningSessionsSpendToday(
       }
       continue;
     }
-    const startedToday = snap.startedUtc.slice(0, 10) === todayDate;
-    const todayCost = liveSnapshotTodaySpend(snap, todayDate);
-    if (!startedToday && todayCost <= 0) continue;
     sessions += 1;
     spentUsd += todayCost;
   }

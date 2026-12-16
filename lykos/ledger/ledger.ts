@@ -2494,7 +2494,9 @@ export class Ledger {
       .prepare(`SELECT explore_metric_version FROM sessions WHERE id = ?`)
       .get(id) as { explore_metric_version: number | null };
     if (version.explore_metric_version === null) this.legacyMetricReopened.add(id);
-    this.refreshLiveCache(id, true);
+    // A run that crashed left its snapshot open, with spend its call journal has not yet put in `calls`. Rebuilt
+    // from `calls` now, that spend would vanish from Today; the boot's journal sweep refreshes it once it is there.
+    if (readLiveSnapshot(this.path, id)?.endedUtc !== null) this.refreshLiveCache(id, true);
   }
 
   /**
