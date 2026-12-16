@@ -4306,7 +4306,8 @@ impl App {
             self.cancelling_compaction = Some(id.clone());
             self.armed = None;
             self.exit_armed = None;
-            return Some(vec![Action::Interrupt { session: id }]);
+            // The compaction's own cancel, as Esc sends it: it never stops the turn, and a failure clears the flag.
+            return Some(vec![Action::CancelCompaction { session: id }]);
         }
         if !matches!(self.status(), Some(SessionStatus::Running | SessionStatus::Waiting)) {
             return None;
@@ -6635,6 +6636,23 @@ two
         // Now Esc arms turn interrupt as usual.
         assert_eq!(app.on_key(key(KeyCode::Esc), t + Duration::from_millis(100), 10), vec![]);
         assert!(app.armed.is_some());
+    }
+
+    #[test]
+    fn ctrl_c_on_a_compaction_sends_its_cancel_and_can_resend_it_after_a_failure() {
+        let mut app = idle();
+        app.on_event(&Event {
+            event: "e".into(),
+            session: "s1".into(),
+            seq: 2,
+            from: None,
+            data: EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None },
+        });
+        let cancel = vec![Action::CancelCompaction { session: "s1".into() }];
+        assert_eq!(press(&mut app, ctrl('c')), cancel, "the compaction's cancel, never a turn interrupt");
+        assert_eq!(press(&mut app, ctrl('c')), vec![], "sent once");
+        app.cancel_failed("s1", "connection lost".into());
+        assert_eq!(press(&mut app, ctrl('c')), cancel, "a failed cancel can be sent again");
     }
 
     #[test]
