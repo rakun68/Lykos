@@ -984,7 +984,12 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
       say(`${action} cancelled; nothing was changed`);
       return false;
     }
-    await opts.jobs.stopAll();
+    // A job that did not exit can still write the files a revert restores: nothing is restored under it.
+    const { notStopped } = await opts.jobs.stopAll();
+    if (notStopped.length > 0) {
+      say(`${action} cancelled; nothing was changed: ${notStopped.map((j) => `${j.id} (${j.command})`).join(", ")} did not stop`);
+      return false;
+    }
     return true;
   }
 
@@ -1152,12 +1157,13 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           say("lykos: nothing to rewind yet — no prompt has been sent in this session");
           return "ok";
         }
-        if (!(await confirmStopRunningJobs("rewind", say))) return "ok";
+        // The target first: cancelling the picker must leave the jobs running.
         const choice = await (opts.pickRewind ?? pickOnLines)(points);
         if (choice === undefined) {
           say("rewind cancelled; nothing was changed");
           return "ok";
         }
+        if (!(await confirmStopRunningJobs("rewind", say))) return "ok";
         const report = await opts.rewind.rewind(session, choice.index, choice.restore, opts.recorder, choice.note);
         if (report.ok && report.rebuild !== true && choice.restore !== "code") ui?.conversationReplaced?.();
         say(report.lines.join("\n"));
