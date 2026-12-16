@@ -134,6 +134,12 @@ export function recordLiveUsage(ledgerPath: string, sessionId: string, totals: L
   }
 }
 
+/** A UUIDv7's creation time in ms: its first 48 bits. Undefined for any other id. */
+function uuidV7Ms(id: string): number | undefined {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) return undefined;
+  return Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16);
+}
+
 /**
  * LIVE-4: sums spend from open (`endedUtc === null`) sessions started today (UTC) via `sessions/<id>/live.json`,
  * excluding `excludeSessionId` (typically the caller's own session, whose spend is added in-process).
@@ -145,6 +151,7 @@ export function readRunningSessionsSpendToday(
   const dir = sessionsDir(ledgerPath);
   if (!existsSync(dir)) return { spentUsd: 0, sessions: 0 };
   const todayDate = (opts?.now ?? new Date()).toISOString().slice(0, 10);
+  const todayStartMs = Date.parse(`${todayDate}T00:00:00.000Z`);
   let spentUsd = 0;
   let sessions = 0;
   let entries: string[];
@@ -155,6 +162,10 @@ export function readRunningSessionsSpendToday(
   }
   for (const id of entries) {
     if (opts?.excludeSessionId !== undefined && id === opts.excludeSessionId) continue;
+    // Runs every model call: a session whose id says it started before today is never read, so the work is today's
+    // sessions, not every session the project kept.
+    const createdMs = uuidV7Ms(id);
+    if (createdMs !== undefined && createdMs < todayStartMs) continue;
     const snap = readLiveSnapshot(ledgerPath, id);
     if (snap === null || snap.endedUtc !== null) continue;
     if (snap.startedUtc.slice(0, 10) !== todayDate) continue;
