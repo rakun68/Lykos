@@ -480,4 +480,23 @@ describe("T212: bash and powershell path gating through authorize", () => {
     });
     assert.doesNotMatch(outWithout, /\[a\]/);
   });
+
+  it("TerminalApprovalGate refuses, unasked, the parallel requests waiting when the human refused one", async () => {
+    const lines = ["n", "y"];
+    let reads = 0;
+    const shown: string[] = [];
+    const gate = new TerminalApprovalGate(
+      async () => lines[reads++] ?? null,
+      { write: () => {} },
+      (req) => shown.push(req.detail),
+    );
+    const req = (detail: string) => ({ kind: "write" as const, summary: "write file", detail });
+    const [first, sibling] = await Promise.all([gate.request(req("a.ts")), gate.request(req("b.ts"))]);
+    assert.deepEqual([first, sibling], ["deny", "deny"]);
+    assert.deepEqual(shown, ["a.ts"], "the sibling is never shown after the stop");
+    assert.equal(reads, 1);
+    // A request made after the refusal is asked as usual.
+    assert.equal(await gate.request(req("c.ts")), "allow");
+    assert.deepEqual(shown, ["a.ts", "c.ts"]);
+  });
 });

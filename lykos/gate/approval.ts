@@ -443,6 +443,8 @@ export class TerminalApprovalGate implements ApprovalGate {
    * later callers wait their turn, in the order they called `request()`.
    */
   private queue: Promise<unknown> = Promise.resolve();
+  /** Refusals so far: a request that was waiting when one came is refused with it, unasked. */
+  private refusals = 0;
 
   constructor(
     private readonly nextLine: () => Promise<string | null>,
@@ -457,7 +459,15 @@ export class TerminalApprovalGate implements ApprovalGate {
   ) {}
 
   request(req: ApprovalRequest): Promise<ApprovalDecision> {
-    const run = this.queue.then(() => this.requestOne(req));
+    const waitingSince = this.refusals;
+    // A human's refusal stops the turn (GAP-3): a parallel call queued behind it belongs to that turn, and asking
+    // for it would show an approval after the stop, whose yes would still run it.
+    const run = this.queue.then(async (): Promise<ApprovalDecision> => {
+      if (this.refusals !== waitingSince) return "deny";
+      const decision = await this.requestOne(req);
+      if (decision === "deny") this.refusals += 1;
+      return decision;
+    });
     // Swallow so one denied/erroring request never wedges the chain for
     // whatever is queued behind it — the caller of THIS call still sees
     // the real rejection via `run` itself.
