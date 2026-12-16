@@ -378,6 +378,8 @@ export const GITIGNORE_LINES = [
   ".lykos/history.json",
   ".lykos/cache/",
   ".lykos/today.json",
+  // One empty marker per open session, so Today reads only the sessions still running.
+  ".lykos/running/",
   ".lykos/resolved-config.json",
 ];
 
