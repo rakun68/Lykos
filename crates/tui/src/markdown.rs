@@ -102,6 +102,9 @@ pub struct StreamingRender {
     pub settled_bytes: usize,
     pub settled: Vec<Vec<Span>>,
     pub open: Vec<Vec<Span>>,
+    /// Mini mode (TUI-23): the row, in `settled` then `open`, from which rows may still become or grow a table. It
+    /// is always an open row, so a render of the text after a settled prefix finds the same one.
+    pub hold: Option<usize>,
 }
 
 struct LineSlice<'a> {
@@ -130,7 +133,7 @@ fn split_lines(text: &str) -> Vec<LineSlice<'_>> {
 
 /// `text`'s rows at `width` columns.
 pub fn render(text: &str, width: usize) -> Vec<Vec<Span>> {
-    let mut r = render_inner(text, width).0;
+    let mut r = render_inner(text, width);
     r.settled.extend(r.open);
     r.settled
 }
@@ -138,23 +141,30 @@ pub fn render(text: &str, width: usize) -> Vec<Vec<Span>> {
 /// Renders `text` at `width` columns, splitting closed prefix blocks from the still-open tail so a streaming
 /// reply can cache the settled prefix and re-parse only the open tail on later deltas.
 pub fn render_streaming(text: &str, width: usize) -> StreamingRender {
-    render_inner(text, width).0
+    render_inner(text, width)
 }
 
-/// For mini mode (TUI-23): if a streaming markdown reply ends in an open table or lines that may still become one,
-/// returns the row index in `render(raw.trim_end(), width)` from which rows must be held back until settled.
+/// Whether a reply's raw text ends in a blank line, so no table it ends in can grow: two newlines after its text.
+pub fn ends_in_blank_line(raw: &str) -> bool {
+    raw[raw.trim_end().len()..].bytes().filter(|&b| b == b'\n').count() >= 2
+}
+
+/// The whole reply's table hold, as the transcript's stream cache finds it from the tail it renders: if a streaming
+/// reply ends in an open table or lines that may still become one, the row index in `render(raw.trim_end(), width)`
+/// from which rows must be held back until settled.
+#[cfg(test)]
 pub fn streaming_table_hold(raw: &str, width: usize) -> Option<usize> {
     let trimmed = raw.trim_end();
     if trimmed.is_empty() {
         return None;
     }
-    if raw[trimmed.len()..].bytes().filter(|&b| b == b'\n').count() >= 2 {
+    if ends_in_blank_line(raw) {
         return None;
     }
-    render_inner(trimmed, width).1
+    render_inner(trimmed, width).hold
 }
 
-fn render_inner(text: &str, width: usize) -> (StreamingRender, Option<usize>) {
+fn render_inner(text: &str, width: usize) -> StreamingRender {
     #[cfg(test)]
     PARSED_BYTES.with(|c| c.set(c.get() + text.len()));
     let width = width.max(8);
@@ -318,7 +328,7 @@ fn render_inner(text: &str, width: usize) -> (StreamingRender, Option<usize>) {
     } else {
         None
     };
-    (StreamingRender { settled_bytes, settled, open }, hold)
+    StreamingRender { settled_bytes, settled, open, hold }
 }
 
 /// One line that is not part of a code block, a formula or a table.
