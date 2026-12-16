@@ -57,7 +57,7 @@ describe("P5 #55 ModeGate", () => {
       const gate = new ModeGate(human, {
         onRemember: (p) => {
           remembered.push(...p);
-          gate.setAllowlist(new Set(remembered));
+          gate.setAllowlist(new Set(remembered), new Set(remembered));
         },
       });
       gate.setMode(mode);
@@ -66,6 +66,21 @@ describe("P5 #55 ModeGate", () => {
       assert.equal(await gate.request(bash("npm test")), "allow", `${mode}: second call runs without asking`);
       assert.equal(human.asked.length, 1, `${mode}: human asked only once`);
     }
+  });
+
+  it("Manual and Accept Edits ask for a pattern an older 'always this session' stored, and Auto runs it", async () => {
+    for (const mode of ["manual", "accept-edits"] as const) {
+      const human = asker(["allow"]);
+      const gate = new ModeGate(human);
+      gate.setAllowlist(new Set(["npm run"]));
+      gate.setMode(mode);
+      assert.equal(await gate.request(bash("npm run build")), "allow", `${mode}: the person answered`);
+      assert.equal(human.asked.length, 1, `${mode}: it asked`);
+    }
+    const gate = new ModeGate(asker([]));
+    gate.setAllowlist(new Set(["npm run"]));
+    gate.setMode("auto");
+    assert.equal(await gate.request(bash("npm run build")), "allow", "Auto honoured it before, and still does");
   });
 
   it("'always' on a destructive command runs it once and remembers nothing", async () => {
