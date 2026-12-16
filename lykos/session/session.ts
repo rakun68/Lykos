@@ -572,6 +572,9 @@ export interface PriorSessionUsage {
   cacheWrite: number;
   reasoning: number;
   calls: number;
+  /** R4: prior spend from this session made on `unrecordedTodayDate` (UTC) not yet included in `today.json`. */
+  unrecordedTodayCostUsd?: number;
+  unrecordedTodayDate?: string;
   /** Of `calls`, those with no price: an all-unpriced history is `$?`, a mixed one `$X+?`, as a live run's are. */
   unpricedCalls?: number;
 }

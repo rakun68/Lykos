@@ -23,6 +23,7 @@ It never writes its own state to `.pi/`.
   config.yaml                  Project configuration overrides
   ledger.db                    SQLite telemetry ledger (WAL mode)
   today.json                   Ephemeral daily spend cache
+  running/                     Ephemeral index of open sessions (one marker file per running session)
   history.json                 Prompt history, the last 500: lykos-tui reads and writes it
   memory/
     failed-approaches.md       Active human-accepted mistake memories
