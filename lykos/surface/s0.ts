@@ -298,9 +298,13 @@ export function runFromSessionState(opts: {
       unpricedCount += 1;
     }
   }
-  if ((prior?.costUsd ?? 0) > 0) {
-    pricedSum += prior?.costUsd ?? 0;
-    pricedCount += 1;
+  if (prior !== undefined) {
+    const priorUnpriced = prior.unpricedCalls ?? 0;
+    unpricedCount += priorUnpriced;
+    if (prior.calls - priorUnpriced > 0 || prior.costUsd > 0) {
+      pricedSum += prior.costUsd;
+      pricedCount += Math.max(prior.calls - priorUnpriced, 1);
+    }
   }
   const subUnpriced = state.usage.subagentUnpricedCalls ?? 0;
   const subPriced = Math.max(0, (state.usage.subagentCalls ?? 0) - subUnpriced);

@@ -572,6 +572,8 @@ export interface PriorSessionUsage {
   cacheWrite: number;
   reasoning: number;
   calls: number;
+  /** Of `calls`, those with no price: an all-unpriced history is `$?`, a mixed one `$X+?`, as a live run's are. */
+  unpricedCalls?: number;
 }
 
 /** Mutated in place by `subscribeStandaloneUsage()`'s event listener; read by both callers at any point, not just at the end. */

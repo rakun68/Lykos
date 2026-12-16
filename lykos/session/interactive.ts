@@ -2449,6 +2449,7 @@ export function loadPriorSessionUsage(ledger: Ledger, sessionId: string): PriorS
     .prepare(
       `SELECT COUNT(*) AS calls,
               COALESCE(SUM(cost_usd), 0) AS cost_usd,
+              COALESCE(SUM(CASE WHEN cost_usd IS NULL THEN 1 ELSE 0 END), 0) AS unpriced_calls,
               COALESCE(SUM(input_tokens), 0) AS input_tokens,
               COALESCE(SUM(output_tokens), 0) AS output_tokens,
               COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
@@ -2461,6 +2462,7 @@ export function loadPriorSessionUsage(ledger: Ledger, sessionId: string): PriorS
     | {
         calls: number;
         cost_usd: number;
+        unpriced_calls: number;
         input_tokens: number;
         output_tokens: number;
         cache_read_tokens: number;
@@ -2472,6 +2474,7 @@ export function loadPriorSessionUsage(ledger: Ledger, sessionId: string): PriorS
   return {
     calls: row.calls,
     costUsd: row.cost_usd,
+    unpricedCalls: row.unpriced_calls,
     input: row.input_tokens,
     output: row.output_tokens,
     cacheRead: row.cache_read_tokens,
