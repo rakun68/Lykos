@@ -200,6 +200,68 @@ if ($null -ne $img) { \
     parse_clipboard_png_base64(&text)
 }
 
+#[cfg(any(target_os = "macos", test))]
+mod clip_temp {
+    use std::collections::hash_map::RandomState;
+    use std::fs::{self, OpenOptions};
+    use std::hash::{BuildHasher, Hasher};
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    /// Unpredictable filename for a clipboard PNG temp file (avoids a predictable `lykos-clip-{pid}.png`).
+    pub fn next_name() -> String {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let mut h1 = RandomState::new().build_hasher();
+        h1.write_u32(pid);
+        h1.write_u64(seq);
+        h1.write_u128(nanos);
+        let mut h2 = RandomState::new().build_hasher();
+        h2.write_u128(nanos);
+        h2.write_u64(seq);
+        h2.write_u32(pid);
+        format!("lykos-clip-{pid}-{:016x}{:016x}.png", h1.finish(), h2.finish())
+    }
+
+    /// A newly created temp file removed automatically when dropped.
+    pub struct TempClipFile {
+        pub path: PathBuf,
+    }
+
+    impl Drop for TempClipFile {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+
+    /// Creates a new file in `dir` exclusively (`O_CREAT | O_EXCL` on Unix, `CREATE_NEW` on Windows),
+    /// refusing to overwrite existing files or follow symlinks, and retrying on name collision.
+    pub fn create_in(dir: &Path, mut make_name: impl FnMut() -> String) -> io::Result<TempClipFile> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut last_err = None;
+        for _ in 0..16 {
+            let path = dir.join(make_name());
+            match opts.open(&path) {
+                Ok(_file) => return Ok(TempClipFile { path }),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last_err = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "failed to create unique clipboard temp file")))
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub fn read_clipboard_image() -> Option<ClipboardImage> {
     if let Ok(out) = std::process::Command::new("pngpaste")
@@ -214,10 +276,10 @@ pub fn read_clipboard_image() -> Option<ClipboardImage> {
             }
         }
     }
-    let path = std::env::temp_dir().join(format!("lykos-clip-{}.png", std::process::id()));
+    let temp = clip_temp::create_in(&std::env::temp_dir(), clip_temp::next_name).ok()?;
     let script = format!(
         "set f to open for access POSIX file {:?} with write permission\ntry\nset d to the clipboard as «class PNGf»\nwrite d to f\nend try\nclose access f",
-        path.to_string_lossy()
+        temp.path.to_string_lossy()
     );
     let ok = std::process::Command::new("osascript")
         .args(["-e", &script])
@@ -226,8 +288,8 @@ pub fn read_clipboard_image() -> Option<ClipboardImage> {
         .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
-    let bytes = if ok { std::fs::read(&path).ok() } else { None };
-    let _ = std::fs::remove_file(&path);
+    let bytes = if ok { std::fs::read(&temp.path).ok() } else { None };
+    drop(temp);
     bytes.and_then(|b| encode_png_bytes(&b))
 }
 
@@ -325,5 +387,43 @@ mod tests {
         assert!(img.bytes > 8);
         assert!(parse_clipboard_png_base64("not a png").is_none());
         assert!(parse_clipboard_png_base64("").is_none());
+    }
+
+    #[test]
+    fn clip_temp_name_is_unique_and_unpredictable() {
+        let predictable = format!("lykos-clip-{}.png", std::process::id());
+        let a = clip_temp::next_name();
+        let b = clip_temp::next_name();
+        assert_ne!(a, predictable, "filename must not be the predictable pid-only path");
+        assert_ne!(a, b, "consecutive temp filenames must differ");
+        assert!(a.starts_with("lykos-clip-") && a.ends_with(".png"), "unexpected format: {a}");
+    }
+
+    #[test]
+    fn clip_temp_create_is_exclusive_and_cleans_up_on_drop() {
+        let dir = std::env::temp_dir().join(format!("lykos-clip-test-{}", clip_temp::next_name()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Pre-create a colliding file with sentinel contents; exclusive create must not overwrite it.
+        let taken = "taken.png";
+        let taken_path = dir.join(taken);
+        std::fs::write(&taken_path, b"do-not-touch").unwrap();
+
+        let mut names = vec![taken.to_string(), "fresh.png".to_string()].into_iter();
+        let temp = clip_temp::create_in(&dir, || names.next().unwrap()).expect("should retry past colliding name");
+        assert_eq!(temp.path, dir.join("fresh.png"));
+        assert!(temp.path.exists());
+        assert_eq!(std::fs::read(&taken_path).unwrap(), b"do-not-touch");
+
+        let created_path = temp.path.clone();
+        drop(temp);
+        assert!(!created_path.exists(), "temp file must be removed on drop");
+
+        // When every candidate already exists, create_in fails with AlreadyExists instead of overwriting.
+        let err = clip_temp::create_in(&dir, || taken.to_string()).err().expect("all-colliding must fail");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&taken_path).unwrap(), b"do-not-touch");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

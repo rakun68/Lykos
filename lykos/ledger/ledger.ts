@@ -21,6 +21,7 @@ import type { RiskTier } from "../tools.js";
 import {
   LiveWriteThrottle,
   readLiveSnapshot,
+  utcDayBounds,
   writeLiveSnapshot,
   writeTodayRollup,
   type LiveSnapshot,
@@ -1642,6 +1643,8 @@ function migrateCallsTable(db: Database.Database, schemaSql: string): void {
   // ever touches pre-T25 history and is a no-op on every later open().
   db.exec(`UPDATE calls SET auth_mode = 'api_key' WHERE auth_mode IS NULL`);
   db.exec(`UPDATE calls SET price_basis = 'api_list' WHERE price_basis IS NULL`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_calls_ts ON calls(ts_utc)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_calls_session_ts ON calls(session_id, ts_utc)`);
 }
 
 function previousSchemaHash(db: Database.Database, sessionId: string): string | null {
@@ -2491,6 +2494,9 @@ export class Ledger {
       .prepare(`SELECT explore_metric_version FROM sessions WHERE id = ?`)
       .get(id) as { explore_metric_version: number | null };
     if (version.explore_metric_version === null) this.legacyMetricReopened.add(id);
+    // A run that crashed left its snapshot open, with spend its call journal has not yet put in `calls`. Rebuilt
+    // from `calls` now, that spend would vanish from Today; the boot's journal sweep refreshes it once it is there.
+    if (readLiveSnapshot(this.path, id)?.endedUtc !== null) this.refreshLiveCache(id, true);
   }
 
   /**
@@ -3022,6 +3028,11 @@ export class Ledger {
     return info.changes > 0;
   }
 
+  /** Forces an immediate refresh of `live.json` and `today.json` for `sessionId` (e.g., after a journal sweep). */
+  flushLiveCache(sessionId: string): void {
+    this.refreshLiveCache(sessionId, true);
+  }
+
   /**
    * Refreshes `.lykos/session/<id>/live.json` and `.lykos/today.json` — the
    * fast-read cache S1/S2 use instead of opening SQLite (see live.ts).
@@ -3035,7 +3046,7 @@ export class Ledger {
     try {
       const session = this.db
         .prepare(
-          `SELECT task_id, brief, started_utc, ended_utc, outcome, outcome_source
+          `SELECT task_id, brief, started_utc, ended_utc, outcome, outcome_source, total_cost_usd
            FROM sessions WHERE id = ?`,
         )
         .get(sessionId) as
@@ -3046,6 +3057,7 @@ export class Ledger {
             ended_utc: string | null;
             outcome: string | null;
             outcome_source: string | null;
+            total_cost_usd: number | null;
           }
         | undefined;
       if (!session) return;
@@ -3072,7 +3084,33 @@ export class Ledger {
           }
         | undefined;
 
-      const now = new Date().toISOString();
+      const nowDate = new Date();
+      const now = nowDate.toISOString();
+      const { date: todayDate, startUtc: todayStartUtc, endUtc: tomorrowStartUtc } = utcDayBounds(nowDate);
+      let todaySpend: { date: string; costUsd: number } | undefined;
+      if (session.ended_utc === null) {
+        if (session.started_utc < todayStartUtc) {
+          // Overnight open session: when total_cost_usd is already populated (reopened session),
+          // today.json's carriedOver query already sums its recorded calls from today.
+          if (session.total_cost_usd !== null) {
+            todaySpend = { date: todayDate, costUsd: 0 };
+          } else {
+            const sessionToday = this.db
+              .prepare(
+                `SELECT COALESCE(SUM(cost_usd), 0) AS spent_usd
+                   FROM calls
+                  WHERE session_id = ? AND ts_utc >= ? AND ts_utc < ?`,
+              )
+              .get(sessionId, todayStartUtc, tomorrowStartUtc) as { spent_usd: number };
+            todaySpend = { date: todayDate, costUsd: sessionToday.spent_usd };
+          }
+        } else if (session.total_cost_usd !== null) {
+          // Reopened same-day session: today.json already includes sessions.total_cost_usd,
+          // so live.json reports only the unrecorded delta above it.
+          const unrecorded = Math.max(0, (totals.costUsd ?? 0) - session.total_cost_usd);
+          todaySpend = { date: todayDate, costUsd: unrecorded };
+        }
+      }
       const snapshot: LiveSnapshot = {
         schemaVersion: 1,
         sessionId,
@@ -3107,6 +3145,7 @@ export class Ledger {
               prefixChanged: lastCallRow.prefix_changed === 1,
             }
           : null,
+        ...(todaySpend !== undefined ? { todaySpend } : {}),
       };
       // T238: the turn count the live session wrote is kept across a refresh.
       const turns = readLiveSnapshot(this.path, sessionId)?.turns;
@@ -3118,14 +3157,28 @@ export class Ledger {
              COUNT(*)                   AS sessions,
              SUM(outcome = 'success')   AS successes,
              COALESCE(SUM(total_cost_usd), 0) AS spent_usd
-           FROM sessions WHERE DATE(started_utc) = DATE('now')`,
+           FROM sessions WHERE started_utc >= ? AND started_utc < ?`,
         )
-        .get() as { sessions: number; successes: number | null; spent_usd: number };
+        .get(todayStartUtc, tomorrowStartUtc) as { sessions: number; successes: number | null; spent_usd: number };
+      // R4(b): finalized sessions that started before today still contribute calls made today (UTC).
+      const carriedOver = this.db
+        .prepare(
+          `SELECT
+             COUNT(DISTINCT c.session_id) AS sessions,
+             COALESCE(SUM(c.cost_usd), 0) AS spent_usd
+           FROM calls c
+           JOIN sessions s ON s.id = c.session_id
+          WHERE c.ts_utc >= ?
+            AND c.ts_utc < ?
+            AND s.started_utc < ?
+            AND s.total_cost_usd IS NOT NULL`,
+        )
+        .get(todayStartUtc, tomorrowStartUtc, todayStartUtc) as { sessions: number; spent_usd: number };
       const rollup: TodayRollup = {
         schemaVersion: 1,
-        date: now.slice(0, 10),
-        spentUsd: today.spent_usd,
-        sessions: today.sessions,
+        date: todayDate,
+        spentUsd: today.spent_usd + carriedOver.spent_usd,
+        sessions: today.sessions + carriedOver.sessions,
         successes: today.successes ?? 0,
         updatedUtc: now,
       };

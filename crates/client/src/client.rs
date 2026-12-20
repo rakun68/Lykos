@@ -143,6 +143,7 @@ impl Client {
         }
         let id = self.next_id;
         self.next_id += 1;
+        let timeout = (!unbounded(method, &params)).then_some(timeout);
         let msg = json!({ "id": id, "method": method, "params": params });
         if let Err(e) = self.conn.as_mut().expect("connected above").send(&msg) {
             if !broken(&e) {
@@ -151,7 +152,6 @@ impl Client {
             self.reconnect()?;
             self.conn.as_mut().expect("reconnected above").send(&msg)?;
         }
-        let timeout = (!unbounded(method)).then_some(timeout);
         match self.answer(id, method, timeout, cancel) {
             Err(e) if broken(&e) => {
                 // Drop the connection so a late answer on it cannot desynchronise the next request, without
@@ -211,10 +211,22 @@ impl Client {
 }
 
 /// Requests whose answer waits on work that may rightly take minutes: a model call (`session.aside`), booting or
-/// resuming a session (`session.start`), git worktree operations. They get no timeout; cutting one off would report
-/// a failure for work the server still finishes.
-fn unbounded(method: &str) -> bool {
-    matches!(method, "session.aside" | "session.start" | "worktree.create" | "worktree.remove" | "session.export" | "provider.login")
+/// resuming a session (`session.start`, `session.move`, `session.options` with `wake: true`), waiting for a session
+/// child to exit (`session.move`, `session.archive`), git worktree operations, transcript export, or sign-in.
+/// They get no timeout; cutting one off would report a failure for work the server still finishes.
+fn unbounded(method: &str, params: &Value) -> bool {
+    match method {
+        "session.aside"
+        | "session.start"
+        | "session.move"
+        | "session.archive"
+        | "worktree.create"
+        | "worktree.remove"
+        | "session.export"
+        | "provider.login" => true,
+        "session.options" => params.get("wake").and_then(Value::as_bool) == Some(true),
+        _ => false,
+    }
 }
 
 fn timeout_message(method: &str, timeout: Duration) -> String {
@@ -415,11 +427,22 @@ mod tests {
 
     #[test]
     fn model_calls_and_session_boots_have_no_request_timeout() {
-        assert!(unbounded("session.aside"));
-        assert!(unbounded("session.start"));
-        assert!(unbounded("worktree.create"));
-        assert!(!unbounded("session.prompt"));
-        assert!(!unbounded("session.options"));
+        let empty = json!({});
+        assert!(unbounded("session.aside", &empty));
+        assert!(unbounded("session.start", &empty));
+        assert!(unbounded("session.move", &empty));
+        assert!(unbounded("session.archive", &empty));
+        assert!(unbounded("session.options", &json!({ "session": "s1", "wake": true })));
+        assert!(unbounded("worktree.create", &empty));
+        assert!(unbounded("worktree.remove", &empty));
+        assert!(unbounded("session.export", &empty));
+        assert!(unbounded("provider.login", &empty));
+        assert!(!unbounded("session.prompt", &empty));
+        assert!(!unbounded("session.options", &empty));
+        assert!(!unbounded("session.options", &json!({ "session": "s1", "wake": false })));
+        assert!(!unbounded("session.close", &empty));
+        assert!(!unbounded("sessions.list", &empty));
+        assert!(!unbounded("provider.models", &empty));
     }
 
     #[test]
