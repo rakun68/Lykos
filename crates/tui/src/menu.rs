@@ -14,6 +14,7 @@ const MAX: usize = 500;
 pub enum Local {
     Btw,
     Editor,
+    Memory,
     Images,
     Queue,
     Stash,
@@ -35,9 +36,10 @@ pub enum Local {
     Run(&'static str),
 }
 
-pub const LOCAL: [(Local, &str, &str); 25] = [
+pub const LOCAL: [(Local, &str, &str); 27] = [
     (Local::Btw, "/btw", "Ask a side question; the answer stays out of the conversation"),
     (Local::Editor, "/editor", "Open the prompt in your editor"),
+    (Local::Memory, "/memory", "Open the project's memory file (AGENTS.md) in your editor"),
     (Local::Images, "/images", "View the images attached to the prompt"),
     (Local::Queue, "/queue", "Manage queued prompts"),
     (Local::Stash, "/stash", "Stash the prompt"),
@@ -56,6 +58,7 @@ pub const LOCAL: [(Local, &str, &str); 25] = [
     (Local::Mcps, "/mcps", "MCP servers"),
     (Local::Permissions, "/permissions", "Manage permissions"),
     (Local::Debug, "/debug", "View debug info"),
+    (Local::Run("command.palette.show"), "/config", "Open settings and command palette"),
     (Local::Run("session.list"), "/sessions", "Switch session"),
     (Local::Run("open.menu"), "/open", "Open session or project"),
     (Local::Run("session.timeline"), "/timeline", "Jump to message"),
@@ -73,7 +76,7 @@ pub fn bare(name: &str) -> Option<Local> {
         "/permissions" => Some(Local::Permissions),
         "/login" => Some(Local::Connect),
         "/resume" => Some(Local::Run("session.list")),
-        "/new" => Some(Local::Run("session.new")),
+        "/new" | "/clear" => Some(Local::Run("session.new")),
         "/rename" => Some(Local::Run("session.rename")),
         _ => None,
     }
@@ -228,6 +231,86 @@ pub const IMAGE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "b
 
 pub fn is_image(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, ext)| IMAGE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
+/// Built-in session commands known even before a session has booted and sent its `commands` event.
+const SESSION_BUILTINS: &[&str] = &[
+    "/help", "/hotkeys", "/session", "/copy", "/export", "/undo", "/redo", "/rewind",
+    "/verbose", "/thinking", "/effort", "/usage", "/context", "/mode", "/permissions",
+    "/add-dir", "/init", "/resume", "/fork", "/close-session", "/rename", "/name",
+    "/exit", "/quit", "/compact", "/followup", "/specialist", "/output-style",
+    "/codemode", "/model", "/login", "/provider", "/credential", "/new", "/clear",
+];
+
+/// Whether `word` (without its leading `/`) is a command word rather than a path like `/usr/bin`.
+pub fn is_command_word(word: &str) -> bool {
+    let mut chars = word.chars();
+    let Some(first) = chars.next() else { return false };
+    first.is_ascii_alphabetic() && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
+}
+
+/// Whether `command` (with its leading `/`) is a known local, built-in, skill, or extension command.
+pub fn is_known_command(command: &str, session_commands: &[CommandInfo]) -> bool {
+    let lower = command.to_ascii_lowercase();
+    LOCAL.iter().any(|(_, n, _)| n.split_whitespace().next() == Some(lower.as_str()))
+        || bare(&lower).is_some()
+        || SESSION_BUILTINS.contains(&lower.as_str())
+        || session_commands.iter().any(|c| c.name.eq_ignore_ascii_case(&lower))
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut dp: Vec<usize> = (0..=b.len()).collect();
+    for (i, &ca) in a.iter().enumerate() {
+        let mut prev = dp[0];
+        dp[0] = i + 1;
+        for (j, &cb) in b.iter().enumerate() {
+            let tmp = dp[j + 1];
+            let cost = usize::from(ca != cb);
+            dp[j + 1] = (dp[j + 1] + 1).min(dp[j] + 1).min(prev + cost);
+            prev = tmp;
+        }
+    }
+    dp[b.len()]
+}
+
+/// Closest known slash commands to a mistyped `word` (without leading `/`), for "Unknown command /word".
+pub fn closest_commands(word: &str, session_commands: &[CommandInfo], limit: usize) -> Vec<String> {
+    let q = word.to_ascii_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let max_dist = (q.len() / 2).max(2);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut candidates = Vec::new();
+    for (_, name, _) in LOCAL {
+        let base = name.split_whitespace().next().unwrap_or(name);
+        if seen.insert(base.to_ascii_lowercase()) {
+            candidates.push(base.to_string());
+        }
+    }
+    for &name in SESSION_BUILTINS {
+        if seen.insert(name.to_ascii_lowercase()) {
+            candidates.push(name.to_string());
+        }
+    }
+    for c in session_commands {
+        if seen.insert(c.name.to_ascii_lowercase()) {
+            candidates.push(c.name.clone());
+        }
+    }
+    let mut scored: Vec<(usize, String)> = candidates
+        .into_iter()
+        .filter_map(|name| {
+            let bare = name.trim_start_matches('/').to_ascii_lowercase();
+            let d = edit_distance(&q, &bare);
+            let prefix = bare.starts_with(&q) || q.starts_with(&bare);
+            (prefix || d <= max_dist).then_some(((if prefix { 0 } else { 10 }) + d, name))
+        })
+        .collect();
+    scored.sort();
+    scored.into_iter().take(limit).map(|(_, name)| name).collect()
 }
 
 #[cfg(test)]

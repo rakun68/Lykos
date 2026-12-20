@@ -54,6 +54,8 @@ pub struct Prefs {
     pub sidebar: bool,
     /// `terminal.title`: the terminal's title names the session (P5 #48).
     pub terminal_title: bool,
+    /// `terminal.notifications`: send a terminal notification (OSC 9 / OSC 777 / BEL) on turn end or waiting approval when unfocused.
+    pub notifications: bool,
 }
 
 impl Default for Prefs {
@@ -73,6 +75,7 @@ impl Default for Prefs {
             animations: true,
             sidebar: true,
             terminal_title: true,
+            notifications: true,
         }
     }
 }
@@ -121,6 +124,7 @@ impl Prefs {
             animations: v["animations"].as_bool().unwrap_or(d.animations),
             sidebar: v["sidebar"].as_str().map_or(d.sidebar, |s| s != "hide"),
             terminal_title: v["terminalTitle"].as_bool().unwrap_or(d.terminal_title),
+            notifications: v["notifications"].as_bool().unwrap_or(d.notifications),
         }
     }
 
@@ -203,6 +207,7 @@ impl Prefs {
             "animations": self.animations,
             "sidebar": if self.sidebar { "auto" } else { "hide" },
             "terminalTitle": self.terminal_title,
+            "notifications": self.notifications,
         });
         let _ = std::fs::write(path, format!("{v}\n"));
     }

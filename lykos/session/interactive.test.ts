@@ -74,6 +74,7 @@ function flush(): Promise<void> {
 class ScriptedLineSource implements LineSource {
   /** A person typing: a line during a turn steers it. */
   readonly live = true;
+  takeImages?: () => Array<{ path: string; mimeType: string; data: string }>;
   private queue: string[] = [];
   private waiters: Array<(v: string | null) => void> = [];
   private waitingNotify: (() => void) | null = null;
@@ -185,8 +186,10 @@ class FakeSession implements InteractiveSession {
     await this.waitForIdle();
   }
 
-  async steer(text: string): Promise<void> {
+  steerImages: Array<unknown[] | undefined> = [];
+  async steer(text: string, images?: unknown[]): Promise<void> {
     this.steerCalls.push(text);
+    this.steerImages.push(images);
     this.steerSignal.resolve();
     this.steerSignal = defer();
   }
@@ -1521,6 +1524,87 @@ describe("runInteractiveLoop (CMP-3 / CMP-4: compaction queueing and cancel)", (
     });
   });
 
+  it("CMP-7: plain /compact that ends in a successful shake does not print Compaction cancelled", async () => {
+    await withTempWorkspace(async (dir) => {
+      const records: Array<{
+        kind: "compaction";
+        id: string;
+        trigger: "manual";
+        strategy: "self-compact";
+        model: string;
+        tier: string;
+        context_window: number;
+        tokens_before: number;
+        tokens_after: number;
+        result: "ok";
+        attempt: number;
+        ts: string;
+        method: "shake";
+        fell_through: [];
+        input_tokens: null;
+        output_tokens: null;
+        cache_read_tokens: null;
+        cache_write_tokens: null;
+        cost_usd: null;
+      }> = [];
+      const session = new FakeSession();
+      session.compact = async () => {
+        records.push({
+          kind: "compaction",
+          id: "c-shake",
+          trigger: "manual",
+          strategy: "self-compact",
+          model: "p/m",
+          tier: "100k",
+          context_window: 100_000,
+          tokens_before: 80_000,
+          tokens_after: 50_000,
+          result: "ok",
+          attempt: 1,
+          ts: new Date().toISOString(),
+          method: "shake",
+          fell_through: [],
+          input_tokens: null,
+          output_tokens: null,
+          cache_read_tokens: null,
+          cache_write_tokens: null,
+          cost_usd: null,
+        });
+        throw new Error("Compaction cancelled");
+      };
+      const lineSource = new ScriptedLineSource();
+      const reports: string[] = [];
+      const ui = {
+        ...fakeUi(),
+        writeReport(_cmd: string, text: string) {
+          reports.push(text);
+        },
+      };
+      const run = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "deepseek/deepseek-v4-flash",
+        ui,
+        compactionRecords: () => records,
+      });
+
+      await lineSource.onWaiting();
+      lineSource.push("/compact");
+      await lineSource.onWaiting();
+      lineSource.push("/exit");
+      await run;
+
+      assert.equal(
+        reports.some((r) => r.includes("Compaction cancelled")),
+        false,
+        `successful shake should not report Compaction cancelled; got: ${JSON.stringify(reports)}`,
+      );
+    });
+  });
+
   it("interrupt() during post-run auto-compaction calls abortCompaction without aborting the turn", async () => {
     await withTempWorkspace(async (dir) => {
       const session = new FakeSession();
@@ -1552,6 +1636,172 @@ describe("runInteractiveLoop (CMP-3 / CMP-4: compaction queueing and cancel)", (
 
       session.compactingNow = false;
       session.resolveIdle();
+      await lineSource.onWaiting();
+      lineSource.push("/exit");
+      const result = await run;
+      assert.equal(result.runState, "done");
+    });
+  });
+});
+
+describe("runInteractiveLoop (BUG-3: !cmd and !!cmd bash execution)", () => {
+  it("!cmd runs executeBash in context, shows output once in transcript, and does not start a model turn", async () => {
+    await withTempWorkspace(async (dir) => {
+      const bashCalls: Array<{ command: string; excludeFromContext?: boolean }> = [];
+      const session: FakeSession & Pick<InteractiveSession, "executeBash"> = Object.assign(new FakeSession(), {
+        executeBash: async (
+          command: string,
+          onChunk?: (chunk: string) => void,
+          options?: { excludeFromContext?: boolean },
+        ) => {
+          bashCalls.push({ command, ...(options?.excludeFromContext !== undefined ? { excludeFromContext: options.excludeFromContext } : {}) });
+          onChunk?.("hello from bash\n");
+          return { output: "hello from bash\n", exitCode: 0 };
+        },
+      });
+      const systemLines: string[] = [];
+      const ui = fakeUi();
+      ui.writeSystem = (text) => systemLines.push(text);
+      const lineSource = new ScriptedLineSource();
+      const run = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "deepseek/deepseek-v4-flash",
+        ui,
+      });
+
+      await lineSource.onWaiting();
+      lineSource.push("!echo hello");
+      await lineSource.onWaiting();
+      assert.equal(bashCalls.length, 1);
+      assert.deepEqual(bashCalls[0], { command: "echo hello", excludeFromContext: false });
+      assert.equal(session.promptCalls.length, 0, "!cmd must not start a model turn");
+      assert.equal(
+        systemLines.filter((l) => l.includes("hello from bash")).length,
+        1,
+        "streamed bash output must be shown once, not duplicated",
+      );
+      assert.ok(systemLines.includes("$ echo hello"));
+
+      lineSource.push("!!echo quiet");
+      await lineSource.onWaiting();
+      assert.equal(bashCalls.length, 2);
+      assert.deepEqual(bashCalls[1], { command: "echo quiet", excludeFromContext: true });
+      assert.equal(session.promptCalls.length, 0, "!!cmd must not start a model turn");
+
+      // The user's next prompt carries the context and starts a single model turn.
+      lineSource.push("what did I run?");
+      await session.waitForPromptCall();
+      assert.deepEqual(session.promptCalls, ["what did I run?"]);
+      session.resolveIdle();
+
+      await lineSource.onWaiting();
+      lineSource.push("/exit");
+      const result = await run;
+      assert.equal(result.runState, "done");
+    });
+  });
+
+  it("GAP-12: inline clipboard images are attached for vision models and refused for text-only models", async () => {
+    await withTempWorkspace(async (dir) => {
+      const session = new FakeSession();
+      const systemLines: string[] = [];
+      const ui = fakeUi();
+      ui.writeSystem = (text) => systemLines.push(text);
+      const lineSource = new ScriptedLineSource();
+      let nextImages: Array<{ path: string; mimeType: string; data: string }> = [];
+      lineSource.takeImages = () => {
+        const out = nextImages;
+        nextImages = [];
+        return out;
+      };
+      let acceptsImages = true;
+      const run = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "anthropic/claude-sonnet-4-5",
+        ui,
+        attachImages: async (_text, inline) => {
+          const items = inline ?? [];
+          if (items.length > 0 && !acceptsImages) {
+            return { images: [], problems: [], refused: `deepseek/deepseek-chat takes no image input, so ${items.map((i) => i.path).join(", ")} cannot be attached` };
+          }
+          return {
+            images: items.map((i) => ({ type: "image" as const, mimeType: i.mimeType, data: i.data })),
+            problems: [],
+          };
+        },
+      });
+
+      await lineSource.onWaiting();
+      nextImages = [{ path: "clipboard image 1", mimeType: "image/png", data: "iVBORw0KGgo=" }];
+      lineSource.push("[Image 1] describe this");
+      await session.waitForPromptCall();
+      assert.deepEqual(session.promptCalls, ["[Image 1] describe this"]);
+      assert.deepEqual(session.promptImages[0], [{ type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" }]);
+      // Pasted while the turn runs, the image goes with the steer.
+      nextImages = [{ path: "clipboard image 2", mimeType: "image/png", data: "AAAA" }];
+      lineSource.push("[Image 2] and this one");
+      await session.waitForSteerCall();
+      assert.deepEqual(session.steerCalls, ["[Image 2] and this one"]);
+      assert.deepEqual(session.steerImages[0], [{ type: "image", mimeType: "image/png", data: "AAAA" }]);
+      session.resolveIdle();
+
+      await lineSource.onWaiting();
+      acceptsImages = false;
+      nextImages = [{ path: "clipboard image 1", mimeType: "image/png", data: "iVBORw0KGgo=" }];
+      lineSource.push("[Image 1] what is this");
+      await lineSource.onWaiting();
+      assert.equal(session.promptCalls.length, 1, "refused prompt must not be sent to a text-only model");
+      assert.ok(systemLines.some((l) => l.includes("takes no image input") && l.includes("clipboard image 1")));
+
+      lineSource.push("/exit");
+      const result = await run;
+      assert.equal(result.runState, "done");
+    });
+  });
+
+  it("GAP-19: unknown /word shows suggestions without calling the model, /usr/bin goes to model, and /init runs an AGENTS.md prompt", async () => {
+    await withTempWorkspace(async (dir) => {
+      const session = new FakeSession();
+      const systemLines: string[] = [];
+      const ui = fakeUi();
+      ui.writeSystem = (text) => systemLines.push(text);
+      const lineSource = new ScriptedLineSource();
+      const run = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "deepseek/deepseek-v4-flash",
+        ui,
+      });
+
+      await lineSource.onWaiting();
+      lineSource.push("/modle");
+      await lineSource.onWaiting();
+      assert.equal(session.promptCalls.length, 0, "unknown /word must not invoke the model");
+      assert.ok(systemLines.some((l) => l.includes("Unknown command /modle") && l.includes("/model")), `got: ${systemLines.join("\n")}`);
+
+      lineSource.push("/usr/bin check");
+      await session.waitForPromptCall();
+      assert.deepEqual(session.promptCalls, ["/usr/bin check"]);
+      session.resolveIdle();
+
+      await lineSource.onWaiting();
+      lineSource.push("/init");
+      await session.waitForPromptCall();
+      assert.equal(session.promptCalls.length, 2);
+      assert.ok(session.promptCalls[1]!.includes("AGENTS.md"));
+      session.resolveIdle();
+
       await lineSource.onWaiting();
       lineSource.push("/exit");
       const result = await run;

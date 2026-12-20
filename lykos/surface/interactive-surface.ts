@@ -17,7 +17,7 @@ import { sessionOptions, type SessionOptions } from "../session/session-options.
 import { compactionRecordsOf } from "../loop/self-compact.js";
 import { stdoutWrite, stderrWrite } from "../io-mode.js";
 import { detectColorCapability, detectGlyphSet, resolveTheme } from "./theme/resolve.js";
-import { createAgentUi, type AgentUi } from "./s0.js";
+import { bindExtensionNotify, createAgentUi, type AgentUi } from "./s0.js";
 import {
   bootInteractiveSession,
   createReadlineLineSource,
@@ -67,7 +67,7 @@ import {
 import { resolveProject } from "../session/identity.js";
 import { resolveGatePolicy } from "../gate/verify-gate.js";
 import { refuseImages, type StandaloneSessionState } from "../session/session.js";
-import { mentionedImages } from "../session/prompt-images.js";
+import { mentionedImages, prepareInlineImages } from "../session/prompt-images.js";
 import { askAside } from "../session/aside.js";
 import { skillsHeadCost } from "../session/skills.js";
 import { type RunInteractiveStandaloneSessionResult as Result } from "../session/interactive.js";
@@ -363,6 +363,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       : {}),
   });
 
+  const sessionLabel = input.label ?? input.resume?.fork?.title;
   await writeInteractiveBootRow({
     booted,
     session,
@@ -372,7 +373,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     config,
     cwd,
     ledgerPath,
-    ...(input.label !== undefined ? { label: input.label } : {}),
+    ...(sessionLabel !== undefined ? { label: sessionLabel } : {}),
     ...(recorder !== undefined ? { recorder } : {}),
     ...(input.resume !== undefined ? { resume: input.resume } : {}),
     ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
@@ -397,6 +398,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     config,
     startedUtc: booted.startedAt,
     ...(booted.codemode !== undefined ? { codemodeStatus: () => booted.codemode?.breaker.statusLine() } : {}),
+    compactionRecords: () => compactionRecordsOf(booted),
   };
   const options = (): SessionOptions =>
     sessionOptions({
@@ -415,15 +417,28 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     const call = askAside(session, state, question, asidesClosing.signal);
     asides.add(call);
     call.then(
-      () => asides.delete(call),
+      () => {
+        asides.delete(call);
+        // LIVE-2: emit usage immediately when an aside model call completes.
+        try {
+          ui?.writeHud(state, session.sessionId);
+        } catch {
+          // Best-effort live usage refresh after an aside call.
+        }
+      },
       () => asides.delete(call),
     );
     return call;
   };
   ui = input.createUi !== undefined ? input.createUi(uiOptions, session, aside, options) : createAgentUi(uiOptions);
+  bindExtensionNotify(session, ui);
+  booted.compactionBreaker?.setOnTrip((notice) => ui?.writeSystem(notice));
   const unsubUi = session.subscribe
     ? ui.attach({ subscribe: (fn) => session.subscribe!((ev) => fn(ev as import("./s0.js").StreamEvent)) }, () => state)
     : undefined;
+  // BFR-10: send initial usage/HUD as soon as the session is live, so a fresh, resumed, forked or rebuilt
+  // session populates the footer immediately instead of waiting for the first turn to end.
+  if (input.createUi !== undefined) ui.writeHud(state, session.sessionId);
 
   // Avoid re-injecting duplicate specialist/mode boilerplate when already stated in
   // the replayed transcript or already included inside `booted.specialistMessage`.
@@ -553,12 +568,26 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       listOutputStyles: outputStyleSwitcher.listOutputStyles,
       switchOutputStyle: outputStyleSwitcher.switchOutputStyle,
       takeOutputStyleNotice: outputStyleSwitcher.takeOutputStyleNotice,
-      attachImages: async (text) => {
-        const { images, problems } = await mentionedImages(text, cwd);
+      attachImages: async (text, inline) => {
+        const { images: mentioned, problems } = await mentionedImages(text, cwd);
+        const prepared = inline !== undefined && inline.length > 0 ? await prepareInlineImages(inline) : { images: [], problems: [] };
+        const allProblems = [...problems, ...prepared.problems];
         const current = session.model;
-        const refusal = current !== undefined && images.length > 0 ? refuseImages(current, images) : undefined;
-        if (refusal !== undefined) return { images: [], problems: [...problems, `${refusal}: the mentioned images were sent as paths only`] };
-        return { images: images.map((i) => ({ type: "image" as const, mimeType: i.mimeType, data: i.data })), problems };
+        if (current !== undefined && prepared.images.length > 0) {
+          const inlineRefusal = refuseImages(current, prepared.images);
+          if (inlineRefusal !== undefined) return { images: [], problems: allProblems, refused: inlineRefusal };
+        }
+        const mentionedRefusal = current !== undefined && mentioned.length > 0 ? refuseImages(current, mentioned) : undefined;
+        if (mentionedRefusal !== undefined) {
+          return {
+            images: prepared.images.map((i) => ({ type: "image" as const, mimeType: i.mimeType, data: i.data })),
+            problems: [...allProblems, `${mentionedRefusal}: the mentioned images were sent as paths only`],
+          };
+        }
+        return {
+          images: [...mentioned, ...prepared.images].map((i) => ({ type: "image" as const, mimeType: i.mimeType, data: i.data })),
+          problems: allProblems,
+        };
       },
       ui,
       compactionRecords: () => compactionRecordsOf(booted),
@@ -620,7 +649,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     config,
     cwd,
     ledgerPath,
-    label: input.label,
+    label: sessionLabel,
     askOutcome: input.askOutcome,
     ...(input.trustSource !== undefined ? { trustSource: input.trustSource } : {}),
     ...(input.resume !== undefined ? { resume: input.resume } : {}),

@@ -6,17 +6,29 @@
 import type { ApprovalRequest } from "../gate/approval.js";
 import type { InteractiveSession } from "../session/interactive.js";
 import { effortLabel } from "../config/model-efforts.js";
-import { deriveHud, previewResult, toolSummary, type AgentUi, type AgentUiOptions, type StreamEvent } from "../surface/s0.js";
+import { bindExtensionNotify, deriveHud, ownRunCostUsd, previewResult, toolSummary, type AgentUi, type AgentUiOptions, type StreamEvent } from "../surface/s0.js";
 import { extractDiff, type ConversationView } from "../surface/renderers/conversation.js";
 import { renderJson } from "../surface/renderers/json.js";
 import type { EventData, SessionStatus, UsageData } from "./protocol.js";
 import { headTokens } from "../session/context-breakdown.js";
-import { compactionSummary } from "../session/live-capture.js";
+import { resolveCompactionEnd } from "../session/live-capture.js";
 import { ReplyClock, replyModel } from "../session/reply-clock.js";
+import { readTodayWithRunning, recordLiveUsage } from "../ledger/live.js";
+import type { TodaySnapshot } from "../surface/types.js";
 
 /** A tool's output is shown, not stored, here: the transcript keeps all of it. */
 const PREVIEW_MAX = 8 * 1024;
 const SHELL_TOOLS = new Set(["bash", "powershell", "shell"]);
+const RETRY_REASON_MAX = 48;
+
+/** Condenses a provider error into a single short phrase for the retry footer (LIVE-3). */
+export function shortRetryReason(raw: string | undefined): string {
+  const firstLine = (raw ?? "").split(/\r?\n/, 1)[0] ?? "";
+  const cleaned = firstLine.replace(/^(?:Error|APIError|ProviderError):\s*/i, "").replace(/\s+/g, " ").trim();
+  if (cleaned.length === 0) return "provider error";
+  if (cleaned.length <= RETRY_REASON_MAX) return cleaned;
+  return `${cleaned.slice(0, RETRY_REASON_MAX - 1).trimEnd()}…`;
+}
 
 /** A tool call's end as the TUI draws it: its output's head (or tail for shell commands) and, for a succeeded edit, its diff. */
 export function toolEndData(
@@ -90,6 +102,9 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
 
   // The head's estimate, worked out again only when the prompt or the tool set changes.
   let head: { key: string; tokens: number } | undefined;
+  // CMP-6: post-compaction token estimate from Engine's `estimatedTokensAfter` (or a shake record),
+  // kept until the next model response supplies provider-measured context usage.
+  let postCompactionEstimate: { tokens: number; fromShake: boolean } | null = null;
   const headNow = (): number | null => {
     if (!session.getAllTools) return null;
     const active = session.getActiveToolNames();
@@ -103,7 +118,52 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
 
   /** The effort as the person names it: `auto` and `none` on a model whose efforts are Lykos's. */
   const effort = (): string | undefined => (session.thinkingLevel !== undefined ? effortLabel(session.model, session.thinkingLevel) : undefined);
+  // LIVE-15: cache Today across usage events; refresh from disk at most once per model call.
+  let cachedToday: TodaySnapshot | null | undefined;
+  let lastTodayRefreshCalls = -1;
+  let usageEmittedForCall = false;
+  let lastEmittedCalls = -1;
+  const callCountOf = (state: Parameters<AgentUi["writeHud"]>[0] | undefined): number =>
+    (state?.usage?.calls?.length ?? 0) + (state?.usage?.subagentCalls ?? 0);
+
   const usage = (state: Parameters<AgentUi["writeHud"]>[0], sessionId: string): ReturnType<AgentUi["writeHud"]> => {
+    const callsNow = callCountOf(state);
+    const now = new Date();
+    const todayDate = now.toISOString().slice(0, 10);
+    const ownSpend = opts.startedUtc.slice(0, 10) === todayDate ? ownRunCostUsd(state) : 0;
+    if (cachedToday === undefined || callsNow !== lastTodayRefreshCalls) {
+      if (callsNow > 0) {
+        recordLiveUsage(opts.ledgerPath, sessionId, {
+          costUsd: ownSpend,
+          input: state.usage.input,
+          output: state.usage.output,
+          cacheRead: state.usage.cacheRead,
+          cacheWrite: state.usage.cacheWrite,
+          reasoning: state.usage.reasoning,
+          calls: state.usage.calls.length,
+        });
+      }
+      const rollup = readTodayWithRunning(opts.ledgerPath, { excludeSessionId: sessionId, now });
+      cachedToday = rollup
+        ? {
+            date: rollup.date,
+            spentUsd: rollup.spentUsd,
+            sessions: rollup.sessions,
+            successes: rollup.successes,
+          }
+        : null;
+      lastTodayRefreshCalls = callsNow;
+    }
+    const todayWithCurrent: TodaySnapshot | null =
+      cachedToday !== null
+        ? {
+            ...cachedToday,
+            spentUsd: cachedToday.spentUsd + ownSpend,
+            sessions: Math.max(cachedToday.sessions, opts.startedUtc.slice(0, 10) === todayDate ? 1 : 0),
+          }
+        : ownSpend > 0
+          ? { date: todayDate, spentUsd: ownSpend, sessions: 1, successes: 0 }
+          : null;
     const contextUsage = session.getContextUsage?.();
     const model = opts.header.model;
     const vm = deriveHud({
@@ -113,17 +173,35 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
       startedUtc: opts.startedUtc,
       state,
       live: { contextUsage, thinkingLevel: effort(), model: state.currentModel ?? model },
+      todayOverride: todayWithCurrent,
     });
+    lastEmittedCalls = callsNow;
     view.hud = vm;
-    const gauge = vm.context.parent;
+    const contextWindow =
+      contextUsage?.contextWindow !== undefined && contextUsage.contextWindow > 0
+        ? contextUsage.contextWindow
+        : session.model?.contextWindow !== undefined && session.model.contextWindow > 0
+          ? session.model.contextWindow
+          : null;
+    const hasRealUsage = contextUsage?.tokens !== null && contextUsage?.tokens !== undefined;
+    const useEstimate = postCompactionEstimate !== null && (postCompactionEstimate.fromShake || !hasRealUsage);
+    if (!useEstimate && hasRealUsage) postCompactionEstimate = null;
+    const contextTokens = useEstimate ? postCompactionEstimate!.tokens : (contextUsage?.tokens ?? null);
+    const contextPercent = useEstimate
+      ? contextWindow !== null
+        ? (contextTokens! / contextWindow) * 100
+        : null
+      : (contextUsage?.percent ?? null);
     const data: UsageData = {
       model: vm.session.model ?? state.currentModel ?? model,
       effort: effort() ?? null,
-      contextTokens: contextUsage?.tokens ?? gauge?.usedTokens ?? null,
-      contextWindow: contextUsage?.contextWindow ?? gauge?.totalTokens ?? null,
-      contextPercent: contextUsage?.percent ?? (gauge?.pct !== null && gauge?.pct !== undefined ? gauge.pct * 100 : null),
+      contextTokens,
+      contextWindow,
+      contextPercent,
+      ...(useEstimate ? { contextEstimated: true } : {}),
       headTokens: headNow(),
       runUsd: vm.cost.runUsd,
+      ...(vm.cost.runCostPartial ? { runCostPartial: true } : {}),
       todayUsd: vm.cost.todayUsd,
       cacheHitRatio: vm.tokens.hitRatio,
       calls: vm.tokens.calls,
@@ -140,14 +218,14 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
     return vm;
   };
 
-  return {
+  const ui: AgentUi = {
     view,
     get streamed() {
       return streamed;
     },
-    writeUser(text, typed) {
+    writeUser(text, typed, promptId) {
       assistantOpen = false;
-      hooks.emit({ type: "message.user", text: typed ?? text });
+      hooks.emit({ type: "message.user", text: typed ?? text, ...(promptId !== undefined ? { promptId } : {}) });
     },
     endTurn() {
       if (assistantOpen) hooks.emit({ type: "message.end" });
@@ -172,7 +250,20 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
       return `${req.kind}: ${req.summary}`;
     },
     attach(source, getState) {
-      return source.subscribe((ev: StreamEvent) => {
+      let compactionRecordsBefore = 0;
+      const attachedState = getState();
+      const prevOnSubagentCall = attachedState?.onSubagentCall;
+      if (attachedState) {
+        attachedState.onSubagentCall = () => {
+          prevOnSubagentCall?.();
+          try {
+            usage(getState(), session.sessionId);
+          } catch {
+            // Next turn_end or writeHud draws it again.
+          }
+        };
+      }
+      const unsub = source.subscribe((ev: StreamEvent) => {
         const took = clock.observe(ev.type, ev.assistantMessageEvent?.type);
         switch (ev.type) {
           case "agent_start":
@@ -188,11 +279,22 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
           case "turn_start":
           case "message_start":
             resetMessageOutput();
+            usageEmittedForCall = false;
             break;
           case "message_end": {
             const out = ev.message?.usage?.output;
             if (typeof out === "number" && Number.isFinite(out) && out > 0) turnBaseOutput += out;
             resetMessageOutput();
+            // LIVE-2: emit usage immediately when an assistant model call completes, before tools run.
+            if (ev.message?.role === "assistant" && ev.message?.usage !== undefined) {
+              postCompactionEstimate = null;
+              try {
+                usage(getState(), session.sessionId);
+                usageEmittedForCall = true;
+              } catch {
+                // turn_end or writeHud draws it again.
+              }
+            }
             break;
           }
           case "message_update": {
@@ -233,6 +335,14 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
             });
             break;
           }
+          case "tool_execution_update": {
+            const toolId = ev.toolCallId;
+            const toolCount = ev.partialResult?.details?.toolCount;
+            if (toolId && typeof toolCount === "number" && Number.isFinite(toolCount)) {
+              hooks.emit({ type: "tool.update", toolId, toolCount });
+            }
+            break;
+          }
           case "tool_execution_end": {
             const toolId = ev.toolCallId ?? [...toolNames.keys()].reverse().find((id) => toolNames.get(id) === ev.toolName) ?? `tool-${toolSeq}`;
             const name = toolNames.get(toolId) ?? ev.toolName ?? "tool";
@@ -252,36 +362,89 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
             );
             break;
           }
-          case "turn_end":
-            // The context and cost move with every model call, not only when the run ends.
-            try {
-              usage(getState(), session.sessionId);
-            } catch {
-              // The run's own end draws it again.
+          case "turn_end": {
+            // A completed model turn supersedes any post-compaction estimate (CMP-6).
+            postCompactionEstimate = null;
+            const state = getState();
+            // Avoid duplicating an identical usage event already emitted at message_end unless calls changed.
+            if (!usageEmittedForCall || callCountOf(state) !== lastEmittedCalls) {
+              try {
+                usage(state, session.sessionId);
+              } catch {
+                // The run's own end draws it again.
+              }
             }
+            usageEmittedForCall = false;
             break;
+          }
           case "compaction_start":
+            compactionRecordsBefore = opts.compactionRecords?.().length ?? 0;
             hooks.emit({ type: "compaction", phase: "start" });
             break;
           case "compaction_end": {
             const end = ev as { aborted?: boolean; result?: unknown; errorMessage?: string };
-            const summary = end.aborted === true ? undefined : compactionSummary(end.result);
+            const resolved = resolveCompactionEnd(end, opts.compactionRecords?.().slice(compactionRecordsBefore) ?? []);
+            if (resolved.estimatedTokensAfter !== undefined) {
+              postCompactionEstimate = {
+                tokens: resolved.estimatedTokensAfter,
+                fromShake: resolved.fromShake === true,
+              };
+            }
             hooks.emit({
               type: "compaction",
               phase: "end",
-              ...(end.aborted === true ? { aborted: true } : {}),
-              ...(end.errorMessage !== undefined ? { error: end.errorMessage } : {}),
-              ...(summary !== undefined ? { summary } : {}),
+              ...(resolved.aborted ? { aborted: true } : {}),
+              ...(resolved.error !== undefined ? { error: resolved.error } : {}),
+              ...(resolved.summary !== undefined ? { summary: resolved.summary } : {}),
             });
+            // CMP-5: emit usage immediately after every compaction end so context %, tokens and cost update right away.
+            try {
+              usage(getState(), session.sessionId);
+            } catch {
+              // A later turn_end or writeHud draws it again.
+            }
             break;
           }
+          case "auto_retry_start":
+          case "summarization_retry_scheduled":
+            hooks.emit({
+              type: "retry",
+              phase: "start",
+              attempt: typeof ev.attempt === "number" ? ev.attempt : 1,
+              maxAttempts: typeof ev.maxAttempts === "number" ? ev.maxAttempts : 1,
+              delayMs: typeof ev.delayMs === "number" && Number.isFinite(ev.delayMs) ? Math.max(0, Math.round(ev.delayMs)) : 0,
+              reason: shortRetryReason(ev.errorMessage),
+            });
+            break;
+          case "auto_retry_end":
+            hooks.emit({
+              type: "retry",
+              phase: "end",
+              attempt: typeof ev.attempt === "number" ? ev.attempt : 0,
+              success: ev.success === true,
+              ...(ev.finalError !== undefined ? { error: shortRetryReason(ev.finalError) } : {}),
+            });
+            break;
+          case "summarization_retry_attempt_start":
+          case "summarization_retry_finished":
+            hooks.emit({ type: "retry", phase: "end", attempt: 0, success: true });
+            break;
           default:
             break;
         }
       });
+      return () => {
+        unsub();
+        if (attachedState) {
+          if (prevOnSubagentCall !== undefined) attachedState.onSubagentCall = prevOnSubagentCall;
+          else delete attachedState.onSubagentCall;
+        }
+      };
     },
     snapshotJson() {
       return view.hud ? renderJson(view.hud) : "{}";
     },
   };
+  bindExtensionNotify(session, ui);
+  return ui;
 }

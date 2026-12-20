@@ -5,8 +5,10 @@
 import type { CacheGaugeEntry, CacheObservation } from "./cache-gauge.js";
 
 export interface RunTotals {
-  /** Null while no call is recorded: usage unknown. */
+  /** Null while no call is recorded or every call is unpriced: usage unknown. */
   costUsd: number | null;
+  /** LIVE-7: true when `costUsd` sums priced calls alongside at least one unpriced call (`+?`). */
+  costPartial?: boolean;
   input: number;
   output: number;
   cacheRead: number;
@@ -161,6 +163,8 @@ export interface ChildSessionView {
 export interface ViewModel {
   cost: {
     runUsd: number | null;
+    /** LIVE-7: true when `runUsd` mixes priced and unpriced calls (`+?`). */
+    runCostPartial?: boolean;
     todayUsd: number | null;
     capRunUsd: number;
     capDayUsd: number;

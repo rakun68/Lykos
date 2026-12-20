@@ -16,6 +16,10 @@ import { EngineServer } from "./server.js";
 import { defaultLedgerPath } from "../ledger/ledger.js";
 import { openLedger } from "../ledger/use.js";
 import { loadSessionSummary } from "../ledger/summary.js";
+import { runStandaloneTask } from "../session/session.js";
+import { SubagentGate } from "../gate/delegated.js";
+import { TerminalApprovalGate } from "../gate/approval.js";
+import { existsSync } from "node:fs";
 import { transcriptFilePath } from "../session/transcript.js";
 
 const PROVIDER = "fakeprov";
@@ -114,7 +118,8 @@ describe("a real session on the engine server", () => {
       // A side question: answered by the model, and kept out of the conversation the next turn sends.
       const before = events.length;
       assert.deepEqual(await c.request("session.aside", { session: s.id, text: "What did you just say?" }), { answer: "an aside", model: `${PROVIDER}/m1` });
-      assert.equal(events.length, before, "an aside adds no event");
+      // LIVE-2: the aside's model call refreshes the figures, so a usage event may follow; nothing else does.
+      assert.deepEqual(events.slice(before).filter((e) => e.data.type !== "usage").map((e) => e.data.type), [], "an aside adds no event but usage");
       // What the pickers list, read from the live session.
       const options = await c.request<SessionOptions>("session.options", { session: s.id });
       assert.equal(options.model, `${PROVIDER}/m1`);
@@ -330,11 +335,17 @@ describe("a real session on the engine server", () => {
       const reset = await until((e) => mine(e) && e.data.type === "transcript.reset", "transcript.reset");
       // Between the parent's end and the fork's boot the session is starting, never idle.
       const changeover = events.slice(forkAt).filter((e) => mine(e) && e.data.type === "session.status").map((e) => (e.data.type === "session.status" ? e.data.session.status : ""));
-      await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "session.status" && e.data.session.status === "idle", "the fork's boot");
+      const forkBoot = await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "session.status" && e.data.session.status === "idle", "the fork's boot");
       const booted = events.slice(forkAt).filter((e) => mine(e) && e.data.type === "session.status").map((e) => (e.data.type === "session.status" ? e.data.session.status : ""));
       assert.ok(changeover.includes("starting"), `starting during the changeover: ${JSON.stringify(booted)}`);
       const since = booted.slice(booted.indexOf("starting"));
       assert.deepEqual(since.filter((x) => x === "idle"), ["idle"], `idle only once the fork booted: ${JSON.stringify(booted)}`);
+      // BFR-9: immediately after /fork, the tab and the session list agree on a title derived from the parent's.
+      assert.ok(forkBoot.data.type === "session.status" && forkBoot.data.session.title === "Say apple. (fork #1)", JSON.stringify(forkBoot.data));
+      const forkLedgerId = forkBoot.data.type === "session.status" ? forkBoot.data.session.ledgerSessionId : null;
+      assert.ok(forkLedgerId, "the fork has its own ledger session id");
+      const hist = await c.request<{ rows: { id: string; title: string | null }[] }>("sessions.history", { cwd: w.workspace });
+      assert.equal(hist.rows.find((r) => r.id === forkLedgerId)?.title, "Say apple. (fork #1)", "tab and session list agree on the fork's title");
       // The fork's history follows the reset: the turn it was copied with.
       const told = await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "message.user" && e.data.text === "Say apple.", "the fork's history");
       // The notice the reset cleared comes after the history, once: the tab says it is in a fork now.
@@ -350,9 +361,9 @@ describe("a real session on the engine server", () => {
       assert.ok(!events.some((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed"), `the fork ended at once:\n${logs.slice(-40).join("\n")}`);
       await c.request("session.prompt", { session: s.id, text: "What did you say?" });
       await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "message.delta" && e.data.text === "after the fork", "the fork's answer");
-      // The fork is named by its own first prompt, as its row in the history is, not by its parent's.
+      // The fork keeps its parent-derived title across prompts unless renamed.
       const titled = [...events].reverse().find((e) => mine(e) && e.data.type === "session.status");
-      assert.ok(titled?.data.type === "session.status" && titled.data.session.title === "What did you say?", JSON.stringify(titled?.data));
+      assert.ok(titled?.data.type === "session.status" && titled.data.session.title === "Say apple. (fork #1)", JSON.stringify(titled?.data));
       await c.request("session.close", { session: s.id });
       await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed", "closed");
       c.close();
@@ -752,16 +763,22 @@ describe("a real session on the engine server", () => {
       assert.equal(aNpm?.label, "Yes, and don't ask again for: npm test");
       assert.equal(aNpm?.note, "Remembered for this project: npm test.");
       await c.request("session.answer", { session: s1.id, requestId: rNpm.requestId, answer: "n" });
+      cursor = (await until((e) => e.seq > cursor && mine1(e) && e.data.type === "turn.end", "turn.end after npm denial")).seq;
+      await c.request("session.prompt", { session: s1.id, text: "Next." });
 
       // 2. rm -rf build (destructive): no 'a' option
       const rRm = await nextRequest(mine1, "rm -rf request");
       assert.equal(rRm.options.find((o) => o.value === "a"), undefined, "destructive command must not offer 'a'");
       await c.request("session.answer", { session: s1.id, requestId: rRm.requestId, answer: "n" });
+      cursor = (await until((e) => e.seq > cursor && mine1(e) && e.data.type === "turn.end", "turn.end after rm denial")).seq;
+      await c.request("session.prompt", { session: s1.id, text: "Next." });
 
       // 3. node -e "1" (opaque, no pattern): no 'a' option
       const rNode = await nextRequest(mine1, "opaque node request");
       assert.equal(rNode.options.find((o) => o.value === "a"), undefined, "opaque command with no pattern must not offer 'a'");
       await c.request("session.answer", { session: s1.id, requestId: rNode.requestId, answer: "n" });
+      cursor = (await until((e) => e.seq > cursor && mine1(e) && e.data.type === "turn.end", "turn.end after node denial")).seq;
+      await c.request("session.prompt", { session: s1.id, text: "Next." });
 
       // 4. mkdir -p ./sub1: offers 'a' for 'mkdir'; answering 'a' allows mkdir -p ./sub2 without asking
       const rMkdir = await nextRequest(mine1, "mkdir request");
@@ -779,7 +796,7 @@ describe("a real session on the engine server", () => {
       await c.request("session.answer", { session: s1.id, requestId: rWrite1.requestId, answer: "a" });
 
       await until((e) => mine1(e) && e.data.type === "message.delta" && e.data.text === "session1-done", "session1 done");
-      await until((e) => mine1(e) && e.data.type === "turn.end", "session1 turn.end");
+      await until((e) => e.seq > cursor && mine1(e) && e.data.type === "turn.end", "session1 turn.end");
       // Exactly 5 requests total in session 1: mkdir sub2 and write two.txt did not ask.
       assert.equal(events.filter((e) => mine1(e) && e.data.type === "request").length, 5);
 
@@ -806,6 +823,209 @@ describe("a real session on the engine server", () => {
       c.close();
     } finally {
       await server.stop("test");
+    }
+  });
+
+  it("GAP-3: denying an approval stops the turn and tells the model to wait; next prompt carries the denial", async () => {
+    const w = world();
+    model.script.set("pooled-key", [
+      { kind: "tool", name: "write", input: { path: "denied.txt", content: "nope\n" } },
+      { kind: "ok", text: "after-user-next-prompt" },
+    ]);
+    const address = engineAddress(w.dir);
+    const server = new EngineServer({ address, idleSeconds: 60, env: w.env, log: () => {}, trust: async () => "flag" });
+    await server.listen();
+    try {
+      const c = await connectEngine(address, readOrCreateKey(address));
+      const events: Event[] = [];
+      const waiters: Array<() => void> = [];
+      c.onEvent((e) => {
+        events.push(e);
+        for (const fn of waiters.splice(0)) fn();
+      });
+      const until = async (pred: (e: Event) => boolean, what: string): Promise<Event> => {
+        const deadline = Date.now() + 60_000;
+        for (;;) {
+          const hit = events.find(pred);
+          if (hit) return hit;
+          if (Date.now() > deadline) throw new Error(`no ${what} in ${JSON.stringify(events.map((e) => e.data), null, 1)}`);
+          await new Promise<void>((r) => {
+            waiters.push(r);
+            setTimeout(r, 200);
+          });
+        }
+      };
+      await c.request("subscribe");
+      const s = await c.request<SessionSummary>("session.start", { cwd: w.workspace, model: `${PROVIDER}/m1`, mode: "manual" });
+      await until((e) => e.data.type === "session.status" && e.data.session.status === "idle", "boot");
+
+      await c.request("session.prompt", { session: s.id, text: "Write denied.txt." });
+      const req = await until((e) => e.data.type === "request", "write approval");
+      assert.equal(req.data.type, "request");
+      await c.request("session.answer", { session: s.id, requestId: req.data.request.requestId, answer: "n" });
+
+      const toolEnd = await until((e) => e.seq > req.seq && e.data.type === "tool.end", "denied tool.end");
+      assert.equal(toolEnd.data.type, "tool.end");
+      assert.equal(toolEnd.data.ok, false);
+      assert.match(toolEnd.data.preview ?? "", /the human declined/i);
+      assert.match(toolEnd.data.preview ?? "", /wait for the user/i);
+      assert.doesNotMatch(toolEnd.data.preview ?? "", /Try a different approach/i);
+
+      const firstTurnEnd = await until((e) => e.seq > req.seq && e.data.type === "turn.end", "first turn.end");
+      assert.equal(model.bodies.length, 1, "denial must stop the turn without a follow-up model call");
+      assert.equal(existsSync(join(w.workspace, "denied.txt")), false, "denied write must not touch disk");
+
+      // Control returns to the user; their next prompt carries the denial result to the model.
+      await c.request("session.prompt", { session: s.id, text: "Do something else instead." });
+      const secondTurnEnd = await until((e) => e.seq > firstTurnEnd.seq && e.data.type === "turn.end", "second turn.end");
+      assert.equal(model.bodies.length, 2, "next user prompt starts the second model call");
+      assert.match(model.bodies[1]!, /wait for the user/i);
+      const reply = events
+        .filter((e) => e.seq > firstTurnEnd.seq && e.seq < secondTurnEnd.seq && e.data.type === "message.delta")
+        .map((e) => (e.data as { text: string }).text)
+        .join("");
+      assert.match(reply, /after-user-next-prompt/);
+
+      await c.request("session.close", { session: s.id });
+      await until((e) => e.data.type === "session.status" && e.data.session.status === "closed", "closed");
+      c.close();
+    } finally {
+      await server.stop("test");
+    }
+  });
+
+  it("emits usage at boot after /fork (with zero totals) and after resume (seeded from the ledger's earlier calls) (BFR-10, LIVE-5)", async () => {
+    const w = world();
+    model.script.set("pooled-key", [{ kind: "ok", text: "alpha" }]);
+    const address = engineAddress(w.dir);
+    const logs: string[] = [];
+    const server = new EngineServer({ address, idleSeconds: 60, env: w.env, log: (l) => logs.push(l), trust: async () => "flag" });
+    await server.listen();
+    try {
+      const c = await connectEngine(address, readOrCreateKey(address));
+      const events: Event[] = [];
+      c.onEvent((e) => events.push(e));
+      const until = async (pred: (e: Event) => boolean, what: string, timeoutMs = 60_000): Promise<Event> => {
+        const deadline = Date.now() + timeoutMs;
+        for (;;) {
+          const hit = events.find(pred);
+          if (hit) return hit;
+          if (Date.now() > deadline) throw new Error(`no ${what} in ${JSON.stringify(events.map((e) => e.data), null, 1)}\n${logs.slice(-40).join("\n")}`);
+          await new Promise((r) => setTimeout(r, 150));
+        }
+      };
+      await c.request("subscribe");
+      const s = await c.request<SessionSummary>("session.start", { cwd: w.workspace, model: `${PROVIDER}/m1` });
+      const mine = (e: Event) => e.session === s.id;
+      const firstBoot = await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "idle", "boot");
+      const origLedgerId = firstBoot.data.type === "session.status" ? firstBoot.data.session.ledgerSessionId : null;
+      assert.ok(origLedgerId, "original session has ledger id");
+
+      // Run one turn so the original session records a call in the ledger.
+      await c.request("session.prompt", { session: s.id, text: "Say alpha." });
+      const turn = await until((e) => mine(e) && e.data.type === "turn.end", "turn.end");
+      const turnUsage = await until((e) => mine(e) && e.seq > turn.seq && e.data.type === "usage", "turn usage");
+      assert.ok(turnUsage.data.type === "usage");
+      const origCalls = turnUsage.data.usage.calls;
+      const origTokens = turnUsage.data.usage.tokens.fresh + turnUsage.data.usage.tokens.output;
+      assert.ok(origCalls >= 1, "original session recorded at least one call");
+      assert.ok(origTokens > 0, "original session recorded tokens");
+
+      // /fork: BFR-10 usage arrives immediately at boot (before any turn); LIVE-5 fork starts its own totals at zero.
+      await c.request("session.prompt", { session: s.id, text: "/fork" });
+      const reset = await until((e) => mine(e) && e.data.type === "transcript.reset", "transcript.reset");
+      await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "session.status" && e.data.session.status === "idle", "fork boot");
+      const forkUsage = await until((e) => mine(e) && e.seq > reset.seq && e.data.type === "usage", "fork boot usage", 5_000);
+      assert.ok(forkUsage.data.type === "usage");
+      assert.equal(forkUsage.data.usage.calls, 0, "a fork starts its own call count at zero");
+      assert.equal(forkUsage.data.usage.runUsd, 0, "a fork starts its own cost at zero");
+
+      await c.request("session.close", { session: s.id });
+      await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed", "fork closed");
+
+      // Resume the original session and wake it: BFR-10 usage arrives at boot; LIVE-5 totals include its earlier calls.
+      const resumed = await c.request<SessionSummary>("session.start", { cwd: w.workspace, resume: origLedgerId });
+      const mineResumed = (e: Event) => e.session === resumed.id;
+      await c.request("session.options", { session: resumed.id, wake: true });
+      const resumedUsage = await until((e) => mineResumed(e) && e.data.type === "usage", "resumed boot usage", 15_000);
+      assert.ok(resumedUsage.data.type === "usage");
+      assert.equal(resumedUsage.data.usage.calls, origCalls, "resumed session restores prior call count from ledger");
+      assert.equal(
+        resumedUsage.data.usage.tokens.fresh + resumedUsage.data.usage.tokens.output,
+        origTokens,
+        "resumed session restores prior token counts from ledger",
+      );
+
+      await c.request("session.close", { session: resumed.id });
+      await until((e) => mineResumed(e) && e.data.type === "session.status" && e.data.session.status === "closed", "resumed closed");
+      c.close();
+    } finally {
+      await server.stop("test");
+    }
+  });
+
+  it("GAP-3: subagent approval denied by the user stops the subagent run, while a rule denial keeps going", async () => {
+    const w = world();
+    const prevCredDb = process.env.LYKOS_CREDENTIALS_DB;
+    process.env.LYKOS_CREDENTIALS_DB = w.env.LYKOS_CREDENTIALS_DB;
+    try {
+      // 1. User denies subagent's write -> subagent stops immediately (1 model call, not 2).
+      model.script.set("pooled-key", [
+        { kind: "tool", name: "write", input: { path: "sub-denied.txt", content: "nope\n" } },
+        { kind: "ok", text: "subagent should not continue after human denial" },
+      ]);
+      const humanDenies = new TerminalApprovalGate(async () => "n", { write: () => true });
+      const subGate = new SubagentGate({
+        name: "coder",
+        parentGate: humanDenies,
+        mode: "manual",
+        rules: [],
+        ctx: { cwd: w.workspace, home: w.env.HOME!, extraDirs: [], outside: { read: "ask", write: "ask" } },
+      });
+      const res1 = await runStandaloneTask({
+        workspace: w.workspace,
+        prompt: "Write sub-denied.txt.",
+        ledgerPath: defaultLedgerPath(w.workspace),
+        model: `${PROVIDER}/m1`,
+        gate: subGate,
+        env: w.env,
+        trustSource: "flag",
+        executionShape: "subagent",
+      });
+      assert.equal(res1.status, "ok", JSON.stringify(res1));
+      assert.equal(model.bodies.length, 1, "human denial must stop the subagent run without a second model call");
+      assert.equal(existsSync(join(w.workspace, "sub-denied.txt")), false);
+
+      // 2. Read-only rule denies subagent's write -> subagent keeps going (2 model calls).
+      model.reset();
+      model.script.set("pooled-key", [
+        { kind: "tool", name: "write", input: { path: "sub-ro.txt", content: "nope\n" } },
+        { kind: "ok", text: "read-only rule kept going" },
+      ]);
+      const roSubGate = new SubagentGate({
+        name: "reviewer",
+        parentGate: humanDenies,
+        mode: "manual",
+        rules: [],
+        ctx: { cwd: w.workspace, home: w.env.HOME!, extraDirs: [], outside: { read: "ask", write: "ask" } },
+        readOnly: true,
+      });
+      const res2 = await runStandaloneTask({
+        workspace: w.workspace,
+        prompt: "Try writing sub-ro.txt.",
+        ledgerPath: defaultLedgerPath(w.workspace),
+        model: `${PROVIDER}/m1`,
+        gate: roSubGate,
+        env: w.env,
+        trustSource: "flag",
+        executionShape: "subagent",
+      });
+      assert.equal(res2.status, "ok", JSON.stringify(res2));
+      assert.equal(model.bodies.length, 2, "rule denial must keep today's behaviour and continue the turn");
+      assert.match(res2.text ?? "", /read-only rule kept going/);
+    } finally {
+      if (prevCredDb === undefined) delete process.env.LYKOS_CREDENTIALS_DB;
+      else process.env.LYKOS_CREDENTIALS_DB = prevCredDb;
     }
   });
 });

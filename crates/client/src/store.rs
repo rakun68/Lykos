@@ -37,6 +37,8 @@ pub enum Item {
         diff: Option<DiffData>,
         duration_ms: Option<u64>,
         children: Vec<NestedTool>,
+        /// LIVE-6: tool calls started by a running subagent (`agent` tool).
+        tool_count: u32,
     },
     System(String),
     /// A compaction: running until it ends, then the summary the model is sent in place of what it cut, or
@@ -46,10 +48,22 @@ pub enum Item {
     ReplyEnd { model: Option<String>, duration_ms: Option<u64> },
 }
 
+/// Active provider retry backoff state (LIVE-3 / GAP-15).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RetryInfo {
+    pub attempt: u64,
+    pub max_attempts: u64,
+    pub delay_ms: u64,
+    pub reason: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     pub summary: SessionSummary,
     pub items: Vec<Item>,
+    /// BFR-15: stable prompt ids for human `Item::User` entries, keyed by index in `items`.
+    /// Absent for steers and automatic job-wake turns.
+    pub prompt_ids: BTreeMap<usize, String>,
     pub usage: Option<UsageData>,
     /// Requests still waiting on an answer, oldest first.
     pub requests: Vec<RequestData>,
@@ -72,6 +86,8 @@ pub struct Session {
     pub replay_end: usize,
     /// True while a `/compact` sent mid-turn is queued to run when the turn ends.
     pub compaction_queued: bool,
+    /// Active retry backoff, if the session is waiting to retry a failed provider call (LIVE-3).
+    pub retry: Option<RetryInfo>,
     /// The running compaction's item, so asking whether one runs costs nothing on a long transcript.
     open_compaction: Option<usize>,
     /// True while an assistant message is streaming into the last item.
@@ -81,7 +97,12 @@ pub struct Session {
 
 impl Session {
     pub fn new(summary: SessionSummary) -> Self {
-        Session { summary, items: Vec::new(), usage: None, requests: Vec::new(), commands: Vec::new(), last_seq: 0, tool_ends: 0, changed: Vec::new(), jobs: Vec::new(), foreground: Vec::new(), resets: 0, replaying: false, replay_end: 0, compaction_queued: false, open_compaction: None, open_assistant: false, open_thinking: false }
+        Session { summary, items: Vec::new(), prompt_ids: BTreeMap::new(), usage: None, requests: Vec::new(), commands: Vec::new(), last_seq: 0, tool_ends: 0, changed: Vec::new(), jobs: Vec::new(), foreground: Vec::new(), resets: 0, replaying: false, replay_end: 0, compaction_queued: false, retry: None, open_compaction: None, open_assistant: false, open_thinking: false }
+    }
+
+    /// BFR-15: stable prompt id for `items[item]`, if it is a human prompt that can be reverted or forked.
+    pub fn prompt_id(&self, item: usize) -> Option<&str> {
+        self.prompt_ids.get(&item).map(String::as_str)
     }
 
     /// Item `i` changed in place.
@@ -110,21 +131,51 @@ impl Session {
         self.summary.status != SessionStatus::Closed && !self.replaying && self.open_compaction.is_some()
     }
 
+    /// Marks a session dead after the engine server restarted without it: closes any open stream, clears
+    /// pending requests and jobs, ends any running compaction marker, marks the session `Closed`, and appends
+    /// `notice` to the transcript.
+    pub fn mark_lost(&mut self, notice: String) {
+        self.summary.status = SessionStatus::Closed;
+        self.close_stream();
+        self.requests.clear();
+        self.jobs.clear();
+        self.foreground.clear();
+        self.compaction_queued = false;
+        self.open_compaction = None;
+        self.replaying = false;
+        for i in 0..self.items.len() {
+            if let Item::Compaction { running: running @ true, failed, .. } = &mut self.items[i] {
+                *running = false;
+                if failed.is_none() {
+                    *failed = Some("Engine server restarted".to_string());
+                }
+                self.touched(i);
+            }
+        }
+        self.items.push(Item::System(notice));
+    }
+
     fn apply(&mut self, data: &EventData) {
         match data {
             EventData::SessionStatus { session } => {
                 self.summary = session.clone();
                 if session.status == SessionStatus::Closed {
                     self.compaction_queued = false;
+                    self.retry = None;
                 }
             }
-            EventData::MessageUser { text } => {
+            EventData::MessageUser { text, prompt_id } => {
                 self.close_stream();
+                let idx = self.items.len();
                 self.items.push(Item::User(text.clone()));
+                if let Some(id) = prompt_id {
+                    self.prompt_ids.insert(idx, id.clone());
+                }
             }
             // A follow-up typed while a reply or a thought streams waits below it: the block goes on growing above it.
             EventData::MessageFollowup { text } => self.items.push(Item::Followup(text.clone())),
             EventData::MessageDelta { text, .. } => {
+                self.retry = None;
                 self.open_thinking = false;
                 match streaming(&mut self.items) {
                     Some(Item::Assistant(s)) if self.open_assistant => s.push_str(text),
@@ -135,6 +186,7 @@ impl Session {
                 }
             }
             EventData::ThinkingDelta { text, .. } => {
+                self.retry = None;
                 self.open_assistant = false;
                 match streaming(&mut self.items) {
                     Some(Item::Thinking(s, _)) if self.open_thinking => s.push_str(text),
@@ -156,15 +208,20 @@ impl Session {
                 }
                 self.open_thinking = false;
             }
-            EventData::TurnEnd => self.close_stream(),
+            EventData::TurnEnd => {
+                self.retry = None;
+                self.close_stream();
+            }
             EventData::TranscriptReset => {
                 self.items.clear();
+                self.prompt_ids.clear();
                 self.requests.clear();
                 self.changed.clear();
                 self.tool_ends = 0;
                 self.resets += 1;
                 self.replaying = true;
                 self.compaction_queued = false;
+                self.retry = None;
                 self.open_compaction = None;
                 self.close_stream();
                 // A fork or a rebuild ended the session the footer and the jobs list were about: its successor, starting,
@@ -190,6 +247,7 @@ impl Session {
                 }
             }
             EventData::ToolStart { tool_id, name, summary, parent_id, .. } => {
+                self.retry = None;
                 if let Some(pid) = parent_id {
                     if let Some((i, children)) = self.items.iter_mut().enumerate().rev().find_map(|(i, it)| match it {
                         Item::Tool { id, children, .. } if id == pid => Some((i, children)),
@@ -216,7 +274,19 @@ impl Session {
                     diff: None,
                     duration_ms: None,
                     children: Vec::new(),
+                    tool_count: 0,
                 });
+            }
+            EventData::ToolUpdate { tool_id, tool_count } => {
+                if let Some(count) = tool_count {
+                    if let Some((i, tc)) = self.items.iter_mut().enumerate().rev().find_map(|(i, it)| match it {
+                        Item::Tool { id, tool_count, .. } if id == tool_id => Some((i, tool_count)),
+                        _ => None,
+                    }) {
+                        *tc = *count;
+                        self.touched(i);
+                    }
+                }
             }
             EventData::ToolEnd { tool_id, ok, preview: p, diff: d, parent_id, duration_ms: dur, .. } => {
                 if let Some(pid) = parent_id {
@@ -284,6 +354,18 @@ impl Session {
                         self.close_stream();
                         self.items.push(Item::Compaction { running: false, summary: s.clone(), failed });
                     }
+                }
+            }
+            EventData::Retry { phase, attempt, max_attempts, delay_ms, reason, .. } => {
+                if phase == "start" {
+                    self.retry = Some(RetryInfo {
+                        attempt: *attempt,
+                        max_attempts: *max_attempts,
+                        delay_ms: *delay_ms,
+                        reason: reason.clone().unwrap_or_default(),
+                    });
+                } else {
+                    self.retry = None;
                 }
             }
             EventData::Usage { usage } => self.usage = Some(usage.clone()),

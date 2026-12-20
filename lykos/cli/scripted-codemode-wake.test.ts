@@ -387,4 +387,128 @@ describe("P24 T319: job wake, headless waits, rewind stops jobs", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("/rewind stops no job when its picker is cancelled, and restores nothing under a job that did not stop", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-rewind-jobs-"));
+    let stopCalls = 0;
+    const job = { id: "j1", command: "sleep 99", status: "running" };
+    // A registry whose one job will not die: `stopAll` reports it, as a tree kill that failed does.
+    const jobs = {
+      list: () => [job],
+      stopAll: async () => {
+        stopCalls += 1;
+        return { stopped: [], notStopped: [job] };
+      },
+    } as unknown as JobRegistry;
+    try {
+      const session = new QuickFakeSession();
+      const lineSource = new ScriptedLineSource();
+      const ui = captureUi();
+      const rewind = new LiveRewind(undefined);
+      rewind.promptSent(session, "first");
+      rewind.turnStarted(1, undefined);
+      let rewound = 0;
+      const realRewind = rewind.rewind.bind(rewind);
+      rewind.rewind = (async (...args: Parameters<typeof realRewind>) => {
+        rewound += 1;
+        return realRewind(...args);
+      }) as typeof rewind.rewind;
+      const picks = [undefined, { index: 0, restore: "conversation" as const }];
+      const loopPromise = runInteractiveLoop({
+        session,
+        lineSource,
+        state: freshState(),
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "faux/scripted-1",
+        ui,
+        jobs,
+        rewind,
+        pickRewind: async () => picks.shift(),
+      });
+      lineSource.push("/rewind");
+      await waitFor(() => ui.systemTexts.some((n) => /rewind cancelled; nothing was changed/.test(n)));
+      assert.equal(stopCalls, 0, "cancelling the picker leaves the job running");
+
+      lineSource.push("/rewind");
+      await waitFor(() => ui.systemTexts.some((n) => /Stop 1 running job and rewind\? \(y\/N\)/.test(n)));
+      lineSource.push("y");
+      await waitFor(() => ui.systemTexts.some((n) => /j1 \(sleep 99\) did not stop/.test(n)));
+      assert.equal(stopCalls, 1);
+      assert.equal(rewound, 0, "nothing is restored while the job may still write");
+
+      lineSource.push("/exit");
+      assert.equal((await loopPromise).runState, "done");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("BFR-11 /fork, /__fork, /__rewind, /undo and /redo ask once before stopping running background jobs", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-bfr11-jobs-"));
+    const jobWake = new JobWakeQueue();
+    const jobs = new JobRegistry({
+      cwd: dir,
+      onEnd: (job) => jobWake.onJobEnd(job),
+    });
+    try {
+      const runningJob = jobs.start({ command: sleepCmd(15000, "bfr11-job") });
+      assert.equal(jobs.list().filter((j) => j.status === "running").length, 1);
+
+      const session = new QuickFakeSession();
+      const lineSource = new ScriptedLineSource();
+      const state = freshState();
+      const ui = captureUi();
+      const rewind = new LiveRewind(undefined);
+      rewind.continues({
+        earlierPrompts: [{ text: "first prompt", turn: 0 }],
+        firstTurn: 1,
+        undos: { count: 1 },
+      });
+
+      const loopPromise = runInteractiveLoop({
+        session,
+        lineSource,
+        state,
+        ledgerPath: join(dir, ".lykos", "ledger.db"),
+        config: SHIPPED_DEFAULTS,
+        modelSpec: "faux/scripted-1",
+        ui,
+        jobs,
+        jobWake,
+        rewind,
+      });
+
+      // Declining each of /fork, /__fork, /__rewind, /undo, /redo keeps the job running and does not exit.
+      const cases: Array<[string, RegExp]> = [
+        ["/fork", /Stop 1 running job and fork\? \(y\/N\)/],
+        ["/__fork 0 first prompt", /Stop 1 running job and fork\? \(y\/N\)/],
+        ["/__rewind 0 first prompt", /Stop 1 running job and revert\? \(y\/N\)/],
+        ["/undo", /Stop 1 running job and undo\? \(y\/N\)/],
+        ["/redo", /Stop 1 running job and redo\? \(y\/N\)/],
+      ];
+      for (const [cmd, pattern] of cases) {
+        const before = ui.systemTexts.length;
+        lineSource.push(cmd);
+        await waitFor(() => ui.systemTexts.slice(before).some((n) => pattern.test(n)), 2000);
+        lineSource.push("n");
+        await waitFor(() => ui.systemTexts.slice(before).some((n) => /cancelled; nothing was changed/.test(n)), 2000);
+        assert.equal(jobs.list().filter((j) => j.status === "running").length, 1, `declining ${cmd} must leave job running`);
+      }
+
+      // Accepting /fork stops the job and exits with forkRequested.
+      const beforeAccept = ui.systemTexts.length;
+      lineSource.push("/fork");
+      await waitFor(() => ui.systemTexts.slice(beforeAccept).some((n) => /Stop 1 running job and fork\? \(y\/N\)/.test(n)), 2000);
+      lineSource.push("y");
+      const res = await loopPromise;
+      assert.equal(res.forkRequested, true);
+      assert.equal(jobs.list().filter((j) => j.status === "running").length, 0);
+      assert.equal(jobs.get(runningJob.id)?.status, "stopped");
+    } finally {
+      jobWake.close();
+      await jobs.stopAll();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

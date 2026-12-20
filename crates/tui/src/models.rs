@@ -96,7 +96,7 @@ impl App {
             Some(session) => {
                 let mut out = self.command(format!("/model {key}"));
                 if let Some(e) = effort {
-                    out.push(Action::Prompt { session, text: format!("/effort {e}") });
+                    out.push(Action::Prompt { session, text: format!("/effort {e}"), images: Vec::new() });
                 }
                 out
             }

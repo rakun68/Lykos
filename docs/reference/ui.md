@@ -59,22 +59,25 @@ Commands are dispatched locally without incurring LLM turns:
 - `/permissions [subcommand]`: Inspect or adjust remembered project permissions. Bare shows active mode, outside rules, extra allowed directories, remembered approvals, and path rules command enforcement status (`path rules: enforced for file tools; commands <enforced|best effort>`).
   - `/permissions mode <manual|accept-edits|auto|full-access>`: Switch and persist the project's permission mode.
   - `/permissions outside <read|write> <ask|allow|deny>`: Set rule for access outside project directory.
-  - `/permissions dir <add|remove> <path>`: Add or remove an extra allowed directory.
+  - `/permissions dir <add|remove> <path>`: Add or remove an extra allowed directory (`/add-dir <path>` is an alias of `/permissions dir add <path>`).
   - `/permissions revoke <pattern|all>`: Revoke remembered command approvals.
+- `/init [instructions]`: Inspect the repository and create or update `AGENTS.md` at the project root by running a model turn.
 - `/model <provider/model>`: Switch active model for the remainder of the session (advisory: next turn may pay for cold prefix).
 - `/effort <off|low|mid|max>`: Adjust reasoning effort level and composer border hue.
 - `/session`: Display current session ID, token totals, and running cost.
 - `/rewind`: Pick an earlier prompt, then restore code and conversation, conversation only, or code only, or summarize from here (or cancel). Summarize asks for an optional note ("add context for the summary (optional)"; Enter with none, Esc back) and makes one model call; the prompt and the turns after it become one summary in context, the files untouched (T265). A conversation rewind or a summarize puts the prompt back in the input box; nothing is deleted and `/rewind` has no redo (`sessions-and-archive.md` §2.2.1). A resumed session lists its prompts from before the resume too; rewinding the conversation to one ends the session and resumes it from its transcript there, same id, the prompt in the input box; summarize is refused for those (T264). When background jobs (`bash` or `script`) are running, `/rewind` asks once to stop them before restoring (D16); the model's `rewind` tool refuses while jobs run. Refused while a turn runs.
-- `/undo`, `/redo`: Undo the last prompt, code and conversation, the prompt back in the input box; each `/undo` goes one further. `/redo` takes back every undo since the last prompt at once and is refused once a prompt has been sent (OpenCode `session.undo`, `session.redo`; P5 #42, `sessions-and-archive.md` §2.2.1). Refused while a turn runs.
+- `/undo`, `/redo`: Undo the last prompt, code and conversation, the prompt back in the input box; each `/undo` goes one further. `/redo` takes back every undo since the last prompt at once and is refused once a prompt has been sent (OpenCode `session.undo`, `session.redo`; P5 #42, `sessions-and-archive.md` §2.2.1). When background jobs (`bash` or `script`) are running, both ask once to stop them before proceeding (D16). Refused while a turn runs.
 - `/export [file]`: Write this session's conversation as Markdown to `file` (relative to the working directory), or with no file put it on the clipboard through OSC 52. Read from the transcript (sessions-and-archive §2.4). A session too large for the terminal's clipboard is refused with a message, never claimed as copied; the file form still works.
 - `/codemode [on|off|only] [--project|--global]`: Show Code Mode's settings, each with the layer that set it, and whether this session runs it (bare); or write `engine.codemode` for the next session. The session's tool list never changes (P24 T310).
 - `/output-style [name]`: List available output styles (bare) or switch active output style in stream (`<name>`).
-- `/fork`: End this session and continue in a copy of it, a new session forked from it at its last turn; the turns a rewind undid are not copied, and this session is kept as it is (`sessions-and-archive.md` §2.1.1; T266). Refused while a turn runs.
+- `/fork`: End this session and continue in a copy of it, a new session forked from it at its last turn; the turns a rewind undid are not copied, and this session is kept as it is (`sessions-and-archive.md` §2.1.1; T266). When background jobs are running, asks once to stop them before forking (D16). Refused while a turn runs.
 - `/close-session`: Mark current session closed and exit.
-- `/new`: Start a fresh session.
+- `/new`, `/clear`: Start a fresh session (`/clear` is an alias of `/new`).
 - `/skill:<name>`: Load and invoke a specific registered skill; `/<name>` too when no built-in owns the word (`/handoff`).
 - `/context`: What the context holds: the usage Engine measures, the system prompt, context files, skills and tools.
 - `/followup <text>`: Send `text` as the next prompt; typed while a turn runs, it is queued for after it.
+- `! <command>` / `!! <command>`: Run a shell command locally without starting a model turn and show its output in the transcript. `!` records the command and output in context once so the next prompt carries it (as Claude Code does); `!!` excludes it from context.
+- Unknown `/word`: an unrecognised slash command word is never sent to the model; Lykos shows `Unknown command /word` with the closest matching commands. A filesystem path such as `/usr/bin` is not a command word and still goes to the model as a prompt.
 
 ### 2.3 Completion of Slash Commands
 `lykos-tui` completes `/` from every slash command the session can run, sent as the `commands` event
@@ -120,9 +123,9 @@ A remembered approval the user explicitly gave is the user's answer, not the mod
 
 When prompted, answers are:
 - `y` (or `yes`): Allow this single execution.
-- `n` (or `no`): Deny execution.
+- `n` (or `no`, or `Esc` in `lykos-tui`): Deny execution, stop the current turn (and a subagent's run too), and return control to the user; the tool result tells the model the user denied it and to wait for instructions. A denial by a rule or mode (not a person) does not stop the turn.
 - `a` (or `always`): Offered only when something can be remembered, and labelled with what it stores. For a non-destructive bash command with allowlist patterns (`npm test`), remembers those patterns for this project in `~/.lykos/permissions.json` across every mode that asks. For a write or edit, allows all writes and edits for the rest of this session only (in memory, never persisted). Omitted for destructive commands, opaque commands with no pattern, path-rule asks, and other tool kinds.
-- `f` (or `folder`): Allow and remember the file's folder as an extra directory for this project.
+- `f` (or `folder`): Offered only for real-path requests whose folder will be remembered (omitted for bash, powershell, commits, network reads, eval, extensions, and protected paths). Allows the call and remembers the named folder as an extra directory for this project.
 
 A path rule's ask (a file outside the project, T210) asks in every mode, Auto included, and never
 remembers a command pattern. A protected path (T211) offers only `y`, for this session, and `n`.
@@ -170,8 +173,15 @@ names the file.
   `ceil(chars / 4)` over streamed `message.delta` and `thinking.delta` Unicode characters and always
   marked with `~`), and `esc interrupt` (`esc again to interrupt` once armed, `esc cancel` while
   compacting), else the workspace; on the right, the live usage line (`N tokens · P% used`, triad and
-  cost) from the last `usage` event, which replaces the live stream count at turn end. Mini mode
-  (`--mini`) shares the same footer line.
+  cost) from the last `usage` event, emitted immediately after each model call (including multi-call
+  turns, `/btw` asides, compactions, and subagent calls) and replacing the live stream count at turn
+  end. A session emits its initial `usage` event as soon as it is live (after boot,
+  resume, fork or rebuild); a resumed session's cost, tokens and call count include its earlier calls
+  from the ledger (read once at boot), while a fork starts its own totals at zero. Unpriced calls render `$?` (`cost unknown` in the sidebar) rather than `$0.0000`; a session
+  mixing priced and unpriced calls suffixes the priced sum with `+?`. During provider retry backoff,
+  the footer phase shows `retrying in Ns (attempt k/n): <short reason>` with a live per-second
+  countdown and clears when the retry ends or output resumes. Mini mode (`--mini`)
+  shares the same footer line.
 
 - **Completion:** `/` at the start of the prompt lists the TUI's own commands, then the session's
   (from its `commands` event); `@` at the start or after a space lists the workspace's files
@@ -182,14 +192,21 @@ names the file.
   sent expanded. Pasting the same text again right after it, or clicking it, expands it in place.
   `Ctrl+Shift+V` pastes the text itself, never a chip (on Windows the terminal's own paste key, so the TUI
   reads ctrl and shift held as the paste's first character arrives).
+- **Clipboard image paste:** `Ctrl+V` (on Windows also `Alt+V`) reads an image from the system clipboard off the UI
+  thread and attaches it as an `[Image N]` chip (falling back to the kill register if no image is on the clipboard).
+  Inline images are sent to models that accept image input and refused with a clear message before the turn for models
+  that do not.
 - **Queue:** `Ctrl+X Enter` queues the prompt; it shows as `queued: ...` and goes when the session is
   idle. A new session's first prompt shows as a message at once while the session starts, as OpenCode's
   does; the footer's spinner says it is starting. `Enter` while a turn runs sends the prompt at once as a steer.
 - **History:** the workspace's `.lykos/history.json`, the last 500 prompts, shared by every TUI in it.
 - **Stash:** `~/.lykos/tui/prompt-stash.jsonl` (or `$LYKOS_TUI_DIR`), the last 50.
 
-TUI commands: `/btw <question>` (asks aside: the answer opens in a dialog, `c` copies it, `Esc`
-closes; the transcript is untouched), `/editor`, `/images`, `/queue` (`Ctrl+U` takes a queued prompt
+TUI commands: `/btw <question>` (asks aside for the active session: the answer renders as markdown
+in a scrollable dialog without replacing any open dialog — held until it closes — and if another
+tab is shown, waits on its own tab marked unread until you switch back; `c` copies the raw text,
+`Esc` closes; the transcript is untouched), `/editor`, `/memory` (opens the project's `AGENTS.md` or `CLAUDE.md` in
+`$VISUAL`/`$EDITOR`), `/config` (opens the settings and command palette), `/images`, `/queue` (`Ctrl+U` takes a queued prompt
 back into the box, `Ctrl+D` deletes it), `/stash`, `/stash list` (`Enter` restores, `Ctrl+D`
 deletes), `/stash pop`.
 
@@ -199,8 +216,8 @@ deletes), `/stash pop`.
 | `Shift+Enter`, `Ctrl+Enter`, `Alt+Enter`, `Ctrl+J` | New line |
 | `Ctrl+X` then, within 2 s, `Enter` / `E` / `I` / `Q` | Queue the prompt / open `$VISUAL` or `$EDITOR` / the images / the queue |
 | `Esc`, then `Esc` within 5 s | Interrupt the running turn |
-| `Ctrl+C` | Copy the selection; else clear the prompt; on an empty prompt, quit |
-| `Ctrl+D` | Delete forward; on an empty prompt, quit |
+| `Ctrl+C` | Copy the selection; else interrupt the running turn; else clear the prompt; on an empty prompt at idle, press twice within 2 s to quit |
+| `Ctrl+D` | Delete forward; on an empty prompt, press twice within 2 s to quit (warns if a turn is still running on the server) |
 | `Left`, `Right`, `Ctrl+B`, `Ctrl+F`; with `Shift` to select | Move a character |
 | `Up`, `Down` | Move a row; at the first row, the start, then the previous prompt (`Down` mirrors) |
 | `Ctrl+Up`, `Ctrl+Down` | Previous, next prompt |
@@ -210,7 +227,7 @@ deletes), `/stash pop`.
 | `Alt+F`, `Alt+B`, `Ctrl+Right`, `Ctrl+Left` | Word forward, back (`Shift` selects) |
 | `Alt+D`, `Ctrl+Delete`; `Ctrl+W`, `Ctrl+Backspace`, `Alt+Backspace` | Delete a word forward; back |
 | `Ctrl+K`, `Ctrl+U`, `Ctrl+Shift+D` | Delete to the line end, to the line start, the line |
-| `Ctrl+X` (with a selection), `Ctrl+V` | Cut, paste what was cut or copied |
+| `Ctrl+X` (with a selection), `Ctrl+V` (`Alt+V` on Windows) | Cut; paste clipboard image as a chip (or kill register if no image) |
 | `Ctrl+Z` (Windows), `Ctrl+-`; `Ctrl+Y`, `Ctrl+.`, `Ctrl+Shift+Z` | Undo; redo (200 steps, at most 16 MiB) |
 | Click, drag, double click | Place the cursor, select, select a word |
 | `PageUp`, `PageDown`, `Ctrl+Alt+B`, `Ctrl+Alt+F` | Scroll the transcript a page |
@@ -241,8 +258,8 @@ tui:
 The last layer to name an action wins. A key reads `ctrl+`, `alt+`, `shift+`, `super+` before a key
 name (`return`, `escape`, `pageup`, `a`, `-`). An unknown action or a key that does not parse is
 skipped, and the TUI says so in a notice. Where two actions share a key, the first that applies
-runs: `Ctrl+C` copies a selection, else clears the prompt, else asks for a second press within 2 s and then quits
-(#58). `Ctrl+A` selects the whole input on Windows; `Home` is the line's start there.
+runs: `Ctrl+C` copies a selection, else interrupts a running turn, else clears the prompt, else asks for a second press within 2 s and then quits
+(#58). Quitting while a turn still runs warns in the toast and prints a notice after leaving the screen so a running turn is never left unannounced. `Ctrl+A` selects the whole input on Windows; `Home` is the line's start there.
 
 `Ctrl+P` opens the palette over the dimmed screen: a search box, then every action of the App, Session, Agent,
 System, Prompt and Input groups and every slash command in a Commands group, each under its group's heading, with its
@@ -251,7 +268,7 @@ overlay colour, with a blank row before it. A scroll bar shows where the view is
 (`↑ 3  ↓ 25`); the selection stays in the middle of the view except near either end, in every dialog list and in the
 completion, whose count row reads the same. Typing filters it
 by title, group and id (the title weighted twice) across the groups; `Enter` runs the selected row. A setting
-(verbosity, thinking, tool call grouping, scrollbar, animations, diff wrapping, sidebar, terminal pane, terminal title)
+(verbosity, thinking, tool call grouping, scrollbar, animations, diff wrapping, sidebar, terminal pane, terminal title, notifications)
 is drawn `Name: value`, the value in the accent colour; `Enter` and `Right` change it to the next value, `Left` to the
 previous, and the palette stays open. Skills are one `Skills` row with their count: it opens a wider list of its
 own, the name on the left and the description on the right over two rows, cut with `…` past them, searched by name
@@ -316,7 +333,8 @@ starts or hears of it, and `/login <name>` typed opens the same popup. One with 
 the server's `credential.add` without a session. An engine server older than its build on disk, or one that answers `unknown
 method`, says so in a notice. It outlives TUI windows while it has sessions; `Restart the engine server` in the palette
 stops it (its sessions are closed, archived and resumable), the next request starts the one on disk, and this tab's
-session is resumed there.
+session is resumed there. If the engine server crashes and a new instance starts, each open tab whose session is gone
+marks itself closed, reports any lost running turn, and resumes on `Enter`.
 
 **Custom providers.** The `/connect` list opens on `Add a custom provider…`, a popup with every field at once, with
 or without a session: `↑`/`↓` or `Tab` move between fields, `←`/`→` change a choice, `Enter` goes to the next field
@@ -358,7 +376,8 @@ command, so it takes effect on the next request.
 | `Ctrl+X M` | `/model` | The models shown: Favorites, Recent, then a section for each connected provider ending in `Select models…`; `Ctrl+F` favorites the row, `Ctrl+A` the providers, `Ctrl+U` usage. Sends `/model provider/id`, then `/effort` when the picker set one; with no session open, the next session starts on it |
 | `F2`, `Shift+F2` | | Next, previous recently used model |
 | `Ctrl+T` | `/effort` | Next thinking effort, wrapping; `/effort` lists them. Sends `/effort level` |
-| `Ctrl+X A`, `Shift+Tab` | `/agents`, `/specialist` | The primary specialists; `Shift+Tab` the next. Sends `/specialist name` |
+| `Ctrl+X A`, `F3`, `Shift+F3` | `/agents`, `/specialist` | The primary specialists; `F3` / `Shift+F3` next, previous. Sends `/specialist name` |
+| `Shift+Tab` | `/mode`, `/permissions` | Cycle the project's permission mode (`Manual` → `Accept Edits` → `Auto`), shown in the footer badge. Full Access is never reached by the key: it takes `/permissions`, and the key goes from it back to Manual |
 | | `/themes` | The themes, previewed under the cursor; `Esc` puts back the one open before |
 | | `/connect`, `/login` | The providers; a browser sign-in and an API key each open a popup of their own, with no session |
 | `Ctrl+X S` | `/status` | Engine server, session, model, effort, specialist, theme, context |
@@ -484,10 +503,13 @@ The transcript (#44) follows OpenCode's `routes/session/grouping/` and `message-
   bounded number of rows, and rendered bodies cache with their transcript block.
 - **Message actions:** a double click or a `Ctrl`+click on a prompt opens OpenCode's message dialog:
   Revert (code and conversation back to before it, the prompt back in the box), Copy, and Fork (a copy of
-  the session cut before it, the prompt in its box). The session finds the prompt by its text
-  (`/__rewind`, `/__fork`). The transcript keeps what was reverted, as it does after `/undo`.
+  the session cut before it, the prompt in its box). Human prompts carry a stable `promptId` through the
+  wire and transcript replay, and Revert/Fork target it (`/__rewind id:<id>`, `/__fork id:<id>`) rather
+  than matching by text; steers and automatic job-wake turns carry no `promptId` and cannot be reverted or
+  forked. When background jobs are running, Revert and Fork ask once to stop them before proceeding (D16).
+  The transcript keeps what was reverted, as it does after `/undo`.
 - **Thinking:** hidden by default; shown, each thought is muted italic text under a `Thought` line.
-- **Compaction:** a thought's line under its own name, in the thought's colour moved part way to the error colour: a spinner and `Compacting…` while it runs (tracked from the compaction start/end events themselves, at idle and after a turn alike; the footer shows `Compacting... <elapsed> esc cancel`, keeping the turn's elapsed clock across mid-turn and post-run compaction, prompts typed meanwhile wait in the queue, and `Esc` cancels it without arming turn interrupt or exit), then `+ Compaction`, which a click opens on the summary the model is sent in place of what it cut, in the thought's box. A cancelled or failed one says so (`Compaction cancelled` or `Compaction did not finish` when the session ended or a replay had no end event) and does not open. `/compact` or `Ctrl+X C` during a running turn never aborts the turn: it queues until the turn ends, the footer shows `esc cancel compact`, and `Esc` drops it from the queue without interrupting the turn. OpenCode shows the summary as a whole message instead.
+- **Compaction:** a thought's line under its own name, in the thought's colour moved part way to the error colour: a spinner and `Compacting…` while it runs (tracked from the compaction start/end events themselves, at idle and after a turn alike; the footer shows `Compacting... <elapsed> esc cancel`, keeping the turn's elapsed clock across mid-turn and post-run compaction, prompts typed meanwhile wait in the queue, and `Esc` cancels it without arming turn interrupt or exit), then `+ Compaction`, which a click opens on the summary the model is sent in place of what it cut (or the shake summary when `self-compact` shook out old tool results), in the thought's box. A cancelled or failed one says so (`Compaction cancelled` or `Compaction did not finish` when the session ended or a replay had no end event) and does not open. `/compact` or `Ctrl+X C` during a running turn never aborts the turn: it queues until the turn ends, the footer shows `esc cancel compact`, and `Esc` drops it from the queue without interrupting the turn. Every compaction end emits a fresh `usage` update immediately; until the next model response reports measured usage, the bar, footer, and sidebar show Engine's post-compaction token estimate prefixed with `~` (`contextEstimated: true`) rather than falling back to the head-only estimate or hiding the context row. Extension notifications (`ctx.ui.notify`) are routed to the session's `system` notice channel. Automatic compaction pauses after 3 consecutive failures in a session with a one-time notice; manual `/compact` still runs and resets the counter on success. OpenCode shows the summary as a whole message instead.
 - **Markdown:** an answer is drawn, not shown as source (`markdown.rs`, no dependency). Headings lose their `#`
   and take a colour a level (the first underlined); `**bold**` is bold in a warmer colour; `*italic*`,
   `~~struck~~` (SGR 9), `<u>underline</u>` and `++underline++` take their attribute; `==marked==` and `` `code` ``
@@ -509,6 +531,8 @@ The transcript (#44) follows OpenCode's `routes/session/grouping/` and `message-
   tokens (`↓ 1.2k tokens` when the provider sends mid-stream usage, or `↓ ~1.2k tokens` using the client-side `ceil(chars / 4)`
   character estimate over streamed text and thinking deltas, always prefixed with `~`), dropping whole segments cleanly on narrow
   terminals so `esc interrupt` and the right-hand usage line stay intact (`⠋ Parising... writing 12s · ↓ ~1.2k tokens esc interrupt`).
+  During provider retry backoff, the phase is replaced by `retrying in Ns (attempt k/n): <reason>` counting down once per second until the retry finishes or output resumes.
+  In the composer's Subagents tab, each running `agent` row shows its own elapsed time and tool count (`Running · 14s · 3 tools`).
   Background tabs keep their own clocks and streamed counts; everything resets at turn end when the footer returns to idle.
 - **Selection:** a drag in the transcript selects rows (shown reversed). `Ctrl+C` copies it; off
   Windows, letting go copies it, as OpenCode does. `/copy` and `<leader>y` copy the last answer.
@@ -557,7 +581,7 @@ Where the transcript and mini mode differ from OpenCode on purpose:
   do: `$ command` for a shell call, `← Edit path` with the patch for a write or edit (split past 120
   columns, wrapped while diff wrapping is on), `→ Read path`, or `⚙ title`. The decisions the gate
   offers are buttons; `←` `→` (`h` `l`) move, `↑` `↓` scroll the body, `Enter` confirms, `Esc` denies
-  (or leaves full screen), `Ctrl+F` shows the
+  and stops the turn (or leaves full screen), `Ctrl+F` shows the
   request full screen. A standing decision (allow always, allow for a folder) replaces the body with
   what it will keep allowing. `y`, `a`, `f` and `n` still answer directly. The answer goes to the
   gate unchanged, so each decision behaves and is recorded as it is in the line TUI.
@@ -691,6 +715,10 @@ and the `terminal.*` actions of `app.tsx` at `4332e24`.
 - **Terminal title:** the window's title is `Lykos`, or `Lykos | <session title>` (past 40 characters, 37 and `…`), and is
   cleared on exit. `Disable terminal title` in the palette turns it off (`terminalTitle` in
   `state.json`).
+- **Notifications:** when the terminal is unfocused (tracked via focus-change events), a turn end or a waiting
+  approval/question sends a terminal notification (OSC 777 on Ghostty/WezTerm/VTE/rxvt/foot, OSC 9 on
+  iTerm2/Windows Terminal/Kitty, BEL otherwise). On by default; `Disable notifications` in the palette turns it off
+  (`notifications` in `state.json`).
 
 Where #48 differs from OpenCode on purpose:
 

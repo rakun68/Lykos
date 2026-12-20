@@ -15,6 +15,34 @@ import type { EventData } from "./protocol.js";
  * undid), read from its transcript file. Returns false when there is no transcript to read, else what its resume
  * goes on with: the model the last reply on the branch names, and the specialist and effort.
  */
+/**
+ * Emits all events for an already-computed active branch, assigning deterministic `turn:<n>` fallback prompt ids
+ * to legacy user_message records that predate BFR-15's stored `id`.
+ */
+export function emitBranch(branch: readonly TranscriptRecord[], emit: (data: EventData) => void): void {
+  const latest = new Map<number, number>();
+  branch.forEach((r, i) => {
+    if (r.kind === "turn_start") latest.set(r.turn, i);
+  });
+  const legacyIds = new Map<number, string>();
+  let pendingIndex: number | undefined;
+  branch.forEach((r, i) => {
+    if (r.kind === "user_message") {
+      pendingIndex = r.automatic === true ? undefined : i;
+    } else if (r.kind === "turn_start" && pendingIndex !== undefined) {
+      if (latest.get(r.turn) === i) {
+        const msg = branch[pendingIndex]!;
+        if (msg.kind === "user_message" && msg.id === undefined) legacyIds.set(pendingIndex, `turn:${r.turn}`);
+      }
+      pendingIndex = undefined;
+    }
+  });
+  const events = new TranscriptEvents(emit);
+  branch.forEach((r, i) => events.record(r, legacyIds.get(i)));
+  events.endTurn();
+  events.endInterrupted(branch);
+}
+
 export function emitHistory(
   ledgerPath: string,
   sessionId: string,
@@ -26,11 +54,8 @@ export function emitHistory(
   } catch {
     return false;
   }
-  const events = new TranscriptEvents(emit);
   const branch = activeBranch(records);
-  for (const r of branch) events.record(r);
-  events.endTurn();
-  events.endInterrupted(branch);
+  emitBranch(branch, emit);
   const model = lastAnsweredModel(branch);
   return { ...(model !== undefined ? { model } : {}), ...resumedSettings(branch, readSessionMeta(ledgerPath, sessionId)) };
 }
@@ -69,14 +94,18 @@ export class TranscriptEvents {
     }
   }
 
-  record(r: TranscriptRecord): void {
+  record(r: TranscriptRecord, fallbackPromptId?: string): void {
     switch (r.kind) {
-      case "user_message":
+      case "user_message": {
         this.endTurn();
-        this.emit({ type: "message.user", text: r.typed ?? r.text });
+        // BFR-15: automatic job-wake turns are not rewind/fork points, so they carry no promptId.
+        const promptId = r.automatic === true ? undefined : (r.id ?? fallbackPromptId);
+        this.emit({ type: "message.user", text: r.typed ?? r.text, ...(promptId !== undefined ? { promptId } : {}) });
         return;
+      }
       case "steer":
         // As the live session showed it: a steer as the person's line, a follow-up as queued.
+        // Steers are not rewind/fork points, so they carry no promptId.
         this.endTurn();
         this.emit(r.mode === "steer" ? { type: "message.user", text: r.text } : { type: "message.followup", text: r.text });
         return;

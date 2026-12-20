@@ -95,20 +95,27 @@ export function confineToWorkspace(tool: ToolDefinition, cwd: string, gate?: App
         if (gate === undefined) {
           throw new ApprovalDeniedError(`lykos: ${target} is outside the allowed folders and there is no one to ask.`);
         }
-        const decision = await gate.request({
-          kind: "read",
+        const folder = folderOfPath(target);
+        const readReq = {
+          kind: "read" as const,
           summary: `${tool.name} ${given}`,
           detail: target,
           pathAsk: { rule: verdict.rule ?? "outside the project directory" },
-        });
+          folder,
+        };
+        const decision = await gate.request(readReq);
         if (decision === "allow-folder") {
           try {
-            rememberExtraDir(projectIdForCwd(cwd), folderOfPath(target));
+            rememberExtraDir(projectIdForCwd(cwd), folder);
           } catch {
             // Best effort: this call was allowed; the next one may ask again.
           }
         } else if (decision !== "allow" && decision !== "allow-always") {
-          throw new ApprovalDeniedError(`lykos: read of ${target} was declined`);
+          const ruled = gate.denialReason?.(readReq);
+          if (ruled !== undefined) throw new ApprovalDeniedError(ruled);
+          throw new ApprovalDeniedError(
+            `lykos: the human declined reading ${target}. Stop what you are doing and wait for the user's instructions.`,
+          );
         }
       }
       return inner(toolCallId, params, signal, onUpdate, ctx);

@@ -53,7 +53,7 @@ on the address cannot pose as the server. Each step has a 5 s deadline.
 | `server.shutdown` | | `{stopping: true}`; every connection is closed, every session child told to close |
 | `server.disconnect` | | `{closed}`: closes every connection except this one (tests drive reconnection with it) |
 | `sessions.list` | | `SessionSummary[]` |
-| `session.start` | `{cwd, model?, mode?, autoApprove?, trust?, origin?, resume?, fork?}` | `SessionSummary`. An untrusted workspace is refused unless `trust: true`. `resume` (a ledger session id) continues it as `lykos resume` does, `fork` as `lykos resume --fork`; a preflight that would need agreement (a rebuild cost, a moved working tree) is agreed to, so a resume asks nothing. A resume of a ledger session already open, or being opened, is refused |
+| `session.start` | `{cwd, model?, mode?, autoApprove?, trust?, origin?, resume?, fork?}` | `SessionSummary`. An untrusted workspace is refused unless `trust: true`. `resume` (a ledger session id or unique prefix; an ambiguous prefix is refused listing matches) continues it as `lykos resume` does, `fork` as `lykos resume --fork`; a preflight that would need agreement (a rebuild cost, a moved working tree) is agreed to, so a resume asks nothing. A resume of a ledger session already open, or being opened, is refused |
 | `session.prompt` | `{session, text}` | `{ok: true}` |
 | `session.interrupt` | `{session, target?}` | `{ok: true}`. `target: "compaction"` cancels the running or queued compaction and nothing else: sent as one ends, it leaves the turn running. A watched session ignores it |
 | `session.answer` | `{session, requestId, answer}` | `{ok: true}`: answers an approval or a question |
@@ -93,15 +93,15 @@ absent) is one past the last seq it applied, so an overlapping replay changes no
 A client whose socket stops taking writes gets nothing more until it drains, then the events it missed
 from what the server kept: the server builds no second queue for it.
 
-`data.type`: `session.status` (with the whole `SessionSummary`), `message.user`, `message.followup`,
+`data.type`: `session.status` (with the whole `SessionSummary`), `message.user` (`{text, promptId?}`: `promptId` is set on human prompts for stable message-action revert/fork and absent on steers and automatic job-wake turns), `message.followup`,
 `message.delta` (`{text, outputTokens?}`: optional `outputTokens` is the provider's cumulative mid-stream output token count for the current turn when the provider updates `usage.output` during streaming; folded runs keep the latest value), `thinking.delta` (`{text, outputTokens?}`), `thinking.end` (`{durationMs?}`: the block's time from its start), `message.end`
 (`{model?, durationMs?}`: the `provider/model` that wrote the reply and its turn's time so far), `tool.start`, `tool.end` (preview capped at 8 KB,
-`diff?` for a file change), `request`, `request.resolved`, `usage`, `system` (a notice line), `compaction` (`{phase, aborted?, error?, summary?}`: `phase` is `queued` or `dequeued` when `/compact` waits for a running turn to end, `start` when compaction begins, or `end`, which carries
-the summary the model is sent in place of what it cut), `turn.end`, `transcript.reset` (a fork or a rewind continued in
+`diff?` for a file change), `request`, `request.resolved`, `usage` (emitted at every `turn_end`, every `compaction` `end`, and HUD refresh), `system` (a notice line, including extension `ctx.ui.notify` messages), `compaction` (`{phase, aborted?, error?, summary?}`: `phase` is `queued` or `dequeued` when `/compact` waits for a running turn to end, `start` when compaction begins, or `end`, which carries
+the summary the model is sent in place of what it cut, or the shake summary when `self-compact` shook out old tool results), `turn.end`, `transcript.reset` (a fork or a rewind continued in
 a successor, or an undo or a rewind in place: drop what the tab shows, the history follows), `transcript.replayed` (the
 history a reset announced has all been sent: what follows is new, first, after a fork, the `system` notice that says it is one) and `commands` (the slash commands the session runs, `{name, description, source}`,
-sent once it has booted: what a client completes `/` from) and `prompt.set` (`{text}`: a prompt an undo or a
-rewind put back, for the client's prompt) and `jobs` (`{jobs: [{id, command, status, startedAt, exitCode?}], foreground: [{id, command}]}`, whole, whenever a job or a running shell call starts or ends). The types
+sent once it has booted: what a client completes `/` from) and `prompt.set` (`{text}`: a prompt an undo, a
+rewind, or a refused resume put back, for the client's prompt) and `jobs` (`{jobs: [{id, command, status, startedAt, exitCode?}], foreground: [{id, command}]}`, whole, whenever a job or a running shell call starts or ends). The types
 are `lykos/server/protocol.ts`; `crates/client/src/protocol.rs` mirrors them, and reads a type it
 does not know as `Unknown`.
 
@@ -110,9 +110,9 @@ does not know as `Unknown`.
 `starting`, `idle`, `running`, `waiting` (a request is open) or `closed`. `title` is the first
 prompt. `origin` is who started it: `tui`, or for a watched session its owner, `mcp` or `run`.
 
-`UsageData` (the `usage` event): `{model, effort, contextTokens, contextWindow, contextPercent, runUsd,
+`UsageData` (the `usage` event): `{model, effort, contextTokens, contextWindow, contextPercent, contextEstimated?, runUsd,
 todayUsd, cacheHitRatio, calls, tokens, cache, alerts, outcome}`, read from Engine and the ledger as the old
-TUI's HUD reads them (`deriveHud`). `tokens` is `{fresh, cacheRead, cacheWrite, output, reasoning}`;
+TUI's HUD reads them (`deriveHud`). `contextEstimated` is `true` right after a compaction when `contextTokens` and `contextPercent` come from Engine's `estimatedTokensAfter` (or a shake record's estimate) until the next measured turn. `tokens` is `{fresh, cacheRead, cacheWrite, output, reasoning}`;
 `cache` is the model in use's provider-backed reading, `{model, cachedTokens, writtenTokens, ageSeconds,
 pct, status}` or null; `alerts` is `[{id, severity, message, remedy}]`; `outcome` is `{value, source,
 verified}` or null, `verified` only for a verification command or a human. A client formats them and

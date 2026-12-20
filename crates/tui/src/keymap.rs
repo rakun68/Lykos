@@ -43,15 +43,15 @@ pub fn in_palette(group: &str) -> bool {
 pub const LEADER_DEFAULT: &str = "ctrl+x";
 
 /// Every action, in the order a key tries them: where two share a key, the first that applies wins (ctrl+c copies
-/// a selection, else clears the prompt, else exits).
+/// a selection, else interrupts a running turn, else clears the prompt, else exits).
 pub const DEFS: &[Def] = &[
     def("command.palette.show", "ctrl+p", "List available commands", "App"),
     def("help.show", "none", "Open help dialog", "App"),
     def("prompt.copy", "ctrl+c", "Copy the selection", "Prompt"),
     def("prompt.cut", "ctrl+x", "Cut the selection", "Prompt"),
+    def("session.interrupt", "escape,ctrl+c", "Interrupt current session", "Session"),
     def("prompt.clear", "ctrl+c", "Clear input field", "Prompt"),
     def("app.exit", "ctrl+c,ctrl+d", "Exit the application", "App"),
-    def("session.interrupt", "escape", "Interrupt current session", "Session"),
     def("permission.prompt.fullscreen", "ctrl+f", "Toggle the permission prompt full screen", "Permission"),
     def("session.page.up", "pageup,ctrl+alt+b", "Scroll messages up by one page", "Session"),
     def("session.page.down", "pagedown,ctrl+alt+f", "Scroll messages down by one page", "Session"),
@@ -156,14 +156,15 @@ pub const DEFS: &[Def] = &[
     def("variant.cycle", "ctrl+t", "Cycle thinking effort", "Agent"),
     def("variant.list", "none", "List thinking effort levels", "Agent"),
     def("agent.list", "<leader>a", "List specialists", "Agent"),
-    def("agent.cycle", "shift+tab", "Next specialist", "Agent"),
-    def("agent.cycle.reverse", "none", "Previous specialist", "Agent"),
+    def("agent.cycle", "f3", "Next specialist", "Agent"),
+    def("agent.cycle.reverse", "shift+f3", "Previous specialist", "Agent"),
     def("usage.show", "none", "View usage", "Agent"),
     def("mcp.list", "none", "List MCP servers", "Agent"),
     def("provider.connect", "none", "Connect a provider", "Agent"),
     // P5 #53: the old TUI's slash commands with no OpenCode action; each sends the command, and the session's
     // answer shows as its system lines. `/login` is `provider.connect`, `/specialist` is `agent.list`.
     def("lykos.mode", "none", "Show interaction mode", "Agent"),
+    def("lykos.mode.cycle", "shift+tab", "Cycle permission mode", "Agent"),
     def("lykos.permissions", "none", "Manage permissions", "Agent"),
     def("lykos.output_style", "none", "List output styles", "Agent"),
     def("lykos.codemode", "none", "Show Code Mode", "Agent"),
@@ -175,13 +176,14 @@ pub const DEFS: &[Def] = &[
     // `config/index.tsx` unbinds it where the platform cannot suspend; ctrl+z is then the prompt's undo.
     def("terminal.suspend", if cfg!(windows) { "none" } else { "ctrl+z" }, "Suspend terminal", "System"),
     def("terminal.title.toggle", "none", "Toggle terminal title", "System"),
+    def("terminal.notifications.toggle", "none", "Toggle notifications", "System"),
     def("prompt.queue", "<leader>return", "Queue prompt", "Prompt"),
     def("prompt.editor", "<leader>e", "Open external editor", "Prompt"),
     def("prompt.images.view", "<leader>i", "View image attachments", "Prompt"),
     def("prompt.stash", "none", "Stash prompt", "Prompt"),
     def("prompt.stash.pop", "none", "Pop stashed prompt", "Prompt"),
     def("prompt.stash.list", "none", "List stashed prompts", "Prompt"),
-    def("prompt.paste", "ctrl+v", "Paste what was cut or copied", "Prompt"),
+    def("prompt.paste", if cfg!(windows) { "ctrl+v,alt+v" } else { "ctrl+v" }, "Paste clipboard image or register", "Prompt"),
     def("prompt.history.previous", "ctrl+up", "Previous history item", "Prompt"),
     def("prompt.history.next", "ctrl+down", "Next history item", "Prompt"),
     def("prompt.history.search", "ctrl+r", "Search history", "Prompt"),
@@ -502,7 +504,7 @@ mod tests {
     #[test]
     fn keys_parse_as_events_match() {
         let k = Keymap::default();
-        assert_eq!(k.matches(&ev(KeyCode::Char('c'), KeyModifiers::CONTROL), false), ["prompt.copy", "prompt.clear", "app.exit"]);
+        assert_eq!(k.matches(&ev(KeyCode::Char('c'), KeyModifiers::CONTROL), false), ["prompt.copy", "session.interrupt", "prompt.clear", "app.exit"]);
         // A terminal sends ctrl+shift+a as an upper-case letter.
         assert_eq!(k.matches(&ev(KeyCode::Char('A'), KeyModifiers::CONTROL | KeyModifiers::SHIFT), false), ["input.select.line.home"]);
         assert_eq!(k.matches(&ev(KeyCode::Enter, KeyModifiers::NONE), true), ["prompt.queue"]);
@@ -527,7 +529,7 @@ mod tests {
         }));
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(problems.iter().any(|p| p.contains("unknown keybind nope.action")));
-        assert_eq!(k.matches(&ev(KeyCode::Char('c'), KeyModifiers::CONTROL), false), ["prompt.copy", "prompt.clear"], "exit unbound");
+        assert_eq!(k.matches(&ev(KeyCode::Char('c'), KeyModifiers::CONTROL), false), ["prompt.copy", "session.interrupt", "prompt.clear"], "exit unbound");
         assert_eq!(k.keys("app.exit"), "");
         assert_eq!(k.keys("input.undo"), "ctrl+z, alt+u");
         assert_eq!(k.keys("session.aside"), "ctrl+o j");

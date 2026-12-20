@@ -9,10 +9,10 @@
  */
 import { readFileSync } from "node:fs";
 import { createTwoFilesPatch } from "diff";
-import { folderOfPath, projectIdForCwd, TerminalApprovalGate, type ApprovalRequest } from "../gate/approval.js";
+import { projectIdForCwd, TerminalApprovalGate, type ApprovalRequest } from "../gate/approval.js";
 import { holdGitAnswers, resolveProject } from "../session/identity.js";
 import { alwaysOption, type InteractionMode } from "../gate/modes.js";
-import { resolveApprovalGate } from "../session/session.js";
+import { resolveApprovalGate, type ImageAttachment } from "../session/session.js";
 import type { ForkAt, InteractiveHandle, LaunchResult, LineSource, ResumePlan, ResumeRunner } from "../session/interactive.js";
 import { defaultLedgerPath } from "../ledger/ledger.js";
 import { TerminalAsk, type AskRequest } from "../tools/ask.js";
@@ -20,7 +20,7 @@ import { slashCandidates } from "../surface/commands.js";
 import type { AsideAnswer } from "../session/aside.js";
 import type { SessionOptions } from "../session/session-options.js";
 import { createEventUi } from "./event-ui.js";
-import { emitHistory, TranscriptEvents } from "./transcript-events.js";
+import { emitBranch, emitHistory } from "./transcript-events.js";
 import type { ProviderAddQuestion } from "../config/provider-add.js";
 import type { ResumePreflight } from "../session/resume-preflight.js";
 import type { EventData, JobLogResult, RequestData, SessionStatus } from "./protocol.js";
@@ -29,7 +29,7 @@ import type { JobRegistry } from "../tools/job-runner.js";
 /** What the server sends a session child. */
 export type ToChild =
   | { kind: "start"; params: ChildStartParams }
-  | { kind: "prompt"; text: string }
+  | { kind: "prompt"; text: string; images?: ImageAttachment[] }
   | { kind: "interrupt"; target?: "compaction" }
   | { kind: "answer"; requestId: string; answer: string }
   | { kind: "aside"; id: string; text: string }
@@ -43,7 +43,7 @@ export type ToChild =
 /** What a session child sends the server. */
 export type FromChild =
   | { kind: "event"; data: EventData }
-  | { kind: "status"; status: SessionStatus; ledgerSessionId?: string; model?: string }
+  | { kind: "status"; status: SessionStatus; ledgerSessionId?: string; model?: string; title?: string | null }
   | { kind: "aside"; id: string; answer?: string; model?: string; error?: string }
   | { kind: "options"; id: string; options?: SessionOptions; error?: string }
   | { kind: "job"; id: string; result?: unknown; error?: string }
@@ -70,8 +70,9 @@ class QueuedLines implements LineSource {
   readonly live = true;
   /** The client's input box sends whole prompts: a prompt ending in `\` (a Windows path) is sent, not held. */
   readonly whole = true;
-  private readonly lines: string[] = [];
+  private readonly lines: Array<{ text: string; images?: ImageAttachment[] }> = [];
   private readonly waiting: Array<(line: string | null) => void> = [];
+  private lastImages: ImageAttachment[] = [];
   private closed = false;
   /** The client closed the session: no successor reads from this source again. */
   private ended = false;
@@ -83,10 +84,20 @@ class QueuedLines implements LineSource {
     this.onPrefill(text);
   }
 
-  push(line: string): void {
+  push(line: string, images?: ImageAttachment[]): void {
     const w = this.waiting.shift();
-    if (w) w(line);
-    else this.lines.push(line);
+    if (w) {
+      this.lastImages = images !== undefined ? [...images] : [];
+      w(line);
+    } else {
+      this.lines.push(images !== undefined ? { text: line, images } : { text: line });
+    }
+  }
+
+  takeImages(): ImageAttachment[] {
+    const out = this.lastImages;
+    this.lastImages = [];
+    return out;
   }
 
   /** Set once the child can open requests: a secret is asked as a request the client masks. */
@@ -106,7 +117,11 @@ class QueuedLines implements LineSource {
   next(): Promise<string | null> {
     // Once the client closed the session, what it typed before is not run: not by this session, not by a successor.
     if (this.ended) return Promise.resolve(null);
-    if (this.lines.length > 0) return Promise.resolve(this.lines.shift()!);
+    if (this.lines.length > 0) {
+      const next = this.lines.shift()!;
+      this.lastImages = next.images !== undefined ? [...next.images] : [];
+      return Promise.resolve(next.text);
+    }
     if (this.closed) return Promise.resolve(null);
     return new Promise((resolve) => this.waiting.push(resolve));
   }
@@ -139,7 +154,7 @@ class QueuedLines implements LineSource {
 
 /** The approval decisions `TerminalApprovalGate` reads, per request shape; the gate's own prompt lists the same. */
 export function approvalOptions(
-  req: Pick<ApprovalRequest, "kind" | "detail" | "pathAsk" | "always">,
+  req: Pick<ApprovalRequest, "kind" | "detail" | "pathAsk" | "always" | "folder">,
 ): RequestData["options"] {
   if ((req.kind === "bash" && req.pathAsk !== undefined) || req.pathAsk?.protected) {
     return [
@@ -151,7 +166,9 @@ export function approvalOptions(
   return [
     { value: "y", label: "Allow once" },
     ...(always !== undefined ? [{ value: "a", label: always.label, note: always.note }] : []),
-    { value: "f", label: "Allow this folder", note: `This will allow every ${req.kind} in ${folderOfPath(req.detail)} for this project.` },
+    ...(req.folder !== undefined
+      ? [{ value: "f", label: "Allow this folder", note: `This will allow every ${req.kind} in ${req.folder} for this project.` }]
+      : []),
     { value: "n", label: "Deny" },
   ];
 }
@@ -223,10 +240,7 @@ export function watchJobs(jobs: JobRegistry, emit: (data: EventData) => void): v
 export function preflightEvents(pre: ResumePreflight, opts: { continued: boolean; endNotice?: string }, emit: (data: EventData) => void): void {
   if (pre.overall === "refuse") return;
   if (opts.continued) emit({ type: "transcript.reset" });
-  const events = new TranscriptEvents(emit);
-  for (const r of pre.branch?.records ?? []) events.record(r);
-  events.endTurn();
-  events.endInterrupted(pre.branch?.records ?? []);
+  emitBranch(pre.branch?.records ?? [], emit);
   if (!opts.continued) return;
   emit({ type: "transcript.replayed" });
   if (opts.endNotice !== undefined) emit({ type: "system", text: opts.endNotice });
@@ -262,7 +276,7 @@ export async function runSessionChild(
   receive((msg) => {
     switch (msg.kind) {
       case "prompt":
-        lines.push(msg.text);
+        lines.push(msg.text, msg.images);
         break;
       case "interrupt":
         handle?.interrupt(msg.target);
@@ -408,7 +422,13 @@ export async function runSessionChild(
         options = listOptions;
         ledgerSessionId = session.sessionId;
         releaseGit();
-        send({ kind: "status", status: "idle", ledgerSessionId: session.sessionId, model: opts.header.model });
+        send({
+          kind: "status",
+          status: "idle",
+          ledgerSessionId: session.sessionId,
+          model: opts.header.model,
+          ...(input.resume?.fork !== undefined ? { title: input.resume.fork.title ?? null } : {}),
+        });
         // The surface registered this session's skills and extension commands before it made the UI.
         emit({ type: "commands", commands: slashCandidates("/skill:").map((c) => ({ name: c.name, description: c.description, source: c.source })) });
         const ui = createEventUi(opts, session, { emit, status });

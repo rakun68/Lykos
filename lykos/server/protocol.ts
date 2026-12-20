@@ -182,9 +182,13 @@ export interface UsageData {
   contextTokens: number | null;
   contextWindow: number | null;
   contextPercent: number | null;
+  /** True when `contextTokens`/`contextPercent` is Engine's post-compaction estimate rather than provider-measured (CMP-6). */
+  contextEstimated?: boolean;
   /** The system prompt and tool schemas, estimated at 4 characters a token: what the context holds before a message. */
   headTokens: number | null;
   runUsd: number | null;
+  /** LIVE-7: true when `runUsd` mixes priced and unpriced calls (`+?`). */
+  runCostPartial?: boolean;
   todayUsd: number | null;
   cacheHitRatio: number | null;
   calls: number;
@@ -221,7 +225,7 @@ export interface RequestData {
 
 export type EventData =
   | { type: "session.status"; session: SessionSummary }
-  | { type: "message.user"; text: string }
+  | { type: "message.user"; text: string; promptId?: string }
   | { type: "message.followup"; text: string }
   | { type: "message.delta"; text: string; outputTokens?: number }
   /** A reply closed: the model that wrote it and how long its turn took, where the stream said. */
@@ -230,6 +234,7 @@ export type EventData =
   /** A thinking block closed, with how long it took where the stream marked its start. */
   | { type: "thinking.end"; durationMs?: number }
   | { type: "tool.start"; toolId: string; name: string; summary: string; args: unknown; parentId?: string }
+  | { type: "tool.update"; toolId: string; toolCount?: number }
   | { type: "tool.end"; toolId: string; name: string; ok: boolean; preview?: string; diff?: DiffData; parentId?: string; durationMs?: number }
   | { type: "turn.end" }
   /** A fork or a rewind continued in a successor: what the tab shows is replaced by the history that follows. */
@@ -239,6 +244,9 @@ export type EventData =
   | { type: "system"; text: string }
   /** A compaction was queued for turn end, dropped from that queue, began, or ended. An end carries the summary the model is sent in place of what it cut, or why it has none. */
   | { type: "compaction"; phase: "queued" | "dequeued" | "start" | "end"; aborted?: boolean; error?: string; summary?: string }
+  /** A transient provider failure entered or left retry backoff (LIVE-3 / GAP-15). */
+  | { type: "retry"; phase: "start"; attempt: number; maxAttempts: number; delayMs: number; reason: string }
+  | { type: "retry"; phase: "end"; attempt: number; success: boolean; error?: string }
   /** A slash command's answer: the TUI shows it in a popup (one line: a toast), out of the conversation. `/context` carries its parts. */
   | { type: "report"; command: string; text: string; context?: ContextBreakdown }
   | { type: "usage"; usage: UsageData }

@@ -74,7 +74,8 @@ describe("P10.9 D5 a registered slash command appears", () => {
     assert.ok(allCommands().some((c) => c.name === "/acme"));
     setExtensionCommands([]);
     assert.ok(!allCommands().some((c) => c.name === "/acme"));
-    assert.equal(parseInteractiveInput("/acme").kind, "prompt");
+    // GAP-19: an unregistered /word is an unknown command, never sent to the model.
+    assert.equal(parseInteractiveInput("/acme").kind, "unknown-command");
   });
 });
 

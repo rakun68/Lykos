@@ -5,7 +5,7 @@
 import { readLiveSnapshot, readTodayRollup } from "../ledger/live.js";
 import { contextTokens } from "../ledger/context-tokens.js";
 import type { ResolvedConfig } from "../config/types.js";
-import type { ParentContextSnapshot, RateLimitSnapshot, Snapshot } from "./types.js";
+import type { ParentContextSnapshot, RateLimitSnapshot, Snapshot, TodaySnapshot } from "./types.js";
 
 export interface CollectOptions {
   ledgerPath: string;
@@ -21,6 +21,8 @@ export interface CollectOptions {
   runOverride?: import("./types.js").RunSnapshot | null;
   /** T39: children for the delegates panel — watch supplies these. */
   children?: import("./types.js").ChildSessionView[];
+  /** LIVE-15: pre-read/cached TodaySnapshot so collect() does not hit disk on every usage event. */
+  todayOverride?: TodaySnapshot | null;
 }
 
 /** The subset of Claude Code's documented status-line stdin contract this needs. */
@@ -80,7 +82,20 @@ export function collect(opts: CollectOptions): Snapshot {
       : opts.sessionId
         ? readLiveSnapshot(opts.ledgerPath, opts.sessionId)
         : null;
-  const todayCache = readTodayRollup(opts.ledgerPath);
+  const today =
+    opts.todayOverride !== undefined
+      ? opts.todayOverride
+      : (() => {
+          const todayCache = readTodayRollup(opts.ledgerPath);
+          return todayCache
+            ? {
+                date: todayCache.date,
+                spentUsd: todayCache.spentUsd,
+                sessions: todayCache.sessions,
+                successes: todayCache.successes,
+              }
+            : null;
+        })();
 
   const delegateContextTokens = run?.lastCall
     ? contextTokens(run.lastCall.provider, run.lastCall.model)
@@ -89,14 +104,7 @@ export function collect(opts: CollectOptions): Snapshot {
   return {
     now,
     run,
-    today: todayCache
-      ? {
-          date: todayCache.date,
-          spentUsd: todayCache.spentUsd,
-          sessions: todayCache.sessions,
-          successes: todayCache.successes,
-        }
-      : null,
+    today,
     budget: {
       perRunUsd: opts.config.budget.per_run_usd,
       perDayUsd: opts.config.budget.per_day_usd,

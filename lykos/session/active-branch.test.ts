@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { activeBranch } from "./active-branch.js";
-import { earlierPrompts } from "./rewind.js";
+import { earlierPrompts, promptIndexById } from "./rewind.js";
 import { LiveTranscriptRecorder } from "./live-capture.js";
 import type { ResumePlan } from "./interactive.js";
 import { buildReplay, type TranscriptRecord } from "./replay.js";
@@ -23,8 +23,15 @@ function liveProcess(ledgerPath: string, sessionId: string) {
   return {
     recorder,
     /** A prompt answered in one turn. */
-    prompt(text: string, answer: string): void {
-      recorder.userMessage(text);
+    prompt(text: string, answer: string, id?: string): void {
+      recorder.userMessage(text, undefined, id !== undefined ? { id } : undefined);
+      emit({ type: "turn_start" });
+      emit({ type: "message_update", assistantMessageEvent: { type: "text_end", content: answer } });
+      emit({ type: "turn_end" });
+    },
+    /** An automatic background-job wake turn. */
+    automatic(text: string, answer: string): void {
+      recorder.userMessage(text, undefined, { automatic: true });
       emit({ type: "turn_start" });
       emit({ type: "message_update", assistantMessageEvent: { type: "text_end", content: answer } });
       emit({ type: "turn_end" });
@@ -143,7 +150,7 @@ describe("earlierPrompts", () => {
     p.prompt("two", "b");
 
     const offered = earlierPrompts(activeBranch(records(ledgerPath, "e1")));
-    assert.deepEqual(offered, [{ text: "two", turn: 0, checkpoint: "checkpoint-0" }], "a prompt that started no turn is not offered");
+    assert.deepEqual(offered, [{ id: "turn:0", text: "two", turn: 0, checkpoint: "checkpoint-0" }], "a prompt that started no turn is not offered");
   });
 
   it("leaves out a turn whose number a later process of a transcript from before T264 used again", () => {
@@ -162,6 +169,27 @@ describe("earlierPrompts", () => {
         ["three", 0],
       ],
     );
+  });
+
+  it("BFR-15: carries stored prompt ids and resolves duplicate prompts by id regardless of steers or job-wake turns", () => {
+    const ledgerPath = tempLedgerPath();
+    const p = liveProcess(ledgerPath, "e-bfr15");
+    p.prompt("continue", "a", "p_first");
+    p.recorder.steer("continue", "steer");
+    p.automatic("continue", "noted");
+    p.prompt("continue", "b", "p_second");
+
+    const points = earlierPrompts(activeBranch(records(ledgerPath, "e-bfr15")));
+    assert.deepEqual(
+      points.map((pt) => [pt.id, pt.text, pt.turn]),
+      [
+        ["p_first", "continue", 0],
+        ["p_second", "continue", 2],
+      ],
+    );
+    assert.equal(promptIndexById(points, "p_first"), 0);
+    assert.equal(promptIndexById(points, "p_second"), 1);
+    assert.equal(promptIndexById(points, "p_missing"), undefined);
   });
 });
 
@@ -190,6 +218,40 @@ describe("undo and redo on the active branch (P5 #42)", () => {
     p.recorder.rewind({ restore: "conversation", prompt: "first", to_turn: 0, undone_turns: [0, 0], undo: true });
     p.prompt("again", "two");
     assert.equal(pendingUndos(records(ledgerPath, "u2")), undefined);
+  });
+
+  it("BFR-16: automatic job-wake turns are not undo points and do not break a pending redo chain", async () => {
+    const { pendingUndos } = await import("./active-branch.js");
+    const ledgerPath = tempLedgerPath();
+    const p = liveProcess(ledgerPath, "u-auto");
+    p.prompt("first", "one");
+    p.automatic("job `j1` exited with code 0", "noted");
+    p.prompt("second", "two");
+
+    // 1. Automatic job-wake turns must not appear in earlierPrompts (matching live LiveRewind).
+    assert.deepEqual(
+      earlierPrompts(activeBranch(records(ledgerPath, "u-auto"))).map((pt) => [pt.text, pt.turn]),
+      [
+        ["first", 0],
+        ["second", 2],
+      ],
+    );
+
+    // 2. An undo followed by an automatic job-wake turn keeps the pending redo chain intact.
+    p.recorder.rewind({ restore: "conversation", prompt: "second", to_turn: 2, undone_turns: [2, 2], undo: true });
+    p.automatic("job `j2` exited with code 0", "also noted");
+    assert.deepEqual(pendingUndos(records(ledgerPath, "u-auto")), { count: 1 });
+
+    // 3. Redo still restores the branch from before the undo, matching live navigateTree.
+    p.recorder.redo({ undos: 1 });
+    assert.deepEqual(said(activeBranch(records(ledgerPath, "u-auto"))), [
+      "first",
+      "one",
+      "job `j1` exited with code 0",
+      "noted",
+      "second",
+      "two",
+    ]);
   });
 });
 

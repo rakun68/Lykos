@@ -150,9 +150,9 @@ describe("the help text cannot become a third registry", () => {
   });
 
   it("mentions every built-in a user can usefully type", () => {
-    // Aliases are exempt: /hotkeys, /quit and /name are second names for
+    // Aliases are exempt: /hotkeys, /quit, /name, /clear and /add-dir are second names for
     // commands the help already lists under their primary name.
-    const aliases = new Set(["/hotkeys", "/quit", "/name"]);
+    const aliases = new Set(["/hotkeys", "/quit", "/name", "/clear", "/add-dir"]);
     for (const c of BUILTIN_COMMANDS) {
       if (aliases.has(c.name)) continue;
       assert.ok(S0_HELP.includes(c.name), `${c.name} dispatches and completes but /help never mentions it`);

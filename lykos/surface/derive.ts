@@ -173,6 +173,7 @@ export function derive(s: Snapshot): ViewModel {
   return {
     cost: {
       runUsd: totals.costUsd,
+      ...(totals.costPartial ? { runCostPartial: true } : {}),
       todayUsd: s.today?.spentUsd ?? null,
       capRunUsd: s.budget.perRunUsd,
       capDayUsd: s.budget.perDayUsd,

@@ -6,6 +6,10 @@ import type { StandaloneSessionState } from "../session/session.js";
 import { resolveTheme } from "./theme/resolve.js";
 import { createAgentUi, parseInteractiveInput, piContextFraction, previewResult, runFromSessionState, type StreamEvent } from "./s0.js";
 import { contextSegment } from "./renderers/line.js";
+import { setEngineExtensionCommands } from "./commands.js";
+import { engineCommandsOf } from "./engine-commands.js";
+import { Ledger } from "../ledger/ledger.js";
+import { loadPriorSessionUsage } from "../session/interactive.js";
 
 function freshState(): StandaloneSessionState {
   return {
@@ -44,7 +48,7 @@ function freshState(): StandaloneSessionState {
 }
 
 describe("parseInteractiveInput", () => {
-  it("maps Engine-shaped commands to owned actions and leaves unknown /foo as a prompt", () => {
+  it("maps Engine-shaped commands to owned actions, catches unknown /word, and leaves paths as prompts", () => {
     assert.equal(parseInteractiveInput("").kind, "empty");
     assert.equal(parseInteractiveInput("/exit").kind, "exit");
     assert.equal(parseInteractiveInput("/quit").kind, "exit");
@@ -54,9 +58,29 @@ describe("parseInteractiveInput", () => {
     assert.equal(parseInteractiveInput("/specialist").kind, "specialist-list");
     assert.equal(parseInteractiveInput("/specialist budget").kind, "specialist-switch");
     assert.equal(parseInteractiveInput("/model").kind, "refuse-model");
+    assert.equal(parseInteractiveInput("/clear").kind, "refuse-model");
+    assert.deepEqual(parseInteractiveInput("/init"), { kind: "init", args: "" });
+    assert.deepEqual(parseInteractiveInput("/add-dir /tmp/extra"), { kind: "permissions", args: "dir add /tmp/extra" });
     assert.equal(parseInteractiveInput("hello").kind, "prompt");
-    const skill = parseInteractiveInput("/skill:review");
-    assert.equal(skill.kind, "prompt");
+    // GAP-19: an unknown /word is caught with closest matches; a path like /usr/bin stays a prompt.
+    const unknownSkill = parseInteractiveInput("/skill:review");
+    assert.equal(unknownSkill.kind, "unknown-command");
+    const typo = parseInteractiveInput("/modle");
+    assert.equal(typo.kind, "unknown-command");
+    if (typo.kind === "unknown-command") {
+      assert.equal(typo.command, "/modle");
+      assert.ok(typo.suggestions.includes("/model"), `expected /model suggestion: ${typo.suggestions.join(", ")}`);
+    }
+    // An engine prompt template is a known word: it goes to the engine as text, which expands it.
+    setEngineExtensionCommands(engineCommandsOf({ session: { promptTemplates: [{ name: "review-pr", description: "Review a PR" }] } }));
+    try {
+      assert.deepEqual(parseInteractiveInput("/review-pr 42"), { kind: "prompt", text: "/review-pr 42" });
+    } finally {
+      setEngineExtensionCommands([]);
+    }
+    assert.equal(parseInteractiveInput("/review-pr 42").kind, "unknown-command");
+    const pathPrompt = parseInteractiveInput("/usr/bin is on PATH");
+    assert.deepEqual(pathPrompt, { kind: "prompt", text: "/usr/bin is on PATH" });
     const bang = parseInteractiveInput("!ls");
     assert.equal(bang.kind, "bash");
     if (bang.kind === "bash") assert.equal(bang.sendToModel, true);
@@ -71,6 +95,8 @@ describe("parseInteractiveInput", () => {
   it("parses a client's message actions: the prompt's text, however many lines, and how many alike come after it", () => {
     assert.deepEqual(parseInteractiveInput("/__rewind 2 fix it\nand test"), { kind: "rewind-to", nth: 2, text: "fix it\nand test" });
     assert.deepEqual(parseInteractiveInput("/__fork 0 go"), { kind: "fork-at", nth: 0, text: "go" });
+    assert.deepEqual(parseInteractiveInput("/__rewind id:p_abc123"), { kind: "rewind-to", id: "p_abc123" });
+    assert.deepEqual(parseInteractiveInput("/__fork id:turn:2"), { kind: "fork-at", id: "turn:2" });
     assert.equal(parseInteractiveInput("/__fork go").kind, "prompt", "no count: not a message action");
   });
 
@@ -149,6 +175,57 @@ describe("createAgentUi — streaming and HUD", () => {
     assert.equal(run.totals.cacheRead, 9000);
     assert.equal(run.totals.cacheWrite, 500);
     assert.notEqual(run.totals.cacheRead, run.totals.input);
+  });
+
+  it("runFromSessionState includes priorUsage seeded from the ledger on resume (LIVE-5)", () => {
+    const state = freshState();
+    state.priorUsage = {
+      calls: 4,
+      costUsd: 0.25,
+      input: 1000,
+      output: 200,
+      cacheRead: 3000,
+      cacheWrite: 100,
+      reasoning: 50,
+    };
+    const run = runFromSessionState({ sessionId: "s", startedUtc: "2026-08-31T00:00:00Z", state });
+    assert.equal(run.totals.calls, 5);
+    assert.ok(run.totals.costUsd !== null && Math.abs(run.totals.costUsd - 0.26) < 1e-9, `expected 0.26, got ${run.totals.costUsd}`);
+    assert.equal(run.totals.input, 2000);
+    assert.equal(run.totals.output, 400);
+    assert.equal(run.totals.cacheRead, 12000);
+    assert.equal(run.totals.cacheWrite, 600);
+    assert.equal(run.totals.reasoning, 50);
+  });
+
+  it("a resumed session's unpriced earlier calls stay unknown, and a mixed history stays partial", () => {
+    const prior = { costUsd: 0, input: 10, output: 5, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
+    const unpriced = freshState();
+    unpriced.usage.calls = [];
+    unpriced.priorUsage = { ...prior, calls: 3, unpricedCalls: 3 };
+    assert.equal(runFromSessionState({ sessionId: "s", startedUtc: "2026-08-31T00:00:00Z", state: unpriced }).totals.costUsd, null, "$?, not $0");
+
+    const mixed = freshState();
+    mixed.usage.calls = [];
+    mixed.priorUsage = { ...prior, costUsd: 0.5, calls: 3, unpricedCalls: 1 };
+    const totals = runFromSessionState({ sessionId: "s", startedUtc: "2026-08-31T00:00:00Z", state: mixed }).totals;
+    assert.equal(totals.costUsd, 0.5);
+    assert.equal(totals.costPartial, true, "$0.50+?");
+  });
+
+  it("the resume query counts the earlier calls that have no price", () => {
+    const ledger = Ledger.open(":memory:");
+    ledger.db.prepare(`INSERT INTO sessions (id, started_utc, harness_commit, brief) VALUES ('s', '2026-08-31T00:00:00Z', 'x', 'b')`).run();
+    const call = ledger.db.prepare(
+      `INSERT INTO calls (id, session_id, hop, ts_utc, agent, provider, model, price_version, cost_usd) VALUES (?, 's', 0, '2026-08-31T00:00:00Z', 'worker', 'p', 'm', 'v1', ?)`,
+    );
+    call.run("c1", 0.5);
+    call.run("c2", null);
+    const prior = loadPriorSessionUsage(ledger, "s");
+    assert.equal(prior?.calls, 2);
+    assert.equal(prior?.unpricedCalls, 1);
+    assert.equal(prior?.costUsd, 0.5);
+    ledger.close();
   });
 
   it("previewResult unwraps Engine content text blocks instead of stringifying raw JSON", () => {

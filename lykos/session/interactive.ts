@@ -46,6 +46,7 @@
 // session with exact, scripted timing, with no network call and no real
 // terminal.
 
+import type { ExtensionUIContext } from "@lykos/coding-agent";
 import { sessionRoleModel } from "../config/roles.js";
 import { startContainment, type Containment } from "../containment/containment.js";
 import { collectPathRules } from "../gate/path-rules.js";
@@ -65,7 +66,7 @@ import {
 } from "../gate/modes.js";
 import { loadPermissions, rememberAllow, rememberMode, type PermissionsOptions } from "../gate/permissions.js";
 import { runPermissionsCommand } from "../gate/permissions-command.js";
-import { setSkillCommands, skillPrompt } from "../surface/commands.js";
+import { initPrompt, setSkillCommands, skillPrompt } from "../surface/commands.js";
 import { nestSessions, type SessionListRow } from "./listing.js";
 import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -114,6 +115,8 @@ import {
   startLiveCapture,
   subscribeStandaloneUsage,
   type BootedStandaloneSession,
+  type PriorSessionUsage,
+  type ImageAttachment,
   type StandaloneSessionState,
 } from "./session.js";
 import {
@@ -133,7 +136,7 @@ import { hookFailureNotice } from "../loop/hooks.js";
 import type { JobRegistry } from "../tools/job-runner.js";
 import type { JobWakeQueue } from "./job-wake.js";
 import type { LiveTranscriptRecorder, TranscriptRecorder } from "./live-capture.js";
-import { promptIndex, REWIND_RESTORES, rewindPointLabel, SUMMARIZE_NOTE_PROMPT, type EarlierPrompt, type LiveRewind, type PendingUndos, type RewindableSession, type RewindChoice, type RewindPoint } from "./rewind.js";
+import { promptIndex, promptIndexById, REWIND_RESTORES, rewindPointLabel, SUMMARIZE_NOTE_PROMPT, type EarlierPrompt, type LiveRewind, type PendingUndos, type RewindableSession, type RewindChoice, type RewindPoint } from "./rewind.js";
 import { EFFORT_LEVELS, parseInteractiveInput, S0_HELP, type AgentUi, type AgentUiOptions, type SystemPart } from "../surface/s0.js";
 import type { AsideAnswer } from "./aside.js";
 import { runInteractiveSurface } from "../surface/interactive-surface.js";
@@ -162,7 +165,7 @@ export interface InteractiveSession extends RewindableSession {
    */
   prompt(text: string, options?: { preflightResult?: (disposition: string) => void; images?: Array<{ type: "image"; mimeType: string; data: string }> }): Promise<void>;
   /** Engine resolves whether the line was handled or queued; this loop does not read it. */
-  steer(text: string): Promise<unknown>;
+  steer(text: string, images?: Array<{ type: "image"; mimeType: string; data: string }>): Promise<unknown>;
   abort(): Promise<void>;
   waitForIdle(): Promise<void>;
   getActiveToolNames(): string[];
@@ -186,13 +189,18 @@ export interface InteractiveSession extends RewindableSession {
   ): Promise<{ output: string; exitCode: number | undefined }>;
   getLastAssistantText?(): string | undefined;
   /** The model in use; its `thinkingLevelMap` names Engine's levels as the person sees them (`config/model-efforts.ts`). */
-  readonly model?: { provider: string; id: string; thinkingLevelMap?: ThinkingLevelMap } | undefined;
+  readonly model?: { provider: string; id: string; contextWindow?: number; thinkingLevelMap?: ThinkingLevelMap } | undefined;
   /** T-2026-09-02 item 6: Engine's reasoning-effort control. Absent on the fake session `interactive.test.ts` drives, which is why every caller is optional-chained. */
   readonly thinkingLevel?: string;
   setThinkingLevel?(level: string, options?: { persist?: boolean }): void;
   getAvailableThinkingLevels?(): string[];
   supportsThinking?(): boolean;
   getContextUsage?(): { tokens: number | null; contextWindow: number; percent: number | null } | undefined;
+  /** Engine's extension runner, when present: surfaces bind `notify` here so extension notices reach the user (CMP-8). */
+  readonly extensionRunner?: {
+    getUIContext(): ExtensionUIContext;
+    setUIContext(uiContext?: ExtensionUIContext, mode?: "tui" | "rpc" | "json" | "print"): void;
+  };
   /** Every configured tool with its schema: what `/context` sizes the tools from. */
   getAllTools?(): ContextTool[];
   /** The conversation so far: what `/context` sizes the messages from before Engine has a total. */
@@ -241,6 +249,8 @@ export interface LineSource {
    * source with no input box (readline), where the loop prints the text instead.
    */
   prefill?(text: string): void;
+  /** Clipboard images attached to the line most recently returned by `next()`. */
+  takeImages?(): ImageAttachment[];
 }
 
 /**
@@ -432,10 +442,13 @@ export interface RunInteractiveLoopOpts {
   /** T217: Drains a pending output-style-switch notice and style text to prepend to next turn. */
   takeOutputStyleNotice?: () => string | undefined;
   /**
-   * The images a typed prompt's `@path` mentions name, sent as image input with it, and what kept any from being
-   * attached, said to the person. Absent: mentions stay paths.
+   * The images a typed prompt's `@path` mentions or clipboard chips name, sent as image input with it, and what kept
+   * any from being attached, said to the person. When `refused` is set, the turn is refused and never sent to the model.
    */
-  attachImages?: (text: string) => Promise<{ images: Array<{ type: "image"; mimeType: string; data: string }>; problems: string[] }>;
+  attachImages?: (
+    text: string,
+    inline?: readonly ImageAttachment[],
+  ) => Promise<{ images: Array<{ type: "image"; mimeType: string; data: string }>; problems: string[]; refused?: string }>;
   /**
    * T131: the interaction mode, owned by whichever surface is driving. Both
    * the append-only and full-screen paths share this loop, and only one of
@@ -854,17 +867,23 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     return lines.join("\n");
   }
 
-  async function runBash(command: string, sendToModel: boolean): Promise<string | undefined> {
+  async function runBash(command: string, sendToModel: boolean): Promise<void> {
+    if (!command) return;
     if (!session.executeBash) {
       chrome("lykos: !cmd needs executeBash on the session (Engine AgentSession).");
-      return undefined;
+      return;
     }
     chrome(`$ ${command}`);
-    const result = await session.executeBash(command, (chunk) => chrome(chunk), {
-      excludeFromContext: !sendToModel,
-    });
-    if (result.output) chrome(result.output);
-    return sendToModel ? `$ ${command}\n${result.output}` : undefined;
+    let streamed = false;
+    const result = await session.executeBash(
+      command,
+      (chunk) => {
+        streamed = true;
+        chrome(chunk);
+      },
+      { excludeFromContext: !sendToModel },
+    );
+    if (!streamed && result.output) chrome(result.output);
   }
 
   /** T263: the picker on the line source, for a surface with no overlay. Empty or unknown input cancels. */
@@ -915,9 +934,9 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
       compacting = false;
     }
     if (compactionAborted) return;
-    const made = asked.method !== undefined ? opts.compactionRecords?.().slice(seen) : undefined;
+    const made = opts.compactionRecords?.().slice(seen);
     const last = made?.[made.length - 1];
-    if (last !== undefined) {
+    if (asked.method !== undefined && last !== undefined) {
       const figures =
         last.tokens_before !== null && last.tokens_after !== null
           ? `, about ${last.tokens_before} to ${last.tokens_after} tokens (an estimate)`
@@ -927,13 +946,55 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           ? `compacted by ${last.method ?? asked.method}${figures}`
           : `lykos: /compact ${asked.method} did not compact (${last.result}${last.error !== undefined ? `: ${last.error}` : ""})`,
       );
+    } else if (last?.method === "shake" && last.result === "ok") {
+      // CMP-7: a plain `/compact` that ended in a shake succeeded by cancelling Engine's compaction;
+      // do not report Engine's cancellation as an error.
     } else if (failure !== undefined) {
       report(`lykos: compact: ${failure.message}`);
     }
+    // CMP-5: refresh the HUD immediately after manual `/compact` on surfaces that do not emit usage on `compaction_end`.
+    if (ui) ui.writeHud(state, session.sessionId);
+  }
+
+  /**
+   * P24 T319 (D16) / BFR-11: with running background jobs, ask once, stop them (recorded stopped), then proceed.
+   * Uses `lineSource.ask` when available (TUI question dialog), falling back to a `(y/N)` line prompt.
+   */
+  async function confirmStopRunningJobs(action: string, say: (text: string) => void): Promise<boolean> {
+    if (opts.jobs === undefined) return true;
+    const running = opts.jobs.list().filter((j) => j.status === "running");
+    if (running.length === 0) return true;
+    const question = `Stop ${running.length} running job${running.length === 1 ? "" : "s"} and ${action}?`;
+    let answer: string | null;
+    if (lineSource.ask !== undefined) {
+      answer = await lineSource.ask({
+        title: question,
+        detail: running.map((j) => `${j.id}: ${j.command}`).join("\n"),
+        options: [
+          { value: "y", label: `Stop jobs and ${action}` },
+          { value: "n", label: "Cancel" },
+        ],
+      });
+    } else {
+      chrome(`${question} (y/N)`);
+      answer = await nextLine();
+      consumeLine();
+    }
+    if (!/^y(es)?$/i.test((answer ?? "").trim())) {
+      say(`${action} cancelled; nothing was changed`);
+      return false;
+    }
+    // A job that did not exit can still write the files a revert restores: nothing is restored under it.
+    const { notStopped } = await opts.jobs.stopAll();
+    if (notStopped.length > 0) {
+      say(`${action} cancelled; nothing was changed: ${notStopped.map((j) => `${j.id} (${j.command})`).join(", ")} did not stop`);
+      return false;
+    }
+    return true;
   }
 
   async function handleOwned(
-    parsed: Exclude<ReturnType<typeof parseInteractiveInput>, { kind: "prompt" } | { kind: "empty" } | { kind: "continue" }>,
+    parsed: Exclude<ReturnType<typeof parseInteractiveInput>, { kind: "prompt" } | { kind: "empty" } | { kind: "continue" } | { kind: "init" }>,
   ): Promise<"exit" | "ok"> {
     // P5 #58: a command's answer goes where the surface shows answers; the line surface keeps it in the transcript.
     const say = (text: string, parts?: readonly SystemPart[]): void => {
@@ -948,6 +1009,11 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     switch (parsed.kind) {
       case "exit":
         return "exit";
+      case "unknown-command": {
+        const hint = parsed.suggestions.length > 0 ? ` — did you mean ${parsed.suggestions.join(", ")}?` : "";
+        chrome(`Unknown command ${parsed.command}${hint}`);
+        return "ok";
+      }
       case "help":
         say(S0_HELP);
         return "ok";
@@ -981,6 +1047,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           say("lykos: /fork cannot run while a turn is in flight");
           return "ok";
         }
+        if (!(await confirmStopRunningJobs("fork", say))) return "ok";
         forkRequested = true;
         endNotice = "leaving this session and continuing in a fork of it — this one is kept as it is";
         sayForking(endNotice);
@@ -991,12 +1058,13 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           return "ok";
         }
         const points = opts.rewind?.points() ?? [];
-        const index = promptIndex(points, parsed.text, parsed.nth);
+        const index = "id" in parsed ? promptIndexById(points, parsed.id) : promptIndex(points, parsed.text, parsed.nth);
         const point = index === undefined ? undefined : points[index];
         if (point?.turn === undefined) {
           say("lykos: that prompt is not in this session's conversation; nothing was changed");
           return "ok";
         }
+        if (!(await confirmStopRunningJobs("fork", say))) return "ok";
         forkRequested = true;
         forkAt = { turn: point.turn, inputText: point.text };
         endNotice = "leaving this session and continuing in a fork of it from before that prompt — this one is kept as it is";
@@ -1089,25 +1157,13 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           say("lykos: nothing to rewind yet — no prompt has been sent in this session");
           return "ok";
         }
-        // P24 T319 (D16): with running jobs, ask once, stop them (recorded cancelled), then restore.
-        if (opts.jobs !== undefined) {
-          const running = opts.jobs.list().filter((j) => j.status === "running");
-          if (running.length > 0) {
-            chrome(`Stop ${running.length} running job${running.length === 1 ? "" : "s"} and rewind? (y/N)`);
-            const answer = ((await nextLine()) ?? "").trim();
-            consumeLine();
-            if (!/^y(es)?$/i.test(answer)) {
-              say("rewind cancelled; nothing was changed");
-              return "ok";
-            }
-            await opts.jobs.stopAll();
-          }
-        }
+        // The target first: cancelling the picker must leave the jobs running.
         const choice = await (opts.pickRewind ?? pickOnLines)(points);
         if (choice === undefined) {
           say("rewind cancelled; nothing was changed");
           return "ok";
         }
+        if (!(await confirmStopRunningJobs("rewind", say))) return "ok";
         const report = await opts.rewind.rewind(session, choice.index, choice.restore, opts.recorder, choice.note);
         if (report.ok && report.rebuild !== true && choice.restore !== "code") ui?.conversationReplaced?.();
         say(report.lines.join("\n"));
@@ -1128,11 +1184,13 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           say("lykos: revert cannot run while a turn is in flight");
           return "ok";
         }
-        const index = promptIndex(opts.rewind.points(), parsed.text, parsed.nth);
+        const points = opts.rewind.points();
+        const index = "id" in parsed ? promptIndexById(points, parsed.id) : promptIndex(points, parsed.text, parsed.nth);
         if (index === undefined) {
           say("lykos: that prompt is not in this session's conversation; nothing was changed");
           return "ok";
         }
+        if (!(await confirmStopRunningJobs("revert", say))) return "ok";
         const report = await opts.rewind.rewind(session, index, "both", opts.recorder);
         if (report.ok && report.rebuild !== true) ui?.conversationReplaced?.();
         say(report.lines.join("\n"));
@@ -1154,6 +1212,8 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           say(`lykos: /${parsed.kind} cannot run while a turn is in flight`);
           return "ok";
         }
+        const hasWork = parsed.kind === "undo" ? opts.rewind.points().length > 0 : opts.rewind.canRedo();
+        if (hasWork && !(await confirmStopRunningJobs(parsed.kind, say))) return "ok";
         const report =
           parsed.kind === "undo" ? await opts.rewind.undo(session, opts.recorder) : await opts.rewind.redo(session, opts.recorder);
         if (report.ok && report.rebuild !== true) ui?.conversationReplaced?.();
@@ -1458,22 +1518,33 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
       if (outputStyleNotice !== undefined) heldNotices.outputStyle = outputStyleNotice;
       return false;
     }
+    const inline = turnOpts?.automatic === true ? [] : (lineSource.takeImages?.() ?? []);
+    const attached = turnOpts?.automatic === true || opts.attachImages === undefined ? undefined : await opts.attachImages(rawText, inline);
+    for (const problem of attached?.problems ?? []) chrome(`lykos: ${problem}`);
+    if (attached?.refused !== undefined) {
+      if (specialistNotice !== undefined) heldNotices.specialist = specialistNotice;
+      if (modeNotice !== undefined) heldNotices.mode = modeNotice;
+      if (outputStyleNotice !== undefined) heldNotices.outputStyle = outputStyleNotice;
+      chrome(`lykos: ${attached.refused}`);
+      return false;
+    }
     delete heldNotices.specialist;
     delete heldNotices.mode;
     delete heldNotices.outputStyle;
-    ui?.writeUser(text, rawText);
+    // T263 / BFR-15: register the prompt as typed (with a stable id) so rewind/fork can target it reliably.
+    const promptId = turnOpts?.automatic === true ? undefined : (opts.rewind?.promptSent(session, rawText) ?? `p_${randomUUID().slice(0, 12)}`);
+    ui?.writeUser(text, rawText, promptId);
     // T53: recorded after the budget guard, because a blocked turn is not a
     // turn — nothing was sent, and a transcript that claimed otherwise would
     // replay a prompt the model never saw.
-    opts.recorder?.userMessage(text, rawText, turnOpts?.automatic === true ? { automatic: true } : undefined);
-    // T263: the prompt as typed, so a rewind can put it back in the input box.
-    if (turnOpts?.automatic !== true) opts.rewind?.promptSent(session, rawText);
+    opts.recorder?.userMessage(text, rawText, {
+      ...(turnOpts?.automatic === true ? { automatic: true } : {}),
+      ...(promptId !== undefined ? { id: promptId } : {}),
+    });
     turnRunning = true;
     // Engine's `prompt()` resolves when the run settles, tools and retries included. Awaiting it here would hold
     // every line typed meanwhile until the turn ended, so a steer would run as a turn of its own: the loop waits
     // only for the run to start, and the steering race below runs while it works.
-    const attached = turnOpts?.automatic === true || opts.attachImages === undefined ? undefined : await opts.attachImages(rawText);
-    for (const problem of attached?.problems ?? []) chrome(`lykos: ${problem}`);
     let markStarted!: () => void;
     const started = new Promise<void>((resolve) => (markStarted = resolve));
     const run = session.prompt(text, {
@@ -1602,7 +1673,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         runState = "done";
         break;
       }
-      if (parsed.kind !== "prompt" && parsed.kind !== "followup" && parsed.kind !== "bash" && parsed.kind !== "skill") {
+      if (parsed.kind !== "prompt" && parsed.kind !== "followup" && parsed.kind !== "bash" && parsed.kind !== "skill" && parsed.kind !== "init") {
         const owned = await handleOwned(parsed);
         if (owned === "exit") {
           runState = "done";
@@ -1612,14 +1683,17 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
       }
 
       if (parsed.kind === "bash") {
-        promptText = await runBash(parsed.command, parsed.sendToModel);
-        if (promptText === undefined) continue;
+        await runBash(parsed.command, parsed.sendToModel);
+        continue;
       } else if (parsed.kind === "skill") {
         // T131: `/handoff` becomes an instruction to read and follow the
         // skill. Before this, the literal text `/skill:review` was posted to
         // the model as prose and nothing loaded the skill at all.
         promptText = skillPrompt(parsed.skill, parsed.args);
         chrome(`skill: ${parsed.skill}`);
+      } else if (parsed.kind === "init") {
+        promptText = initPrompt(parsed.args);
+        chrome("lykos: /init — inspecting project to create or update AGENTS.md");
       } else if (parsed.kind === "followup") {
         promptText = parsed.text;
         if (!promptText) {
@@ -1675,14 +1749,14 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           state.humanInterventions += 1;
           continue;
         }
-        if (mid.kind !== "prompt" && mid.kind !== "bash" && mid.kind !== "continue") {
+        if (mid.kind !== "prompt" && mid.kind !== "bash" && mid.kind !== "continue" && mid.kind !== "init") {
           if ((await handleOwned(mid)) === "exit") {
             endRequested = true;
             break;
           }
           continue;
         }
-        const steerText = mid.kind === "prompt" ? mid.text : raced.line.trim();
+        const steerText = mid.kind === "prompt" ? mid.text : mid.kind === "init" ? initPrompt(mid.args) : raced.line.trim();
         if (steerText.length === 0) continue;
         // T34.3: a line arriving while the turn is running is a steer, not a
         // new prompt — but it was never shown anywhere before this, which
@@ -1691,8 +1765,16 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         // chronological scrollback places it right where it happened, next
         // to whatever tool/thinking block the running turn produces next,
         // rather than as a disconnected new conversation entry.
+        // A clipboard image pasted with a steer goes with it, as with a prompt.
+        const inline = lineSource.takeImages?.() ?? [];
+        const attached = inline.length > 0 && opts.attachImages !== undefined ? await opts.attachImages(steerText, inline) : undefined;
+        for (const problem of attached?.problems ?? []) chrome(`lykos: ${problem}`);
+        if (attached?.refused !== undefined) {
+          chrome(`lykos: ${attached.refused}`);
+          continue;
+        }
         ui?.writeUser(steerText);
-        await session.steer(steerText);
+        await session.steer(steerText, attached !== undefined && attached.images.length > 0 ? attached.images : undefined);
         opts.recorder?.steer(steerText, "steer");
         state.humanInterventions += 1;
       }
@@ -1873,7 +1955,7 @@ export interface ResumePlan {
    * `sessionId` is the fork's own, minted with the plan: a session continuing a plan boots with
    * `fork?.sessionId ?? fromSessionId`.
    */
-  fork?: { sessionId: string; turn?: number; records: readonly TranscriptRecord[] };
+  fork?: { sessionId: string; turn?: number; records: readonly TranscriptRecord[]; title?: string };
   /**
    * T264: the turn this process starts at, one past the highest in the transcript it continues, so a turn
    * number names one turn across the session's processes. Absent, it starts at 0, as before T264.
@@ -2367,6 +2449,49 @@ function interactiveIngestOpts(opts: InteractiveIngestInput): IngestOpts {
 }
 
 /**
+ * LIVE-5: reads a resumed session's earlier call totals from the ledger once at boot,
+ * so live session cost, tokens and call counts continue where the earlier process left off.
+ */
+export function loadPriorSessionUsage(ledger: Ledger, sessionId: string): PriorSessionUsage | undefined {
+  const row = ledger.db
+    .prepare(
+      `SELECT COUNT(*) AS calls,
+              COALESCE(SUM(cost_usd), 0) AS cost_usd,
+              COALESCE(SUM(CASE WHEN cost_usd IS NULL THEN 1 ELSE 0 END), 0) AS unpriced_calls,
+              COALESCE(SUM(input_tokens), 0) AS input_tokens,
+              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+              COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+              COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens
+         FROM calls
+        WHERE session_id = ?`,
+    )
+    .get(sessionId) as
+    | {
+        calls: number;
+        cost_usd: number;
+        unpriced_calls: number;
+        input_tokens: number;
+        output_tokens: number;
+        cache_read_tokens: number;
+        cache_write_tokens: number;
+        reasoning_tokens: number;
+      }
+    | undefined;
+  if (!row || row.calls <= 0) return undefined;
+  return {
+    calls: row.calls,
+    costUsd: row.cost_usd,
+    unpricedCalls: row.unpriced_calls,
+    input: row.input_tokens,
+    output: row.output_tokens,
+    cacheRead: row.cache_read_tokens,
+    cacheWrite: row.cache_write_tokens,
+    reasoning: row.reasoning_tokens,
+  };
+}
+
+/**
  * T238: the interactive session's row, written once capture has started and before anything runs, so a
  * session killed before its ingest is a row that can be found and resumed.
  */
@@ -2404,6 +2529,12 @@ export async function writeInteractiveBootRow(
       own: opts.session.sessionId,
       ...(ingestOpts.liveTranscript !== undefined ? { ownTranscript: ingestOpts.liveTranscript } : {}),
     });
+    // LIVE-5: a resumed session's totals include its earlier calls from the ledger (read once at boot).
+    // A fork starts its own totals at zero.
+    if (opts.resume !== undefined && opts.resume.fork === undefined) {
+      const prior = loadPriorSessionUsage(ledger, opts.session.sessionId);
+      if (prior !== undefined) opts.state.priorUsage = prior;
+    }
     const sessionId = opts.session.sessionId;
     opts.state.onCall = (call) => appendCallJournal(opts.ledgerPath, sessionId, call);
   } finally {
