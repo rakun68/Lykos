@@ -506,8 +506,7 @@ export class EngineServer {
         // A live session ends first, as OpenCode's delete of an open session does; its row is then archived.
         for (const s of [...this.sessions.values()]) {
           if (s.summary.ledgerSessionId !== id) continue;
-          this.toChild(s, { kind: "close" });
-          await s.exited;
+          await this.closeChild(s);
         }
         archiveHistorySession(ledgerPath, id);
         return { ok: true };
@@ -527,8 +526,7 @@ export class EngineServer {
         // The target is checked before the session closes: a typo or an untrusted directory leaves it running.
         if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${cwd} is not a directory`);
         const trustSource = await this.trustOf(cwd, params.trust === true);
-        this.toChild(s, { kind: "close" });
-        await s.exited;
+        await this.closeChild(s);
         return this.start({ cwd, resume: id, model: s.summary.model, origin: s.summary.origin }, s.ledgerPath, trustSource);
       }
       case "worktree.list": {
@@ -856,6 +854,14 @@ export class EngineServer {
     return reply;
   }
 
+  /** Asks a session child to close and waits for it; one that has not exited after the grace period is killed. */
+  private async closeChild(s: LiveSession): Promise<void> {
+    this.toChild(s, { kind: "close" });
+    const timer = setTimeout(() => s.child.kill(), CHILD_EXIT_GRACE_MS);
+    await s.exited;
+    clearTimeout(timer);
+  }
+
   private toChild(s: LiveSession, msg: ToChild): void {
     // A child that is still starting takes nothing yet: what it is sent waits until it is ready. A close sent
     // meanwhile drops what would ask a model: the prompts and side questions sent before it are not run once the
@@ -1058,12 +1064,7 @@ export class EngineServer {
         setTimeout(() => socket.destroy(), 1000).unref();
       }
       await closed;
-      const exits = [...this.sessions.values()].map((s) => {
-        this.toChild(s, { kind: "close" });
-        const timer = setTimeout(() => s.child.kill(), CHILD_EXIT_GRACE_MS);
-        return s.exited.then(() => clearTimeout(timer));
-      });
-      await Promise.all(exits);
+      await Promise.all([...this.sessions.values()].map((s) => this.closeChild(s)));
       this.log("stopped");
       await new Promise<void>((resolve) => (this.logStream ? this.logStream.end(() => resolve()) : resolve()));
       this.opts.onExit?.(reason);
