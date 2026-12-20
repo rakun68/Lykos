@@ -187,8 +187,10 @@ class FakeSession implements InteractiveSession {
     await this.waitForIdle();
   }
 
-  async steer(text: string): Promise<void> {
+  steerImages: Array<unknown[] | undefined> = [];
+  async steer(text: string, images?: unknown[]): Promise<void> {
     this.steerCalls.push(text);
+    this.steerImages.push(images);
     this.steerSignal.resolve();
     this.steerSignal = defer();
   }
@@ -1783,6 +1785,12 @@ describe("runInteractiveLoop (BUG-3: !cmd and !!cmd bash execution)", () => {
       await session.waitForPromptCall();
       assert.deepEqual(session.promptCalls, ["[Image 1] describe this"]);
       assert.deepEqual(session.promptImages[0], [{ type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" }]);
+      // Pasted while the turn runs, the image goes with the steer.
+      nextImages = [{ path: "clipboard image 2", mimeType: "image/png", data: "AAAA" }];
+      lineSource.push("[Image 2] and this one");
+      await session.waitForSteerCall();
+      assert.deepEqual(session.steerCalls, ["[Image 2] and this one"]);
+      assert.deepEqual(session.steerImages[0], [{ type: "image", mimeType: "image/png", data: "AAAA" }]);
       session.resolveIdle();
 
       await lineSource.onWaiting();

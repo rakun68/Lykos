@@ -167,7 +167,7 @@ export interface InteractiveSession extends RewindableSession {
    */
   prompt(text: string, options?: { preflightResult?: (disposition: string) => void; images?: Array<{ type: "image"; mimeType: string; data: string }> }): Promise<void>;
   /** Engine resolves whether the line was handled or queued; this loop does not read it. */
-  steer(text: string): Promise<unknown>;
+  steer(text: string, images?: Array<{ type: "image"; mimeType: string; data: string }>): Promise<unknown>;
   abort(): Promise<void>;
   waitForIdle(): Promise<void>;
   getActiveToolNames(): string[];
@@ -988,7 +988,12 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
       say(`${action} cancelled; nothing was changed`);
       return false;
     }
-    await opts.jobs.stopAll();
+    // A job that did not exit can still write the files a revert restores: nothing is restored under it.
+    const { notStopped } = await opts.jobs.stopAll();
+    if (notStopped.length > 0) {
+      say(`${action} cancelled; nothing was changed: ${notStopped.map((j) => `${j.id} (${j.command})`).join(", ")} did not stop`);
+      return false;
+    }
     return true;
   }
 
@@ -1156,12 +1161,13 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           say("lykos: nothing to rewind yet — no prompt has been sent in this session");
           return "ok";
         }
-        if (!(await confirmStopRunningJobs("rewind", say))) return "ok";
+        // The target first: cancelling the picker must leave the jobs running.
         const choice = await (opts.pickRewind ?? pickOnLines)(points);
         if (choice === undefined) {
           say("rewind cancelled; nothing was changed");
           return "ok";
         }
+        if (!(await confirmStopRunningJobs("rewind", say))) return "ok";
         const report = await opts.rewind.rewind(session, choice.index, choice.restore, opts.recorder, choice.note);
         if (report.ok && report.rebuild !== true && choice.restore !== "code") ui?.conversationReplaced?.();
         say(report.lines.join("\n"));
@@ -1767,8 +1773,16 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         // chronological scrollback places it right where it happened, next
         // to whatever tool/thinking block the running turn produces next,
         // rather than as a disconnected new conversation entry.
+        // A clipboard image pasted with a steer goes with it, as with a prompt.
+        const inline = lineSource.takeImages?.() ?? [];
+        const attached = inline.length > 0 && opts.attachImages !== undefined ? await opts.attachImages(steerText, inline) : undefined;
+        for (const problem of attached?.problems ?? []) chrome(`lykos: ${problem}`);
+        if (attached?.refused !== undefined) {
+          chrome(`lykos: ${attached.refused}`);
+          continue;
+        }
         ui?.writeUser(steerText);
-        await session.steer(steerText);
+        await session.steer(steerText, attached !== undefined && attached.images.length > 0 ? attached.images : undefined);
         opts.recorder?.steer(steerText, "steer");
         state.humanInterventions += 1;
       }
@@ -2458,6 +2472,7 @@ export function loadPriorSessionUsage(ledger: Ledger, sessionId: string, now = n
     .prepare(
       `SELECT COUNT(*) AS calls,
               COALESCE(SUM(cost_usd), 0) AS cost_usd,
+              COALESCE(SUM(CASE WHEN cost_usd IS NULL THEN 1 ELSE 0 END), 0) AS unpriced_calls,
               COALESCE(SUM(input_tokens), 0) AS input_tokens,
               COALESCE(SUM(output_tokens), 0) AS output_tokens,
               COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
@@ -2470,6 +2485,7 @@ export function loadPriorSessionUsage(ledger: Ledger, sessionId: string, now = n
     | {
         calls: number;
         cost_usd: number;
+        unpriced_calls: number;
         input_tokens: number;
         output_tokens: number;
         cache_read_tokens: number;
@@ -2498,6 +2514,7 @@ export function loadPriorSessionUsage(ledger: Ledger, sessionId: string, now = n
   return {
     calls: row.calls,
     costUsd: row.cost_usd,
+    unpricedCalls: row.unpriced_calls,
     input: row.input_tokens,
     output: row.output_tokens,
     cacheRead: row.cache_read_tokens,

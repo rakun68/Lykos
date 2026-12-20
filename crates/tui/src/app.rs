@@ -388,6 +388,11 @@ pub struct App {
     pub queue_owner: Option<String>,
     /// Undone prompts a background tab sent back (P5 #42): they reach the box when that tab is shown.
     drafts: BTreeMap<String, String>,
+    /// The session and draft a clipboard read was asked for: an image that comes back after the draft was sent or
+    /// the tab changed is not attached to whatever prompt is there now.
+    paste_for: Option<(Option<String>, u64)>,
+    /// Counts sent drafts, so a draft can be told apart from the next one in the same session.
+    draft_gen: u64,
     /// Tabs opened on an existing session (reopened, watched, moved): the next session's picks are not theirs.
     existing: BTreeSet<String>,
     /// Sessions that have run (been idle, running or waiting): one that ends while it starts again, as a fork or a
@@ -623,6 +628,8 @@ impl App {
             queue_images: Vec::new(),
             queue_owner: None,
             drafts: BTreeMap::new(),
+            paste_for: None,
+            draft_gen: 0,
             existing: BTreeSet::new(),
             ran: BTreeSet::new(),
             link: Link::Connecting,
@@ -2964,6 +2971,12 @@ impl App {
 
     /// Attaches an image read from the system clipboard on `prompt.paste`, or falls back to the kill register.
     pub fn on_clipboard_image(&mut self, img: Option<ClipboardImage>) -> Vec<Action> {
+        if self.paste_for != Some((self.session.clone(), self.draft_gen)) {
+            if img.is_some() {
+                self.toast(ToastKind::Info, "Image not attached: the prompt it was pasted into was sent or left".into());
+            }
+            return Vec::new();
+        }
         if let Some(img) = img {
             self.editor.attach_pasted_image(&img.mime_type, img.data, img.bytes);
             return self.refresh_menu();
@@ -3436,7 +3449,10 @@ impl App {
             "prompt.stash.pop" => return Some(self.run_local(Local::StashPop)),
             "prompt.stash.list" => return Some(self.run_local(Local::StashList)),
             // Read an image from the system clipboard off the UI thread; falls back to the kill register if none.
-            "prompt.paste" => return Some(vec![Action::PasteImage]),
+            "prompt.paste" => {
+                self.paste_for = Some((self.session.clone(), self.draft_gen));
+                return Some(vec![Action::PasteImage]);
+            }
             // The old TUI's history keys: from anywhere in the prompt.
             "prompt.history.previous" => self.recall(-1),
             "prompt.history.next" => self.recall(1),
@@ -4349,7 +4365,8 @@ impl App {
             self.cancelling_compaction = Some(id.clone());
             self.armed = None;
             self.exit_armed = None;
-            return Some(vec![Action::Interrupt { session: id }]);
+            // The compaction's own cancel, as Esc sends it: it never stops the turn, and a failure clears the flag.
+            return Some(vec![Action::CancelCompaction { session: id }]);
         }
         if !matches!(self.status(), Some(SessionStatus::Running | SessionStatus::Waiting)) {
             return None;
@@ -4454,6 +4471,7 @@ impl App {
 
     /// Enter: a command of the prompt's own runs; otherwise the prompt goes now, steering a running turn.
     fn submit(&mut self) -> Vec<Action> {
+        self.draft_gen += 1;
         let typed = self.editor.expanded();
         let trimmed = typed.trim();
         if let Some(local) = menu::local(trimmed).filter(|l| *l != Local::Btw).or_else(|| menu::bare(trimmed)) {
@@ -6832,6 +6850,23 @@ two
     }
 
     #[test]
+    fn ctrl_c_on_a_compaction_sends_its_cancel_and_can_resend_it_after_a_failure() {
+        let mut app = idle();
+        app.on_event(&Event {
+            event: "e".into(),
+            session: "s1".into(),
+            seq: 2,
+            from: None,
+            data: EventData::Compaction { phase: "start".into(), aborted: false, error: None, summary: None },
+        });
+        let cancel = vec![Action::CancelCompaction { session: "s1".into() }];
+        assert_eq!(press(&mut app, ctrl('c')), cancel, "the compaction's cancel, never a turn interrupt");
+        assert_eq!(press(&mut app, ctrl('c')), vec![], "sent once");
+        app.cancel_failed("s1", "connection lost".into());
+        assert_eq!(press(&mut app, ctrl('c')), cancel, "a failed cancel can be sent again");
+    }
+
+    #[test]
     fn ctrl_c_interrupts_running_turn_before_clearing_or_quitting() {
         let mut app = idle();
         status(&mut app, 2, SessionStatus::Running);
@@ -6983,6 +7018,7 @@ two
         );
         // When the clipboard holds no image, fall back to the kill register if non-empty.
         app.editor.register = "killed".into();
+        assert_eq!(press(&mut app, ctrl('v')), vec![Action::PasteImage]);
         app.on_clipboard_image(None);
         assert_eq!(app.editor.text(), "killed");
     }
@@ -7101,6 +7137,19 @@ two
         assert_eq!(app.store.sessions["s1"].items.last(), Some(&Item::Recap("Building the todo panel.".into())));
         app.on_recap("s1".into(), false, Err("overloaded".into()));
         assert!(app.toasts.iter().any(|t| t.text.contains("Recap failed: overloaded")));
+    }
+
+    #[test]
+    fn a_clipboard_image_that_comes_back_after_its_draft_was_sent_is_not_attached_to_the_next() {
+        let mut app = idle();
+        typed(&mut app, "first");
+        assert_eq!(press(&mut app, ctrl('v')), vec![Action::PasteImage]);
+        assert!(matches!(&press(&mut app, key(KeyCode::Enter))[..], [Action::Prompt { images, .. }] if images.is_empty()));
+        typed(&mut app, "second");
+        let png = ClipboardImage { mime_type: "image/png".into(), data: "iVBORw0KGgo=".into(), bytes: 8 };
+        app.on_clipboard_image(Some(png));
+        assert!(app.editor.images().is_empty(), "the image was asked for the sent draft");
+        assert!(app.toasts.last().is_some_and(|t| t.text.contains("Image not attached")));
     }
 
     #[test]

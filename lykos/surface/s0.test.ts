@@ -8,6 +8,8 @@ import { createAgentUi, parseInteractiveInput, piContextFraction, previewResult,
 import { contextSegment } from "./renderers/line.js";
 import { setEngineExtensionCommands } from "./commands.js";
 import { engineCommandsOf } from "./engine-commands.js";
+import { Ledger } from "../ledger/ledger.js";
+import { loadPriorSessionUsage } from "../session/interactive.js";
 
 function freshState(): StandaloneSessionState {
   return {
@@ -194,6 +196,36 @@ describe("createAgentUi — streaming and HUD", () => {
     assert.equal(run.totals.cacheRead, 12000);
     assert.equal(run.totals.cacheWrite, 600);
     assert.equal(run.totals.reasoning, 50);
+  });
+
+  it("a resumed session's unpriced earlier calls stay unknown, and a mixed history stays partial", () => {
+    const prior = { costUsd: 0, input: 10, output: 5, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
+    const unpriced = freshState();
+    unpriced.usage.calls = [];
+    unpriced.priorUsage = { ...prior, calls: 3, unpricedCalls: 3 };
+    assert.equal(runFromSessionState({ sessionId: "s", startedUtc: "2026-08-31T00:00:00Z", state: unpriced }).totals.costUsd, null, "$?, not $0");
+
+    const mixed = freshState();
+    mixed.usage.calls = [];
+    mixed.priorUsage = { ...prior, costUsd: 0.5, calls: 3, unpricedCalls: 1 };
+    const totals = runFromSessionState({ sessionId: "s", startedUtc: "2026-08-31T00:00:00Z", state: mixed }).totals;
+    assert.equal(totals.costUsd, 0.5);
+    assert.equal(totals.costPartial, true, "$0.50+?");
+  });
+
+  it("the resume query counts the earlier calls that have no price", () => {
+    const ledger = Ledger.open(":memory:");
+    ledger.db.prepare(`INSERT INTO sessions (id, started_utc, harness_commit, brief) VALUES ('s', '2026-08-31T00:00:00Z', 'x', 'b')`).run();
+    const call = ledger.db.prepare(
+      `INSERT INTO calls (id, session_id, hop, ts_utc, agent, provider, model, price_version, cost_usd) VALUES (?, 's', 0, '2026-08-31T00:00:00Z', 'worker', 'p', 'm', 'v1', ?)`,
+    );
+    call.run("c1", 0.5);
+    call.run("c2", null);
+    const prior = loadPriorSessionUsage(ledger, "s");
+    assert.equal(prior?.calls, 2);
+    assert.equal(prior?.unpricedCalls, 1);
+    assert.equal(prior?.costUsd, 0.5);
+    ledger.close();
   });
 
   it("previewResult unwraps Engine content text blocks instead of stringifying raw JSON", () => {

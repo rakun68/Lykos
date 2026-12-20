@@ -213,6 +213,29 @@ describe("running session index (R3)", () => {
     assert.equal(res2.sessions, 1);
     assert.ok(Math.abs(res2.spentUsd - 0.35) < 1e-9);
   });
+
+  it("a session that opens or ends after the upgrade seeds running/ first, so a session open before it still counts", () => {
+    const path = tempLedgerPath();
+    const now = new Date();
+    const nowIso = now.toISOString();
+    // A session the older version opened: its snapshot exists, its marker does not.
+    const oldPath = liveSnapshotPath(path, "pre-upgrade");
+    mkdirSync(join(oldPath, ".."), { recursive: true });
+    writeFileSync(oldPath, JSON.stringify(makeSnap("pre-upgrade", { startedUtc: nowIso, costUsd: 1.5 })), "utf8");
+
+    // A session ending first must not create an empty index that stops the seed.
+    writeLiveSnapshot(path, makeSnap("ended-first", { startedUtc: nowIso, endedUtc: nowIso, costUsd: 0.1 }));
+    assert.equal(existsSync(runningSessionsDir(path)), false);
+
+    // A session opening first seeds the index with the older session before adding its own marker.
+    writeLiveSnapshot(path, makeSnap("post-upgrade", { startedUtc: nowIso, costUsd: 0.25 }));
+    assert.deepEqual(readdirSync(runningSessionsDir(path)).sort(), ["post-upgrade", "pre-upgrade"]);
+    const res = readRunningSessionsSpendToday(path, { now });
+    assert.equal(res.sessions, 2);
+    assert.ok(Math.abs(res.spentUsd - 1.75) < 1e-9, `expected 1.75, got ${res.spentUsd}`);
+    // The seed's scratch directory is gone.
+    assert.deepEqual(readdirSync(join(path, "..", "cache")), []);
+  });
 });
 
 describe("R4: overnight sessions and crashed-session resume", () => {
@@ -254,6 +277,18 @@ describe("R4: overnight sessions and crashed-session resume", () => {
     const res = readRunningSessionsSpendToday(path, { now });
     assert.equal(res.sessions, 1);
     assert.ok(Math.abs(res.spentUsd - 0.2) < 1e-9, `expected 0.20, got ${res.spentUsd}`);
+    // The session that adds nothing today leaves the index, so a crash on an earlier day is not read on every call.
+    assert.deepEqual(readdirSync(runningSessionsDir(path)), ["overnight-with-today"]);
+    // Still open, it comes back with its next snapshot.
+    recordLiveUsage(
+      path,
+      "overnight-no-today",
+      { costUsd: 0.8, input: 1100, output: 220, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 2 },
+      { todaySpend: { date: "2026-12-14", costUsd: 0.1 } },
+    );
+    const again = readRunningSessionsSpendToday(path, { now });
+    assert.equal(again.sessions, 2);
+    assert.ok(Math.abs(again.spentUsd - 0.3) < 1e-9, `expected 0.30, got ${again.spentUsd}`);
   });
 
   it("today.json includes today's calls from an ended session that started yesterday without counting yesterday's calls", () => {
@@ -407,6 +442,26 @@ describe("R4: overnight sessions and crashed-session resume", () => {
       `expected idx_calls_session_ts in session todaySpend plan, got: ${sessionTodayPlan.map((r) => r.detail).join(" | ")}`,
     );
 
+    ledger.close();
+  });
+
+  it("reopenSession keeps a crashed run's open snapshot, whose spend is not in calls yet", () => {
+    const path = tempLedgerPath();
+    const ledger = Ledger.open(path);
+    const now = new Date();
+    const todayDate = now.toISOString().slice(0, 10);
+    const sessionId = ledger.startSession({ brief: "crashes", harnessCommit: "abc", startedUtc: now.toISOString() });
+    // The run publishes its spend to live.json, then dies before its call journal reaches `calls`.
+    recordLiveUsage(
+      path,
+      sessionId,
+      { costUsd: 1.0, input: 1000, output: 100, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 1 },
+      { todaySpend: { date: todayDate, costUsd: 1.0 } },
+    );
+    ledger.reopenSession(sessionId);
+    assert.equal(readLiveSnapshot(path, sessionId)?.totals.costUsd, 1.0);
+    const other = readRunningSessionsSpendToday(path, { excludeSessionId: "other", now });
+    assert.ok(Math.abs(other.spentUsd - 1.0) < 1e-9, `expected 1.00 still in Today, got ${other.spentUsd}`);
     ledger.close();
   });
 

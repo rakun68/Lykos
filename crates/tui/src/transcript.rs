@@ -981,6 +981,8 @@ pub struct Block {
     pub last: usize,
     pub leaf: bool,
     pub done: bool,
+    /// A streaming answer's first row that may still become or grow a markdown table (mini mode holds it back).
+    pub table_hold: Option<usize>,
 }
 
 /// Blocks in order, and the row each starts on.
@@ -1082,6 +1084,8 @@ struct StreamCache {
     settled_rows: Vec<Row>,
     last_len: usize,
     last_done: bool,
+    /// Whether the text ended in a blank line: trailing newlines change no row, but they settle a table's hold.
+    last_blank: bool,
     last_tail: [u8; 16],
     last_block: Option<Rc<Block>>,
 }
@@ -1178,6 +1182,7 @@ pub fn layout(cache: &RefCell<Cache>, session: &Session, look: Look, width: usiz
             let Item::Assistant(text) = &ctx.items[i] else { unreachable!() };
             let trimmed = text.trim_end();
             let sample = tail_sample(trimmed);
+            let blank = markdown::ends_in_blank_line(text);
             let can_reuse = cache.stream.item == i
                 && cache.stream.width == width
                 && trimmed.len() >= cache.stream.settled_bytes
@@ -1185,6 +1190,7 @@ pub fn layout(cache: &RefCell<Cache>, session: &Session, look: Look, width: usiz
             if can_reuse
                 && trimmed.len() == cache.stream.last_len
                 && done == cache.stream.last_done
+                && blank == cache.stream.last_blank
                 && sample == cache.stream.last_tail
                 && cache.stream.last_block.is_some()
             {
@@ -1195,6 +1201,7 @@ pub fn layout(cache: &RefCell<Cache>, session: &Session, look: Look, width: usiz
                 }
                 let tail = &trimmed[cache.stream.settled_bytes..];
                 let rendered = markdown::render_streaming(tail, width.saturating_sub(3));
+                let table_hold = rendered.hold.filter(|_| !blank).map(|h| h + cache.stream.settled_rows.len());
                 if rendered.settled_bytes > 0 {
                     cache.stream.settled_bytes += rendered.settled_bytes;
                     cache.stream.settled_rows.extend(rendered.settled.into_iter().map(|s| Row::rich(3, s)));
@@ -1203,9 +1210,10 @@ pub fn layout(cache: &RefCell<Cache>, session: &Session, look: Look, width: usiz
                 rows.extend(cache.stream.settled_rows.iter().cloned());
                 rows.extend(rendered.open.into_iter().map(|s| Row::rich(3, s)));
                 rows.push(Row::blank());
-                let b = Rc::new(Block { first, last, leaf: true, done, rows, heads: Vec::new() });
+                let b = Rc::new(Block { first, last, leaf: true, done, rows, heads: Vec::new(), table_hold });
                 cache.stream.last_len = trimmed.len();
                 cache.stream.last_done = done;
+                cache.stream.last_blank = blank;
                 cache.stream.last_tail = sample;
                 cache.stream.last_block = Some(b.clone());
                 b
