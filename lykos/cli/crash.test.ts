@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
+import { uncaughtLine } from "./uncaught.js";
 
 const cli = resolve(dirname(fileURLToPath(import.meta.url)), "..", "cli.ts");
 const tsx = import.meta.resolve("tsx");
@@ -84,6 +85,38 @@ describe("a crash past a command's own handling", () => {
     child.stdin.end();
     const code = await Promise.race([peer.exited, new Promise<"hung">((done) => setTimeout(() => done("hung"), 30_000).unref())]);
     assert.equal(code, 0, `stdin's end stops the server; stderr: ${peer.stderr.slice(0, 800)}`);
+  });
+
+  it("stops cleanly when the client closes `lykos mcp`'s output with answers still to write", async (t) => {
+    const { workspace, env } = sandbox(t);
+    // Node resets a broken stdout after each error, so an answer already in flight fails with a second one while the
+    // shutdown runs. That race is made certain here: a second error follows the first, before a held-back exit.
+    const second = `data:text/javascript,${encodeURIComponent(`
+      const exit = process.exit;
+      process.exit = (code) => void setTimeout(() => exit(code), 300);
+      process.stdout.once("error", () => setImmediate(() => process.stdout.emit("error", new Error("EPIPE again"))));
+    `)}`;
+    const child = spawn(process.execPath, ["--import", tsx, "--import", second, cli, "mcp"], { cwd: workspace, env, stdio: ["pipe", "pipe", "pipe"] });
+    t.after(() => child.kill());
+    child.stdin.on("error", () => {});
+    const peer = new Peer(child);
+    peer.request(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } });
+    await peer.answer(1);
+    child.stdout.destroy();
+    // The pipe is broken once the close reached the server's side of it; then an answer's write fails.
+    await new Promise((done) => setTimeout(done, 200));
+    peer.request(2, "tools/list", {});
+    const code = await Promise.race([peer.exited, new Promise<"hung">((done) => setTimeout(() => done("hung"), 30_000).unref())]);
+    assert.equal(code, 0, `a clean stop; stderr: ${peer.stderr.slice(0, 800)}`);
+    assert.doesNotMatch(peer.stderr, /Unhandled 'error' event/);
+  });
+
+  it("names an error that has no message", () => {
+    assert.equal(uncaughtLine(Object.assign(new AggregateError([]), { code: "ECONNREFUSED" }), false), "lykos: AggregateError ECONNREFUSED");
+    assert.equal(uncaughtLine(new TypeError(""), false), "lykos: TypeError");
+    assert.equal(uncaughtLine(new Error("\nafter a blank line"), false), "lykos: after a blank line");
+    assert.equal(uncaughtLine(new Error("lykos: said already"), false), "lykos: said already");
+    assert.equal(uncaughtLine("a string", false), "lykos: a string");
   });
 
   it("prints one `lykos:` line, not a stack, when a command throws (MC-25)", (t) => {

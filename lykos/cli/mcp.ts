@@ -48,7 +48,10 @@ export async function runMcp(cwd: string, version: string): Promise<number> {
   process.stdin.once("end", () => void shutdown());
   process.stdin.once("error", () => void shutdown());
   process.stdin.once("close", () => void shutdown());
-  process.stdout.once("error", () => void shutdown());
+  // Kept for every error, not the first: a write still in flight fails too, and one unhandled error ends the process
+  // before the shutdown does. A client that is gone took stderr with it, where there is nobody left to tell.
+  process.stdout.on("error", () => void shutdown());
+  process.stderr.on("error", () => {});
   process.once("SIGINT", () => void shutdown());
   process.once("SIGTERM", () => void shutdown());
 
