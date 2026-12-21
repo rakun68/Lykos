@@ -84,7 +84,11 @@ main(process.argv.slice(2)).then(
   // An error no command handled (MC-25): one line, the stack only when asked for.
   (error: unknown) => {
     const debug = process.env.LYKOS_DEBUG !== undefined && process.env.LYKOS_DEBUG !== "" && process.env.LYKOS_DEBUG !== "0";
-    const detail = error instanceof Error ? (debug && error.stack !== undefined ? error.stack : error.message) : String(error);
+    const message = error instanceof Error ? error.message : String(error);
+    // One line unless asked for more: a parser's message goes on with its source and a caret, over blank lines.
+    const [first = "", ...rest] = message.split("\n");
+    const more = rest.some((line) => line.trim() !== "") ? " (LYKOS_DEBUG=1 shows the rest)" : "";
+    const detail = debug && error instanceof Error && error.stack !== undefined ? error.stack : `${first}${more}`;
     // Lykos's own errors already say `lykos: ...`.
     stderrWrite(`${detail.startsWith("lykos") ? "" : "lykos: "}${detail}\n`);
     process.exit(1);
