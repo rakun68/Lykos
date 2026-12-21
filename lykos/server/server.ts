@@ -50,6 +50,7 @@ import { PROTOCOL_VERSION, type AsideResult, type Event, type KeybindsResult, ty
 import { LineReader, send, serverHandshake } from "./wire.js";
 import { EventLog } from "./event-log.js";
 import { headOf } from "../text-cut.js";
+import { stderrWrite } from "../io-mode.js";
 
 export interface EngineServerOptions {
   address?: EngineAddress;
@@ -166,7 +167,7 @@ export class EngineServer {
   readonly exited: Promise<string> = new Promise((resolve) => (this.resolveExited = resolve));
   private readonly startedAt = new Date().toISOString();
   private everConnected = false;
-  private readonly logStream: WriteStream | undefined;
+  private logStream: WriteStream | undefined;
   private readonly log: (line: string) => void;
 
   constructor(private readonly opts: EngineServerOptions) {
@@ -176,7 +177,15 @@ export class EngineServer {
     this.key = readOrCreateKey(this.address);
     if (opts.log) this.log = opts.log;
     else {
-      this.logStream = createWriteStream(this.address.logPath, { flags: "a", mode: 0o600 });
+      const stream = createWriteStream(this.address.logPath, { flags: "a", mode: 0o600 });
+      // A log that cannot be opened or written (a full disk, a path taken by a folder) is dropped, said once on
+      // stderr. Unheard, its error event would end the server and every TUI on it.
+      stream.on("error", (err) => {
+        if (this.logStream !== stream) return;
+        this.logStream = undefined;
+        stderrWrite(`lykos serve: the log ${this.address.logPath} failed (${err.message}); logging stops\n`);
+      });
+      this.logStream = stream;
       this.log = (line) => this.logStream?.write(`${new Date().toISOString()} ${line}\n`);
     }
   }
