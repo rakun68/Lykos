@@ -15,6 +15,7 @@ import { resolveCompactionEnd } from "../session/live-capture.js";
 import { ReplyClock, replyModel } from "../session/reply-clock.js";
 import { liveSnapshotTodaySpend, readLiveSnapshot, readTodayWithRunning, recordLiveUsage } from "../ledger/live.js";
 import type { TodaySnapshot } from "../surface/types.js";
+import { headOf, tailOf } from "../text-cut.js";
 
 /** A tool's output is shown, not stored, here: the transcript keeps all of it. */
 const PREVIEW_MAX = 8 * 1024;
@@ -27,7 +28,17 @@ export function shortRetryReason(raw: string | undefined): string {
   const cleaned = firstLine.replace(/^(?:Error|APIError|ProviderError):\s*/i, "").replace(/\s+/g, " ").trim();
   if (cleaned.length === 0) return "provider error";
   if (cleaned.length <= RETRY_REASON_MAX) return cleaned;
-  return `${cleaned.slice(0, RETRY_REASON_MAX - 1).trimEnd()}…`;
+  return `${headOf(cleaned, RETRY_REASON_MAX - 1).trimEnd()}…`;
+}
+
+/** A long tool output as the TUI shows it: the tail for a shell command (its end says how it went), else the head. */
+function cutPreview(full: string, tail: boolean): string {
+  if (tail) {
+    const kept = tailOf(full, PREVIEW_MAX);
+    return `… ${full.length - kept.length} earlier characters in the transcript\n${kept}`;
+  }
+  const kept = headOf(full, PREVIEW_MAX);
+  return `${kept}\n… ${full.length - kept.length} more characters in the transcript`;
 }
 
 /** A tool call's end as the TUI draws it: its output's head (or tail for shell commands) and, for a succeeded edit, its diff. */
@@ -41,12 +52,7 @@ export function toolEndData(
 ): EventData {
   const diff = isError ? undefined : extractDiff(name, args, result);
   const full = previewResult(result);
-  const preview =
-    full !== undefined && full.length > PREVIEW_MAX
-      ? SHELL_TOOLS.has(name)
-        ? `… ${full.length - PREVIEW_MAX} earlier characters in the transcript\n${full.slice(-PREVIEW_MAX)}`
-        : `${full.slice(0, PREVIEW_MAX)}\n… ${full.length - PREVIEW_MAX} more characters in the transcript`
-      : full;
+  const preview = full !== undefined && full.length > PREVIEW_MAX ? cutPreview(full, SHELL_TOOLS.has(name)) : full;
   return {
     type: "tool.end",
     toolId,

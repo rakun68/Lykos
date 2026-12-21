@@ -87,6 +87,26 @@ describe("engine server", () => {
     }
   });
 
+  it("cuts a session's title without splitting a character (TC-1)", async () => {
+    const { server, key } = setup();
+    await server.listen();
+    try {
+      const a = await connectEngine(server.address, key, { client: "a" });
+      await a.request("subscribe");
+      const got = collect(a, idleAfterTurn);
+      const s = await a.request<SessionSummary>("session.start", { cwd: process.cwd() });
+      await waitStatus(a, s.id, "idle");
+      await a.request("session.prompt", { session: s.id, text: `${"x".repeat(79)}\u{1F600} and more` });
+      await got;
+      const title = (await a.request<SessionSummary[]>("sessions.list"))[0]?.title ?? "";
+      assert.ok(title.isWellFormed(), JSON.stringify(title.slice(-3)));
+      assert.ok(title.startsWith("x".repeat(79)));
+      a.close();
+    } finally {
+      await server.stop("test");
+    }
+  });
+
   it("gives two clients the same session's events in the same order", async () => {
     const { server, key } = setup();
     await server.listen();

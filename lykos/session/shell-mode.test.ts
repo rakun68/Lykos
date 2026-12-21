@@ -36,6 +36,13 @@ describe("runShellLine", () => {
     assert.match(shellNote("yes", run), /the first part of the output was cut/);
   });
 
+  it("keeps the end of a long output without splitting an emoji at the cut (TC-1)", async () => {
+    const { ops: o } = ops([`ab\u{1F600}${"y".repeat(SHELL_OUTPUT_MAX - 1)}`], 0);
+    const run = await runShellLine(o, "/w", "yes");
+    assert.equal(run.truncated, true);
+    assert.equal(run.output, "y".repeat(SHELL_OUTPUT_MAX - 1));
+  });
+
   it("a shell that throws (a timeout, a missing shell) is a failed run with its message", async () => {
     const { ops: o } = ops(["partial"], 0, "no bash found");
     assert.deepEqual(await runShellLine(o, "/w", "ls"), { output: "partial\nno bash found", exitCode: null, truncated: false });

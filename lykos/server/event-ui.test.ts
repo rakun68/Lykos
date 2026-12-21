@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { createExtensionRuntime, ExtensionRunner, SessionManager } from "@lykos/coding-agent";
 import type { InteractiveSession } from "../session/interactive.js";
 import type { AgentUi, AgentUiOptions, StreamEvent } from "../surface/s0.js";
-import { createEventUi, toolEndData } from "./event-ui.js";
+import { createEventUi, shortRetryReason, toolEndData } from "./event-ui.js";
 import type { EventData } from "./protocol.js";
 
 describe("the status line during a run", () => {
@@ -806,5 +806,36 @@ describe("the status line during a run", () => {
     assert.ok(u2);
     assert.ok(Math.abs((u2.usage.runUsd ?? 0) - 0.12) < 1e-9);
     assert.equal(u2.usage.runCostPartial, true);
+  });
+});
+
+// TC-1: a cut inside a surrogate pair sends a lone surrogate, which the Rust client refuses.
+describe("cuts that land inside an emoji", () => {
+  const E = "\u{1F600}";
+  const MAX = 8 * 1024;
+  const preview = (name: string, text: string): string => {
+    const d = toolEndData("t", name, {}, { content: [{ type: "text", text }] }, false);
+    assert.equal(d.type, "tool.end");
+    return d.type === "tool.end" ? (d.preview ?? "") : "";
+  };
+  const head = (kept: string, omitted: number): string => `${kept}\n… ${omitted} more characters in the transcript`;
+  const tail = (kept: string, omitted: number): string => `… ${omitted} earlier characters in the transcript\n${kept}`;
+
+  it("keep the head of a long tool output whole, the emoji before, across and after the cut", () => {
+    assert.equal(preview("read", `${"x".repeat(MAX - 2)}${E}tail`), head(`${"x".repeat(MAX - 2)}${E}`, 4));
+    assert.equal(preview("read", `${"x".repeat(MAX - 1)}${E}tail`), head("x".repeat(MAX - 1), 6));
+    assert.equal(preview("read", `${"x".repeat(MAX)}${E}tail`), head("x".repeat(MAX), 6));
+  });
+
+  it("keep the tail of a long shell output whole, the emoji before, across and after the cut", () => {
+    assert.equal(preview("bash", `abc${E}${"y".repeat(MAX - 2)}`), tail(`${E}${"y".repeat(MAX - 2)}`, 3));
+    assert.equal(preview("bash", `abc${E}${"y".repeat(MAX - 1)}`), tail("y".repeat(MAX - 1), 5));
+    assert.equal(preview("bash", `abc${E}${"y".repeat(MAX)}`), tail("y".repeat(MAX), 5));
+  });
+
+  it("keep a shortened retry reason whole", () => {
+    assert.equal(shortRetryReason(`${"x".repeat(45)}${E}zzzz`), `${"x".repeat(45)}${E}…`);
+    assert.equal(shortRetryReason(`${"x".repeat(46)}${E}zzzz`), `${"x".repeat(46)}…`);
+    assert.equal(shortRetryReason(`${"x".repeat(47)}${E}zzzz`), `${"x".repeat(47)}…`);
   });
 });

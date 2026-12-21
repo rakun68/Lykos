@@ -49,6 +49,7 @@ import type { DelegatedWatch } from "./watch.js";
 import { PROTOCOL_VERSION, type AsideResult, type Event, type KeybindsResult, type PermissionsResult, type ProvidersResult, type ProviderModelsResult, type EventData, type SessionOptions, type Method, type Request, type Response, type SessionStatus, type SessionSummary } from "./protocol.js";
 import { LineReader, send, serverHandshake } from "./wire.js";
 import { EventLog } from "./event-log.js";
+import { headOf } from "../text-cut.js";
 
 export interface EngineServerOptions {
   address?: EngineAddress;
@@ -909,7 +910,7 @@ export class EngineServer {
     switch (msg.kind) {
       case "event":
         if (msg.data.type === "message.user" && s.summary.title === null) {
-          s.summary.title = msg.data.text.split("\n")[0]!.slice(0, 80);
+          s.summary.title = headOf(msg.data.text.split("\n")[0]!, 80);
           this.emit(s, msg.data);
           this.emit(s, { type: "session.status", session: { ...s.summary } });
           return;
