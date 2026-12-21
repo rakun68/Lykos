@@ -131,9 +131,10 @@ fn starts_reuses_resyncs_and_refuses_an_old_protocol() {
             Err(RecvTimeoutError::Disconnected) => panic!("the events thread ended on a refusal; reasons: {reasons:?}"),
         }
     }
-    // Four seconds of retries at a backoff capped at 2 s is several refusals: the reason is shown once.
-    assert_eq!(reasons.len(), 1, "one Refused while the same refusal repeats: {reasons:?}");
-    assert!(reasons[0].contains("key"), "{}", reasons[0]);
+    // Four seconds of retries at a backoff capped at 2 s: each refused attempt is reported, so a consumer that is gone
+    // ends the thread, and the backoff keeps them apart.
+    assert!((2..=8).contains(&reasons.len()), "a Refused per retry, backed off: {reasons:?}");
+    assert!(reasons.iter().all(|r| r.contains("key")), "{reasons:?}");
     std::fs::write(&key_path, key).unwrap();
     let back = Instant::now() + Duration::from_secs(10);
     loop {
