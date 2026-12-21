@@ -99,8 +99,7 @@ describe("engine server", () => {
       await a.request("session.prompt", { session: s.id, text: `${"x".repeat(79)}\u{1F600} and more` });
       await got;
       const title = (await a.request<SessionSummary[]>("sessions.list"))[0]?.title ?? "";
-      assert.ok(title.isWellFormed(), JSON.stringify(title.slice(-3)));
-      assert.ok(title.startsWith("x".repeat(79)));
+      assert.equal(title, "x".repeat(79), "the emoji the 80-unit cut lands inside is left out whole");
       a.close();
     } finally {
       await server.stop("test");
