@@ -252,6 +252,9 @@ pub enum Update {
     Malformed(String),
     /// The events connection dropped; the thread is reconnecting.
     Disconnected(String),
+    /// The server refused this client (its key or protocol); the thread keeps trying, as a key rotated by a restart
+    /// or a server of this protocol may come back. Sent once per reason while it repeats.
+    Refused(String),
     /// Resubscribed; the replay of what was missed follows as ordinary events.
     /// `new_server` is true when the server process changed (crash/restart or idle exit);
     /// `live_sessions` are the session IDs the server currently holds.
@@ -284,6 +287,9 @@ impl Events {
 
 fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, mut sink: impl FnMut(Update) -> bool, stop: Arc<AtomicBool>) {
     let mut first = true;
+    // A loss or refusal was reported: the next subscription says Reconnected, the first one too (TC-15).
+    let mut lost = false;
+    let mut refused: Option<String> = None;
     let mut last_pid: Option<u32> = None;
     let mut backoff = Duration::from_millis(50);
     while !stop.load(Ordering::Relaxed) {
@@ -296,10 +302,12 @@ fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, mut sink: impl
             let after = seen.lock().unwrap().clone();
             conn.send(&json!({ "id": 1, "method": "subscribe", "params": { "after": after } }))?;
             let live_sessions = read_subscribe_sessions(&mut conn, opts.request_timeout, &stop)?;
-            if !first && !sink(Update::Reconnected { new_server, live_sessions }) {
+            if lost && !sink(Update::Reconnected { new_server, live_sessions }) {
                 return Ok(());
             }
             first = false;
+            lost = false;
+            refused = None;
             last_pid = Some(welcome.pid);
             backoff = Duration::from_millis(50);
             follow_stream(|| conn.recv(), &seen, &mut sink, &stop)
@@ -307,10 +315,20 @@ fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, mut sink: impl
         match result {
             Ok(()) => return,
             Err(e @ (Error::Protocol(_) | Error::Auth(_))) => {
-                sink(Update::Disconnected(e.to_string()));
-                return;
+                let reason = e.to_string();
+                if refused.as_deref() != Some(reason.as_str()) {
+                    if !sink(Update::Refused(reason.clone())) {
+                        return;
+                    }
+                    refused = Some(reason);
+                }
+                lost = true;
+                thread::sleep(backoff);
+                backoff = (backoff * 2).min(Duration::from_secs(2));
             }
             Err(e) => {
+                refused = None;
+                lost = true;
                 if !sink(Update::Disconnected(e.to_string())) {
                     return;
                 }

@@ -457,6 +457,10 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> (bool, Vec<Action>) {
             app.link = Link::Lost(format!("lost the engine server ({m}); reconnecting"));
             (true, Vec::new())
         }
+        Msg::Server(Update::Refused(m)) => {
+            app.link = Link::Lost(format!("the engine server refused this client ({m}); retrying"));
+            (true, Vec::new())
+        }
         Msg::Connected => (true, app.connected()),
         Msg::Server(Update::Reconnected { new_server, live_sessions }) => (true, app.reconnected(new_server, &live_sessions)),
         Msg::Stale => {
