@@ -31,12 +31,19 @@ pub enum Action {
     /// Reads an image from the system clipboard on a background thread (`prompt.paste`).
     PasteImage,
     Interrupt { session: String },
+    /// Esc on a `!` command: stops the command and never reaches the session, which is idle.
+    StopShell { session: String },
     /// Cancels the session's running or queued compaction, and nothing else: one that ended already leaves the turn be.
     CancelCompaction { session: String },
     /// Answers the session's oldest waiting request (an approval or a question).
     Answer { session: String, request_id: String, answer: String },
     /// A side question, on a connection of its own so the turn's requests never wait on it.
     Aside { session: String, text: String },
+    /// A recap of the session, on a connection of its own. `away`: asked because the terminal was left unfocused;
+    /// its answer is dropped if the user is back before it comes.
+    Recap { session: String, away: bool },
+    /// `!` shell mode: the person's own command, run in the session's folder on a connection of its own.
+    Shell { session: String, command: String },
     /// Lists the workspace's files for `@` completion.
     /// List the files under this directory, for `@` completion.
     ListFiles(String),
@@ -145,10 +152,14 @@ pub enum Link {
 
 /// OpenCode `component/prompt/index.tsx` (`session.interrupt`): the first Esc arms, a second within 5 s interrupts.
 pub const INTERRUPT_WINDOW: Duration = Duration::from_secs(5);
+/// Esc twice with no turn running counts within this, as in Claude Code.
+pub const ESC_TWICE_WINDOW: Duration = Duration::from_millis(800);
 /// OpenCode `context/keymap.tsx`: the leader (ctrl+x) waits 2 s for its second key.
 pub const LEADER_WINDOW: Duration = Duration::from_secs(2);
 /// OpenCode `routes/session/index.tsx` `BACKGROUND_TOOL_HINT_DELAY`.
 pub const BACKGROUND_HINT_DELAY: Duration = Duration::from_secs(3);
+/// How long the terminal stays unfocused before a recap is asked (`useAwaySummary.ts` `BLUR_DELAY_MS`).
+pub const RECAP_AFTER: Duration = Duration::from_secs(5 * 60);
 /// Two clicks this close are a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// The provider list's first row: not a provider name (one starts with a letter or digit), so none can clash with it.
@@ -400,6 +411,8 @@ pub struct App {
     pub leader: Option<Instant>,
     /// Side questions waiting on an answer.
     pub asides: usize,
+    /// The session a `!` command is running in, until it ends: one at a time.
+    pub shell_running: Option<String>,
     /// `/btw` answers held until their session is shown and no other dialog is open, per session (FIFO).
     pending_asides: BTreeMap<String, VecDeque<PendingAside>>,
     /// The workspace's files, once listed; `Some(empty)` while listing.
@@ -411,6 +424,10 @@ pub struct App {
     pub input_area: Cell<Option<InputArea>>,
     /// Whether the terminal window currently has OS focus (tracked via FocusGained/FocusLost).
     pub terminal_focused: bool,
+    /// When the terminal lost focus, while it has not got it back.
+    blurred_since: Option<Instant>,
+    /// This time away has asked for its recap.
+    recap_asked: bool,
     pub tick: u64,
     starting: bool,
     /// The start under way opens a session of the list (the footer says "Opening..."), not a new one.
@@ -458,6 +475,10 @@ pub struct App {
     /// Since when a shell call has held the turn, and whether the ctrl+b hint shows (after 3 s).
     fg_since: Option<Instant>,
     pub bg_hint: bool,
+    /// `session.todos.toggle` hid the todo panel while the latest list was this item; a new list shows it again
+    /// (`TaskUpdateTool.ts` sets `expandedView: 'tasks'`).
+    /// The session and item, so another tab whose list sits at the same index still shows its panel.
+    pub todos_hidden_at: Option<(String, usize)>,
     /// What a new session starts with (`config.keybinds`' `defaults`), shown before one runs (#58 item 10).
     pub defaults: Option<Defaults>,
     /// Short messages over the top left corner, each until its time is up (#58 item 5).
@@ -621,12 +642,15 @@ impl App {
             armed: None,
             leader: None,
             asides: 0,
+            shell_running: None,
             pending_asides: BTreeMap::new(),
             files: None,
             files_dir: None,
             input_cols: 80,
             input_area: Cell::new(None),
             terminal_focused: true,
+            blurred_since: None,
+            recap_asked: false,
             tick: 0,
             starting: false,
             opening: false,
@@ -655,6 +679,7 @@ impl App {
             poll: None,
             fg_since: None,
             bg_hint: false,
+            todos_hidden_at: None,
             defaults: None,
             toasts: Vec::new(),
             exit_armed: None,
@@ -706,9 +731,11 @@ impl App {
             "app.toggle.animations" => pick(p.animations, "Disable animations", "Enable animations"),
             "app.toggle.diffwrap" => pick(p.diff_wrap, "Disable diff wrapping", "Enable diff wrapping"),
             "session.sidebar.toggle" => pick(crate::sidebar::place(self, self.side.width.get()).is_some(), "Hide sidebar", "Show sidebar"),
+            "session.todos.toggle" => pick(self.todo_panel_open(), "Hide todos", "Show todos"),
             "terminal.toggle" => pick(self.terminal_shown(), "Hide terminal pane", "Show terminal pane"),
             "terminal.title.toggle" => pick(p.terminal_title, "Disable terminal title", "Enable terminal title"),
             "terminal.notifications.toggle" => pick(p.notifications, "Disable notifications", "Enable notifications"),
+            "app.toggle.recap" => pick(p.recap, "Disable recap", "Enable recap"),
             _ => d.title.to_string(),
         }
     }
@@ -784,6 +811,7 @@ impl App {
             "app.toggle.diffwrap" => p.diff_wrap = !p.diff_wrap,
             "terminal.title.toggle" => p.terminal_title = !p.terminal_title,
             "terminal.notifications.toggle" => p.notifications = !p.notifications,
+            "app.toggle.recap" => p.recap = !p.recap,
             _ => return None,
         }
         self.prefs.save();
@@ -940,7 +968,7 @@ impl App {
     }
 
     pub fn animating(&self) -> bool {
-        self.running() || self.status() == Some(SessionStatus::Starting) || matches!(self.dialog, Some(Dialog::Login(_))) || self.armed.is_some() || self.leader.is_some() || self.exit_armed.is_some() || !self.toasts.is_empty() || self.asides > 0 || self.link == Link::Connecting || matches!(self.dialog, Some(Dialog::Output { .. }))
+        self.running() || self.status() == Some(SessionStatus::Starting) || matches!(self.dialog, Some(Dialog::Login(_))) || self.armed.is_some() || self.leader.is_some() || self.exit_armed.is_some() || !self.toasts.is_empty() || self.asides > 0 || self.shell_running.is_some() || self.link == Link::Connecting || matches!(self.dialog, Some(Dialog::Output { .. }))
             || self.current().is_some_and(|s| !s.foreground.is_empty() || s.retry.is_some())
     }
 
@@ -2382,7 +2410,7 @@ impl App {
                 Item::User(t) | Item::Followup(t) => out.push(format!("## User\n\n{t}")),
                 Item::Assistant(t) => out.push(format!("## Assistant\n\n{}", t.trim_end())),
                 Item::Tool { name, summary, .. } => out.push(format!("**Tool: {name}** {summary}")),
-                Item::Thinking(..) | Item::System(_) | Item::ReplyEnd { .. } | Item::Compaction { .. } => {}
+                Item::Thinking(..) | Item::System(_) | Item::ReplyEnd { .. } | Item::Compaction { .. } | Item::Recap(_) => {}
             }
         }
         out.join("\n\n") + "\n"
@@ -2398,6 +2426,10 @@ impl App {
         }
         if id == "session.sidebar.toggle" {
             self.toggle_sidebar();
+            return Some(Vec::new());
+        }
+        if id == "session.todos.toggle" {
+            self.toggle_todos();
             return Some(Vec::new());
         }
         let current = self.session.clone();
@@ -2893,7 +2925,7 @@ impl App {
         // The queue goes to the session it was typed for, whichever tab is shown.
         if let Some(owner) = self.queue_owner.clone() {
             match self.store.sessions.get(&owner).map(|s| (s.summary.status, s.is_compacting())) {
-                Some((SessionStatus::Idle, false)) => {
+                Some((SessionStatus::Idle, false)) if self.shell_running.as_deref() != Some(owner.as_str()) => {
                     let (text, images) = self.pop_queue(0);
                     if self.queue.is_empty() {
                         self.queue_owner = None;
@@ -3262,6 +3294,11 @@ impl App {
         }
         // A character no binding took is typed; AltGr arrives as ctrl+alt.
         if let KeyCode::Char(ch) = key.code {
+            // Claude Code: `?` in an empty prompt shows the shortcuts.
+            if ch == '?' && !sup && !ctrl && !alt && self.editor.is_empty() && self.dialog.is_none() && self.request().is_none() {
+                self.dialog = Some(Dialog::Help { scroll: 0 });
+                return Vec::new();
+            }
             if !sup && ctrl == alt {
                 self.editor.insert_char(ch);
             }
@@ -3814,6 +3851,7 @@ impl App {
             "terminal.toggle" => ("Terminal pane", shown(self.terminal_shown())),
             "terminal.title.toggle" => ("Terminal title", on(p.terminal_title)),
             "terminal.notifications.toggle" => ("Notifications", on(p.notifications)),
+            "app.toggle.recap" => ("Recap", on(p.recap)),
             _ => return None,
         })
     }
@@ -4110,6 +4148,10 @@ impl App {
     fn run_local(&mut self, local: Local) -> Vec<Action> {
         match local {
             // `prompt.stash`.
+            // An open question's answer box is not a prompt: a secret typed there must never reach the stash's file.
+            Local::Stash | Local::StashPop | Local::StashList if self.request().is_some() => {
+                self.toast(ToastKind::Info, "The stash is for prompts: answer the question first".into());
+            }
             Local::Stash => {
                 let text = self.editor.expanded().trim().to_string();
                 if text.is_empty() {
@@ -4118,6 +4160,7 @@ impl App {
                     self.stash.push(&text);
                     self.editor.reset();
                     self.history.reset();
+                    self.menu = None;
                 }
             }
             Local::StashPop => match self.stash.pop() {
@@ -4133,6 +4176,7 @@ impl App {
             Local::Editor => return vec![Action::Editor(self.editor.expanded())],
             Local::Memory => return vec![Action::OpenFile(self.memory_file())],
             Local::Btw => self.toast(ToastKind::Info, "/btw needs a question".into()),
+            Local::Recap => return self.ask_recap(),
             Local::Help => self.dialog = Some(Dialog::Help { scroll: 0 }),
             Local::Models => return self.open_list(List::Models),
             Local::Effort => return self.open_list(List::Efforts),
@@ -4316,6 +4360,12 @@ impl App {
     /// Returns `None` when nothing is running so shared keys (Ctrl+C) fall through to `prompt.clear` / `app.exit`.
     fn interrupt_now(&mut self) -> Option<Vec<Action>> {
         let id = self.session.clone()?;
+        // A `!` command: Esc stops it.
+        if self.shell_running.as_deref() == Some(id.as_str()) {
+            self.armed = None;
+            self.exit_armed = None;
+            return Some(vec![Action::StopShell { session: id }]);
+        }
         if self.compacting() || self.compaction_queued() {
             if self.cancelling_compaction.as_deref() == Some(id.as_str()) {
                 return Some(Vec::new());
@@ -4362,7 +4412,7 @@ impl App {
     }
 
     fn escape(&mut self, now: Instant) -> Vec<Action> {
-        let Some(id) = self.session.clone() else { return Vec::new() };
+        let Some(id) = self.session.clone() else { return self.escape_idle(now) };
         if self.compacting() || self.compaction_queued() {
             if self.cancelling_compaction.as_deref() == Some(id.as_str()) {
                 return Vec::new();
@@ -4371,14 +4421,44 @@ impl App {
             self.armed = None;
             return vec![Action::CancelCompaction { session: id }];
         }
+        // A `!` command: one Esc stops it.
+        if self.shell_running.as_deref() == Some(id.as_str()) {
+            self.armed = None;
+            return vec![Action::StopShell { session: id }];
+        }
         if !matches!(self.status(), Some(SessionStatus::Running | SessionStatus::Waiting)) {
-            return Vec::new();
+            return self.escape_idle(now);
         }
         if self.armed.is_some_and(|at| now.duration_since(at) < INTERRUPT_WINDOW) {
             self.armed = None;
             return vec![Action::Interrupt { session: id }];
         }
         self.armed = Some(now);
+        Vec::new()
+    }
+
+    /// Claude Code's Esc twice with no turn running: a typed prompt is cleared (kept in history, so `up` brings it
+    /// back), and an empty one opens `/rewind` on a session that has a prompt to go back to.
+    fn escape_idle(&mut self, now: Instant) -> Vec<Action> {
+        let typed = !self.editor.is_empty();
+        let rewindable = self.status() == Some(SessionStatus::Idle) && self.current().is_some_and(|s| s.items.iter().any(|it| matches!(it, Item::User(_))));
+        if !typed && !rewindable {
+            self.armed = None;
+            return Vec::new();
+        }
+        if self.armed.is_some_and(|at| now.duration_since(at) < ESC_TWICE_WINDOW) {
+            self.armed = None;
+            if typed {
+                let text = self.editor.expanded();
+                self.history.append(text.trim());
+                self.editor.reset();
+                self.menu = None;
+                return Vec::new();
+            }
+            return self.command("/rewind".into());
+        }
+        self.armed = Some(now);
+        self.toast(ToastKind::Info, if typed { "Esc again to clear" } else { "Esc again to rewind" }.into());
         Vec::new()
     }
 
@@ -4409,6 +4489,9 @@ impl App {
         if trimmed == "/btw" || trimmed.starts_with("/btw ") || trimmed.starts_with("/btw\n") {
             return self.ask_aside();
         }
+        if self.shell_mode() {
+            return self.run_shell();
+        }
         let Some((text, images)) = self.take_prompt() else {
             if let Some((old_id, ledger_id, cwd)) = self.resumable_lost() {
                 if !self.starting && self.link == Link::Ready {
@@ -4432,7 +4515,8 @@ impl App {
         // A command's answer comes back as a report: it shows here only while this is what was asked.
         self.reporting = text.starts_with('/').then(|| (text.split_whitespace().next().unwrap_or("").to_string(), Instant::now()));
         if let (Some(id), Some(SessionStatus::Idle | SessionStatus::Running | SessionStatus::Waiting)) = (self.session.clone(), self.status()) {
-            if self.link == Link::Ready && !self.compacting() {
+            // A `!` command still running holds the prompt, so the command's output goes with it.
+            if self.link == Link::Ready && !self.compacting() && self.shell_running.as_deref() != Some(id.as_str()) {
                 return vec![Action::Prompt { session: id, text, images }];
             }
         }
@@ -4502,6 +4586,123 @@ impl App {
             return Some(self.login_command(provider));
         }
         self.session.is_none().then(|| self.without_session(text))
+    }
+
+    /// `!` shell mode (Claude Code's bash mode, OpenCode's shell mode): the prompt starts with `!`.
+    pub fn shell_mode(&self) -> bool {
+        self.editor.text().starts_with('!')
+    }
+
+    /// Runs the `!` line in the open, idle session; its output shows as a shell call and goes with the next message.
+    fn run_shell(&mut self) -> Vec<Action> {
+        let typed = self.editor.expanded();
+        let command = typed.trim()[1..].trim().to_string();
+        if command.is_empty() {
+            self.toast(ToastKind::Info, "Type a command after !".into());
+            return Vec::new();
+        }
+        let Some(session) = self.session.clone().filter(|_| matches!(self.status(), Some(s) if s != SessionStatus::Starting && s != SessionStatus::Closed)) else {
+            self.toast(ToastKind::Info, "No conversation yet: send a message first".into());
+            return Vec::new();
+        };
+        if self.status() != Some(SessionStatus::Idle) {
+            self.toast(ToastKind::Info, "A turn is running: run the command when it ends".into());
+            return Vec::new();
+        }
+        if self.shell_running.is_some() {
+            self.toast(ToastKind::Info, "A command is still running: esc stops it".into());
+            return Vec::new();
+        }
+        self.history.append(&format!("!{command}"));
+        self.editor.reset();
+        self.menu = None;
+        self.scroll = 0;
+        self.shell_running = Some(session.clone());
+        vec![Action::Shell { session, command }]
+    }
+
+    /// A `!` command ended. Its output came as the shell call's own events; only a failure to run it is said here.
+    /// A prompt typed while it ran was queued; it goes now, with the command's output.
+    pub fn on_shell(&mut self, session: &str, result: Result<(), String>) -> Vec<Action> {
+        if self.shell_running.as_deref() == Some(session) {
+            self.shell_running = None;
+        }
+        if let Err(e) = result {
+            self.toast(ToastKind::Error, format!("! failed: {e}"));
+        }
+        self.flush()
+    }
+
+    /// `/recap`: a recap of the open session now, focused or not.
+    fn ask_recap(&mut self) -> Vec<Action> {
+        let Some(session) = self.session.clone().filter(|_| matches!(self.status(), Some(s) if s != SessionStatus::Starting && s != SessionStatus::Closed)) else {
+            self.toast(ToastKind::Info, "No conversation yet: send a message first".into());
+            return Vec::new();
+        };
+        if !self.current().is_some_and(|s| s.items.iter().any(|it| matches!(it, Item::User(_) | Item::Followup(_)))) {
+            self.toast(ToastKind::Info, "Nothing to recap yet".into());
+            return Vec::new();
+        }
+        self.toast(ToastKind::Info, "Writing a recap…".into());
+        vec![Action::Recap { session, away: false }]
+    }
+
+    /// The terminal gained or lost focus. Losing it starts the 5 minutes a recap waits for; coming back drops a recap
+    /// still on its way (`useAwaySummary.ts`).
+    pub fn focus_changed(&mut self, focused: bool, now: Instant) {
+        self.terminal_focused = focused;
+        if focused {
+            self.blurred_since = None;
+        } else if self.blurred_since.is_none() {
+            self.blurred_since = Some(now);
+            self.recap_asked = false;
+        }
+    }
+
+    /// When the main loop must wake to ask for a recap, if one may be asked this time away.
+    /// When the away recap is due, or `None` while there is nothing to recap: the main loop sleeps until this, so a
+    /// time already past must always lead `poll_recap` to ask, or the loop would wake again at once.
+    pub fn recap_due(&self) -> Option<Instant> {
+        let away = self.blurred_since?;
+        if !self.prefs.recap || self.recap_asked {
+            return None;
+        }
+        let s = self.current()?;
+        if s.summary.status != SessionStatus::Idle || s.replaying {
+            return None;
+        }
+        if !s.items.iter().any(|it| matches!(it, Item::User(_) | Item::Followup(_))) || s.recapped_since_user() {
+            return None;
+        }
+        Some(away + RECAP_AFTER)
+    }
+
+    /// The away recap: 5 minutes unfocused, the session idle, written to, and not recapped since the user last wrote.
+    /// A running turn holds it until the turn ends, while the user is still away.
+    pub fn poll_recap(&mut self, now: Instant) -> Vec<Action> {
+        if self.recap_due().is_none_or(|due| now < due) {
+            return Vec::new();
+        }
+        let Some(id) = self.session.clone() else { return Vec::new() };
+        self.recap_asked = true;
+        vec![Action::Recap { session: id, away: true }]
+    }
+
+    /// A recap came back: to the session's transcript, unless it was an away recap and the user is already back.
+    pub fn on_recap(&mut self, session: String, away: bool, answer: Result<String, String>) {
+        match answer {
+            Ok(text) if !text.trim().is_empty() => {
+                if away && self.terminal_focused {
+                    return;
+                }
+                if let Some(s) = self.store.sessions.get_mut(&session) {
+                    s.push_recap(text);
+                }
+            }
+            Ok(_) => {}
+            Err(e) if !away => self.toast(ToastKind::Error, format!("Recap failed: {e}")),
+            Err(_) => {}
+        }
     }
 
     /// btw.tsx: a session must be open; the question is what follows `/btw`.
@@ -5000,6 +5201,15 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_s_stashes_the_prompt_unless_a_config_layer_gave_the_key_away() {
+        let mut app = idle();
+        typed(&mut app, "keep this");
+        assert_eq!(press(&mut app, ctrl('s')), vec![]);
+        assert!(app.editor.is_empty());
+        assert_eq!(app.stash.pop().map(|e| e.text).as_deref(), Some("keep this"));
+    }
+
+    #[test]
     fn a_config_layer_rebinds_unbinds_and_the_help_says_where() {
         let mut app = idle();
         app.on_config(Ok(serde_json::json!({ "keybinds": {
@@ -5071,7 +5281,7 @@ mod tests {
         let mut app = idle();
         let commands = vec![CommandInfo { name: "/skill:tdd".into(), description: "tests first".into(), source: "skill".into() }];
         app.on_event(&Event { event: "commands".into(), session: "s1".into(), seq: 2, from: None, data: EventData::Commands { commands } });
-        typed(&mut app, "/td");
+        typed(&mut app, "/tdd");
         let m = app.menu.as_ref().expect("the menu opens");
         assert_eq!(m.entries[0].label, "/skill:tdd");
         press(&mut app, key(KeyCode::Tab));
@@ -6828,6 +7038,165 @@ two
         assert_eq!(press(&mut app, ctrl('v')), vec![Action::PasteImage]);
         app.on_clipboard_image(None);
         assert_eq!(app.editor.text(), "killed");
+    }
+
+    #[test]
+    fn a_recap_waits_five_minutes_away_and_an_idle_session_then_lands_once_unless_the_user_is_back() {
+        let mut app = idle();
+        assert!(app.prefs.recap, "recap is on by default");
+        let t0 = Instant::now();
+        let recap = vec![Action::Recap { session: "s1".into(), away: true }];
+        // Away with nothing written: nothing is due, so the main loop sleeps rather than waking at once forever.
+        app.focus_changed(false, t0);
+        assert_eq!(app.recap_due(), None);
+        assert!(app.poll_recap(t0 + RECAP_AFTER).is_empty());
+        app.focus_changed(true, t0);
+        app.store.sessions.get_mut("s1").unwrap().items.push(Item::User("fix the bug".into()));
+
+        // Away, written to: nothing before 5 minutes; a running turn holds it; idle at last, it is asked once.
+        app.focus_changed(false, t0);
+        assert!(app.poll_recap(t0 + RECAP_AFTER - Duration::from_secs(1)).is_empty());
+        status(&mut app, 2, SessionStatus::Running);
+        assert_eq!(app.recap_due(), None, "a turn's spinner wakes the loop; the recap waits for idle");
+        assert!(app.poll_recap(t0 + RECAP_AFTER).is_empty());
+        status(&mut app, 3, SessionStatus::Idle);
+        assert_eq!(app.recap_due(), Some(t0 + RECAP_AFTER));
+        assert_eq!(app.poll_recap(t0 + RECAP_AFTER + Duration::from_secs(60)), recap);
+        assert!(app.poll_recap(t0 + RECAP_AFTER * 2).is_empty(), "once a time away");
+
+        // Back before the answer: dropped. Away again: asked again, and its answer lands, dim, under the mark.
+        app.focus_changed(true, t0);
+        app.on_recap("s1".into(), true, Ok("Fixing the bug. Next: run the tests.".into()));
+        assert!(!app.store.sessions["s1"].recapped_since_user());
+        app.focus_changed(false, t0);
+        assert_eq!(app.poll_recap(t0 + RECAP_AFTER), recap);
+        app.on_recap("s1".into(), true, Ok("Fixing the bug. Next: run the tests.".into()));
+        assert_eq!(app.store.sessions["s1"].items.last(), Some(&Item::Recap("Fixing the bug. Next: run the tests.".into())));
+
+        // Recapped since the user last wrote: the next time away asks nothing.
+        app.focus_changed(true, t0);
+        app.focus_changed(false, t0);
+        assert!(app.poll_recap(t0 + RECAP_AFTER).is_empty());
+
+        // Switched off in the settings: never due.
+        app.focus_changed(true, t0);
+        app.store.sessions.get_mut("s1").unwrap().items.push(Item::User("and now?".into()));
+        app.run_view("app.toggle.recap");
+        assert_eq!(app.setting("app.toggle.recap"), Some(("Recap", "off".into())));
+        app.focus_changed(false, t0);
+        assert_eq!(app.recap_due(), None);
+        assert!(app.poll_recap(t0 + RECAP_AFTER).is_empty());
+    }
+
+    #[test]
+    fn a_bang_line_runs_in_the_idle_session_one_at_a_time_and_esc_stops_it() {
+        let mut app = idle();
+        typed(&mut app, "!");
+        assert!(app.shell_mode());
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![], "nothing to run");
+        typed(&mut app, " ls -la ");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Shell { session: "s1".into(), command: "ls -la".into() }]);
+        assert!(app.editor.is_empty() && !app.shell_mode());
+        assert!(app.animating(), "its call's spinner turns");
+        // One at a time; Esc stops it without arming the exit.
+        typed(&mut app, "!pwd");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![]);
+        assert_eq!(app.editor.text(), "!pwd", "kept to run later");
+        assert_eq!(press(&mut app, key(KeyCode::Esc)), vec![Action::StopShell { session: "s1".into() }]);
+        app.on_shell("s1", Err("the session ended".into()));
+        assert!(app.shell_running.is_none());
+        assert!(app.toasts.iter().any(|t| t.text == "! failed: the session ended"));
+        // A running turn: the command waits for it.
+        status(&mut app, 2, SessionStatus::Running);
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![]);
+        assert_eq!(app.editor.text(), "!pwd");
+    }
+
+    #[test]
+    fn esc_twice_with_no_turn_clears_the_prompt_into_history_then_opens_rewind() {
+        let mut app = idle();
+        // Nothing typed and nothing to rewind: Esc does nothing.
+        assert_eq!(press(&mut app, key(KeyCode::Esc)), vec![]);
+        assert!(app.toasts.is_empty());
+        typed(&mut app, "half a thought");
+        assert_eq!(press(&mut app, key(KeyCode::Esc)), vec![]);
+        assert!(app.toasts.iter().any(|t| t.text == "Esc again to clear"));
+        assert_eq!(app.editor.text(), "half a thought", "one Esc keeps it");
+        assert_eq!(press(&mut app, key(KeyCode::Esc)), vec![]);
+        assert!(app.editor.is_empty());
+        assert_eq!(press(&mut app, key(KeyCode::Up)), vec![]);
+        assert_eq!(app.editor.text(), "half a thought", "up brings it back");
+        app.editor.reset();
+        // With a prompt in the conversation, an empty box's Esc twice opens /rewind.
+        app.store.sessions.get_mut("s1").unwrap().items.push(Item::User("fix the bug".into()));
+        assert_eq!(press(&mut app, key(KeyCode::Esc)), vec![]);
+        assert!(app.toasts.iter().any(|t| t.text == "Esc again to rewind"));
+        assert_eq!(sent(&press(&mut app, key(KeyCode::Esc))), ["/rewind"]);
+    }
+
+    #[test]
+    fn a_question_mark_in_an_empty_prompt_shows_the_keys_and_is_typed_anywhere_else() {
+        let mut app = idle();
+        typed(&mut app, "?");
+        assert_eq!(app.dialog, Some(Dialog::Help { scroll: 0 }));
+        assert!(app.editor.is_empty());
+        app.dialog = None;
+        typed(&mut app, "why?");
+        assert_eq!(app.editor.text(), "why?");
+    }
+
+    #[test]
+    fn a_prompt_sent_while_a_bang_line_runs_waits_for_it_and_then_goes() {
+        let mut app = idle();
+        typed(&mut app, "!npm test");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Shell { session: "s1".into(), command: "npm test".into() }]);
+        typed(&mut app, "fix the failures");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![], "held, so the command's output goes with it");
+        assert!(matches!(&app.on_shell("s1", Ok(()))[..], [Action::Prompt { session, text, .. }] if session == "s1" && text == "fix the failures"));
+    }
+
+    #[test]
+    fn home_and_away_with_no_session_nothing_is_due_and_esc_twice_still_clears() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.focus_changed(false, Instant::now());
+        assert_eq!(app.recap_due(), None, "no session: the main loop must not wake at once");
+        typed(&mut app, "draft");
+        let t = Instant::now();
+        assert!(app.on_key(key(KeyCode::Esc), t, 10).is_empty());
+        assert!(app.on_key(key(KeyCode::Esc), t + Duration::from_millis(100), 10).is_empty());
+        assert!(app.editor.is_empty(), "Esc twice clears a typed prompt on the home screen too");
+    }
+
+    #[test]
+    fn question_mark_and_ctrl_s_type_into_an_open_question_and_never_stash_it() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Waiting);
+        let request = lykos_client::RequestData { request_id: "r3".into(), kind: "question".into(), title: "API key".into(), detail: String::new(), body: None, patch: None, options: Vec::new(), assumption: None, secret: true };
+        app.on_event(&Event { event: "request".into(), session: "s1".into(), seq: 3, from: None, data: EventData::Request { request } });
+        typed(&mut app, "?");
+        assert_eq!(app.dialog, None, "? is typed into the answer, not the keys");
+        app.editor.reset();
+        typed(&mut app, "sk-test-not-real");
+        press(&mut app, ctrl('s'));
+        assert!(app.stash.entries.is_empty(), "an answer never reaches the stash's file");
+        assert_eq!(app.editor.text(), "sk-test-not-real");
+    }
+
+    #[test]
+    fn slash_recap_asks_now_and_reports_a_failure() {
+        let mut app = idle();
+        typed(&mut app, "/recap");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![], "nothing written: no model call");
+        assert!(app.toasts.iter().any(|t| t.text == "Nothing to recap yet"));
+        app.store.sessions.get_mut("s1").unwrap().items.push(Item::User("build the todo panel".into()));
+        typed(&mut app, "/recap");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Recap { session: "s1".into(), away: false }]);
+        // Asked by hand, it lands even while focused; its failure is shown.
+        app.on_recap("s1".into(), false, Ok("Building the todo panel.".into()));
+        assert_eq!(app.store.sessions["s1"].items.last(), Some(&Item::Recap("Building the todo panel.".into())));
+        app.on_recap("s1".into(), false, Err("overloaded".into()));
+        assert!(app.toasts.iter().any(|t| t.text.contains("Recap failed: overloaded")));
     }
 
     #[test]

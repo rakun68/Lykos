@@ -69,6 +69,18 @@ describe("askAside", () => {
     assert.equal(s.usage.input, 120);
   });
 
+  it("a recap asks Claude Code's away-summary question, not the aside's, and counts as source recap", async () => {
+    const { session, seen } = fake(reply({}));
+    const s = state();
+    const got = await askAside(session, s, "", undefined, "recap");
+    assert.equal(got.answer, "It is 42.");
+    const context = seen[0] as { messages: { role: string; content: unknown }[] };
+    const asked = String(context.messages[1]!.content);
+    assert.match(asked, /^The user stepped away and is coming back\. Write exactly 1-3 short sentences\./);
+    assert.doesNotMatch(asked, /This is an aside/);
+    assert.equal(s.usage.calls[0]!.source, "recap");
+  });
+
   it("throws the model's error, and still counts a call that was billed", async () => {
     const { session } = fake(reply({ stopReason: "error", errorMessage: "overloaded", content: [] }));
     const s = state();

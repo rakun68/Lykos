@@ -84,7 +84,7 @@ interface LiveSession {
   /** The ledger the session writes, fixed when it starts: a later `session.cd` moves its cwd, never its ledger. */
   ledgerPath: string;
   /** `session.aside` and `session.options` calls waiting on the child, by id. */
-  asides: Map<string, (msg: Extract<FromChild, { kind: "aside" | "options" | "job" }>) => void>;
+  asides: Map<string, (msg: Extract<FromChild, { kind: "aside" | "options" | "job" | "shell" }>) => void>;
   /** What the child is sent while it starts, until it is ready to take it. */
   held?: ToChild[] | undefined;
 }
@@ -285,7 +285,9 @@ export class EngineServer {
       }
       case "session.interrupt":
         // `target: "compaction"` cancels a compaction and never the turn: the TUI's Esc on a compaction sends it.
-        this.toChild(this.session(params), { kind: "interrupt", ...(params.target === "compaction" ? { target: "compaction" as const } : {}) });
+        // `target: "shell"` stops a `!` command and nothing else.
+        const target = params.target === "compaction" || params.target === "shell" ? params.target : undefined;
+        this.toChild(this.session(params), { kind: "interrupt", ...(target !== undefined ? { target } : {}) });
         return { ok: true };
       case "session.answer": {
         if (typeof params.requestId !== "string" || typeof params.answer !== "string") throw new Error("session.answer needs requestId and answer");
@@ -439,6 +441,29 @@ export class EngineServer {
         if (reply.error !== undefined) throw new Error(reply.error);
         if (reply.kind !== "aside") throw new Error("the session answered something else");
         return { answer: reply.answer ?? "", model: reply.model ?? s.summary.model } satisfies AsideResult;
+      }
+      // Claude Code's away summary: 1-3 sentences on the task and the next step, for a user coming back.
+      case "session.recap": {
+        const s = this.session(params);
+        if (s.summary.status === "starting" || s.summary.status === "closed") throw new Error(`the session is ${s.summary.status}`);
+        // An away recap never wakes a session opened only to read: that would start its process and pay for a model
+        // call nobody asked for. `/recap` asked by hand still does.
+        if (params.away === true && s.child instanceof Shelved) throw new Error(NOT_RUNNING);
+        const reply = await this.ask(s, (id) => ({ kind: "aside", id, text: "", purpose: "recap" }));
+        if (reply.error !== undefined) throw new Error(reply.error);
+        if (reply.kind !== "aside") throw new Error("the session answered something else");
+        return { answer: reply.answer ?? "", model: reply.model ?? s.summary.model } satisfies AsideResult;
+      }
+      case "session.shell": {
+        const s = this.session(params);
+        const command = typeof params.command === "string" ? params.command.trim() : "";
+        if (command === "") throw new Error("session.shell needs a command");
+        if (s.summary.status !== "idle") throw new Error(s.summary.status === "running" || s.summary.status === "waiting" ? "a turn is running" : `the session is ${s.summary.status}`);
+        if (s.child instanceof Shelved) throw new Error(NOT_RUNNING);
+        const reply = await this.ask(s, (id) => ({ kind: "shell", id, command }));
+        if (reply.error !== undefined) throw new Error(reply.error);
+        if (reply.kind !== "shell") throw new Error("the session answered something else");
+        return { exitCode: reply.exitCode ?? null };
       }
       case "session.options": {
         const s = this.session(params);
@@ -842,9 +867,9 @@ export class EngineServer {
   }
 
   /** Sends the child a call and waits for the reply with its id; a child that exits first settles it with an error. */
-  private async ask(s: LiveSession, msg: (id: string) => ToChild): Promise<Extract<FromChild, { kind: "aside" | "options" | "job" }>> {
+  private async ask(s: LiveSession, msg: (id: string) => ToChild): Promise<Extract<FromChild, { kind: "aside" | "options" | "job" | "shell" }>> {
     const id = `a${++this.asideSeq}`;
-    const reply = await new Promise<Extract<FromChild, { kind: "aside" | "options" | "job" }>>((resolve) => {
+    const reply = await new Promise<Extract<FromChild, { kind: "aside" | "options" | "job" | "shell" }>>((resolve) => {
       // A child already gone never answers, and its exit has already settled the calls it had.
       if (!s.child.connected) return resolve({ kind: "aside", id, error: "the session ended" });
       s.asides.set(id, resolve);
@@ -914,6 +939,7 @@ export class EngineServer {
       case "aside":
       case "options":
       case "job":
+      case "shell":
         s.asides.get(msg.id)?.(msg);
         return;
       case "exit":

@@ -1,6 +1,6 @@
 // Drives the built TUI in a real pty against the real TypeScript engine server and its scripted session child
 // (P5 #37, #38): a prompt starts a session and its reply streams in; Esc twice interrupts; `/` and `@` complete;
-// a queued prompt waits for the turn; /btw answers aside; stash and history recall; sessions and tabs (#42);
+// a queued prompt waits for the turn; a ! line runs a shell command; /recap recaps; /btw answers aside; stash and history recall; sessions and tabs (#42);
 // an approval and a question are answered and /diff shows the workspace's change (#46); the composer lists a
 // background job, shows its output and kills it, ctrl+b moves a running shell call to the background, and the
 // terminal pane runs a shell (#48); ctrl+c quits. suspend-test.mjs checks ctrl+z on Linux.
@@ -98,7 +98,7 @@ try {
   await step("back to low", () => s.screen().includes("+ 1 read"));
   await step("model, effort and context use update", () => s.screen().includes("Scripted · high") && s.screen().includes("6% ctx"));
   // P5 #53: the old footer's triad, cost and top alert, as the server sent them.
-  await step("the footer shows the tokens, cost and alert", () => s.screen().includes("↑1.2k ⚡74% ✎ 500 ↓230") && s.screen().includes("$? · ⚠ budget.run"));
+  await step("the footer shows the tokens, cost and alert", () => /↑1\.2k ⚡ ?74% ✎ 500 ↓230/.test(s.screen()) && s.screen().includes("$? · ⚠ budget.run"));
   await submit("hold");
   await step("a running turn offers esc interrupt", () => s.screen().includes("esc interrupt"));
   s.press("esc");
@@ -178,6 +178,10 @@ try {
   await type("exit");
   await key("enter");
   await step("the shell's exit closes the pane", () => s.screen().includes("Ask anything") && !s.screen().includes("pane-"), 20000);
+  await submit("!git status");
+  await step("a ! line runs as the person's own shell call", () => s.screen().includes("! git status") && s.screen().includes("ran git status"));
+  await submit("/recap");
+  await step("/recap adds the recap line", () => s.screen().includes("※ recap: the task, then the next step"));
   await submit("/btw why?");
   await step("/btw answers in a dialog", () => s.screen().includes("aside: why?"));
   s.press("esc");

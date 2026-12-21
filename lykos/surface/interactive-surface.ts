@@ -68,7 +68,8 @@ import { resolveProject } from "../session/identity.js";
 import { resolveGatePolicy } from "../gate/verify-gate.js";
 import { refuseImages, type StandaloneSessionState } from "../session/session.js";
 import { mentionedImages, prepareInlineImages } from "../session/prompt-images.js";
-import { askAside } from "../session/aside.js";
+import { runShellLine, ShellNotes, type ShellRun } from "../session/shell-mode.js";
+import { askAside, type AsidePurpose } from "../session/aside.js";
 import { skillsHeadCost } from "../session/skills.js";
 import { type RunInteractiveStandaloneSessionResult as Result } from "../session/interactive.js";
 
@@ -413,8 +414,8 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
   // Asides in flight when the session closes are cut short and joined, so their calls are counted before ingest.
   const asides = new Set<Promise<unknown>>();
   const asidesClosing = new AbortController();
-  const aside = (question: string): ReturnType<typeof askAside> => {
-    const call = askAside(session, state, question, asidesClosing.signal);
+  const aside = (question: string, purpose?: AsidePurpose): ReturnType<typeof askAside> => {
+    const call = askAside(session, state, question, asidesClosing.signal, purpose);
     asides.add(call);
     call.then(
       () => {
@@ -430,7 +431,15 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     );
     return call;
   };
-  ui = input.createUi !== undefined ? input.createUi(uiOptions, session, aside, options) : createAgentUi(uiOptions);
+  // `!` shell mode: the person's own command, in the session's folder through its executor (contained when the
+  // session is); its note waits for the next prompt.
+  const shellNotes = new ShellNotes();
+  const shell = async (command: string, signal?: AbortSignal): Promise<ShellRun> => {
+    const run = await runShellLine(booted.executor.shellOperations("bash"), cwd, command, signal);
+    shellNotes.add(command, run);
+    return run;
+  };
+  ui = input.createUi !== undefined ? input.createUi(uiOptions, session, aside, options, shell) : createAgentUi(uiOptions);
   bindExtensionNotify(session, ui);
   booted.compactionBreaker?.setOnTrip((notice) => ui?.writeSystem(notice));
   const unsubUi = session.subscribe
@@ -568,6 +577,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       listOutputStyles: outputStyleSwitcher.listOutputStyles,
       switchOutputStyle: outputStyleSwitcher.switchOutputStyle,
       takeOutputStyleNotice: outputStyleSwitcher.takeOutputStyleNotice,
+      shellNotes,
       attachImages: async (text, inline) => {
         const { images: mentioned, problems } = await mentionedImages(text, cwd);
         const prepared = inline !== undefined && inline.length > 0 ? await prepareInlineImages(inline) : { images: [], problems: [] };

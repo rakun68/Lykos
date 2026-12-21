@@ -139,7 +139,8 @@ import type { JobWakeQueue } from "./job-wake.js";
 import type { LiveTranscriptRecorder, TranscriptRecorder } from "./live-capture.js";
 import { promptIndex, promptIndexById, REWIND_RESTORES, rewindPointLabel, SUMMARIZE_NOTE_PROMPT, type EarlierPrompt, type LiveRewind, type PendingUndos, type RewindableSession, type RewindChoice, type RewindPoint } from "./rewind.js";
 import { EFFORT_LEVELS, parseInteractiveInput, S0_HELP, type AgentUi, type AgentUiOptions, type SystemPart } from "../surface/s0.js";
-import type { AsideAnswer } from "./aside.js";
+import type { AsideAnswer, AsidePurpose } from "./aside.js";
+import type { ShellNotes, ShellRun } from "./shell-mode.js";
 import { runInteractiveSurface } from "../surface/interactive-surface.js";
 import { effortToken } from "../surface/effort.js";
 import { effortLabel, effortLevel, type ThinkingLevelMap } from "../config/model-efforts.js";
@@ -442,6 +443,8 @@ export interface RunInteractiveLoopOpts {
   codemode?: (args: string) => string;
   /** T217: Drains a pending output-style-switch notice and style text to prepend to next turn. */
   takeOutputStyleNotice?: () => string | undefined;
+  /** `!` shell mode: the person's own shell runs since the last prompt, sent on the front of the next one. */
+  shellNotes?: ShellNotes;
   /**
    * The images a typed prompt's `@path` mentions or clipboard chips name, sent as image input with it, and what kept
    * any from being attached, said to the person. When `refused` is set, the turn is refused and never sent to the model.
@@ -1501,7 +1504,9 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     const modeNotice = opts.takeModeNotice?.() ?? heldNotices.mode;
     const outputStyleNotice = opts.takeOutputStyleNotice?.() ?? heldNotices.outputStyle;
     const notices = [specialistNotice, modeNotice, outputStyleNotice].filter(Boolean).join("\n\n");
-    const text = notices ? `<system-reminder>\n${notices}\n</system-reminder>\n\n${rawText}` : rawText;
+    // A job's wake is not the person's turn: their shell runs wait for the prompt they type.
+    const shellNotice = turnOpts?.automatic === true ? undefined : opts.shellNotes?.take();
+    const text = [shellNotice, notices ? `<system-reminder>\n${notices}\n</system-reminder>` : undefined, rawText].filter((p) => p !== undefined).join("\n\n");
     // The live session's calls are ingested at close, so the ledger's day total does not hold them yet: they are
     // added here, and the estimate prices the model in use now, not the one the session booted with.
     const sessionSpentUsd = state.usage.calls.reduce((sum, c) => sum + (c.costUsd ?? 0), 0);
@@ -1514,6 +1519,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     });
     if (verdict.tripped) {
       chrome(`lykos: blocked — ${verdict.reason}`);
+      if (shellNotice !== undefined) opts.shellNotes?.restore(shellNotice);
       if (specialistNotice !== undefined) heldNotices.specialist = specialistNotice;
       if (modeNotice !== undefined) heldNotices.mode = modeNotice;
       if (outputStyleNotice !== undefined) heldNotices.outputStyle = outputStyleNotice;
@@ -1523,6 +1529,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     const attached = turnOpts?.automatic === true || opts.attachImages === undefined ? undefined : await opts.attachImages(rawText, inline);
     for (const problem of attached?.problems ?? []) chrome(`lykos: ${problem}`);
     if (attached?.refused !== undefined) {
+      if (shellNotice !== undefined) opts.shellNotes?.restore(shellNotice);
       if (specialistNotice !== undefined) heldNotices.specialist = specialistNotice;
       if (modeNotice !== undefined) heldNotices.mode = modeNotice;
       if (outputStyleNotice !== undefined) heldNotices.outputStyle = outputStyleNotice;
@@ -2001,7 +2008,14 @@ export interface RunInteractiveStandaloneSessionInput {
   /** P5 #35: the engine server's session turns what the surface shows into protocol events. Default: `createAgentUi`. */
   /** P5 #38: `aside` answers a side question from this session's context, its call counted in the session's usage. */
   /** P5 #41: `options` is what the client's pickers list for this session, read when called. */
-  createUi?: (opts: AgentUiOptions, session: InteractiveSession, aside: (question: string) => Promise<AsideAnswer>, options: () => SessionOptions) => AgentUi;
+  /** `shell` runs a `!` line in the session's folder through its executor; its note waits for the next prompt. */
+  createUi?: (
+    opts: AgentUiOptions,
+    session: InteractiveSession,
+    aside: (question: string, purpose?: AsidePurpose) => Promise<AsideAnswer>,
+    options: () => SessionOptions,
+    shell: (command: string, signal?: AbortSignal) => Promise<ShellRun>,
+  ) => AgentUi;
   /**
    * T162: native providers registered on this run's model runtime — tests
    * only, as for `runStandaloneTask`. The scripted-model session's faux

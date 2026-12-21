@@ -56,6 +56,9 @@ pub struct Prefs {
     pub terminal_title: bool,
     /// `terminal.notifications`: send a terminal notification (OSC 9 / OSC 777 / BEL) on turn end or waiting approval when unfocused.
     pub notifications: bool,
+    /// `recap`: after the terminal has been unfocused for 5 minutes with the session idle, add a recap of where it
+    /// stands (Claude Code's away summary).
+    pub recap: bool,
 }
 
 impl Default for Prefs {
@@ -76,6 +79,7 @@ impl Default for Prefs {
             sidebar: true,
             terminal_title: true,
             notifications: true,
+            recap: true,
         }
     }
 }
@@ -125,6 +129,7 @@ impl Prefs {
             sidebar: v["sidebar"].as_str().map_or(d.sidebar, |s| s != "hide"),
             terminal_title: v["terminalTitle"].as_bool().unwrap_or(d.terminal_title),
             notifications: v["notifications"].as_bool().unwrap_or(d.notifications),
+            recap: v["recap"].as_bool().unwrap_or(d.recap),
         }
     }
 
@@ -208,6 +213,7 @@ impl Prefs {
             "sidebar": if self.sidebar { "auto" } else { "hide" },
             "terminalTitle": self.terminal_title,
             "notifications": self.notifications,
+            "recap": self.recap,
         });
         let _ = std::fs::write(path, format!("{v}\n"));
     }

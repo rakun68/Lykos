@@ -103,6 +103,7 @@ pub const DEFS: &[Def] = &[
     // unbound: here the arrows move in the prompt. Tab history forward (ctrl+i there) is tab in a terminal.
     def("session.new", "<leader>n", "Create a new session", "Session"),
     def("session.sidebar.toggle", "<leader>b", "Toggle sidebar", "Session"),
+    def("session.todos.toggle", "<leader>k", "Show or hide the todo list", "Session"),
     def("session.list", "<leader>l", "List all sessions", "Session"),
     def("open.menu", "ctrl+o", "Open recent sessions and projects", "Session"),
     def("session.tab.next", "ctrl+tab,alt+down", "Switch to next open session tab", "Session"),
@@ -177,10 +178,11 @@ pub const DEFS: &[Def] = &[
     def("terminal.suspend", if cfg!(windows) { "none" } else { "ctrl+z" }, "Suspend terminal", "System"),
     def("terminal.title.toggle", "none", "Toggle terminal title", "System"),
     def("terminal.notifications.toggle", "none", "Toggle notifications", "System"),
+    def("app.toggle.recap", "none", "Toggle the recap when you come back", "System"),
     def("prompt.queue", "<leader>return", "Queue prompt", "Prompt"),
     def("prompt.editor", "<leader>e", "Open external editor", "Prompt"),
     def("prompt.images.view", "<leader>i", "View image attachments", "Prompt"),
-    def("prompt.stash", "none", "Stash prompt", "Prompt"),
+    def("prompt.stash", "ctrl+s", "Stash prompt", "Prompt"),
     def("prompt.stash.pop", "none", "Pop stashed prompt", "Prompt"),
     def("prompt.stash.list", "none", "List stashed prompts", "Prompt"),
     def("prompt.paste", if cfg!(windows) { "ctrl+v,alt+v" } else { "ctrl+v" }, "Paste clipboard image or register", "Prompt"),
@@ -413,10 +415,19 @@ impl Keymap {
         problems
     }
 
-    /// The actions bound to this key, in the order they are tried.
+    /// The actions bound to this key, in the order they are tried: what a config layer bound first, so a key the
+    /// person gave an action is never taken by a default on the same key.
     pub fn matches(&self, ev: &KeyEvent, after_leader: bool) -> Vec<&'static str> {
         let c = chord(ev);
-        DEFS.iter().zip(&self.binds).filter(|(_, b)| b.iter().any(|b| b.leader == after_leader && b.chord == c)).map(|(d, _)| d.id).collect()
+        let mut found: Vec<(bool, &'static str)> = DEFS
+            .iter()
+            .zip(&self.binds)
+            .zip(&self.sources)
+            .filter(|((_, b), _)| b.iter().any(|b| b.leader == after_leader && b.chord == c))
+            .map(|((d, _), src)| (src.is_none(), d.id))
+            .collect();
+        found.sort_by_key(|(default, _)| *default);
+        found.into_iter().map(|(_, id)| id).collect()
     }
 
     pub fn is_leader(&self, ev: &KeyEvent) -> bool {

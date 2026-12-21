@@ -48,8 +48,15 @@ process.on("message", (msg: ToChild) => {
       break;
     case "aside":
       // An answer that names the question, and nothing in the conversation.
-      if (msg.text === "fail") send({ kind: "aside", id: msg.id, error: "overloaded" });
+      if (msg.purpose === "recap") send({ kind: "aside", id: msg.id, answer: "recap: the task, then the next step", model: "faux/scripted" });
+      else if (msg.text === "fail") send({ kind: "aside", id: msg.id, error: "overloaded" });
       else send({ kind: "aside", id: msg.id, answer: `aside: ${msg.text}`, model: "faux/scripted" });
+      break;
+    case "shell":
+      // The person's command as a shell call, its output the command echoed; `fail` exits 1.
+      send({ kind: "event", data: { type: "tool.start", toolId: `shell-${msg.id}`, name: "bash", summary: msg.command, args: { command: msg.command } } });
+      send({ kind: "event", data: { type: "tool.end", toolId: `shell-${msg.id}`, name: "bash", ok: msg.command !== "fail", preview: `ran ${msg.command}` } });
+      send({ kind: "shell", id: msg.id, exitCode: msg.command === "fail" ? 1 : 0 });
       break;
     case "options":
       send({

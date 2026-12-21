@@ -200,13 +200,24 @@ names the file.
   idle. A new session's first prompt shows as a message at once while the session starts, as OpenCode's
   does; the footer's spinner says it is starting. `Enter` while a turn runs sends the prompt at once as a steer.
 - **History:** the workspace's `.lykos/history.json`, the last 500 prompts, shared by every TUI in it.
-- **Stash:** `~/.lykos/tui/prompt-stash.jsonl` (or `$LYKOS_TUI_DIR`), the last 50.
+- **Stash:** `~/.lykos/tui/prompt-stash.jsonl` (or `$LYKOS_TUI_DIR`), the last 50. `Ctrl+S` stashes the prompt (`prompt.stash`), as in Claude Code. A key a config layer binds is tried before a default on the same key, so binding `Ctrl+S` to another action takes it from the stash.
+
+**`!` shell mode** (Claude Code's bash mode, OpenCode's shell mode): a prompt that starts with `!` draws its box and
+metadata row in the error colour, `Shell  runs here; its output goes with your next message`. `Enter` runs the rest of
+the line in the session's folder through its executor (`session.shell`), with no approval and no model call, while the
+session is idle and one at a time; `Esc` stops it. It shows as `! <command>` with its output, standing alone, never
+folded into the turn's activity. Its command and output go on the front of the next prompt the person sends, as
+`<bash-input>` / `<bash-stdout>` (`<bash-exit-code>` when it failed), so the transcript keeps them in that prompt's text.
+
+**Esc with no turn running** (Claude Code): Esc twice within 800 ms clears a typed prompt into history (`up` brings it
+back), and on an empty prompt sends `/rewind`, whose picker goes back to an earlier prompt. The first Esc says which:
+`Esc again to clear` or `Esc again to rewind`. `?` in an empty prompt opens the keys (`help.show`).
 
 TUI commands: `/btw <question>` (asks aside for the active session: the answer renders as markdown
 in a scrollable dialog without replacing any open dialog — held until it closes — and if another
 tab is shown, waits on its own tab marked unread until you switch back; `c` copies the raw text,
 `Esc` closes; the transcript is untouched), `/editor`, `/memory` (opens the project's `AGENTS.md` or `CLAUDE.md` in
-`$VISUAL`/`$EDITOR`), `/config` (opens the settings and command palette), `/images`, `/queue` (`Ctrl+U` takes a queued prompt
+`$VISUAL`/`$EDITOR`), `/config` (opens the settings and command palette), `/todos` (shows or hides the todo panel), `/recap` (a recap now), `/images`, `/queue` (`Ctrl+U` takes a queued prompt
 back into the box, `Ctrl+D` deletes it), `/stash`, `/stash list` (`Enter` restores, `Ctrl+D`
 deletes), `/stash pop`.
 
@@ -268,7 +279,7 @@ overlay colour, with a blank row before it. A scroll bar shows where the view is
 (`↑ 3  ↓ 25`); the selection stays in the middle of the view except near either end, in every dialog list and in the
 completion, whose count row reads the same. Typing filters it
 by title, group and id (the title weighted twice) across the groups; `Enter` runs the selected row. A setting
-(verbosity, thinking, tool call grouping, scrollbar, animations, diff wrapping, sidebar, terminal pane, terminal title, notifications)
+(verbosity, thinking, tool call grouping, scrollbar, animations, diff wrapping, sidebar, terminal pane, terminal title, notifications, recap)
 is drawn `Name: value`, the value in the accent colour; `Enter` and `Right` change it to the next value, `Left` to the
 previous, and the palette stays open. Skills are one `Skills` row with their count: it opens a wider list of its
 own, the name on the left and the description on the right over two rows, cut with `…` past them, searched by name
@@ -610,6 +621,13 @@ Where the transcript and mini mode differ from OpenCode on purpose:
 | `m` | Mark the file reviewed: it folds to its header, and in single-file mode the next opens |
 | `?` | Every shortcut |
 
+- **Todo panel:** while the `todo` tool's latest list has open items and the sidebar is not beside the
+  session, the list shows at the transcript's end, as Claude Code's task list does under its spinner: `✔` done
+  (struck through), `◼` in progress (bold), `◻` pending; dropped items are left out. It shows at most 10 items,
+  fewer on a short screen (screen rows minus 14, at least 3) and none under 11 rows; past that the work in
+  progress comes first, then what waits, then what is done, and one row counts the rest (`… +2 pending, 5
+  completed`). `<leader>k` (`session.todos.toggle`) hides it until the list next changes, or shows it again.
+  Claude Code's key is `ctrl+t`, which Lykos keeps for OpenCode's effort cycle.
 - **Sidebar:** 42 columns on the right with the session's title, Context (tokens, % used, $ spent),
   Todo (the `todo` tool's latest list; past two items a click on the header folds it to
   `▶ Todo (N remaining)`), Modified Files (each file the session's tools changed, `+added -removed`)
@@ -720,6 +738,12 @@ and the `terminal.*` actions of `app.tsx` at `4332e24`.
   Ghostty/WezTerm/VTE/rxvt/foot, OSC 9 on iTerm2/Windows Terminal/Kitty, BEL otherwise). Sessions belonging to other
   clients on the same engine server do not notify. On by default; `Disable notifications` in the palette turns it off
   (`notifications` in `state.json`).
+- **Recap:** Claude Code's away summary. After the terminal has been unfocused for 5 minutes, with the open session
+  idle (a running turn holds it until the turn ends, while the user is still away), written to, and not recapped since
+  the user last wrote, the TUI asks `session.recap` and adds its 1-3 sentences, the task and the next step, as a dim
+  `※` line at the transcript's end. Focus regained before the answer drops it. `/recap` asks for one at any time. The
+  line is the client's: a replay leaves it out. On by default; `Disable recap` in the palette turns it off (`recap` in
+  `state.json`).
 
 Where #48 differs from OpenCode on purpose:
 
