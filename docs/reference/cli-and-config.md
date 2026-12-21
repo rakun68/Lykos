@@ -871,6 +871,7 @@ These environment variables participate in the standard config precedence hierar
 - `LYKOS_TUI_SKIP_DOWNLOAD`: If `1`, `npm install` fetches no `lykos-tui`.
 - `LYKOS_ENGINE_CHILD`, `LYKOS_RECORD_EVENTS`: Tests only (engine-server.md §5).
 - `LYKOS_HOME_DIR`: User settings, engine packages, and agent definitions (default `~/.lykos`). The CLI sets `LYKOS_CODING_AGENT_DIR` to this directory for the engine.
+- `LYKOS_DEBUG`: If set (and not `0`), an error no command handled prints its stack trace after `lykos:`, not just its message.
 - `DEEPSEEK_API_KEY`: API credential for DeepSeek provider.
 - `ANTHROPIC_API_KEY`: API credential for Anthropic provider.
 - `TERM`: Terminal capability detection.

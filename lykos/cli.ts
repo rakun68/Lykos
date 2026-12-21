@@ -76,7 +76,16 @@ async function main(argv: string[]): Promise<number> {
   });
 }
 
-main(process.argv.slice(2)).then((code) => {
-  if (exitByDraining) process.exitCode = code;
-  else process.exit(code);
-});
+main(process.argv.slice(2)).then(
+  (code) => {
+    if (exitByDraining) process.exitCode = code;
+    else process.exit(code);
+  },
+  // An error no command handled (MC-25): one line, the stack only when asked for.
+  (error: unknown) => {
+    const debug = process.env.LYKOS_DEBUG !== undefined && process.env.LYKOS_DEBUG !== "" && process.env.LYKOS_DEBUG !== "0";
+    const detail = error instanceof Error ? (debug && error.stack !== undefined ? error.stack : error.message) : String(error);
+    stderrWrite(`lykos: ${detail}\n`);
+    process.exit(1);
+  },
+);
