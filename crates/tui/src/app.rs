@@ -1136,12 +1136,10 @@ impl App {
         // The effort the model list set for the model this session started on goes first.
         if fresh {
             if let Some(e) = self.next_effort.take() {
-                self.queue.insert(0, format!("/effort {e}"));
-                self.queue_images.insert(0, Vec::new());
+                self.queue_insert_front(format!("/effort {e}"), Vec::new());
             }
             if let Some(name) = self.next_specialist.take() {
-                self.queue.insert(0, format!("/specialist {name}"));
-                self.queue_images.insert(0, Vec::new());
+                self.queue_insert_front(format!("/specialist {name}"), Vec::new());
             }
         }
         let mut out = self.flush();
@@ -1281,8 +1279,7 @@ impl App {
         // Nothing took the prompt: put it back, as the user typed it, ahead of anything typed since.
         let lost = prompt.or_else(|| {
             if self.session.is_none() && !self.queue.is_empty() {
-                self.queue_images.clear();
-                Some(self.queue.drain(..).collect::<Vec<_>>().join("\n"))
+                Some(self.queue_take_all())
             } else {
                 None
             }
@@ -2934,8 +2931,7 @@ impl App {
                 }
                 // Closed: what was queued for it comes back to the prompt rather than going to another session.
                 Some((SessionStatus::Closed, _)) => {
-                    let text = self.queue.drain(..).collect::<Vec<_>>().join("\n");
-                    self.queue_images.clear();
+                    let text = self.queue_take_all();
                     self.queue_owner = None;
                     let now = self.editor.text().to_string();
                     self.editor.set(&if now.is_empty() { text } else { format!("{text}
@@ -2965,11 +2961,39 @@ impl App {
         vec![Action::Prompt { session: id, text, images }]
     }
 
-    /// Removes and returns the queued prompt at `index` along with its attached clipboard images.
+    /// Removes and returns the queued prompt at `index` along with its attached clipboard images. Every change to the
+    /// queue goes through this, `queue_insert_front` and `queue_take_all`, so an open queue dialog keeps its selection
+    /// on the same prompt and closes when the queue empties (TC-2): a stale index removed past the end and panicked.
     fn pop_queue(&mut self, index: usize) -> (String, Vec<PastedImage>) {
         let text = self.queue.remove(index);
         let images = if index < self.queue_images.len() { self.queue_images.remove(index) } else { Vec::new() };
+        let left = self.queue.len();
+        if let Some(Dialog::Queue { selected }) = &mut self.dialog {
+            if left == 0 {
+                self.dialog = None;
+            } else {
+                *selected = if index < *selected { *selected - 1 } else { (*selected).min(left - 1) };
+            }
+        }
         (text, images)
+    }
+
+    /// Queues a prompt ahead of the others.
+    fn queue_insert_front(&mut self, text: String, images: Vec<PastedImage>) {
+        self.queue.insert(0, text);
+        self.queue_images.insert(0, images);
+        if let Some(Dialog::Queue { selected }) = &mut self.dialog {
+            *selected += 1;
+        }
+    }
+
+    /// Empties the queue, its prompts joined by newlines.
+    fn queue_take_all(&mut self) -> String {
+        self.queue_images.clear();
+        if matches!(self.dialog, Some(Dialog::Queue { .. })) {
+            self.dialog = None;
+        }
+        self.queue.drain(..).collect::<Vec<_>>().join("\n")
     }
 
     /// Attaches an image read from the system clipboard on `prompt.paste`, or falls back to the kill register.
@@ -3625,20 +3649,22 @@ impl App {
             }
             Dialog::Queue { selected } => {
                 let n = self.queue.len();
+                // The queue may have changed since the dialog drew: act on what is there now.
+                if n == 0 {
+                    self.dialog = None;
+                    return Vec::new();
+                }
+                let selected = selected.min(n - 1);
+                self.dialog = Some(Dialog::Queue { selected });
                 if prev || next {
                     self.dialog = Some(Dialog::Queue { selected: step(selected, n, prev) });
                 } else if has("dialog.select.submit") {
-                    // Steers the turn with it now.
-                    let (text, images) = self.pop_queue(selected);
-                    self.close_if_empty(n - 1, selected);
-                    return match (self.queue_owner.clone().or_else(|| self.session.clone()), self.link == Link::Ready) {
-                        (Some(session), true) => vec![Action::Prompt { session, text, images }],
-                        _ => {
-                            self.queue.insert(0, text);
-                            self.queue_images.insert(0, images);
-                            Vec::new()
-                        }
+                    // Steers the turn with it now; with nowhere to send it, it stays where it is.
+                    let Some(session) = self.queue_owner.clone().or_else(|| self.session.clone()).filter(|_| self.link == Link::Ready) else {
+                        return Vec::new();
                     };
+                    let (text, images) = self.pop_queue(selected);
+                    return vec![Action::Prompt { session, text, images }];
                 } else if has("queued_prompt.undo") {
                     // Back into the prompt box.
                     let (text, _) = self.pop_queue(selected);
@@ -3646,7 +3672,6 @@ impl App {
                     self.dialog = None;
                 } else if has("queued_prompt.delete") {
                     self.pop_queue(selected);
-                    self.close_if_empty(n - 1, selected);
                 }
             }
             Dialog::Stash { selected } => {
@@ -5140,6 +5165,121 @@ mod tests {
         press(&mut app, ctrl('u'));
         assert_eq!(app.editor.text(), "after");
         assert!(app.queue.is_empty() && app.dialog.is_none());
+    }
+
+    /// TC-2: a turn that ends while the queue dialog is open sends (or drains) the queue under it. The dialog's
+    /// selection used to stay where it was, and the next key removed an index past the end: a panic, which the
+    /// release build turns into an abort that loses every queued prompt.
+    #[test]
+    fn the_queue_dialog_follows_its_prompt_when_a_turn_ending_sends_the_first() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        for text in ["one", "two", "three"] {
+            typed(&mut app, text);
+            press(&mut app, ctrl('x'));
+            press(&mut app, key(KeyCode::Enter));
+        }
+        press(&mut app, ctrl('x'));
+        press(&mut app, key(KeyCode::Char('q')));
+        press(&mut app, key(KeyCode::Down));
+        press(&mut app, key(KeyCode::Down));
+        assert_eq!(app.dialog, Some(Dialog::Queue { selected: 2 }));
+        assert_eq!(status(&mut app, 3, SessionStatus::Idle), vec![Action::Prompt { session: "s1".into(), text: "one".into(), images: Vec::new() }]);
+        assert_eq!(app.dialog, Some(Dialog::Queue { selected: 1 }), "the selection stays on \"three\"");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Prompt { session: "s1".into(), text: "three".into(), images: Vec::new() }]);
+        assert_eq!(app.queue, ["two"]);
+    }
+
+    #[test]
+    fn a_queue_dialog_key_never_removes_past_the_end() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        for text in ["one", "two"] {
+            typed(&mut app, text);
+            press(&mut app, ctrl('x'));
+            press(&mut app, key(KeyCode::Enter));
+        }
+        // A selection left past the end, however it got there, is clamped before the key acts on it.
+        app.queue.truncate(1);
+        app.dialog = Some(Dialog::Queue { selected: 1 });
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Prompt { session: "s1".into(), text: "one".into(), images: Vec::new() }]);
+        app.dialog = Some(Dialog::Queue { selected: 0 });
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![]);
+        assert_eq!(app.dialog, None);
+    }
+
+    #[test]
+    fn the_queue_dialog_closes_when_a_closing_session_takes_its_prompts_back() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        for text in ["one", "two"] {
+            typed(&mut app, text);
+            press(&mut app, ctrl('x'));
+            press(&mut app, key(KeyCode::Enter));
+        }
+        press(&mut app, ctrl('x'));
+        press(&mut app, key(KeyCode::Char('q')));
+        press(&mut app, key(KeyCode::Down));
+        status(&mut app, 3, SessionStatus::Closed);
+        assert!(app.queue.is_empty());
+        assert_eq!(app.dialog, None, "an empty queue has no dialog");
+        assert_eq!(app.editor.text(), "one\ntwo", "the prompts are back in the prompt box");
+    }
+
+    #[test]
+    fn a_queue_dialog_enter_with_no_engine_leaves_the_prompt_where_it_is() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        for text in ["one", "two", "three"] {
+            typed(&mut app, text);
+            press(&mut app, ctrl('x'));
+            press(&mut app, key(KeyCode::Enter));
+        }
+        press(&mut app, ctrl('x'));
+        press(&mut app, key(KeyCode::Char('q')));
+        press(&mut app, key(KeyCode::Down));
+        app.link = Link::Lost("gone".into());
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![]);
+        assert_eq!(app.queue, ["one", "two", "three"]);
+        assert_eq!(app.dialog, Some(Dialog::Queue { selected: 1 }));
+    }
+
+    #[test]
+    fn the_queue_dialog_keeps_its_prompt_and_images_when_a_new_session_puts_commands_first() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        for text in ["one", "two"] {
+            typed(&mut app, text);
+            press(&mut app, ctrl('x'));
+            press(&mut app, key(KeyCode::Enter));
+        }
+        let image = PastedImage { name: "a.png".into(), mime_type: "image/png".into(), data: "AA".into() };
+        app.queue_images[1] = vec![image.clone()];
+        press(&mut app, ctrl('x'));
+        press(&mut app, key(KeyCode::Char('q')));
+        press(&mut app, key(KeyCode::Down));
+        app.next_effort = Some("high".into());
+        app.next_specialist = Some("scout".into());
+        app.show_started("s1".into(), true);
+        let Some(Dialog::Queue { selected }) = app.dialog.clone() else { panic!("the queue dialog closed: {:?}", app.dialog) };
+        assert_eq!(app.queue[selected], "two");
+        assert_eq!(app.queue_images[selected], vec![image.clone()]);
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Prompt { session: "s1".into(), text: "two".into(), images: vec![image] }]);
+    }
+
+    #[test]
+    fn a_turn_end_leaves_another_dialogs_selection_alone() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        for text in ["one", "two"] {
+            typed(&mut app, text);
+            press(&mut app, ctrl('x'));
+            press(&mut app, key(KeyCode::Enter));
+        }
+        app.dialog = Some(Dialog::Stash { selected: 1 });
+        status(&mut app, 3, SessionStatus::Idle);
+        assert_eq!(app.queue, ["two"]);
+        assert_eq!(app.dialog, Some(Dialog::Stash { selected: 1 }));
     }
 
     #[test]
