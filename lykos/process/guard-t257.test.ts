@@ -10,7 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { openLedgerSync } from "../ledger/use.js";
 import { killProcessTree } from "../tools/job-runner.js";
 import { findGuardedProcesses, spawnGuarded } from "./guard.js";
-import { CLOCK_SLACK_MS, liveness, pidExists, processCreatedAt } from "./identity.js";
+import { CLOCK_SLACK_MS, liveness, observedLiveness, OBSERVED_TTL_MS, pidExists, processCreatedAt, type CreationTime } from "./identity.js";
 
 const node = process.execPath;
 
@@ -212,5 +212,64 @@ describe("T257: the spawn guard", () => {
   it("a command that cannot start is an error, after the record", async () => {
     const dir = mkdtempSync(join(tmpdir(), "lykos-t257-missing-"));
     await assert.rejects(spawnGuarded(join(dir, "no-such-binary"), [], { cwd: dir, record: () => {} }), /did not start|exited/);
+  });
+});
+
+// AR-01: CIM costs a PowerShell start (about 0.4 s on Windows), and the engine server reads its views 4 times a
+// second. observedLiveness never waits on it.
+describe("observedLiveness", () => {
+  const live = { signalZero: () => {}, platform: "win32" as const };
+  let nextPid = 7_000_000;
+  const harness = () => {
+    let clock = 1_000_000;
+    const calls: number[] = [];
+    const answers: Array<(v: CreationTime) => void> = [];
+    const fails: Array<(e: Error) => void> = [];
+    const query = (pid: number): Promise<CreationTime> => {
+      calls.push(pid);
+      return new Promise<CreationTime>((done, fail) => {
+        answers.push(done);
+        fails.push(fail);
+      });
+    };
+    return { calls, answers, fails, deps: { ...live, query, now: () => clock }, tick: (ms: number) => (clock += ms) };
+  };
+  const settle = () => new Promise((done) => setImmediate(done));
+
+  it("answers at once while the read is pending, and reads one pid once at a time", () => {
+    const h = harness();
+    const id = { pid: nextPid++, recordedAt: 500_000 };
+    assert.equal(observedLiveness(id, h.deps), "unknown");
+    assert.equal(observedLiveness(id, h.deps), "unknown");
+    assert.deepEqual(h.calls, [id.pid]);
+  });
+
+  it("uses the read's answer, reads again after the TTL while still answering, and catches a reused pid", async () => {
+    const h = harness();
+    const id = { pid: nextPid++, recordedAt: 500_000 };
+    observedLiveness(id, h.deps);
+    h.answers[0]!(400_000);
+    await settle();
+    assert.equal(observedLiveness(id, h.deps), "alive");
+    assert.equal(h.calls.length, 1, "kept");
+    h.tick(OBSERVED_TTL_MS);
+    assert.equal(observedLiveness(id, h.deps), "alive", "the last answer, while the next read runs");
+    assert.equal(h.calls.length, 2);
+    h.answers[1]!(600_000 + CLOCK_SLACK_MS);
+    await settle();
+    assert.equal(observedLiveness(id, h.deps), "dead", "created after the record: a reused pid");
+  });
+
+  it("is unknown when the read fails, and dead at once when the pid is gone", async () => {
+    const h = harness();
+    const id = { pid: nextPid++, recordedAt: 500_000 };
+    observedLiveness(id, h.deps);
+    h.fails[0]!(new Error("powershell failed"));
+    await settle();
+    assert.equal(observedLiveness(id, h.deps), "unknown");
+    assert.equal(h.calls.length, 1, "a failure waits for the TTL too");
+    const gone = Object.assign(new Error("no such process"), { code: "ESRCH" });
+    assert.equal(observedLiveness(id, { ...h.deps, signalZero: () => { throw gone; } }), "dead");
+    assert.equal(h.calls.length, 1, "no read for a pid that is gone");
   });
 });

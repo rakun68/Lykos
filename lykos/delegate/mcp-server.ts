@@ -60,6 +60,7 @@ import {
   takeInbox,
   viewOf,
   type Admission,
+  type LivenessOf,
   type OpenQuestion,
   ownerLiveness,
   type OwnerKind,
@@ -1605,11 +1606,11 @@ export function forgetFinished(registry: Map<string, TrackedSession>): void {
 const LEDGER_POLL_MS = 250;
 
 /** What the ledger says of these sessions now. */
-export function ledgerViews(workspace: string, ids?: readonly string[]): SessionView[] {
+export function ledgerViews(workspace: string, ids?: readonly string[], livenessOf: LivenessOf = ownerLiveness): SessionView[] {
   const ledgerPath = defaultLedgerPath(workspace);
   if (!existsSync(ledgerPath)) return [];
   return withLedgerSync(ledgerPath, (ledger) =>
-    ownerRows(ledger, ids).map((row) => ({ ...viewOf(row, ownerLiveness, () => ownerRow(ledger, row.session_id)), ...ledgerDetails(ledger, row.session_id) })),
+    ownerRows(ledger, ids).map((row) => ({ ...viewOf(row, livenessOf, () => ownerRow(ledger, row.session_id)), ...ledgerDetails(ledger, row.session_id) })),
   );
 }
 

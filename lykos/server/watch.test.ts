@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { admit } from "../delegate/ownership.js";
+import { admit, finish } from "../delegate/ownership.js";
 import { ledgerViews } from "../delegate/mcp-server.js";
 import { defaultLedgerPath, withLedgerSync } from "../ledger/use.js";
 import { TranscriptWriter } from "../session/transcript.js";
@@ -169,5 +169,34 @@ describe("PR 88 audit: watching across a read boundary (finding 35)", () => {
     appendFileSync(file, line.subarray(cut));
     read();
     assert.deepEqual(texts, ["héllo ✓"]);
+  });
+});
+
+describe("a watch on a session that had already ended (AR-01 review)", () => {
+  it("reads it once and sets no timer", async () => {
+    const { DelegatedWatch } = await import("./watch.js");
+    const ws = mkdtempSync(join(tmpdir(), "lykos-watch-ended-"));
+    withLedgerSync(defaultLedgerPath(ws), (l) => {
+      admit(l, { sessionId: "w2", owner: "mcp", specialist: "general", projectCap: 10 });
+      finish(l, "w2", "done", { ok: true });
+    });
+    const statuses: string[] = [];
+    const watch = new DelegatedWatch({
+      workspace: ws,
+      id: "w2",
+      onMessage: (m) => {
+        if (m.kind === "status") statuses.push(m.status);
+      },
+      onExit: () => {},
+      pollMs: 5,
+    });
+    watch.start();
+    try {
+      assert.equal((watch as unknown as { timer: NodeJS.Timeout | undefined }).timer, undefined, "no timer for an ended session");
+      await sleep(50);
+      assert.deepEqual(statuses, ["idle"], "read once");
+    } finally {
+      watch.kill();
+    }
   });
 });

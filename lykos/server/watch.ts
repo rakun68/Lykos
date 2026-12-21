@@ -10,7 +10,7 @@
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { ledgerViews, steerElsewhere, stopElsewhere } from "../delegate/mcp-server.js";
-import type { SessionView } from "../delegate/ownership.js";
+import { observedOwnerLiveness, type SessionView } from "../delegate/ownership.js";
 import { defaultLedgerPath } from "../ledger/ledger.js";
 import type { TranscriptRecord } from "../session/replay.js";
 import { transcriptFilePath } from "../session/transcript.js";
@@ -24,7 +24,7 @@ const POLL_MS = 250;
 /** The project's delegated sessions that run now, by ledger session id. */
 export function delegatedLive(workspace: string): Record<string, DelegatedInfo> {
   const out: Record<string, DelegatedInfo> = {};
-  for (const v of ledgerViews(workspace)) {
+  for (const v of ledgerViews(workspace, undefined, observedOwnerLiveness)) {
     if (v.state === "running" || v.state === "waiting") out[v.session_id] = { owner: v.owner, state: v.state, startedAt: v.started_at, specialist: v.specialist };
   }
   return out;
@@ -32,7 +32,7 @@ export function delegatedLive(workspace: string): Record<string, DelegatedInfo> 
 
 /** Whether the project's ledger has a delegated session `id`, and its owner. */
 export function delegatedView(workspace: string, id: string): SessionView | undefined {
-  return ledgerViews(workspace, [id])[0];
+  return ledgerViews(workspace, [id], observedOwnerLiveness)[0];
 }
 
 export interface WatchOptions {
@@ -62,6 +62,8 @@ export class DelegatedWatch {
   private question: string | null = null;
   private timer: NodeJS.Timeout | undefined;
   private polling = false;
+  /** The session ended: nothing more comes, so the watch reads no more. */
+  private ended = false;
 
   constructor(private readonly opts: WatchOptions) {
     this.path = transcriptFilePath(defaultLedgerPath(opts.workspace), opts.id);
@@ -69,7 +71,9 @@ export class DelegatedWatch {
 
   start(): void {
     this.poll();
-    if (this.connected) this.timer = setInterval(() => this.poll(), this.opts.pollMs ?? POLL_MS);
+    // A session that had already ended on the first read never gets a timer: clearing one that did not exist yet
+    // left this interval polling forever.
+    if (this.connected && !this.ended) this.timer = setInterval(() => this.poll(), this.opts.pollMs ?? POLL_MS);
   }
 
   send(msg: ToChild): boolean {
@@ -162,6 +166,7 @@ export class DelegatedWatch {
     else if (state === "crashed") this.system(`its owner is gone: lykos recover ${this.opts.id} takes it over`);
     else this.system(`the session ${first ? "had ended" : "ended"}: ${state}`);
     // Nothing more comes once it ended: the transcript is read whole, so the watch stops reading.
+    this.ended = true;
     if (this.timer !== undefined) clearInterval(this.timer);
     this.timer = undefined;
   }

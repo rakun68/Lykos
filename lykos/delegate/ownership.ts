@@ -16,7 +16,7 @@ import type { Ledger } from "../ledger/use.js";
 import type { BaselineSummary } from "./baseline.js";
 import type { ContextPackSummary } from "./context-pack.js";
 import type { DecisionRow, FindingDecisionRow } from "./decisions.js";
-import { liveness, type Liveness } from "../process/identity.js";
+import { liveness, observedLiveness, type Liveness } from "../process/identity.js";
 
 export type OwnerKind = "run" | "mcp";
 export type OwnedState = "running" | "waiting" | "done" | "stopped" | "error";
@@ -58,6 +58,10 @@ export type LivenessOf = (row: Pick<OwnerRow, "owner_pid" | "owner_recorded_at_m
 /** The owner's liveness. This process is alive without asking the OS. */
 export const ownerLiveness: LivenessOf = (row) =>
   row.owner_pid === process.pid ? "alive" : liveness({ pid: row.owner_pid, recordedAt: row.owner_recorded_at_ms });
+
+/** The owner's liveness for a view read many times a second, never blocking: `observedLiveness`. Never for a decision. */
+export const observedOwnerLiveness: LivenessOf = (row) =>
+  row.owner_pid === process.pid ? "alive" : observedLiveness({ pid: row.owner_pid, recordedAt: row.owner_recorded_at_ms });
 
 const COLUMNS =
   "session_id, request_id, owner, owner_pid, owner_recorded_at_ms, specialist, write_in_place, state, started_at, ended_at, stop_requested, question, result_json, crashes";
