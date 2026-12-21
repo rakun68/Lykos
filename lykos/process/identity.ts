@@ -186,6 +186,8 @@ function verdict(created: CreationTime, recordedAt: number): Liveness {
 export const OBSERVED_TTL_MS = 30_000;
 const observedCreation = new Map<number, { value: CreationTime; at: number }>();
 const observing = new Set<number>();
+/** Bumped when a pid is seen gone, so a read started before that cannot fill the cache for its next process. */
+const observedGeneration = new Map<number, number>();
 
 export interface ObservedDeps {
   platform?: NodeJS.Platform;
@@ -200,7 +202,8 @@ export interface ObservedDeps {
  * watches (AR-01). A CIM query costs a PowerShell start, about 0.4 s, and `liveness` waits on it. Here the pid's
  * existence is checked now and its creation time comes from the last background read: `unknown` until the first one
  * answers (a view keeps the recorded state on `unknown`), read again after OBSERVED_TTL_MS, one read per pid at a
- * time. A pid reused within that window reads `alive` until the next read: the safe side. Decisions (recover,
+ * time. A pid reused within that window reads `alive` until the next read: the safe side. A read that found the pid
+ * gone while it exists now says nothing of the process there now: `unknown`, read again at once. Decisions (recover,
  * ownership, quiescence) use `liveness`, read fresh. Linux reads /proc, which is cheap, so it reads now.
  */
 export function observedLiveness(identity: ProcessIdentity, deps: ObservedDeps = {}): Liveness {
@@ -209,19 +212,29 @@ export function observedLiveness(identity: ProcessIdentity, deps: ObservedDeps =
   const exists = pidExists(identity.pid, deps.signalZero);
   if (exists === false) {
     observedCreation.delete(identity.pid);
+    observedGeneration.set(identity.pid, (observedGeneration.get(identity.pid) ?? 0) + 1);
     return "dead";
   }
   if (exists === undefined) return "unknown";
   const now = deps.now ?? Date.now;
   const known = observedCreation.get(identity.pid);
-  if ((known === undefined || now() - known.at >= OBSERVED_TTL_MS) && !observing.has(identity.pid)) {
+  // The pid exists now, so a read that found it gone was of an earlier process.
+  const stale = known === undefined || known.value === null || now() - known.at >= OBSERVED_TTL_MS;
+  if (stale && !observing.has(identity.pid)) {
     observing.add(identity.pid);
-    if (observedCreation.size > 1024) observedCreation.clear();
-    const query = deps.query ?? ((pid: number) => processCreatedAtAsync(pid, platform));
-    void query(identity.pid)
+    if (observedCreation.size > 1024) {
+      observedCreation.clear();
+      observedGeneration.clear();
+    }
+    const pid = identity.pid;
+    const generation = observedGeneration.get(pid) ?? 0;
+    const query = deps.query ?? ((p: number) => processCreatedAtAsync(p, platform));
+    void query(pid)
       .catch(() => undefined)
-      .then((value) => observedCreation.set(identity.pid, { value, at: now() }))
-      .finally(() => observing.delete(identity.pid));
+      .then((value) => {
+        if ((observedGeneration.get(pid) ?? 0) === generation) observedCreation.set(pid, { value, at: now() });
+      })
+      .finally(() => observing.delete(pid));
   }
-  return known === undefined ? "unknown" : verdict(known.value, identity.recordedAt);
+  return known === undefined || known.value === null ? "unknown" : verdict(known.value, identity.recordedAt);
 }

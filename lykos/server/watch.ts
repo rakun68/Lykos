@@ -165,7 +165,9 @@ export class DelegatedWatch {
     if (state === "missing") this.system(`no delegated session ${this.opts.id} in this project`);
     else if (state === "crashed") this.system(`its owner is gone: lykos recover ${this.opts.id} takes it over`);
     else this.system(`the session ${first ? "had ended" : "ended"}: ${state}`);
-    // Nothing more comes once it ended: the transcript is read whole, so the watch stops reading.
+    // A crashed session can be taken over by `lykos recover` and run on, so the watch keeps reading it. Nothing more
+    // comes once it ended any other way: the transcript is read whole, so the watch stops reading.
+    if (state === "crashed") return;
     this.ended = true;
     if (this.timer !== undefined) clearInterval(this.timer);
     this.timer = undefined;

@@ -272,4 +272,28 @@ describe("observedLiveness", () => {
     assert.equal(observedLiveness(id, { ...h.deps, signalZero: () => { throw gone; } }), "dead");
     assert.equal(h.calls.length, 1, "no read for a pid that is gone");
   });
+
+  it("never reads a reused pid dead from a read that found the pid gone (PR review)", async () => {
+    const h = harness();
+    const id = { pid: nextPid++, recordedAt: 500_000 };
+    observedLiveness(id, h.deps);
+    h.answers[0]!(null);
+    await settle();
+    assert.equal(observedLiveness(id, h.deps), "unknown", "the pid exists now: that read was of an earlier process");
+    assert.equal(h.calls.length, 2, "read again at once");
+    h.answers[1]!(400_000);
+    await settle();
+    assert.equal(observedLiveness(id, h.deps), "alive");
+  });
+
+  it("drops a read that was running when the pid was seen gone (PR review)", async () => {
+    const h = harness();
+    const id = { pid: nextPid++, recordedAt: 500_000 };
+    observedLiveness(id, h.deps);
+    const gone = Object.assign(new Error("no such process"), { code: "ESRCH" });
+    assert.equal(observedLiveness(id, { ...h.deps, signalZero: () => { throw gone; } }), "dead");
+    h.answers[0]!(400_000);
+    await settle();
+    assert.equal(observedLiveness({ ...id, recordedAt: 300_000 }, h.deps), "unknown", "not the earlier process's time");
+  });
 });

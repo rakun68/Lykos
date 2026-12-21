@@ -199,4 +199,34 @@ describe("a watch on a session that had already ended (AR-01 review)", () => {
       watch.kill();
     }
   });
+
+  it("keeps reading a crashed session, which `lykos recover` can take over (PR review)", async () => {
+    const { DelegatedWatch } = await import("./watch.js");
+    const ws = mkdtempSync(join(tmpdir(), "lykos-watch-crashed-"));
+    const setOwner = (pid: number, at: number) =>
+      withLedgerSync(defaultLedgerPath(ws), (l) => l.db.prepare("UPDATE owners SET owner_pid = ?, owner_recorded_at_ms = ? WHERE session_id = ?").run(pid, at, "w3"));
+    withLedgerSync(defaultLedgerPath(ws), (l) => admit(l, { sessionId: "w3", owner: "mcp", specialist: "general", projectCap: 10 }));
+    setOwner(2147483000, 1);
+    const statuses: string[] = [];
+    const watch = new DelegatedWatch({
+      workspace: ws,
+      id: "w3",
+      onMessage: (m) => {
+        if (m.kind === "status") statuses.push(m.status);
+      },
+      onExit: () => {},
+      pollMs: 5,
+    });
+    watch.start();
+    try {
+      assert.deepEqual(statuses, ["idle"], "read as crashed");
+      assert.notEqual((watch as unknown as { timer: NodeJS.Timeout | undefined }).timer, undefined, "still reading");
+      setOwner(process.pid, Date.now());
+      const until = Date.now() + 5_000;
+      while (!statuses.includes("running") && Date.now() < until) await sleep(10);
+      assert.deepEqual(statuses, ["idle", "running"], "a recovered owner shows the session running again");
+    } finally {
+      watch.kill();
+    }
+  });
 });
