@@ -81,6 +81,8 @@ export class DelegatedWatch {
         return true;
       }
       case "interrupt":
+        // Esc on a `!` command stops that command only; a watched session runs none.
+        if (msg.target === "shell") return true;
         // Esc on a compaction asks to cancel it, never to stop the session: its owner runs it, and stops it only whole.
         if (msg.target === "compaction") {
           this.system("a watched session's compaction is its owner's: not cancelled");
@@ -95,7 +97,8 @@ export class DelegatedWatch {
       case "aside":
       case "options":
       case "job":
-        this.opts.onMessage({ kind: msg.kind, id: msg.id, error: "a watched session takes no side questions, options or jobs: its owner runs it" });
+      case "shell":
+        this.opts.onMessage({ kind: msg.kind, id: msg.id, error: "a watched session takes no side questions, options, jobs or ! commands: its owner runs it" });
         return true;
       case "answer":
         this.system("a watched session's question is answered by sending a prompt, as lykos steer answers it");

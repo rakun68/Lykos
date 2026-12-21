@@ -31,6 +31,8 @@ pub enum Action {
     /// Reads an image from the system clipboard on a background thread (`prompt.paste`).
     PasteImage,
     Interrupt { session: String },
+    /// Esc on a `!` command: stops the command and never reaches the session, which is idle.
+    StopShell { session: String },
     /// Cancels the session's running or queued compaction, and nothing else: one that ended already leaves the turn be.
     CancelCompaction { session: String },
     /// Answers the session's oldest waiting request (an approval or a question).
@@ -475,7 +477,8 @@ pub struct App {
     pub bg_hint: bool,
     /// `session.todos.toggle` hid the todo panel while the latest list was this item; a new list shows it again
     /// (`TaskUpdateTool.ts` sets `expandedView: 'tasks'`).
-    pub todos_hidden_at: Option<usize>,
+    /// The session and item, so another tab whose list sits at the same index still shows its panel.
+    pub todos_hidden_at: Option<(String, usize)>,
     /// What a new session starts with (`config.keybinds`' `defaults`), shown before one runs (#58 item 10).
     pub defaults: Option<Defaults>,
     /// Short messages over the top left corner, each until its time is up (#58 item 5).
@@ -2922,7 +2925,7 @@ impl App {
         // The queue goes to the session it was typed for, whichever tab is shown.
         if let Some(owner) = self.queue_owner.clone() {
             match self.store.sessions.get(&owner).map(|s| (s.summary.status, s.is_compacting())) {
-                Some((SessionStatus::Idle, false)) => {
+                Some((SessionStatus::Idle, false)) if self.shell_running.as_deref() != Some(owner.as_str()) => {
                     let (text, images) = self.pop_queue(0);
                     if self.queue.is_empty() {
                         self.queue_owner = None;
@@ -3292,7 +3295,7 @@ impl App {
         // A character no binding took is typed; AltGr arrives as ctrl+alt.
         if let KeyCode::Char(ch) = key.code {
             // Claude Code: `?` in an empty prompt shows the shortcuts.
-            if ch == '?' && !sup && !ctrl && !alt && self.editor.is_empty() && self.dialog.is_none() {
+            if ch == '?' && !sup && !ctrl && !alt && self.editor.is_empty() && self.dialog.is_none() && self.request().is_none() {
                 self.dialog = Some(Dialog::Help { scroll: 0 });
                 return Vec::new();
             }
@@ -4145,6 +4148,10 @@ impl App {
     fn run_local(&mut self, local: Local) -> Vec<Action> {
         match local {
             // `prompt.stash`.
+            // An open question's answer box is not a prompt: a secret typed there must never reach the stash's file.
+            Local::Stash | Local::StashPop | Local::StashList if self.request().is_some() => {
+                self.toast(ToastKind::Info, "The stash is for prompts: answer the question first".into());
+            }
             Local::Stash => {
                 let text = self.editor.expanded().trim().to_string();
                 if text.is_empty() {
@@ -4153,6 +4160,7 @@ impl App {
                     self.stash.push(&text);
                     self.editor.reset();
                     self.history.reset();
+                    self.menu = None;
                 }
             }
             Local::StashPop => match self.stash.pop() {
@@ -4356,7 +4364,7 @@ impl App {
         if self.shell_running.as_deref() == Some(id.as_str()) {
             self.armed = None;
             self.exit_armed = None;
-            return Some(vec![Action::Interrupt { session: id }]);
+            return Some(vec![Action::StopShell { session: id }]);
         }
         if self.compacting() || self.compaction_queued() {
             if self.cancelling_compaction.as_deref() == Some(id.as_str()) {
@@ -4404,7 +4412,7 @@ impl App {
     }
 
     fn escape(&mut self, now: Instant) -> Vec<Action> {
-        let Some(id) = self.session.clone() else { return Vec::new() };
+        let Some(id) = self.session.clone() else { return self.escape_idle(now) };
         if self.compacting() || self.compaction_queued() {
             if self.cancelling_compaction.as_deref() == Some(id.as_str()) {
                 return Vec::new();
@@ -4416,7 +4424,7 @@ impl App {
         // A `!` command: one Esc stops it.
         if self.shell_running.as_deref() == Some(id.as_str()) {
             self.armed = None;
-            return vec![Action::Interrupt { session: id }];
+            return vec![Action::StopShell { session: id }];
         }
         if !matches!(self.status(), Some(SessionStatus::Running | SessionStatus::Waiting)) {
             return self.escape_idle(now);
@@ -4507,7 +4515,8 @@ impl App {
         // A command's answer comes back as a report: it shows here only while this is what was asked.
         self.reporting = text.starts_with('/').then(|| (text.split_whitespace().next().unwrap_or("").to_string(), Instant::now()));
         if let (Some(id), Some(SessionStatus::Idle | SessionStatus::Running | SessionStatus::Waiting)) = (self.session.clone(), self.status()) {
-            if self.link == Link::Ready && !self.compacting() {
+            // A `!` command still running holds the prompt, so the command's output goes with it.
+            if self.link == Link::Ready && !self.compacting() && self.shell_running.as_deref() != Some(id.as_str()) {
                 return vec![Action::Prompt { session: id, text, images }];
             }
         }
@@ -4613,13 +4622,15 @@ impl App {
     }
 
     /// A `!` command ended. Its output came as the shell call's own events; only a failure to run it is said here.
-    pub fn on_shell(&mut self, session: &str, result: Result<(), String>) {
+    /// A prompt typed while it ran was queued; it goes now, with the command's output.
+    pub fn on_shell(&mut self, session: &str, result: Result<(), String>) -> Vec<Action> {
         if self.shell_running.as_deref() == Some(session) {
             self.shell_running = None;
         }
         if let Err(e) = result {
             self.toast(ToastKind::Error, format!("! failed: {e}"));
         }
+        self.flush()
     }
 
     /// `/recap`: a recap of the open session now, focused or not.
@@ -4628,6 +4639,10 @@ impl App {
             self.toast(ToastKind::Info, "No conversation yet: send a message first".into());
             return Vec::new();
         };
+        if !self.current().is_some_and(|s| s.items.iter().any(|it| matches!(it, Item::User(_) | Item::Followup(_)))) {
+            self.toast(ToastKind::Info, "Nothing to recap yet".into());
+            return Vec::new();
+        }
         self.toast(ToastKind::Info, "Writing a recap…".into());
         vec![Action::Recap { session, away: false }]
     }
@@ -4645,11 +4660,21 @@ impl App {
     }
 
     /// When the main loop must wake to ask for a recap, if one may be asked this time away.
+    /// When the away recap is due, or `None` while there is nothing to recap: the main loop sleeps until this, so a
+    /// time already past must always lead `poll_recap` to ask, or the loop would wake again at once.
     pub fn recap_due(&self) -> Option<Instant> {
+        let away = self.blurred_since?;
         if !self.prefs.recap || self.recap_asked {
             return None;
         }
-        self.blurred_since.map(|at| at + RECAP_AFTER)
+        let s = self.current()?;
+        if s.summary.status != SessionStatus::Idle || s.replaying {
+            return None;
+        }
+        if !s.items.iter().any(|it| matches!(it, Item::User(_) | Item::Followup(_))) || s.recapped_since_user() {
+            return None;
+        }
+        Some(away + RECAP_AFTER)
     }
 
     /// The away recap: 5 minutes unfocused, the session idle, written to, and not recapped since the user last wrote.
@@ -4659,15 +4684,7 @@ impl App {
             return Vec::new();
         }
         let Some(id) = self.session.clone() else { return Vec::new() };
-        let Some(s) = self.store.sessions.get(&id) else { return Vec::new() };
-        if s.summary.status != SessionStatus::Idle || s.replaying {
-            return Vec::new();
-        }
         self.recap_asked = true;
-        let written = s.items.iter().any(|it| matches!(it, Item::User(_) | Item::Followup(_)));
-        if !written || s.recapped_since_user() {
-            return Vec::new();
-        }
         vec![Action::Recap { session: id, away: true }]
     }
 
@@ -7029,11 +7046,10 @@ two
         assert!(app.prefs.recap, "recap is on by default");
         let t0 = Instant::now();
         let recap = vec![Action::Recap { session: "s1".into(), away: true }];
-        // Away with nothing written: no recap, and none asked again this time away.
+        // Away with nothing written: nothing is due, so the main loop sleeps rather than waking at once forever.
         app.focus_changed(false, t0);
-        assert_eq!(app.recap_due(), Some(t0 + RECAP_AFTER));
-        assert!(app.poll_recap(t0 + RECAP_AFTER).is_empty());
         assert_eq!(app.recap_due(), None);
+        assert!(app.poll_recap(t0 + RECAP_AFTER).is_empty());
         app.focus_changed(true, t0);
         app.store.sessions.get_mut("s1").unwrap().items.push(Item::User("fix the bug".into()));
 
@@ -7041,8 +7057,10 @@ two
         app.focus_changed(false, t0);
         assert!(app.poll_recap(t0 + RECAP_AFTER - Duration::from_secs(1)).is_empty());
         status(&mut app, 2, SessionStatus::Running);
+        assert_eq!(app.recap_due(), None, "a turn's spinner wakes the loop; the recap waits for idle");
         assert!(app.poll_recap(t0 + RECAP_AFTER).is_empty());
         status(&mut app, 3, SessionStatus::Idle);
+        assert_eq!(app.recap_due(), Some(t0 + RECAP_AFTER));
         assert_eq!(app.poll_recap(t0 + RECAP_AFTER + Duration::from_secs(60)), recap);
         assert!(app.poll_recap(t0 + RECAP_AFTER * 2).is_empty(), "once a time away");
 
@@ -7084,7 +7102,7 @@ two
         typed(&mut app, "!pwd");
         assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![]);
         assert_eq!(app.editor.text(), "!pwd", "kept to run later");
-        assert_eq!(press(&mut app, key(KeyCode::Esc)), vec![Action::Interrupt { session: "s1".into() }]);
+        assert_eq!(press(&mut app, key(KeyCode::Esc)), vec![Action::StopShell { session: "s1".into() }]);
         app.on_shell("s1", Err("the session ended".into()));
         assert!(app.shell_running.is_none());
         assert!(app.toasts.iter().any(|t| t.text == "! failed: the session ended"));
@@ -7128,8 +7146,50 @@ two
     }
 
     #[test]
+    fn a_prompt_sent_while_a_bang_line_runs_waits_for_it_and_then_goes() {
+        let mut app = idle();
+        typed(&mut app, "!npm test");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Shell { session: "s1".into(), command: "npm test".into() }]);
+        typed(&mut app, "fix the failures");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![], "held, so the command's output goes with it");
+        assert!(matches!(&app.on_shell("s1", Ok(()))[..], [Action::Prompt { session, text, .. }] if session == "s1" && text == "fix the failures"));
+    }
+
+    #[test]
+    fn home_and_away_with_no_session_nothing_is_due_and_esc_twice_still_clears() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.focus_changed(false, Instant::now());
+        assert_eq!(app.recap_due(), None, "no session: the main loop must not wake at once");
+        typed(&mut app, "draft");
+        let t = Instant::now();
+        assert!(app.on_key(key(KeyCode::Esc), t, 10).is_empty());
+        assert!(app.on_key(key(KeyCode::Esc), t + Duration::from_millis(100), 10).is_empty());
+        assert!(app.editor.is_empty(), "Esc twice clears a typed prompt on the home screen too");
+    }
+
+    #[test]
+    fn question_mark_and_ctrl_s_type_into_an_open_question_and_never_stash_it() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Waiting);
+        let request = lykos_client::RequestData { request_id: "r3".into(), kind: "question".into(), title: "API key".into(), detail: String::new(), body: None, patch: None, options: Vec::new(), assumption: None, secret: true };
+        app.on_event(&Event { event: "request".into(), session: "s1".into(), seq: 3, from: None, data: EventData::Request { request } });
+        typed(&mut app, "?");
+        assert_eq!(app.dialog, None, "? is typed into the answer, not the keys");
+        app.editor.reset();
+        typed(&mut app, "sk-test-not-real");
+        press(&mut app, ctrl('s'));
+        assert!(app.stash.entries.is_empty(), "an answer never reaches the stash's file");
+        assert_eq!(app.editor.text(), "sk-test-not-real");
+    }
+
+    #[test]
     fn slash_recap_asks_now_and_reports_a_failure() {
         let mut app = idle();
+        typed(&mut app, "/recap");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![], "nothing written: no model call");
+        assert!(app.toasts.iter().any(|t| t.text == "Nothing to recap yet"));
+        app.store.sessions.get_mut("s1").unwrap().items.push(Item::User("build the todo panel".into()));
         typed(&mut app, "/recap");
         assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Recap { session: "s1".into(), away: false }]);
         // Asked by hand, it lands even while focused; its failure is shown.

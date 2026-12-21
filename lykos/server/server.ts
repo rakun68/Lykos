@@ -285,7 +285,9 @@ export class EngineServer {
       }
       case "session.interrupt":
         // `target: "compaction"` cancels a compaction and never the turn: the TUI's Esc on a compaction sends it.
-        this.toChild(this.session(params), { kind: "interrupt", ...(params.target === "compaction" ? { target: "compaction" as const } : {}) });
+        // `target: "shell"` stops a `!` command and nothing else.
+        const target = params.target === "compaction" || params.target === "shell" ? params.target : undefined;
+        this.toChild(this.session(params), { kind: "interrupt", ...(target !== undefined ? { target } : {}) });
         return { ok: true };
       case "session.answer": {
         if (typeof params.requestId !== "string" || typeof params.answer !== "string") throw new Error("session.answer needs requestId and answer");
@@ -444,6 +446,9 @@ export class EngineServer {
       case "session.recap": {
         const s = this.session(params);
         if (s.summary.status === "starting" || s.summary.status === "closed") throw new Error(`the session is ${s.summary.status}`);
+        // An away recap never wakes a session opened only to read: that would start its process and pay for a model
+        // call nobody asked for. `/recap` asked by hand still does.
+        if (params.away === true && s.child instanceof Shelved) throw new Error(NOT_RUNNING);
         const reply = await this.ask(s, (id) => ({ kind: "aside", id, text: "", purpose: "recap" }));
         if (reply.error !== undefined) throw new Error(reply.error);
         if (reply.kind !== "aside") throw new Error("the session answered something else");

@@ -105,11 +105,16 @@ describe("P5 #51: delegated sessions on the engine server", () => {
       await conn.request("session.prompt", { session: s.id, text: "look at main.ts too" });
       await until("the steer reaches the session", () => existsSync(steers) && readFileSync(steers, "utf8").includes("look at main.ts too"));
 
+      // Esc on a `!` command is not a stop: the owner's session keeps running.
+      await conn.request("session.interrupt", { session: s.id, target: "shell" });
+      assert.ok(!of("system").some((e) => /stop asked/.test((e.data as { text: string }).text)));
       await conn.request("session.interrupt", { session: s.id });
       assert.equal(await exited, 0, "the owner ended the session on its own, as lykos stop has it");
       await until("the end shows", () => of("system").some((e) => /ended: stopped/.test((e.data as { text: string }).text)));
       const last = of("session.status").at(-1)!.data as { session: SessionSummary };
       assert.equal(last.session.status, "idle");
+      // Idle, a watched session still runs no `!` command: it is refused at once, never left waiting.
+      await assert.rejects(conn.request("session.shell", { session: s.id, command: "ls" }), /its owner runs it/);
 
       const ended = await conn.request<History>("sessions.history", { cwd: ws });
       assert.equal(ended.delegated[id], undefined, "an ended session is no longer listed as running");

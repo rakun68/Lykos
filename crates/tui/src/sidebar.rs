@@ -432,14 +432,14 @@ impl App {
     /// The todo panel is not hidden for the current session's latest list.
     pub fn todo_panel_open(&self) -> bool {
         let Some(s) = self.current() else { return false };
-        let at = content(self, s).todo_at;
+        let at = content(self, s).todo_at.map(|i| (s.summary.id.clone(), i));
         at.is_some() && self.todos_hidden_at != at
     }
 
     /// `app:toggleTodos` (Claude Code's `ctrl+t`): hide the panel until the list changes, or show it again.
     pub fn toggle_todos(&mut self) {
         let Some(s) = self.current() else { return };
-        let at = content(self, s).todo_at;
+        let at = content(self, s).todo_at.map(|i| (s.summary.id.clone(), i));
         self.todos_hidden_at = if self.todos_hidden_at == at { None } else { at };
     }
 
