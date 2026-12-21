@@ -523,6 +523,40 @@ describe("T223 ACCEPTANCE: a session dies with its server", () => {
   });
 });
 
+describe("closing after the transport closed (PR review)", () => {
+  it("waits on the teardown the transport's close started instead of returning at once", async () => {
+    const ws = plainRepo();
+    const h = heldRunner(ws);
+    // A runner whose child takes 120 ms to tear down after the abort, inside the 200 ms the server waits.
+    let tornDown = false;
+    const run: SessionRunner = async (raw) => {
+      const input = raw as T223RunInput;
+      const outcome = await h.run(raw);
+      if (input.signal.aborted) {
+        await new Promise((done) => setTimeout(done, 120));
+        tornDown = true;
+      }
+      return outcome;
+    };
+    const server = createMcpServer({ workspace: ws, version: "0.0.1-test", trustPath: join(mkdtempSync(join(tmpdir(), "lykos-t223-store-")), "trust.json"), run });
+    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "t223", version: "0.0.1" });
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      await started(client, { brief: "a" });
+      await waitFor("one live session", () => h.lives.length === 1, 3000);
+      // `lykos mcp` closes the server from the transport's close: the SDK calls this handler first.
+      server.server.onclose?.();
+      await server.close();
+      // Returning before the runner finished let `lykos mcp` exit in the middle of its teardown.
+      assert.equal(tornDown, true, "close waited for the runner the transport's close stopped");
+    } finally {
+      h.releaseAll();
+      await client.close().catch(() => {});
+    }
+  });
+});
+
 describe("T223 ACCEPTANCE: mcp.max_sessions", () => {
   it("the fifth live session is refused at the default cap, naming the running ids; an ended one frees its slot", async () => {
     const ws = plainRepo();

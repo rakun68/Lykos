@@ -2325,17 +2325,24 @@ export function createMcpServer(opts: CreateMcpServerOptions): McpServer & { poo
     );
   };
 
+  // One teardown for both ways the server closes. The second caller waits on the first: called again, it found the
+  // sessions already marked stopped and returned at once, and `lykos mcp` exited before their runners finished.
+  let teardown: Promise<void> | undefined;
+  const tearDown = (): Promise<void> =>
+    (teardown ??= (async () => {
+      await stopAllLiveSessions("stopped: server shutdown");
+      if (pool) await pool.shutdown();
+    })());
+
   const origClose = server.close.bind(server);
   server.close = async () => {
-    await stopAllLiveSessions("stopped: server shutdown");
-    if (pool) await pool.shutdown();
+    await tearDown();
     return origClose();
   };
 
   const origServerOnClose = server.server.onclose;
   server.server.onclose = () => {
-    void stopAllLiveSessions("stopped: server shutdown");
-    if (pool) void pool.shutdown();
+    void tearDown();
     origServerOnClose?.();
   };
 

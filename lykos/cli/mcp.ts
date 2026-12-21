@@ -43,8 +43,11 @@ export async function runMcp(cwd: string, version: string): Promise<number> {
   transport.onclose = () => void shutdown();
   await server.connect(transport);
 
-  // The SDK listens to stdin's data and errors only: its end, a broken stdout pipe and the signals all stop here.
+  // The SDK listens to stdin's data and errors only, and reports a stream error as it reports a bad line: stdin's
+  // end, error or close, a broken stdout pipe and the signals all stop here.
   process.stdin.once("end", () => void shutdown());
+  process.stdin.once("error", () => void shutdown());
+  process.stdin.once("close", () => void shutdown());
   process.stdout.once("error", () => void shutdown());
   process.once("SIGINT", () => void shutdown());
   process.once("SIGTERM", () => void shutdown());
