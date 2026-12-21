@@ -253,7 +253,8 @@ pub enum Update {
     /// The events connection dropped; the thread is reconnecting.
     Disconnected(String),
     /// The server refused this client (its key or protocol); the thread keeps trying, as a key rotated by a restart
-    /// or a server of this protocol may come back. Sent once per reason while it repeats.
+    /// or a server of this protocol may come back. Sent on each refused attempt (at most every 2 s), so a consumer
+    /// that is gone ends the thread.
     Refused(String),
     /// Resubscribed; the replay of what was missed follows as ordinary events.
     /// `new_server` is true when the server process changed (crash/restart or idle exit);
@@ -289,7 +290,6 @@ fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, mut sink: impl
     let mut first = true;
     // A loss or refusal was reported: the next subscription says Reconnected, the first one too (TC-15).
     let mut lost = false;
-    let mut refused: Option<String> = None;
     let mut last_pid: Option<u32> = None;
     let mut backoff = Duration::from_millis(50);
     while !stop.load(Ordering::Relaxed) {
@@ -307,7 +307,6 @@ fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, mut sink: impl
             }
             first = false;
             lost = false;
-            refused = None;
             last_pid = Some(welcome.pid);
             backoff = Duration::from_millis(50);
             follow_stream(|| conn.recv(), &seen, &mut sink, &stop)
@@ -315,19 +314,14 @@ fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, mut sink: impl
         match result {
             Ok(()) => return,
             Err(e @ (Error::Protocol(_) | Error::Auth(_))) => {
-                let reason = e.to_string();
-                if refused.as_deref() != Some(reason.as_str()) {
-                    if !sink(Update::Refused(reason.clone())) {
-                        return;
-                    }
-                    refused = Some(reason);
+                if !sink(Update::Refused(e.to_string())) {
+                    return;
                 }
                 lost = true;
                 thread::sleep(backoff);
                 backoff = (backoff * 2).min(Duration::from_secs(2));
             }
             Err(e) => {
-                refused = None;
                 lost = true;
                 if !sink(Update::Disconnected(e.to_string())) {
                     return;
@@ -357,7 +351,19 @@ fn follow_stream(
     stop: &AtomicBool,
 ) -> Result<()> {
     loop {
-        let Some(v) = recv()? else { return Err(Error::Closed) };
+        let v = match recv() {
+            Ok(Some(v)) => v,
+            Ok(None) => return Err(Error::Closed),
+            // A line that is not JSON even after repair (too deep, cut short) was read whole: report and skip it.
+            // Failing would reconnect, replay the same line and fail again, holding up every event after it.
+            Err(Error::Malformed(m)) => {
+                if !sink(Update::Malformed(format!("skipped an unreadable line from the engine server: {m}"))) || stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         if v.get("event").is_none() {
             continue;
         }
@@ -535,5 +541,25 @@ mod tests {
         assert_eq!(store.sessions["s1"].items, vec![Item::Assistant("hello after malformed".into())]);
         let malformed_notices: Vec<_> = updates.iter().filter(|u| matches!(u, Update::Malformed(_))).collect();
         assert_eq!(malformed_notices.len(), 1, "should surface one malformed-event notice");
+    }
+
+    #[test]
+    fn an_unreadable_line_is_skipped_without_reconnecting() {
+        let mut incoming = vec![
+            Err(Error::Malformed("recursion limit exceeded".into())),
+            Ok(Some(json!({ "event": "message.delta", "session": "s1", "seq": 1, "data": { "type": "message.delta", "text": "after" } }))),
+            Ok(None),
+        ]
+        .into_iter();
+        let seen = Mutex::new(BTreeMap::new());
+        let stop = AtomicBool::new(false);
+        let mut updates = Vec::new();
+        let res = follow_stream(|| incoming.next().unwrap(), &seen, &mut |u| {
+            updates.push(u);
+            true
+        }, &stop);
+        assert!(matches!(res, Err(Error::Closed)), "read on to the end, got {res:?}");
+        assert!(matches!(&updates[0], Update::Malformed(m) if m.contains("recursion limit")), "{updates:?}");
+        assert!(matches!(&updates[1], Update::Event(e) if e.seq == 1), "{updates:?}");
     }
 }

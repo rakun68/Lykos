@@ -1033,8 +1033,12 @@ impl App {
         out
     }
 
+    /// The request connection works. It does not end a loss the events thread reported: only a resubscription
+    /// (`reconnected`) does, so a refused or dropped events connection is never shown as ready.
     pub fn connected(&mut self) -> Vec<Action> {
-        self.link = Link::Ready;
+        if !matches!(self.link, Link::Lost(_)) {
+            self.link = Link::Ready;
+        }
         let mut out = self.flush();
         out.push(self.mode_call());
         if let Some(id) = self.resume.take() {
@@ -1063,6 +1067,11 @@ impl App {
     pub fn reconnected(&mut self, new_server: bool, live_sessions: &[String]) -> Vec<Action> {
         if new_server {
             self.starting = false;
+        }
+        // A session the server no longer holds ended while this client was away: after a restart, or on the same
+        // server while the events connection was down or refused. Its closing event is not replayed to a new
+        // connection, so it is reconciled here, or its tab and queue would wait on it for good.
+        {
             let dead: Vec<String> = self
                 .store
                 .sessions
@@ -1076,11 +1085,13 @@ impl App {
                 let Some(s) = self.store.sessions.get_mut(&id) else { continue };
                 let was_running = matches!(s.summary.status, SessionStatus::Running | SessionStatus::Waiting) || s.is_compacting();
                 let resumable = s.summary.ledger_session_id.is_some();
-                let notice = match (was_running, resumable) {
-                    (true, true) => "The engine server restarted; the running turn was lost. Press Enter to resume this session.",
-                    (true, false) => "The engine server restarted; the running turn was lost. Send a message to start a new session.",
-                    (false, true) => "The engine server restarted; this session ended. Press Enter to resume it.",
-                    (false, false) => "The engine server restarted; this session ended. Send a message to start a new session.",
+                let notice = match (new_server, was_running, resumable) {
+                    (true, true, true) => "The engine server restarted; the running turn was lost. Press Enter to resume this session.",
+                    (true, true, false) => "The engine server restarted; the running turn was lost. Send a message to start a new session.",
+                    (true, false, true) => "The engine server restarted; this session ended. Press Enter to resume it.",
+                    (true, false, false) => "The engine server restarted; this session ended. Send a message to start a new session.",
+                    (false, _, true) => "This session ended while the engine server was out of reach. Press Enter to resume it.",
+                    (false, _, false) => "This session ended while the engine server was out of reach. Send a message to start a new session.",
                 };
                 s.mark_lost(notice.into());
                 self.turn_live.remove(&id);
@@ -1098,7 +1109,9 @@ impl App {
                     }
                 }
             }
-            if lost_running > 0 {
+            if !new_server && lost_any > 0 {
+                self.toast(ToastKind::Warning, "A session ended while the engine server was out of reach; press Enter to resume.".into());
+            } else if lost_running > 0 {
                 let msg = if lost_running == 1 {
                     "Engine server restarted: running turn was lost. Press Enter to resume."
                 } else {
@@ -1110,6 +1123,7 @@ impl App {
             }
             self.prune();
         }
+        self.link = Link::Ready;
         self.connected()
     }
 
@@ -1276,10 +1290,13 @@ impl App {
 
     pub fn failed(&mut self, message: String, prompt: Option<String>) {
         self.starting = false;
+        let mut restored = Vec::new();
         // Nothing took the prompt: put it back, as the user typed it, ahead of anything typed since.
         let lost = prompt.or_else(|| {
             if self.session.is_none() && !self.queue.is_empty() {
-                Some(self.queue_take_all())
+                let (text, images) = self.queue_take_all();
+                restored = images;
+                Some(text)
             } else {
                 None
             }
@@ -1287,6 +1304,7 @@ impl App {
         if let Some(text) = lost {
             let now = self.editor.text().to_string();
             self.editor.set(&if now.is_empty() { text } else { format!("{text}\n{now}") });
+            self.reattach(restored);
         }
         if message.contains("untrusted workspace") {
             self.dialog = Some(Dialog::Trust { cwd: self.cwd.clone() });
@@ -2931,11 +2949,12 @@ impl App {
                 }
                 // Closed: what was queued for it comes back to the prompt rather than going to another session.
                 Some((SessionStatus::Closed, _)) => {
-                    let text = self.queue_take_all();
+                    let (text, images) = self.queue_take_all();
                     self.queue_owner = None;
                     let now = self.editor.text().to_string();
                     self.editor.set(&if now.is_empty() { text } else { format!("{text}
 {now}") });
+                    self.reattach(images);
                     self.toast(ToastKind::Info, "The session these prompts were queued for closed: they are back in the prompt".into());
                     return self.refresh_menu();
                 }
@@ -2987,13 +3006,22 @@ impl App {
         }
     }
 
-    /// Empties the queue, its prompts joined by newlines.
-    fn queue_take_all(&mut self) -> String {
-        self.queue_images.clear();
+    /// Empties the queue: its prompts joined by newlines, and their images in order.
+    fn queue_take_all(&mut self) -> (String, Vec<PastedImage>) {
         if matches!(self.dialog, Some(Dialog::Queue { .. })) {
             self.dialog = None;
         }
-        self.queue.drain(..).collect::<Vec<_>>().join("\n")
+        let images = self.queue_images.drain(..).flatten().collect();
+        (self.queue.drain(..).collect::<Vec<_>>().join("\n"), images)
+    }
+
+    /// Puts queued clipboard images back in the prompt as chips, after its text was put back.
+    fn reattach(&mut self, images: Vec<PastedImage>) {
+        for img in images {
+            // The data is base64: 4 characters carry 3 bytes.
+            let bytes = img.data.len() / 4 * 3;
+            self.editor.attach_pasted_image(&img.mime_type, img.data, bytes);
+        }
     }
 
     /// Attaches an image read from the system clipboard on `prompt.paste`, or falls back to the kill register.
@@ -3667,8 +3695,9 @@ impl App {
                     return vec![Action::Prompt { session, text, images }];
                 } else if has("queued_prompt.undo") {
                     // Back into the prompt box.
-                    let (text, _) = self.pop_queue(selected);
+                    let (text, images) = self.pop_queue(selected);
                     self.editor.set(&text);
+                    self.reattach(images);
                     self.dialog = None;
                 } else if has("queued_prompt.delete") {
                     self.pop_queue(selected);
@@ -5280,6 +5309,42 @@ mod tests {
         status(&mut app, 3, SessionStatus::Idle);
         assert_eq!(app.queue, ["two"]);
         assert_eq!(app.dialog, Some(Dialog::Stash { selected: 1 }));
+    }
+
+    #[test]
+    fn undoing_a_queued_prompt_brings_its_images_back_with_it() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        typed(&mut app, "look");
+        press(&mut app, ctrl('x'));
+        press(&mut app, key(KeyCode::Enter));
+        let image = PastedImage { name: "clipboard image 1".into(), mime_type: "image/png".into(), data: "AAAA".into() };
+        app.queue_images[0] = vec![image.clone()];
+        app.dialog = Some(Dialog::Queue { selected: 0 });
+        press(&mut app, ctrl('u'));
+        assert!(app.queue.is_empty());
+        assert!(app.editor.text().starts_with("look"));
+        assert_eq!(app.editor.inline_images(), vec![image]);
+    }
+
+    #[test]
+    fn a_request_answered_while_the_events_connection_is_lost_does_not_show_ready() {
+        let mut app = idle();
+        app.link = Link::Lost("refused".into());
+        app.connected();
+        assert_eq!(app.link, Link::Lost("refused".into()), "only a resubscription ends the loss");
+        app.reconnected(false, &["s1".into()]);
+        assert_eq!(app.link, Link::Ready);
+    }
+
+    #[test]
+    fn a_session_that_ended_while_the_events_connection_was_down_is_reconciled() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        app.link = Link::Lost("dropped".into());
+        app.reconnected(false, &[]);
+        assert_eq!(app.store.sessions["s1"].summary.status, SessionStatus::Closed, "not left running");
+        assert_eq!(app.link, Link::Ready);
     }
 
     #[test]

@@ -458,8 +458,11 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> (bool, Vec<Action>) {
             (true, Vec::new())
         }
         Msg::Server(Update::Refused(m)) => {
-            app.link = Link::Lost(format!("the engine server refused this client ({m}); retrying"));
-            (true, Vec::new())
+            let link = Link::Lost(format!("the engine server refused this client ({m}); retrying"));
+            // Repeated every retry: redraw only when what it says changed.
+            let changed = app.link != link;
+            app.link = link;
+            (changed, Vec::new())
         }
         Msg::Connected => (true, app.connected()),
         Msg::Server(Update::Reconnected { new_server, live_sessions }) => (true, app.reconnected(new_server, &live_sessions)),
