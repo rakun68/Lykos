@@ -1288,23 +1288,20 @@ impl App {
         self.failed(message, None);
     }
 
-    pub fn failed(&mut self, message: String, prompt: Option<String>) {
+    pub fn failed(&mut self, message: String, prompt: Option<(String, Vec<PastedImage>)>) {
         self.starting = false;
-        let mut restored = Vec::new();
         // Nothing took the prompt: put it back, as the user typed it, ahead of anything typed since.
         let lost = prompt.or_else(|| {
             if self.session.is_none() && !self.queue.is_empty() {
-                let (text, images) = self.queue_take_all();
-                restored = images;
-                Some(text)
+                Some(self.queue_take_all())
             } else {
                 None
             }
         });
-        if let Some(text) = lost {
+        if let Some((text, images)) = lost {
             let now = self.editor.text().to_string();
             self.editor.set(&if now.is_empty() { text } else { format!("{text}\n{now}") });
-            self.reattach(restored);
+            self.reattach(images);
         }
         if message.contains("untrusted workspace") {
             self.dialog = Some(Dialog::Trust { cwd: self.cwd.clone() });
@@ -5039,7 +5036,7 @@ mod tests {
         typed(&mut app, "first");
         assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Prompt { session: "s1".into(), text: "first".into(), images: Vec::new() }]);
         typed(&mut app, "second");
-        app.failed("Closed".into(), Some("first".into()));
+        app.failed("Closed".into(), Some(("first".into(), Vec::new())));
         assert_eq!(app.editor.text(), "first\nsecond");
     }
 

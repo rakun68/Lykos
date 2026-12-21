@@ -60,7 +60,7 @@ enum Msg {
     ConnectFailed(String),
     Started(String),
     /// A request failed; for a prompt, its text, to put back.
-    Failed(String, Option<String>),
+    Failed(String, Option<(String, Vec<editor::PastedImage>)>),
     /// A compaction's cancel failed, for that session.
     CancelFailed(String, String),
     Files(String, Vec<String>),
@@ -475,8 +475,8 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> (bool, Vec<Action>) {
             (true, Vec::new())
         }
         Msg::Started(id) => (true, app.started(id)),
-        Msg::Failed(m, text) => {
-            app.failed(m, text);
+        Msg::Failed(m, prompt) => {
+            app.failed(m, prompt);
             (true, Vec::new())
         }
         Msg::CancelFailed(session, m) => {
@@ -847,7 +847,7 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
         let msg = match reply {
             Ok(Msg::Connected) => continue,
             Ok(m) => m,
-            Err(e) => Msg::Failed(e.to_string(), if let Action::Prompt { text, .. } = action { Some(text) } else { None }),
+            Err(e) => Msg::Failed(e.to_string(), if let Action::Prompt { text, images, .. } = action { Some((text, images)) } else { None }),
         };
         if tx.send(msg).is_err() {
             return;
@@ -1138,7 +1138,7 @@ mod tests {
     #[test]
     fn request_timeout_surfaces_as_error_toast() {
         let mut app = App::new("/w".into());
-        let (dirty, _) = handle(&mut app, Msg::Failed("request 'session.prompt' timed out after 30s".into(), Some("hello".into())), 24);
+        let (dirty, _) = handle(&mut app, Msg::Failed("request 'session.prompt' timed out after 30s".into(), Some(("hello".into(), Vec::new()))), 24);
         assert!(dirty);
         assert!(
             app.toasts.iter().any(|t| t.kind == app::ToastKind::Error && t.text.contains("timed out")),
@@ -1146,6 +1146,13 @@ mod tests {
             app.toasts
         );
         assert_eq!(app.editor.text(), "hello", "timed-out prompt is restored to the editor");
+        assert_eq!(app.editor.inline_images(), Vec::new());
+        // And with it the images it was sent with.
+        let image = editor::PastedImage { name: "clipboard image 1".into(), mime_type: "image/png".into(), data: "AAAA".into() };
+        let mut app = App::new("/w".into());
+        handle(&mut app, Msg::Failed("Closed".into(), Some(("look".into(), vec![image.clone()]))), 24);
+        assert!(app.editor.text().starts_with("look"));
+        assert_eq!(app.editor.inline_images(), vec![image]);
     }
 
     #[test]
