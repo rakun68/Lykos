@@ -32,7 +32,7 @@ import type { JobRegistry } from "../tools/job-runner.js";
 export type ToChild =
   | { kind: "start"; params: ChildStartParams }
   | { kind: "prompt"; text: string; images?: ImageAttachment[] }
-  | { kind: "interrupt"; target?: "compaction" }
+  | { kind: "interrupt"; target?: "compaction" | "shell" }
   | { kind: "answer"; requestId: string; answer: string }
   | { kind: "aside"; id: string; text: string; purpose?: AsidePurpose }
   /** `!` shell mode: the person's own command, run in the session's folder. */
@@ -289,7 +289,9 @@ export async function runSessionChild(
       case "interrupt":
         // A `!` command runs only while the session is idle, where an interrupt arms the session's exit: stopping
         // the command is all this one does. A compaction's cancel is for the compaction only.
-        if (shells.size > 0 && msg.target !== "compaction") {
+        // `target: "shell"` is the TUI's Esc on a `!` command: when the command already ended it does nothing, so a
+        // late Esc never arms the session's exit.
+        if (msg.target === "shell" || (shells.size > 0 && msg.target !== "compaction")) {
           for (const c of shells) c.abort();
           break;
         }
@@ -319,6 +321,11 @@ export async function runSessionChild(
         const { id, command } = msg;
         if (shell === undefined) {
           send({ kind: "shell", id, error: "the session has not started" });
+          break;
+        }
+        // One at a time, as the TUI runs them: a second client's command waits for the first to end.
+        if (shells.size > 0) {
+          send({ kind: "shell", id, error: "a ! command is still running" });
           break;
         }
         // Shown as the shell call it is: its command, then its output once it ends.
@@ -365,6 +372,7 @@ export async function runSessionChild(
         handle?.reloadPermissions?.(msg.mode);
         break;
       case "close":
+        for (const c of shells) c.abort();
         lines.end();
         for (const resolve of answers.values()) resolve(null);
         answers.clear();
@@ -496,6 +504,8 @@ export async function runSessionChild(
     aside = undefined;
     options = undefined;
     shell = undefined;
+    // A `!` command still running stops with the run that started it: a fork or a rewind does not inherit it.
+    for (const c of shells) c.abort();
     // A fork or a rewind continues in a successor: until it is idle, the session is starting, not idle.
     if (result.status === "ok" && (result.forkRequested === true || result.rewindRebuild !== undefined) && !lines.isEnded) status("starting");
     return result.status === "ok"

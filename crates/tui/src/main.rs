@@ -320,7 +320,7 @@ fn run(args: Args) -> io::Result<()> {
                     let (opts, tx) = (side.0.clone(), side.1.clone());
                     let _ = thread::Builder::new().name("lykos-recap".into()).spawn(move || {
                         let answer = Client::connect(opts)
-                            .and_then(|mut c| c.request("session.recap", json!({ "session": &session })))
+                            .and_then(|mut c| c.request("session.recap", json!({ "session": &session, "away": away })))
                             .map(|v| v["answer"].as_str().unwrap_or_default().to_string())
                             .map_err(|e| e.to_string());
                         let _ = tx.send(Msg::Recap(session, away, answer));
@@ -354,7 +354,7 @@ fn run(args: Args) -> io::Result<()> {
                     suspend(&input);
                     term.invalidate();
                 }
-                a @ (Action::Interrupt { .. } | Action::CancelCompaction { .. } | Action::Answer { .. }) => {
+                a @ (Action::Interrupt { .. } | Action::StopShell { .. } | Action::CancelCompaction { .. } | Action::Answer { .. }) => {
                     let _ = urgent_tx.send(a);
                 }
                 a => {
@@ -481,10 +481,7 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> (bool, Vec<Action>) {
             app.on_aside(session, question, answer);
             (true, Vec::new())
         }
-        Msg::Shell(session, result) => {
-            app.on_shell(&session, result);
-            (true, Vec::new())
-        }
+        Msg::Shell(session, result) => (true, app.on_shell(&session, result)),
         Msg::Recap(session, away, answer) => {
             app.on_recap(session, away, answer);
             (true, Vec::new())
@@ -750,6 +747,7 @@ fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>, cancel: Arc
         let (method, params) = match &action {
             Action::Interrupt { session } => ("session.interrupt", json!({ "session": session })),
             Action::CancelCompaction { session } => ("session.interrupt", json!({ "session": session, "target": "compaction" })),
+            Action::StopShell { session } => ("session.interrupt", json!({ "session": session, "target": "shell" })),
             Action::Answer { session, request_id, answer } => ("session.answer", json!({ "session": session, "requestId": request_id, "answer": answer })),
             _ => continue,
         };
@@ -837,7 +835,7 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
             }
             Action::Quit => return,
             // The main loop does these itself.
-            Action::Aside { .. } | Action::Recap { .. } | Action::Shell { .. } | Action::ListFiles(_) | Action::Copy(_) | Action::Notify { .. } | Action::OpenUrl(_) | Action::PasteImage | Action::Editor(_) | Action::OpenFile(_) | Action::NewTerminal | Action::Suspend => continue,
+            Action::Aside { .. } | Action::Recap { .. } | Action::Shell { .. } | Action::StopShell { .. } | Action::ListFiles(_) | Action::Copy(_) | Action::Notify { .. } | Action::OpenUrl(_) | Action::PasteImage | Action::Editor(_) | Action::OpenFile(_) | Action::NewTerminal | Action::Suspend => continue,
         };
         let msg = match reply {
             Ok(Msg::Connected) => continue,
