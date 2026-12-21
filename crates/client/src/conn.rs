@@ -157,7 +157,7 @@ impl Conn {
                 if s.trim().is_empty() {
                     continue;
                 }
-                return serde_json::from_str(&s).map(Some).map_err(|e| Error::Malformed(e.to_string()));
+                return parse_line(&s).map(Some);
             }
             if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                 return Err(Error::Cancelled);
@@ -239,7 +239,66 @@ fn finish_eof(buf: &mut Vec<u8>) -> Result<Option<Value>> {
     if s.trim().is_empty() {
         return Ok(None);
     }
-    serde_json::from_str(&s).map(Some).map_err(|e| Error::Malformed(e.to_string()))
+    parse_line(&s).map(Some)
+}
+
+/// One line of JSON. A JS server that cuts a string inside a surrogate pair writes a lone `\uD83D`, which serde_json
+/// rejects (TC-1); such a line is read again with each lone half as U+FFFD. A line that parses costs nothing more.
+fn parse_line(s: &str) -> Result<Value> {
+    serde_json::from_str(s).or_else(|e| {
+        let malformed = Error::Malformed(e.to_string());
+        let fixed = repair_lone_surrogates(s).ok_or_else(|| Error::Malformed(e.to_string()))?;
+        serde_json::from_str(&fixed).map_err(|_| malformed)
+    })
+}
+
+/// `s` with every `\u` escape of an unpaired surrogate written as `\ufffd`, or None when it has none. One pass:
+/// `\\` is skipped as a pair, so an escaped backslash before `ud83d` is left alone.
+fn repair_lone_surrogates(s: &str) -> Option<String> {
+    fn hex4(b: &[u8], at: usize) -> Option<u16> {
+        let h = b.get(at..at + 4)?;
+        if !h.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        u16::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()
+    }
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'\\' {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        }
+        if b.get(i + 1) != Some(&b'u') {
+            out.extend_from_slice(&b[i..(i + 2).min(b.len())]);
+            i += 2;
+            continue;
+        }
+        match hex4(b, i + 2) {
+            Some(0xD800..=0xDBFF) if b.get(i + 6) == Some(&b'\\') && b.get(i + 7) == Some(&b'u') && matches!(hex4(b, i + 8), Some(0xDC00..=0xDFFF)) => {
+                out.extend_from_slice(&b[i..i + 12]);
+                i += 12;
+            }
+            Some(0xD800..=0xDFFF) => {
+                out.extend_from_slice(b"\\ufffd");
+                changed = true;
+                i += 6;
+            }
+            Some(_) => {
+                out.extend_from_slice(&b[i..i + 6]);
+                i += 6;
+            }
+            None => {
+                out.extend_from_slice(&b[i..i + 2]);
+                i += 2;
+            }
+        }
+    }
+    // Only whole ASCII escapes were replaced, so `out` is still UTF-8.
+    changed.then(|| String::from_utf8(out).ok()).flatten()
 }
 
 #[cfg(windows)]
@@ -371,5 +430,39 @@ mod tests {
         server.flush().unwrap();
         let v = conn.recv_with(Some(Duration::from_secs(1)), None).unwrap().unwrap();
         assert_eq!(v["result"]["ok"], true);
+    }
+
+    /// TC-1: the server's JSON can carry an unpaired surrogate escape (a UTF-16 cut inside an emoji). serde_json
+    /// refuses it; a refused event line made the events thread reconnect and replay it forever.
+    #[test]
+    fn a_line_with_an_unpaired_surrogate_escape_reads_with_a_replacement_character() {
+        let (mut conn, mut server) = stalled_pair();
+        server.write_all(b"{\"t\":\"ab\\ud83d\"}\n{\"t\":\"\\ude00x\"}\n{\"t\":\"\\ud83d\\ude00\",\"u\":\"\\\\ud83d\",\"v\":\"\\ud83d\"}\n").unwrap();
+        server.flush().unwrap();
+        let read = |conn: &mut Conn| conn.recv_with(Some(Duration::from_secs(1)), None).unwrap().unwrap();
+        assert_eq!(read(&mut conn)["t"], "ab\u{fffd}");
+        assert_eq!(read(&mut conn)["t"], "\u{fffd}x");
+        // In a repaired line a paired escape stays one character and an escaped backslash before `ud83d` is text.
+        let v = read(&mut conn);
+        assert_eq!(v["t"], "\u{1f600}");
+        assert_eq!(v["u"], "\\ud83d");
+        assert_eq!(v["v"], "\u{fffd}");
+        // An odd run of backslashes ends in an escape; an even run is text. Two lone highs; hex in any case.
+        server.write_all(b"{\"a\":\"\\\\\\ud83d\",\"b\":\"\\\\\\\\ud83d\",\"c\":\"\\ud83d\\ud83d\",\"d\":\"\\uD83D\\uDe00\"}\n").unwrap();
+        server.flush().unwrap();
+        let v = read(&mut conn);
+        assert_eq!(v["a"], "\\\u{fffd}");
+        assert_eq!(v["b"], "\\\\ud83d");
+        assert_eq!(v["c"], "\u{fffd}\u{fffd}");
+        assert_eq!(v["d"], "\u{1f600}");
+        // Broken JSON stays broken, lone escape or not.
+        server.write_all(b"{\"t\":\"\\ud83d\"\n").unwrap();
+        server.flush().unwrap();
+        assert!(matches!(conn.recv_with(Some(Duration::from_secs(1)), None), Err(Error::Malformed(_))));
+        // The last line of a closed connection, with no newline, is repaired the same way.
+        server.write_all(b"{\"t\":\"z\\udc00\"}").unwrap();
+        server.flush().unwrap();
+        drop(server);
+        assert_eq!(read(&mut conn)["t"], "z\u{fffd}");
     }
 }
