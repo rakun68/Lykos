@@ -98,6 +98,7 @@ describe("a crash past a command's own handling", () => {
     assert.equal(r.stdout, "");
     assert.match(r.stderr, /^lykos: .*(flow|collection|sequence|unclosed|expected)/i, r.stderr);
     assert.doesNotMatch(r.stderr, /\n\s+at /, "no stack trace");
+    assert.doesNotMatch(r.stderr, /lykos: lykos:/, "one prefix");
 
     const debug = run({ LYKOS_DEBUG: "1" });
     assert.equal(debug.status, 1, debug.stderr);

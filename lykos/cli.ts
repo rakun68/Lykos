@@ -85,7 +85,8 @@ main(process.argv.slice(2)).then(
   (error: unknown) => {
     const debug = process.env.LYKOS_DEBUG !== undefined && process.env.LYKOS_DEBUG !== "" && process.env.LYKOS_DEBUG !== "0";
     const detail = error instanceof Error ? (debug && error.stack !== undefined ? error.stack : error.message) : String(error);
-    stderrWrite(`lykos: ${detail}\n`);
+    // Lykos's own errors already say `lykos: ...`.
+    stderrWrite(`${detail.startsWith("lykos") ? "" : "lykos: "}${detail}\n`);
     process.exit(1);
   },
 );
