@@ -185,9 +185,8 @@ function verdict(created: CreationTime, recordedAt: number): Liveness {
 /** How long an observed creation time is used before it is read again. */
 export const OBSERVED_TTL_MS = 30_000;
 const observedCreation = new Map<number, { value: CreationTime; at: number }>();
-const observing = new Set<number>();
-/** Bumped when a pid is seen gone, so a read started before that cannot fill the cache for its next process. */
-const observedGeneration = new Map<number, number>();
+/** The read running for each pid. Dropped when the pid is seen gone, so its answer cannot stand for the pid's next process. */
+const observing = new Map<number, symbol>();
 
 export interface ObservedDeps {
   platform?: NodeJS.Platform;
@@ -212,7 +211,7 @@ export function observedLiveness(identity: ProcessIdentity, deps: ObservedDeps =
   const exists = pidExists(identity.pid, deps.signalZero);
   if (exists === false) {
     observedCreation.delete(identity.pid);
-    observedGeneration.set(identity.pid, (observedGeneration.get(identity.pid) ?? 0) + 1);
+    observing.delete(identity.pid);
     return "dead";
   }
   if (exists === undefined) return "unknown";
@@ -221,20 +220,18 @@ export function observedLiveness(identity: ProcessIdentity, deps: ObservedDeps =
   // The pid exists now, so a read that found it gone was of an earlier process.
   const stale = known === undefined || known.value === null || now() - known.at >= OBSERVED_TTL_MS;
   if (stale && !observing.has(identity.pid)) {
-    observing.add(identity.pid);
-    if (observedCreation.size > 1024) {
-      observedCreation.clear();
-      observedGeneration.clear();
-    }
+    if (observedCreation.size > 1024) observedCreation.clear();
     const pid = identity.pid;
-    const generation = observedGeneration.get(pid) ?? 0;
+    const read = Symbol();
+    observing.set(pid, read);
     const query = deps.query ?? ((p: number) => processCreatedAtAsync(p, platform));
     void query(pid)
       .catch(() => undefined)
       .then((value) => {
-        if ((observedGeneration.get(pid) ?? 0) === generation) observedCreation.set(pid, { value, at: now() });
-      })
-      .finally(() => observing.delete(pid));
+        if (observing.get(pid) !== read) return;
+        observing.delete(pid);
+        observedCreation.set(pid, { value, at: now() });
+      });
   }
   return known === undefined || known.value === null ? "unknown" : verdict(known.value, identity.recordedAt);
 }

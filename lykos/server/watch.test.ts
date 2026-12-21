@@ -229,4 +229,30 @@ describe("a watch on a session that had already ended (AR-01 review)", () => {
       watch.kill();
     }
   });
+
+  it("does not offer a crashed session's old question as one a prompt answers", async () => {
+    const { DelegatedWatch } = await import("./watch.js");
+    const ws = mkdtempSync(join(tmpdir(), "lykos-watch-crashed-question-"));
+    withLedgerSync(defaultLedgerPath(ws), (l) => {
+      admit(l, { sessionId: "w4", owner: "mcp", specialist: "general", projectCap: 10 });
+      l.db.prepare("UPDATE owners SET owner_pid = ?, owner_recorded_at_ms = ?, state = 'waiting', question = ? WHERE session_id = ?").run(2147483000, 1, "which one?", "w4");
+    });
+    const said: string[] = [];
+    const watch = new DelegatedWatch({
+      workspace: ws,
+      id: "w4",
+      onMessage: (m) => {
+        if (m.kind === "event" && m.data.type === "system") said.push(m.data.text);
+      },
+      onExit: () => {},
+      pollMs: 5,
+    });
+    watch.start();
+    try {
+      await sleep(200);
+      assert.deepEqual(said, ["its owner is gone: lykos recover w4 takes it over"]);
+    } finally {
+      watch.kill();
+    }
+  });
 });

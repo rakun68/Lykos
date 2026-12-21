@@ -296,4 +296,20 @@ describe("observedLiveness", () => {
     await settle();
     assert.equal(observedLiveness({ ...id, recordedAt: 300_000 }, h.deps), "unknown", "not the earlier process's time");
   });
+
+  it("reads a reused pid at once, not after the earlier process's read ends", async () => {
+    const h = harness();
+    const id = { pid: nextPid++, recordedAt: 500_000 };
+    observedLiveness(id, h.deps);
+    const gone = Object.assign(new Error("no such process"), { code: "ESRCH" });
+    observedLiveness(id, { ...h.deps, signalZero: () => { throw gone; } });
+    observedLiveness(id, h.deps);
+    assert.equal(h.calls.length, 2, "a second read, for the process there now");
+    h.answers[1]!(400_000);
+    await settle();
+    h.answers[0]!(900_000);
+    await settle();
+    assert.equal(observedLiveness(id, h.deps), "alive", "the late first answer does not replace it");
+    assert.equal(h.calls.length, 2);
+  });
 });

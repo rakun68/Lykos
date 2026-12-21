@@ -144,7 +144,8 @@ export class DelegatedWatch {
       this.readTranscript();
       const state = view?.state ?? "missing";
       if (state !== this.state) this.changed(state, view);
-      else if (view !== undefined && view.question !== this.question) this.asked(view.question);
+      // A crashed session keeps the question it had, and no prompt answers it.
+      else if (view !== undefined && state !== "crashed" && view.question !== this.question) this.asked(view.question);
     } catch (err) {
       this.system(`cannot read the session: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
