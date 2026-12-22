@@ -16,11 +16,12 @@ import {
   violationsForRule,
 } from "./dependency-scan.js";
 
+const lykosRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "dependency-violations");
 
 describe("P0.5 dependency scan against the target map", () => {
-  it("encodes all five rules as green", () => {
-    assert.equal(DEPENDENCY_RULES.length, 5);
+  it("encodes every rule as green", () => {
+    assert.equal(DEPENDENCY_RULES.length, 7);
     const byId = Object.fromEntries(DEPENDENCY_RULES.map((r) => [r.id, r]));
     assert.equal(byId["no-domain-imports-cli"]?.status, "green");
     assert.equal(byId["no-tui-directory"]?.status, "green");
@@ -63,8 +64,42 @@ describe("P0.5 dependency scan against the target map", () => {
     assert.ok(hits.some((v) => v.rule === "no-core-directory"));
   });
 
+  it("catches a camelCase name of Pi, a raw control byte and a second home directory", () => {
+    const rules = (file: string, source: string) => scanFile(file, source).map((v) => v.rule);
+    assert.deepEqual(rules("session/x.ts", "const piThing = 1;"), ["no-engine-outside-compat"]);
+    assert.deepEqual(rules("providers/cursor/x.ts", "type PiBashResult = 1;"), []);
+    assert.deepEqual(rules("session/x.ts", "const a = 'pipeName pickPiece';"), []);
+    assert.deepEqual(rules("session/x.ts", `const a = "\x01";`), ["no-raw-control-bytes"]);
+    assert.deepEqual(rules("session/x.ts", 'join(homedir(), ".lykos")'), ["one-home-directory"]);
+  });
+
+  it("the real lykos tree keeps the control-byte and home-directory rules green", () => {
+    const found = scanProductionRoot(lykosRoot).filter((v) => v.rule === "no-raw-control-bytes" || v.rule === "one-home-directory");
+    assert.deepEqual(found, []);
+  });
+
+  it("the engine server's static imports reach neither Engine's tools nor the MCP SDK", () => {
+    const seen = new Set<string>();
+    const queue = ["server/server.ts", "server/watch.ts"];
+    const heavy: string[] = [];
+    for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
+      if (seen.has(file)) continue;
+      seen.add(file);
+      const source = readFileSync(join(lykosRoot, file), "utf8");
+      for (const m of source.matchAll(/^(?:import|export)\s+(?!type\b)([^;]*?)from\s+"([^"]+)";/gm)) {
+        const names = m[1]!.trim();
+        // `import { type A, type B }` alone loads nothing.
+        if (names.startsWith("{") && names.replace(/[{}\s]/g, " ").split(",").every((n) => n.trim() === "" || n.trim().startsWith("type "))) continue;
+        if (/^@lykos\/coding-agent|^@modelcontextprotocol\/sdk/.test(m[2]!)) heavy.push(`${file} -> ${m[2]}`);
+        const next = resolveImportPath(file, m[2]!);
+        if (next !== null) queue.push(next);
+      }
+    }
+    assert.ok(seen.size > 30, `walked ${seen.size}`);
+    assert.deepEqual(heavy, []);
+  });
+
   it("the real lykos tree keeps no-engine-outside-compat green", () => {
-    const lykosRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
     const violations = scanProductionRoot(lykosRoot);
     const hits = violationsForRule(violations, "no-engine-outside-compat");
     assert.deepEqual(
@@ -75,7 +110,6 @@ describe("P0.5 dependency scan against the target map", () => {
   });
 
   it("the real lykos production tree keeps rule 1 green", () => {
-    const lykosRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
     const violations = scanProductionRoot(lykosRoot);
     const rule1 = violationsForRule(violations, "no-domain-imports-cli");
     assert.deepEqual(
@@ -100,7 +134,6 @@ describe("P0.5 dependency scan against the target map", () => {
   });
 
   it("the real lykos production tree passes all six dependency rules", () => {
-    const lykosRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
     const violations = scanProductionRoot(lykosRoot);
     assert.deepEqual(
       violations,

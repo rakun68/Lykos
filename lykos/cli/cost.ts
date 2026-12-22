@@ -18,8 +18,8 @@ import { formatSessionSummary, loadSessionSummary, outcomeLabel } from "../ledge
 import {
   catalogMeta,
   formatShare,
-  piDefaultBaseline,
-  piDefaultPlusSubagentsBaseline,
+  engineDefaultBaseline,
+  enginePlusSubagentsBaseline,
   SCHEMA_TOKENS_BASIS,
   schemaShareOfPrompt,
 } from "../ledger/tool-schema.js";
@@ -33,6 +33,8 @@ import { stdoutWrite } from "../io-mode.js";
 // T61: `--by task`'s table. `fmtUsd` is defined locally in this file (below)
 // and deliberately not re-imported.
 import { pad, truncate } from "../surface/format.js";
+import { parseSinceDays } from "./since.js";
+import { usd4 as fmtUsd } from "../ledger/usd.js";
 
 export interface CostOptions {
   since?: string;
@@ -68,18 +70,14 @@ interface SchemaLedgerRow {
   sum_prompt: number | null;
 }
 
-function fmtUsd(n: number | null | undefined): string {
-  return `$${(n ?? 0).toFixed(4)}`;
-}
-
 function writeCatalogBaselines(): void {
   const meta = catalogMeta();
-  const without = piDefaultBaseline();
-  const withExt = piDefaultPlusSubagentsBaseline();
+  const without = engineDefaultBaseline();
+  const withExt = enginePlusSubagentsBaseline();
   const delta = withExt.tokens - without.tokens;
   stdoutWrite("\ntool-schema tax (catalog, not billed)\n");
   stdoutWrite(
-    `  Engine ${meta.piVersion} / ${UPSTREAM_SUBAGENTS_PACKAGE} ${meta.piSubagentsVersion}  basis ${SCHEMA_TOKENS_BASIS}\n`,
+    `  Engine ${meta.engineVersion} / ${UPSTREAM_SUBAGENTS_PACKAGE} ${meta.subagentsVersion}  basis ${SCHEMA_TOKENS_BASIS}\n`,
   );
   stdoutWrite(
     `  without ${UPSTREAM_SUBAGENTS_PACKAGE}  ${without.tokens} tokens  (${without.count} tools)\n`,
@@ -293,14 +291,6 @@ const FLAG_COLUMNS: Record<string, string> = {
   output_diet: "flag_output_diet",
   outputDiet: "flag_output_diet",
 };
-
-/** "7d" -> 7. Only whole days are supported today; anything else is a caller error. */
-function parseSinceDays(since: string): number | null {
-  const m = /^(\d+)d$/.exec(since.trim());
-  if (!m) return null;
-  const days = Number(m[1]);
-  return days > 0 ? days : null;
-}
 
 interface WindowRow {
   sessions: number;

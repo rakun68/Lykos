@@ -47,8 +47,8 @@ import { GITIGNORE_LINES } from "../config/scaffold.js";
 import { resolveTranscriptFile, verifyTranscriptHash } from "../session/transcript.js";
 import {
   catalogMeta,
-  piDefaultBaseline,
-  piDefaultPlusSubagentsBaseline,
+  engineDefaultBaseline,
+  enginePlusSubagentsBaseline,
   SCHEMA_TOKENS_BASIS,
 } from "../ledger/tool-schema.js";
 import { workerPlusHostMeasurement } from "../tools.js";
@@ -567,13 +567,13 @@ function checkBudget(perRun: number, perDay: number, onExceed: string): Check {
 function checkToolSchemaCatalog(): Check {
   try {
     const meta = catalogMeta();
-    const without = piDefaultBaseline();
-    const withExt = piDefaultPlusSubagentsBaseline();
+    const without = engineDefaultBaseline();
+    const withExt = enginePlusSubagentsBaseline();
     const delta = withExt.tokens - without.tokens;
     return {
       status: "ok",
       label:
-        `tool-schema catalog Engine ${meta.piVersion} / ${UPSTREAM_SUBAGENTS_PACKAGE} ${meta.piSubagentsVersion}: ` +
+        `tool-schema catalog Engine ${meta.engineVersion} / ${UPSTREAM_SUBAGENTS_PACKAGE} ${meta.subagentsVersion}: ` +
         `${without.tokens} without / ${withExt.tokens} with (+${delta}); T20 hop-0 worker ${without.tokens} / +host ${workerPlusHostMeasurement().tokens} (no SubagentWorkflow); basis ${SCHEMA_TOKENS_BASIS}`,
     };
   } catch (err) {

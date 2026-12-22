@@ -32,21 +32,19 @@
 import { existsSync, statSync, constants as fsConstants } from "node:fs";
 import { access as accessFs, mkdir as mkdirFs, readFile as readFileFs, writeFile as writeFileFs } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, posix, relative, resolve } from "node:path";
+import { dirname, posix, resolve } from "node:path";
 import {
   type BashOperations,
   type EditOperations,
   type PowerShellOperations,
   type WriteOperations,
 } from "@lykos/coding-agent";
-import { resolveProject } from "../session/identity.js";
-import { classifyCommandRisk } from "./command-safety.js";
 import { alwaysOption, decideForMode, type AlwaysRemember, type GatedAction, type InteractionMode } from "./modes.js";
 import { localExecutor, type ProjectExecutor } from "../tools/executor.js";
 import type { AdoptedJob, JobRegistry } from "../tools/job-runner.js";
 import { decideCommandPaths } from "./bash-paths.js";
 import { collectPathRules, decidePath, type PathAccess, type PathContext, type PathRule } from "./path-rules.js";
-import { adoptPathKeyed, loadPermissions, rememberExtraDir, type PermissionsOptions } from "./permissions.js";
+import { loadPermissions, rememberExtraDir } from "./permissions.js";
 import { isWorkspaceTrusted } from "./trust.js";
 import { isWithinRoot } from "./within-root.js";
 
@@ -226,27 +224,7 @@ import {
   TIMEOUT_EXIT_CODE,
   timeoutNotice,
 } from "../loop/bash-timeout.js";
-
-/**
- * The id the per-project permission store is keyed by: the registry's, which `/permissions` and the mode use too. A
- * folder without git once kept its approvals under its own path; they move to the id the first time it is asked for.
- * The directory itself when the registry cannot be read.
- */
-export function projectIdForCwd(cwd: string, opts?: PermissionsOptions): string {
-  const cached = projectIds.get(cwd);
-  if (cached !== undefined) return cached;
-  const dir = resolve(cwd);
-  let id = dir;
-  try {
-    id = resolveProject(dir).id;
-    adoptPathKeyed(dir, id, opts);
-  } catch {
-    // keep the path
-  }
-  projectIds.set(cwd, id);
-  return id;
-}
-const projectIds = new Map<string, string>();
+import { projectIdForCwd } from "./project-id.js";
 
 export function folderOfPath(filePath: string): string {
   try {

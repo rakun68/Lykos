@@ -36,10 +36,10 @@ import {
 } from "./context-budget.js";
 import { observeSkillCall, observeSkillRead, type SkillInvocationState, type SkillLike } from "../session/skills.js";
 import { SKILL_TOOL_NAME } from "../tools/skill-tools.js";
-import { resolveActualToolArgs, resolveActualToolName, tierForToolCall } from "../tools/tool-call.js";
+import { resolveActualToolArgs, resolveActualToolName, tierForToolCall } from "../tools/tool-call-name.js";
 import { createCheckpoint, type CheckpointDeps } from "./checkpoint.js";
 import { withoutAutoEffort } from "../config/model-efforts.js";
-import { isFileChangingCall } from "../tools/tool-call.js";
+import { isFileChangingCall } from "../tools/tool-call-name.js";
 import type { HookRegistry } from "./hooks.js";
 import { specCheckRefusal } from "../delegate/spec-check.js";
 import { NULL_EVENT_SINK, type LykosEventSink, type LykosExtensionHost } from "../extensions/api.js";

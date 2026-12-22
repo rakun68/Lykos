@@ -36,7 +36,7 @@ import { defaultChildCommand, type ChildCommand } from "../delegate/session-proc
 import { isWithinRoot } from "../gate/within-root.js";
 import { defaultTrustPath, ensureWorkspaceTrust, recordWorkspaceTrust, WorkspaceTrustError } from "../gate/trust.js";
 import type { InteractionMode } from "../gate/modes.js";
-import { projectIdForCwd } from "../gate/approval.js";
+import { projectIdForCwd } from "../gate/project-id.js";
 import { defaultPermissionsPath, loadPermissions } from "../gate/permissions.js";
 import { runPermissionsCommand } from "../gate/permissions-command.js";
 import { workspaceDiff, type DiffMode } from "../git/diff.js";

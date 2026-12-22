@@ -5,7 +5,7 @@
 import { readLiveSnapshot, readTodayRollup } from "../ledger/live.js";
 import { contextTokens } from "../ledger/context-tokens.js";
 import type { ResolvedConfig } from "../config/types.js";
-import type { ParentContextSnapshot, RateLimitSnapshot, Snapshot, TodaySnapshot } from "./types.js";
+import type { ChildSessionView, ParentContextSnapshot, RateLimitSnapshot, RunSnapshot, Snapshot, TodaySnapshot } from "./types.js";
 
 export interface CollectOptions {
   ledgerPath: string;
@@ -18,9 +18,9 @@ export interface CollectOptions {
    * T38: when live.json is gone, watch supplies a ledger-built RunSnapshot
    * here so collect still does no SQLite itself.
    */
-  runOverride?: import("./types.js").RunSnapshot | null;
+  runOverride?: RunSnapshot | null;
   /** T39: children for the delegates panel — watch supplies these. */
-  children?: import("./types.js").ChildSessionView[];
+  children?: ChildSessionView[];
   /** LIVE-15: pre-read/cached TodaySnapshot so collect() does not hit disk on every usage event. */
   todayOverride?: TodaySnapshot | null;
 }

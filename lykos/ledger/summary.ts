@@ -15,6 +15,7 @@
 
 import type { Ledger } from "./ledger.js";
 import { formatShare } from "./tool-schema.js";
+import { usd4 as fmtUsd } from "./usd.js";
 
 export interface SessionSummaryRow {
   id: string;
@@ -176,10 +177,6 @@ export function loadSessionSummary(ledger: Ledger, sessionId: string): SessionSu
     },
     children,
   };
-}
-
-function fmtUsd(n: number | null | undefined): string {
-  return `$${(n ?? 0).toFixed(4)}`;
 }
 
 function fmtInt(n: number): string {

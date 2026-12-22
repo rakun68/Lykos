@@ -6,10 +6,10 @@
 // Discovery precedence: shipped < global < project.
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { detectVolatile } from "../session/head-contract.js";
+import { lykosHomeDir } from "./home.js";
 
 export type OutputStyleSource = "shipped" | "global" | "project";
 
@@ -41,7 +41,7 @@ export function globalOutputStylesDir(globalDir: string): string {
 }
 
 export function defaultGlobalDir(): string {
-  return join(homedir(), ".lykos");
+  return lykosHomeDir();
 }
 
 function listMarkdownNames(dir: string): string[] {
@@ -220,7 +220,7 @@ export function createOutputStyleSwitcher(opts: {
   shippedDir?: string;
   initialOutputStyleName?: string;
 }): OutputStyleSwitcher {
-  const globalDir = opts.globalDir ?? join(homedir(), ".lykos");
+  const globalDir = opts.globalDir ?? lykosHomeDir();
   let currentStyle = opts.initialOutputStyleName ?? "default";
   let pendingNotice: string | undefined;
 

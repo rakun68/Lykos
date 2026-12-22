@@ -272,7 +272,7 @@ function reachableEngineCommands(): readonly EngineCommandSpec[] {
 }
 
 /** T163: engine-extension commands as command specs, under the names Tab should offer. */
-export function piExtensionCommandSpecs(): readonly CommandSpec[] {
+export function engineExtensionCommandSpecs(): readonly CommandSpec[] {
   return reachableEngineCommands().map((c) => ({
     name: `/${c.name}`,
     // As for a Lykos extension's command: nothing says whether it sends a
@@ -385,7 +385,7 @@ export function allCommands(): readonly CommandSpec[] {
     if (c.name === "/output-style") return { ...c, args: outputStyleNames };
     return c;
   });
-  return [...builtins, ...skillCommands(), ...extensionCommandSpecs(), ...piExtensionCommandSpecs()];
+  return [...builtins, ...skillCommands(), ...extensionCommandSpecs(), ...engineExtensionCommandSpecs()];
 }
 
 /**

@@ -1,3 +1,5 @@
+import { redactTokens } from "../oauth-common.js";
+
 // Muse Code (Subscription) OAuth flow.
 //
 // Device-code flow against Meta's auth.meta.com endpoints, followed by the
@@ -76,12 +78,6 @@ export interface MuseLoginCallbacks {
   onDeviceCode?: (info: { userCode: string; verificationUri: string }) => void;
   onProgress?: (message: string) => void;
   signal?: AbortSignal;
-}
-
-function redactTokens(text: string): string {
-  return text
-    .replace(/[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/g, "[redacted]")
-    .replace(/[A-Za-z0-9_\-+/=]{32,}/g, "[redacted]");
 }
 
 /** Parses the stored JSON credential containing oauthAccessToken and apiKey. */

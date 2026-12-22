@@ -8,7 +8,7 @@
 // the session and, in a cycle, every later reviewer, who is handed it (`renderRulings`). A continuation of a session
 // that already recorded its check is not gated again.
 
-import { isFileChangingCall, resolveActualToolArgs, resolveActualToolName } from "../tools/tool-call.js";
+import { isFileChangingCall, resolveActualToolArgs, resolveActualToolName } from "../tools/tool-call-name.js";
 import { classifyCommandRisk } from "../gate/command-safety.js";
 import { withLedgerSync, type Ledger } from "../ledger/use.js";
 import { rootSessionIn } from "./work-target.js";

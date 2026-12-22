@@ -84,7 +84,7 @@ The four earlier framed tools (`lykos_implement`, `lykos_refactor`, `lykos_debug
 
 ### Inputs
 
-Specialist tools (`lykos_<name>`) accept fifteen inputs: `brief`, `constraints`, `budget`, `max_steps`, `request_id`, `sealed`, `red`, `reseal`, `files`, `test`, `rulings_from`, `containment`, `session_id`, `write_in_place`, and `base`. They take no `model`, `provider`, or `specialist` inputs. The deprecated framed aliases additionally accept `model`, `specialist`, and `scope`.
+Specialist tools (`lykos_<name>`) accept sixteen inputs: `brief`, `constraints`, `budget`, `max_steps`, `request_id`, `sealed`, `red`, `reseal`, `files`, `test`, `rulings_from`, `containment`, `session_id`, `write_in_place`, `base`, and `scope`. They take no `model`, `provider`, or `specialist` inputs. The deprecated framed aliases additionally accept `model` and `specialist`.
 
 | Field | Type | Supported Tools | |
 | --- | --- | --- | --- |
@@ -103,7 +103,7 @@ Specialist tools (`lykos_<name>`) accept fifteen inputs: `brief`, `constraints`,
 | `session_id` | string | All | Continue that earlier session instead of starting one. Takes the `sessionId` of a previous result. |
 | `write_in_place` | boolean | All | Opt in to writing in the caller's own tree instead of on a branch of its own. Ignored by read-only specialists. See [Where a writing call's work lands](#where-a-writing-calls-work-lands). |
 | `base` | string | All | The branch a new worktree starts from. Ignored when `session_id` is given. Defaults to HEAD. |
-| `scope` | string[] | Deprecated aliases only | Optional list of glob patterns for repo-relative paths the change is expected to touch. A changed file outside scope raises an `OUT-OF-SCOPE` flag. |
+| `scope` | string[] | All session tools | Optional list of glob patterns for repo-relative paths the change is expected to touch. A changed file outside scope raises an `OUT-OF-SCOPE` flag. |
 | `model` | string | Deprecated aliases only | `provider/model` override. Ignored on pure specialist tools. |
 | `specialist` | string | Deprecated aliases only | Specialist role to run. Ignored on pure specialist tools. `lykos_implement` with no specialist defaults to `implementer` when starting from a branch with an active seal, and `build` otherwise. An explicit specialist always wins. |
 

@@ -10,7 +10,7 @@ import { join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { defaultLedgerPath, openLedgerSync } from "../ledger/use.js";
-import { ledgerViews } from "./mcp-server.js";
+import { ledgerViews } from "./views.js";
 import { admit, ownerRow, takeOver } from "./ownership.js";
 import { REVIEW_ROLE } from "./review.js";
 import { INTERRUPTED_TURN, recoverSession } from "./recover.js";

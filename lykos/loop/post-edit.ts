@@ -55,7 +55,7 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { capToolResultText } from "./prompt-diet.js";
-import { isFileChangingCall } from "../tools/tool-call.js";
+import { isFileChangingCall } from "../tools/tool-call-name.js";
 import { TREE_KILL_SPAWN_OPTIONS, killExecChild } from "../tools/job-runner.js";
 import { localExecutor, type ProjectExecutor } from "../tools/executor.js";
 import { NULL_EVENT_SINK, type LykosEventSink } from "../extensions/api.js";

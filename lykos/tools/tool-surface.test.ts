@@ -8,8 +8,8 @@ import {
   ENGINE_DEFAULT_PLUS_SUBAGENTS,
   ENGINE_DEFAULT_TOOLS,
   measureToolset,
-  piDefaultBaseline,
-  piDefaultPlusSubagentsBaseline,
+  engineDefaultBaseline,
+  enginePlusSubagentsBaseline,
 } from "../ledger/tool-schema.js";
 import {
   DEFAULT_RESIDENT_TOOLS,
@@ -173,8 +173,8 @@ describe("T20.3 engine-subagents keep-or-reconsider", () => {
   });
 
   it("SubagentWorkflow is almost all of the T4.1 7453-token catalog delta", () => {
-    const without = piDefaultBaseline();
-    const withExt = piDefaultPlusSubagentsBaseline();
+    const without = engineDefaultBaseline();
+    const withExt = enginePlusSubagentsBaseline();
     const delta = withExt.tokens - without.tokens;
     const workflow = workflowOnlyMeasurement();
     assert.ok(workflow.complete && workflow.tokens !== null);
@@ -223,7 +223,7 @@ describe("T20.3 engine-subagents keep-or-reconsider", () => {
   // the same way every figure above it was.
   it("the resident surface is the Engine four plus P10.4's three and P10.7's two, priced as nine", () => {
     const worker = workerSurfaceMeasurement();
-    const t41 = piDefaultBaseline();
+    const t41 = engineDefaultBaseline();
     assert.equal(t41.tokens, 875);
     assert.equal(worker.count, 10);
     assert.equal(worker.tokens, 2285);

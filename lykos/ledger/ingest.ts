@@ -24,7 +24,7 @@ import type { ProvidersConfig } from "../config/types.js";
 import { defaultLedgerPath, Ledger, type ExecutionShape, type ForkedFrom, type Runtime, type SessionModelSource, type StartSessionInput } from "./ledger.js";
 import { priceCall } from "./prices.js";
 import { formatSessionSummary, loadSessionSummary } from "./summary.js";
-import { estimateTokensChars4, measureToolset, piDefaultBaseline, schemaShareOfPrompt } from "./tool-schema.js";
+import { estimateTokensChars4, measureToolset, engineDefaultBaseline, schemaShareOfPrompt } from "./tool-schema.js";
 import { currentGitCommit, isGitDirty, resolveProject } from "../session/identity.js";
 import { readTranscript, TranscriptWriter, transcriptDir, writeSessionMeta, type ToolCallEvent } from "../session/transcript.js";
 import type { LiveTranscriptRecorder } from "../session/live-capture.js";
@@ -473,7 +473,7 @@ function resolveSnapshotExtensions(ext: DelegateSnapshot["extensions"]): Snapsho
 
 /**
  * T29.3: the schema-tax delta an extension's tools add beyond Engine's own four
- * built-ins (piDefaultBaseline(), T20). Both fields NULL together — never a
+ * built-ins (engineDefaultBaseline(), T20). Both fields NULL together — never a
  * partial number — when measureToolset() hits a tool name the catalog
  * doesn't know, which is exactly what a genuinely new extension produces.
  * The unknown names are pushed onto `notes` so the gap is visible and
@@ -493,7 +493,7 @@ function extensionSchemaTax(
     );
     return { tokens: null, share: null };
   }
-  const tokens = Math.max(0, measured.tokens - piDefaultBaseline().tokens);
+  const tokens = Math.max(0, measured.tokens - engineDefaultBaseline().tokens);
   // Share of the BILLED input side, the same denominator v_schema_tax uses and
   // the one problems/14 states its thresholds in. A session with no input
   // tokens recorded has no denominator, so the share is NULL rather than 0.

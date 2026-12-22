@@ -5,10 +5,12 @@
 // and refresh (the gitlab-duo-clear-cache hook). Direct-access token exchange caches
 // tokens for 25 minutes.
 
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { createServer, type RequestListener, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { LOOPBACK_BIND_HOST } from "../builtin-logins/code-flow.js";
+import { generatePkce, redactTokens } from "../oauth-common.js";
+export { redactTokens, generatePkce } from "../oauth-common.js";
 
 // GitLab's OAuth application and endpoints.
 export const GITLAB_CLIENT_ID = "da4edff2e6ebd2bc3208611e2768bc1c1dd7be791dc5ff26ca34ca9ee44f7d4b";
@@ -76,18 +78,6 @@ export function clearGitLabDuoDirectAccessCache(): void {
 
 export function getCachedDirectAccessToken(gitlabAccessToken: string): DirectAccessToken | undefined {
   return directAccessCache.get(gitlabAccessToken);
-}
-
-export function redactTokens(text: string): string {
-  return text
-    .replace(/[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/g, "[redacted]")
-    .replace(/[A-Za-z0-9_\-+/=]{32,}/g, "[redacted]");
-}
-
-export function generatePkce(): { verifier: string; challenge: string } {
-  const verifier = randomBytes(96).toString("base64url");
-  const challenge = createHash("sha256").update(verifier).digest("base64url");
-  return { verifier, challenge };
 }
 
 /**

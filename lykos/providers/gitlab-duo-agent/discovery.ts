@@ -15,6 +15,7 @@
 
 import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { isRecord } from "../../is-record.js";
 
 // discovery/gitlab-duo-workflow.ts constants.
 const GITLAB_DEFAULT_BASE_URL = "https://gitlab.com";
@@ -51,10 +52,6 @@ export interface GitLabDuoWorkflowDiscoveryConfig {
   cwd?: string;
   /** A fresh per-fetch abort signal (the stream's REST deadline). */
   signal?: () => AbortSignal;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function getRecord(value: unknown, key: string): Record<string, unknown> | null {

@@ -19,6 +19,8 @@ import { editDistance } from "../edit-distance.js";
 import { openCredentialDb } from "./db.js";
 import { type Credential, listEnabled, upsertCredential } from "./pool.js";
 import { isOpenableUrl, openUrl } from "../surface/open-url.js";
+import { redactTokens } from "../providers/oauth-common.js";
+export { redactTokens } from "../providers/oauth-common.js";
 
 type AuthInteraction = Parameters<ModelRuntime["login"]>[2];
 type AuthPrompt = Parameters<AuthInteraction["prompt"]>[0];
@@ -99,16 +101,6 @@ export function anthropicProhibitionWarning(): string {
     `  "${ANTHROPIC_PROHIBITION_QUOTE}"`,
     "  Anthropic may enforce this without prior notice; the account you sign in with may be suspended.",
   ].join("\n");
-}
-
-/**
- * Masks anything shaped like a token in a message from Engine before it is
- * printed: a JWT, or an unbroken run of 32+ token characters.
- */
-export function redactTokens(message: string): string {
-  return message
-    .replace(/[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/g, "[redacted]")
-    .replace(/[A-Za-z0-9_\-+/=]{32,}/g, "[redacted]");
 }
 
 function enabledCount(dbPath: string, provider: string): number {

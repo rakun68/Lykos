@@ -15,7 +15,7 @@ import { defaultLedgerPath, withLedgerSync } from "../ledger/use.js";
 import type { RunStandaloneTaskInput } from "../session/session.js";
 import { ensureBaseline, baselineKey, lockfileHashAt, NO_LOCKFILE, type BaselineKey } from "./baseline.js";
 import { resolveHostBash, useConfiguredShellPath } from "../process/host-bash.js";
-import { ledgerViews } from "./mcp-server.js";
+import { ledgerViews } from "./views.js";
 import { admit } from "./ownership.js";
 import { encodeFrame, PROTOCOL_VERSION, type SessionRequest } from "./session-protocol.js";
 

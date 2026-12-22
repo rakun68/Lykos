@@ -26,7 +26,7 @@ export interface EngineCommandSource {
 }
 
 /** A readable name for the Engine extension a command came from: its package directory, or its file. */
-export function piExtensionName(sourceInfo: { path?: string; source?: string } | undefined): string {
+export function engineExtensionName(sourceInfo: { path?: string; source?: string } | undefined): string {
   const path = sourceInfo?.path;
   if (path === undefined || path.length === 0) return sourceInfo?.source ?? "unknown";
   const file = basename(path).replace(/\.(?:[cm]?[jt]s)$/, "");
@@ -40,7 +40,7 @@ export function engineCommandsOf(booted: EngineCommandSource): EngineCommandSpec
     ...commands.map((c) => ({
       name: c.invocationName ?? c.name,
       description: c.description ?? "",
-      extension: piExtensionName(c.sourceInfo),
+      extension: engineExtensionName(c.sourceInfo),
     })),
     // A prompt template is sent as text and expanded by the engine, the same path as an extension's command, so
     // it is a known word: never refused as an unknown command, and offered on Tab.

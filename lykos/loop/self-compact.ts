@@ -34,6 +34,7 @@ import { parseMethodOrder, type CompactionMethod, type CompactionUsage, type Fel
 
 export type { CompactionUsage } from "./compaction-chain.js";
 import { SELF_COMPACT_SECTION_LIST, type SelfCompactSection } from "./self-compact-template.js";
+import { isRecord } from "../is-record.js";
 
 /** One row of the tier table. Every value is a token count. */
 export interface SelfCompactTier {
@@ -136,10 +137,6 @@ function count(raw: Record<string, unknown>, key: string, path: string): number 
     );
   }
   return v;
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
 function thresholds(raw: unknown, path: string): SelfCompactThresholds {

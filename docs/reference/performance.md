@@ -17,6 +17,9 @@ Output tokens decode serially (~124 tokens/sec on DeepSeek V4 Flash). Eliminatin
 
 ## 1. Measured Harness Budget
 
+These figures and those of section 0 were recorded by 2026-10-30, before the engine server and the Rust TUI. The
+machine and the commands were not recorded, so take them as history, not as the cost of today's build.
+
 | Component | Measurement | Wall-Clock Overhead |
 |---|---|---|
 | Container start | Measured 5-run average | ~770 ms per session |

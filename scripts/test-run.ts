@@ -15,6 +15,7 @@
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { spawnGuarded } from "../lykos/process/guard.ts";
 
 // A clean full run measured 47.4 min on 2026-11-28 (4,881 tests, machine at 100% CPU); the cap is about twice that.
@@ -26,6 +27,8 @@ const tsxCli = createRequire(import.meta.url).resolve("tsx/cli");
 const patterns = process.argv.slice(2);
 const args = [
   tsxCli,
+  "--import",
+  pathToFileURL(resolve(repoRoot, "scripts/test-env.mjs")).href,
   "--test",
   `--test-timeout=${TEST_TIMEOUT_MS}`,
   ...(process.platform === "win32" ? [] : ["--test-force-exit"]),

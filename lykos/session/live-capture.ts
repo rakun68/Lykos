@@ -51,7 +51,7 @@ import {
   type TranscriptEventInput,
 } from "./transcript.js";
 import type { ResumePlan } from "./interactive.js";
-import { isFileChangingCall, resolveActualToolArgs } from "../tools/tool-call.js";
+import { isFileChangingCall, resolveActualToolArgs } from "../tools/tool-call-name.js";
 import { readLiveSnapshot, recordLiveTurns } from "../ledger/live.js";
 import { SELF_COMPACT_NOTE_TYPE, type CompactionRecord } from "../loop/self-compact.js";
 import { PRUNE_ENTRY_TYPE, prunePartialFromEntry } from "../loop/tool-result-prune.js";

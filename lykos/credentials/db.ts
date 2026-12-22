@@ -6,8 +6,8 @@
 
 import Database from "better-sqlite3";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, statSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { lykosHomeDir } from "../config/home.js";
 
 export type CredentialDb = Database.Database;
 
@@ -19,7 +19,7 @@ const STICKY_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 export function defaultCredentialDbPath(env: NodeJS.ProcessEnv = process.env): string {
   const override = env.LYKOS_CREDENTIALS_DB;
   if (override !== undefined && override.length > 0) return override;
-  return join(homedir(), ".lykos", "credentials.db");
+  return join(lykosHomeDir(), "credentials.db");
 }
 
 const DDL = `

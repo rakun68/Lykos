@@ -28,7 +28,7 @@
 // to computing it.
 
 import { targetOf, type StagnationToolCall } from "../loop/stagnation.js";
-import { resolveActualToolName } from "../tools/tool-call.js";
+import { resolveActualToolName } from "../tools/tool-call-name.js";
 
 export interface SubstrateToolCall {
   name?: string | undefined;

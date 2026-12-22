@@ -299,7 +299,7 @@ describe("auth.json is never read (D6.8)", () => {
     syncBuiltinESMExports();
 
     let lykosKey: string | undefined;
-    let piDefaultKey: string | undefined;
+    let engineDefaultKey: string | undefined;
     let openedDuringLykos: string[] = [];
     try {
       const runtime = await createLykosModelRuntime({ credentialDbPath: dbPath });
@@ -307,8 +307,8 @@ describe("auth.json is never read (D6.8)", () => {
       openedDuringLykos = [...opened];
 
       // Control: Engine's own default store does read auth.json, and the spies see it.
-      const piDefault = await ModelRuntime.create({ authPath: authJson, modelsPath: null });
-      piDefaultKey = (await piDefault.getAuth("anthropic"))?.auth.apiKey;
+      const engineDefault = await ModelRuntime.create({ authPath: authJson, modelsPath: null });
+      engineDefaultKey = (await engineDefault.getAuth("anthropic"))?.auth.apiKey;
     } finally {
       f.readFileSync = orig.readFileSync;
       f.openSync = orig.openSync;
@@ -323,7 +323,7 @@ describe("auth.json is never read (D6.8)", () => {
 
     assert.equal(lykosKey, "sk-ant-FROM-LYKOS");
     assert.deepEqual(openedDuringLykos.filter((p) => p.endsWith("auth.json")), []);
-    assert.equal(piDefaultKey, "sk-ant-FROM-AUTH-JSON");
+    assert.equal(engineDefaultKey, "sk-ant-FROM-AUTH-JSON");
     assert.ok(
       opened.slice(openedDuringLykos.length).some((p) => p.endsWith("auth.json")),
       "the spies must catch Engine's own auth.json read, or the assertion above proves nothing",

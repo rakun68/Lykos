@@ -137,8 +137,8 @@ describe("lykos extensions (T164)", () => {
     const missing = resolveExtensions([{ name: "engine-fake-one", version: "1.2.3" }]);
     const host = resolveHostExtensions(missing.extensions, "/nowhere", () => false);
     assert.match(hostExtensionNotice(host) ?? "", /Install them with `lykos extensions install`/);
-    const piRow = reconcileHostExtensions(missing, "/nowhere", () => false).find((c) => c.status === "warn");
-    assert.match(piRow?.label ?? "", /`lykos extensions install`/);
+    const engineRow = reconcileHostExtensions(missing, "/nowhere", () => false).find((c) => c.status === "warn");
+    assert.match(engineRow?.label ?? "", /`lykos extensions install`/);
     const lykosRow = reconcileHostLykosExtensions(
       resolveExtensions([{ name: "lykos-ext-fake", version: "0.1.0" }], "lykos_extensions"),
       "/nowhere",

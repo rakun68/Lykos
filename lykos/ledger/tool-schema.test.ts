@@ -13,8 +13,8 @@ import {
   lookupCatalogTool,
   measureSpecialist,
   measureToolset,
-  piDefaultBaseline,
-  piDefaultPlusSubagentsBaseline,
+  engineDefaultBaseline,
+  enginePlusSubagentsBaseline,
   schemaShareOfPrompt,
   toolToWireFunction,
 } from "./tool-schema.js";
@@ -90,15 +90,15 @@ describe("measureToolset", () => {
 describe("T4.1 baselines: with vs without engine-subagents", () => {
   it("engine-default is the four built-ins and is complete", () => {
     assert.deepEqual([...ENGINE_DEFAULT_TOOLS], ["read", "bash", "edit", "write"]);
-    const m = piDefaultBaseline();
+    const m = engineDefaultBaseline();
     assert.equal(m.count, 4);
     assert.ok(m.tokens > 0);
     assert.equal(m.basis, SCHEMA_TOKENS_BASIS);
   });
 
   it("engine-default+subagents is complete and strictly larger", () => {
-    const without = piDefaultBaseline();
-    const withExt = piDefaultPlusSubagentsBaseline();
+    const without = engineDefaultBaseline();
+    const withExt = enginePlusSubagentsBaseline();
     assert.deepEqual([...ENGINE_DEFAULT_PLUS_SUBAGENTS].slice(0, 4), [...ENGINE_DEFAULT_TOOLS]);
     assert.equal(withExt.count, 8);
     assert.ok(withExt.tokens > without.tokens);
@@ -106,8 +106,8 @@ describe("T4.1 baselines: with vs without engine-subagents", () => {
   });
 
   it("the delta is the four engine-subagents tools, not a rounding error", () => {
-    const without = piDefaultBaseline();
-    const withExt = piDefaultPlusSubagentsBaseline();
+    const without = engineDefaultBaseline();
+    const withExt = enginePlusSubagentsBaseline();
     const delta = withExt.tokens - without.tokens;
     // SubagentWorkflow's description alone is tens of thousands of chars.
     assert.ok(delta > 2000, `expected a real tax, got delta=${delta}`);

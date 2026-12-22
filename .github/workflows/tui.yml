@@ -44,7 +44,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: rustup target add ${{ matrix.target }}
       - if: ${{ !matrix.cross }}
-        run: cargo test -p lykos-tui --target ${{ matrix.target }}
+        run: cargo test --workspace --locked --target ${{ matrix.target }}
       - run: cargo build --release --locked -p lykos-tui --target ${{ matrix.target }}
       - name: asset
         shell: bash

@@ -376,7 +376,7 @@ export interface LiveSessionFacts {
  * fraction. Passing Engine's number straight through showed 11.1k of a 1M window
  * as 111%.
  */
-export function piContextFraction(percent: number | null): number | null {
+export function contextFraction(percent: number | null): number | null {
   return percent === null ? null : percent / 100;
 }
 

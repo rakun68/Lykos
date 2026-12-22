@@ -35,6 +35,7 @@ import { readTodayRollup } from "./live.js";
 import { priceCall } from "./prices.js";
 import { estimateTokensChars4 } from "./tool-schema.js";
 import type { BudgetConfig } from "../config/types.js";
+import { usd4 as fmtUsd } from "./usd.js";
 
 /** The tool calls that start new provider spend. */
 // Callers today pass `run` (session.ts) and `spawn` (tools/spawn.ts). `spawn_batch` and `follow_up`
@@ -78,10 +79,6 @@ export interface BudgetGuardInput {
   taskSpentUsd?: number;
   /** Spend not yet in the ledger (a live session ingests at close): added to today's total. */
   unrecordedSpentUsd?: number;
-}
-
-function fmtUsd(n: number): string {
-  return `$${n.toFixed(4)}`;
 }
 
 function extractPromptTexts(toolName: string, args: Record<string, unknown> | undefined): string[] {

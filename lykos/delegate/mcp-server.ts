@@ -27,15 +27,11 @@ import {
   specialistToolName,
   type SpecialistLocation,
 } from "../config/specialists.js";
-import { baselineSummary } from "./baseline.js";
-import { contextPackSummary } from "./context-pack.js";
-import { judgedClaimsOf } from "./claims.js";
 import { judgeSessionClaims } from "./session-claims.js";
 import { commitOf, recordSessionBase, sessionBaseOf } from "./session-base.js";
 import { specCheckOf } from "./spec-check.js";
-import { CAUSES, DECISIONS, decideAt, decisionsOf, findingDecisionsOf } from "./decisions.js";
+import { CAUSES, DECISIONS, decideAt } from "./decisions.js";
 import { defaultLedgerPath, openLedgerSync, withLedgerSync, type Ledger, type SealEventRow } from "../ledger/use.js";
-import { resolveProject } from "../session/identity.js";
 import { readTranscript, transcriptFilePath, type TranscriptEventInput, type TranscriptEventRecord } from "../session/transcript.js";
 import { activeSeals, type ActiveSeal } from "../seal/active.js";
 import { sealCreate } from "../seal/create.js";
@@ -49,25 +45,15 @@ import {
   admit,
   askQuestion,
   closeQuestions,
-  finish,
-  openQuestions,
-  ownerRow,
-  ownerRows,
-  postSteer,
-  requestStop,
-  settled,
-  stopRequested,
+  finish, stopRequested,
   takeInbox,
-  viewOf,
   type Admission,
-  type LivenessOf,
-  type OpenQuestion,
-  ownerLiveness,
-  type OwnerKind,
-  type SessionView,
+  type OwnerKind
 } from "./ownership.js";
 import { stderrWrite } from "../io-mode.js";
 import { createProcessRunner, createWarmPool, type WarmPool } from "./session-process.js";
+import { ledgerDetails, ledgerViews, waitForSessions } from "./views.js";
+import { stopElsewhere, steerElsewhere } from "./owner-views.js";
 import { rootSessionOf } from "./work-target.js";
 import {
   modeOfTool,
@@ -75,16 +61,14 @@ import {
   specialistOfTool,
   type ContainmentChoice,
   type DiffStat,
-  type NextToken,
-  type ResultFlagKind,
-  type SealStatus,
+  type NextToken, type SealStatus,
   type SessionFlag,
   type SessionOutcome,
   type SessionRequest,
   type SessionRunner,
   type SessionSealReport,
   type SessionVerification,
-  ASK_TIMEOUT_NOTICE,
+  ASK_TIMEOUT_NOTICE
 } from "./session-protocol.js";
 
 export type LykosToolName = "lykos_implement" | "lykos_refactor" | "lykos_debug" | "lykos_review";
@@ -267,6 +251,7 @@ const SpecialistInputShape = {
       "Opt in to the session writing in your own working tree instead of on a branch of its own. The result then has no branch to review: its changes are in your tree, and a commit it made is on your current branch. Needed to write in a folder that is not a git repository, where it writes with no commits and the result says so. Ignored by a review.",
     ),
   base: z.string().optional().describe("The starting branch for a new worktree. Ignored when continuing a session (session_id). Default: HEAD."),
+  scope: z.array(z.string()).optional().describe("Glob patterns for repo-relative paths the change is expected to touch. A changed file outside scope raises an OUT-OF-SCOPE flag."),
 };
 
 export type SessionState = "running" | "waiting" | "done" | "stopped" | "error";
@@ -1533,42 +1518,6 @@ function deliverSteer(s: TrackedSession, message: string): void {
   }
 }
 
-/** T244: the open questions of these sessions, from the ledger. */
-export function ledgerQuestions(workspace: string, ids: readonly string[]): OpenQuestion[] {
-  const ledgerPath = defaultLedgerPath(workspace);
-  if (!existsSync(ledgerPath)) return [];
-  return withLedgerSync(ledgerPath, (ledger) => openQuestions(ledger, ids));
-}
-
-/**
- * T244: waits until one of these sessions has a question nobody answered (never one already answered, G8), or all
- * of them have settled. Returns the open questions, empty when they settled or the timeout passed.
- */
-export async function waitForQuestions(workspace: string, ids: readonly string[], timeoutMs?: number): Promise<{ questions: OpenQuestion[]; sessions: SessionView[] }> {
-  const until = timeoutMs !== undefined ? Date.now() + timeoutMs : undefined;
-  for (;;) {
-    const questions = ledgerQuestions(workspace, ids);
-    const sessions = ledgerViews(workspace, ids);
-    if (questions.length > 0 || sessions.every(settled)) return { questions, sessions };
-    if (until !== undefined && Date.now() >= until) return { questions, sessions };
-    await new Promise((r) => setTimeout(r, LEDGER_POLL_MS));
-  }
-}
-
-/** T244: posts a steer for a session another process owns. Undefined when the ledger has no such session. */
-export function steerElsewhere(workspace: string, sessionId: string, message: string): { session_id: string; steered: boolean; state: string } | undefined {
-  const ledgerPath = defaultLedgerPath(workspace);
-  if (!existsSync(ledgerPath)) return undefined;
-  return withLedgerSync(ledgerPath, (ledger) => {
-    const row = ownerRow(ledger, sessionId);
-    if (row === undefined) return undefined;
-    // A row still `running` whose owner is gone is crashed: nobody would read the inbox, so the steer is refused.
-    const state = viewOf(row, ownerLiveness, () => ownerRow(ledger, sessionId)).state;
-    const steered = state !== "crashed" && postSteer(ledger, sessionId, message);
-    return { session_id: sessionId, steered, state };
-  });
-}
-
 /**
  * T243: the session's owner row ends with its state and result, and its tree lock goes. A forced stop ends it with
  * a stop result; the runner that ends later writes its built result over it.
@@ -1600,58 +1549,6 @@ export function forgetFinished(registry: Map<string, TrackedSession>): void {
   finished.sort((a, b) => (a.endTime ?? 0) - (b.endTime ?? 0));
   const drop = new Set(finished.slice(0, finished.length - RETAINED_FINISHED_SESSIONS));
   for (const [id, s] of registry) if (drop.has(s)) registry.delete(id);
-}
-
-/** How often a process waiting on another process's session reads the ledger. */
-const LEDGER_POLL_MS = 250;
-
-/** What the ledger says of these sessions now. */
-export function ledgerViews(workspace: string, ids?: readonly string[], livenessOf: LivenessOf = ownerLiveness): SessionView[] {
-  const ledgerPath = defaultLedgerPath(workspace);
-  if (!existsSync(ledgerPath)) return [];
-  return withLedgerSync(ledgerPath, (ledger) =>
-    ownerRows(ledger, ids).map((row) => ({ ...viewOf(row, livenessOf, () => ownerRow(ledger, row.session_id)), ...ledgerDetails(ledger, row.session_id) })),
-  );
-}
-
-/** What the ledger holds of a session beyond its owner row: what `lykos_status` returns for every session. */
-function ledgerDetails(ledger: Ledger, sessionId: string) {
-  const pack = contextPackSummary(ledger, sessionId);
-  const baseline = baselineSummary(ledger, sessionId);
-  const decisions = decisionsOf(ledger, sessionId);
-  const findings = findingDecisionsOf(ledger, sessionId);
-  const claims = judgedClaimsOf(ledger, sessionId);
-  const specCheck = specCheckOf(ledger, sessionId);
-  return {
-    ...(pack !== undefined ? { context_pack: pack } : {}),
-    ...(baseline !== undefined ? { baseline } : {}),
-    ...(decisions.length > 0 ? { decisions } : {}),
-    ...(findings.length > 0 ? { finding_decisions: findings } : {}),
-    ...(claims.length > 0 ? { claims } : {}),
-    ...(specCheck !== undefined ? { spec_check: specCheck } : {}),
-  };
-}
-
-/**
- * Waits, through the ledger, until every session (or, with `any`, one) has settled: ended, or crashed with its owner
- * gone. A session that ends without a result still wakes it (R4). `timeoutMs` undefined waits as long as it takes.
- * `ready` replaces "settled" as what ends the wait (`lykos_status` also wakes on a session that asks a question).
- */
-export async function waitForSessions(
-  workspace: string,
-  ids: readonly string[],
-  any: boolean,
-  timeoutMs?: number,
-  ready: (view: SessionView) => boolean = settled,
-): Promise<SessionView[]> {
-  const until = timeoutMs !== undefined ? Date.now() + timeoutMs : undefined;
-  for (;;) {
-    const views = ledgerViews(workspace, ids);
-    const done = views.filter(ready);
-    if (any ? done.length > 0 : done.length === ids.length) return views;
-    if (until !== undefined && Date.now() >= until) return views;
-    await new Promise((r) => setTimeout(r, LEDGER_POLL_MS));
-  }
 }
 
 /** A retried request: its session, never a second one. */
@@ -1959,20 +1856,6 @@ async function handleStop(workspace: string, args: { session_id: string }, regis
       }, null, 2),
     }],
   };
-}
-
-/**
- * T243: stops a session another process owns: the stop is asked in the ledger, which its owner polls. Waits up to
- * 10 s for it to end. Undefined when the ledger has no such session.
- */
-export async function stopElsewhere(workspace: string, sessionId: string): Promise<{ session_id: string; state: string; next?: string } | undefined> {
-  const ledgerPath = defaultLedgerPath(workspace);
-  if (!existsSync(ledgerPath)) return undefined;
-  const asked = withLedgerSync(ledgerPath, (ledger) => (ownerRow(ledger, sessionId) === undefined ? undefined : requestStop(ledger, sessionId)));
-  if (asked === undefined) return undefined;
-  const [view] = asked ? await waitForSessions(workspace, [sessionId], false, 10_000) : ledgerViews(workspace, [sessionId]);
-  if (view === undefined) return undefined;
-  return { session_id: sessionId, state: view.state, ...(view.next !== undefined ? { next: view.next } : {}) };
 }
 
 /** What `lykos run` asks of the delegation core: an MCP start's input, plus the CLI's own fields. */

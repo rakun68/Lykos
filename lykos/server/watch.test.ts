@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { admit, finish } from "../delegate/ownership.js";
-import { ledgerViews } from "../delegate/mcp-server.js";
+import { ledgerViews } from "../delegate/views.js";
 import { defaultLedgerPath, withLedgerSync } from "../ledger/use.js";
 import { TranscriptWriter } from "../session/transcript.js";
 import { engineAddress, readOrCreateKey } from "./address.js";

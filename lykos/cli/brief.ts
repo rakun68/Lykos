@@ -24,7 +24,6 @@
 // (`ImageAttachment`), with Engine's `<file name="…"></file>` block naming it in the text; the session refuses it
 // when its model takes no images.
 
-import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { resolvePathRulesAndContext } from "../gate/approval.js";
@@ -33,6 +32,7 @@ import type { ImageAttachment } from "../session/session.js";
 import { resolveEditPath } from "../tools/edit.js";
 import { confinedPathVerdict } from "../tools/workspace-confine.js";
 import { RUN_VALUED_FLAGS } from "./args.js";
+import { stripBom } from "../loop/prompt-diet.js";
 
 export interface RunBriefArgs {
   /** The task argument, if one was given. */
@@ -160,10 +160,6 @@ export async function resolveRunBrief(args: RunBriefArgs, src: BriefSources): Pr
     return { error: 'expected a brief, e.g. `lykos run "..."`, `lykos run @task.md` or `... | lykos run -`' };
   }
   return { brief, fromStdin: stdinText !== undefined, files, images };
-}
-
-function stripBom(text: string): string {
-  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
 /** Reads all of process.stdin as UTF-8, saying after a second what it is waiting for. */

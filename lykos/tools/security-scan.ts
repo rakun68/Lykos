@@ -96,7 +96,7 @@ import { SECRET_PATTERNS } from "../loop/hooks.js";
 import {
   AST_MAX_FILES,
   displayPath,
-  piWalk,
+  engineWalk,
   resolveScope,
   toLF,
   type AstWalk,
@@ -116,7 +116,7 @@ export type SecuritySeverity = (typeof SECURITY_SEVERITIES)[number];
  * How many files one scan opens before it stops and says so.
  *
  * `AST_MAX_FILES` rather than a second number, because the walk IS
- * `ast.ts`'s: `piWalk` passes that limit to Engine's `find`, so inventing a
+ * `ast.ts`'s: `engineWalk` passes that limit to Engine's `find`, so inventing a
  * larger cap here would be a promise this module cannot keep.
  */
 export const SECURITY_MAX_FILES = AST_MAX_FILES;
@@ -280,7 +280,7 @@ export function flattenExcerpt(text: string): string {
  */
 export function fingerprintOf(rule: string, path: string, matched: string): string {
   return createHash("sha256")
-    .update(`${rule} ${path} ${matched.trim()}`)
+    .update(`${rule}\0${path}\0${matched.trim()}`)
     .digest("hex")
     .slice(0, 24);
 }
@@ -661,7 +661,7 @@ async function scanOneFile(
 }
 
 export function buildSecurityScanTool(opts: SecurityScanOpts): ToolDefinition {
-  const walk = opts.walk ?? piWalk(opts.cwd);
+  const walk = opts.walk ?? engineWalk(opts.cwd);
   const store = opts.store ?? LOCAL_SECURITY_STORE;
   const now = opts.now ?? (() => new Date());
   const suffix = opts.suffix ?? (() => createHash("sha256").update(String(Math.random())).digest("hex").slice(0, 6));

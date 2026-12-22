@@ -58,6 +58,7 @@
 
 import { localExecutor, type ExecChild, type ProjectExecutor } from "./executor.js";
 import { TREE_KILL_SPAWN_OPTIONS, killExecChild } from "./job-runner.js";
+import { settleWithin } from "../process/settle.js";
 
 /** D6: the two the schema accepts. Only `js` has a runtime; `py` is declared and unconfigured. */
 export const EVAL_LANGUAGES = ["js", "py"] as const;
@@ -76,7 +77,7 @@ export const EVAL_MAX_OUTPUT_BYTES = 50 * 1024;
 export const EVAL_KILL_GRACE_MS = 10_000;
 
 /** Every result frame begins with this. See the module comment: a cell writing to fd 1 must not be able to forge one. */
-const FRAME_PREFIX = "LYKOS";
+const FRAME_PREFIX = "\x01LYKOS\x01";
 
 // ---------------------------------------------------------------------------
 // The child
@@ -99,7 +100,7 @@ const fs = require("node:fs");
 const util = require("node:util");
 
 const MAX_OUTPUT = __LYKOS_MAX_OUTPUT__;
-const PREFIX = "LYKOS";
+const PREFIX = "\x01LYKOS\x01";
 
 const realStdoutWrite = process.stdout.write.bind(process.stdout);
 const realStderrWrite = process.stderr.write.bind(process.stderr);
@@ -586,17 +587,5 @@ export class EvalRuntimePool {
       }
     }
     this.runtimes.clear();
-  }
-}
-
-async function settleWithin(promise: Promise<void>, ms: number): Promise<boolean> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<boolean>((r) => {
-    timer = setTimeout(() => r(false), ms);
-  });
-  try {
-    return await Promise.race([promise.then(() => true), timeout]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
   }
 }

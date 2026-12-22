@@ -16,7 +16,7 @@ import { commandPathAccesses } from "../../gate/bash-paths.js";
 import { defaultLedgerPath, recordSealEvent, openLedgerSync, type SealEventKind } from "../../ledger/use.js";
 import { matchesRule } from "../../gate/path-rules.js";
 import { matchGlob, matchAnyGlob } from "../../seal/matcher.js";
-import { isFileChangingCall, resolveActualToolArgs, resolveActualToolName } from "../../tools/tool-call.js";
+import { isFileChangingCall, resolveActualToolArgs, resolveActualToolName } from "../../tools/tool-call-name.js";
 import { touchedPathsForApplyPlan } from "../../tools/edit-plan.js";
 import { verifySeals } from "../../seal/verify.js";
 import { runSealedTests } from "../../seal/runner.js";

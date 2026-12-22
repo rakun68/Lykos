@@ -83,7 +83,7 @@ export function lykosSkillsDir(cwd: string): string {
  * first-wins, exactly as Engine's `loadSkills` does, so this roster is byte-faithful
  * to what `boot()` offers the model.
  */
-let piLoader: typeof LoadSkillsFromDir | undefined;
+let engineLoader: typeof LoadSkillsFromDir | undefined;
 
 /**
  * Engine's loader, loaded on first use. Config validation reaches this module (a specialist's skills roster is checked
@@ -92,14 +92,14 @@ let piLoader: typeof LoadSkillsFromDir | undefined;
  * the root through `require` fails under tsx, so the module is required by its file, next to the root's: an Engine
  * that moves it fails here, by name, the first time a roster is checked (`lykos/cli/prompt.test.ts` covers it).
  */
-function piLoadSkillsFromDir(): typeof LoadSkillsFromDir {
-  if (piLoader === undefined) {
+function engineLoadSkillsFromDir(): typeof LoadSkillsFromDir {
+  if (engineLoader === undefined) {
     const root = fileURLToPath(import.meta.resolve("@lykos/coding-agent"));
     const mod = createRequire(import.meta.url)(join(dirname(root), "core", "skills.js")) as { loadSkillsFromDir?: typeof LoadSkillsFromDir };
     if (typeof mod.loadSkillsFromDir !== "function") throw new Error(`Engine's skills loader is not at ${join(dirname(root), "core", "skills.js")}`);
-    piLoader = mod.loadSkillsFromDir;
+    engineLoader = mod.loadSkillsFromDir;
   }
-  return piLoader;
+  return engineLoader;
 }
 
 export function discoverSkills(cwd: string): SkillLike[] {
@@ -107,7 +107,7 @@ export function discoverSkills(cwd: string): SkillLike[] {
   if (!existsSync(dir)) return [];
   const seen = new Set<string>();
   const out: SkillLike[] = [];
-  for (const s of piLoadSkillsFromDir()({ dir, source: "project" }).skills) {
+  for (const s of engineLoadSkillsFromDir()({ dir, source: "project" }).skills) {
     if (seen.has(s.name)) continue;
     seen.add(s.name);
     out.push({ name: s.name, description: s.description, filePath: s.filePath, disableModelInvocation: s.disableModelInvocation });

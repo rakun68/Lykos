@@ -17,7 +17,8 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { isWithinRoot } from "../gate/within-root.js";
 
 export const DEVCONTAINER_PATH = join(".devcontainer", "devcontainer.json");
 
@@ -90,11 +91,6 @@ function removeTrailingCommas(json: string): string {
   return out;
 }
 
-function isInside(root: string, path: string): boolean {
-  const rel = relative(root, path);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-}
-
 /** `lykos/devcontainer:<12 hex>`: the Dockerfile's bytes and the context it is built against, on this machine. */
 export function devcontainerImageTag(dockerfile: string, context: string): string {
   const hash = createHash("sha256").update(readFileSync(dockerfile)).update("\0").update(context).digest("hex").slice(0, 12);
@@ -164,11 +160,11 @@ function imageOfDevcontainer({ file, json }: { file: string; json: Record<string
   const outside = (path: string, what: string): ImageResolutionError =>
     new ImageResolutionError(`lykos: ${file}: ${what} ${path} is outside the workspace; a devcontainer may only build from files in its project`);
   const real = (path: string, what: string): string => {
-    if (!isInside(resolve(workspace), path) && !isInside(root, path)) throw outside(path, what);
+    if (!isWithinRoot(resolve(workspace), path) && !isWithinRoot(root, path)) throw outside(path, what);
     if (!existsSync(path)) throw new ImageResolutionError(`lykos: ${file}: ${what} ${path} does not exist`);
     const resolved = realpathSync(path);
     // A symlink inside the workspace to somewhere outside it is outside it.
-    if (!isInside(root, resolved)) throw outside(path, what);
+    if (!isWithinRoot(root, resolved)) throw outside(path, what);
     return resolved;
   };
   const realDockerfile = real(dockerfilePath, "build.dockerfile");

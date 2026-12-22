@@ -30,3 +30,4 @@ number that is not published here.
 - [0063](0063-the-tui-and-desktop-app-are-new-rust-clients-built-to-be-the-fastest.md) The TUI and the desktop app are new Rust clients, built to be the fastest
 - [0064](0064-the-p5-tui-copies-opencode-on-a-local-engine-server-and-speed-gates-it.md) The P5 TUI copies OpenCode on a local engine server, and speed gates it
 - [0065](0065-lykos-is-a-fork-of-pi.md) Lykos is a fork of Pi
+- [0066](0066-code-mode-loads-the-engine-runtime-under-lykos-guards.md) Code mode loads the engine runtime under Lykos guards

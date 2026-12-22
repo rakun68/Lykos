@@ -19,11 +19,11 @@
 // beside the worktree for the same reason, and the result names where.
 
 import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, rmdirSync, writeSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { hostGit, probeGit, type GitRun } from "./host-git.js";
 import { unlinkLinksUnder } from "./links.js";
 import { realpathOfNearest } from "../real-path.js";
+import { lykosHomeDir } from "../config/home.js";
 
 export const BRANCH_PREFIX = "lykos/";
 
@@ -41,7 +41,7 @@ export function branchOf(sessionId: string): string {
 
 /** `~/.lykos/worktrees`: every project's worktrees live under it. */
 export function defaultWorktreesRoot(): string {
-  return join(homedir(), ".lykos", "worktrees");
+  return join(lykosHomeDir(), "worktrees");
 }
 
 export type WorktreeErrorKind = "not-a-repo" | "git-missing" | "busy" | "git";

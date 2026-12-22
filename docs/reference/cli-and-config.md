@@ -872,7 +872,7 @@ These environment variables participate in the standard config precedence hierar
 - `LYKOS_TUI_RELEASE_URL`: Where `npm install` fetches `lykos-tui` and `SHA256SUMS` from (default the GitHub release `tui-v<version>`).
 - `LYKOS_TUI_SKIP_DOWNLOAD`: If `1`, `npm install` fetches no `lykos-tui`.
 - `LYKOS_ENGINE_CHILD`, `LYKOS_RECORD_EVENTS`: Tests only (engine-server.md §5).
-- `LYKOS_HOME_DIR`: User settings, engine packages, and agent definitions (default `~/.lykos`). The CLI sets `LYKOS_CODING_AGENT_DIR` to this directory for the engine.
+- `LYKOS_HOME_DIR`: Everything Lykos keeps for the user (default `~/.lykos`): settings, engine packages, agent definitions, the project registry and its trust, credentials, memory, seal keys and worktrees. The CLI sets `LYKOS_CODING_AGENT_DIR` to this directory for the engine.
 - `LYKOS_DEBUG`: If set (and not `0`), an error no command handled prints its whole message and stack trace after `lykos:`. Without it, only the message's first line is printed.
 - `DEEPSEEK_API_KEY`: API credential for DeepSeek provider.
 - `ANTHROPIC_API_KEY`: API credential for Anthropic provider.

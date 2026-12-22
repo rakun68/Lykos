@@ -9,7 +9,8 @@
  */
 import { readFileSync, statSync } from "node:fs";
 import { createTwoFilesPatch } from "diff";
-import { projectIdForCwd, TerminalApprovalGate, type ApprovalRequest } from "../gate/approval.js";
+import { projectIdForCwd } from "../gate/project-id.js";
+import { TerminalApprovalGate, type ApprovalRequest } from "../gate/approval.js";
 import { holdGitAnswers, resolveProject } from "../session/identity.js";
 import { alwaysOption, type InteractionMode } from "../gate/modes.js";
 import { resolveApprovalGate, type ImageAttachment } from "../session/session.js";

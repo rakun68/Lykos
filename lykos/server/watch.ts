@@ -9,7 +9,7 @@
  */
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
-import { ledgerViews, steerElsewhere, stopElsewhere } from "../delegate/mcp-server.js";
+import { ownerViews, steerElsewhere, stopElsewhere } from "../delegate/owner-views.js";
 import { observedOwnerLiveness, type SessionView } from "../delegate/ownership.js";
 import { defaultLedgerPath } from "../ledger/ledger.js";
 import type { TranscriptRecord } from "../session/replay.js";
@@ -24,7 +24,7 @@ const POLL_MS = 250;
 /** The project's delegated sessions that run now, by ledger session id. */
 export function delegatedLive(workspace: string): Record<string, DelegatedInfo> {
   const out: Record<string, DelegatedInfo> = {};
-  for (const v of ledgerViews(workspace, undefined, observedOwnerLiveness)) {
+  for (const v of ownerViews(workspace, undefined, observedOwnerLiveness)) {
     if (v.state === "running" || v.state === "waiting") out[v.session_id] = { owner: v.owner, state: v.state, startedAt: v.started_at, specialist: v.specialist };
   }
   return out;
@@ -32,7 +32,7 @@ export function delegatedLive(workspace: string): Record<string, DelegatedInfo> 
 
 /** Whether the project's ledger has a delegated session `id`, and its owner. */
 export function delegatedView(workspace: string, id: string): SessionView | undefined {
-  return ledgerViews(workspace, [id], observedOwnerLiveness)[0];
+  return ownerViews(workspace, [id], observedOwnerLiveness)[0];
 }
 
 export interface WatchOptions {

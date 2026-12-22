@@ -7,6 +7,7 @@
 // a durable id.secret API key named "lykos" (plan D2).
 
 import { randomBytes } from "node:crypto";
+import { redactTokens } from "../oauth-common.js";
 
 // The provider's OAuth client and endpoints.
 export const ZAI_CLIENT_ID = "client_P8X5CMWmlaRO9gyO-KSqtg";
@@ -50,12 +51,6 @@ export interface ZaiLoginCallbacks {
   onManualCodeInput?: () => Promise<string>;
   onProgress?: (message: string) => void;
   signal?: AbortSignal;
-}
-
-function redactTokens(text: string): string {
-  return text
-    .replace(/[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/g, "[redacted]")
-    .replace(/[A-Za-z0-9_\-+/=]{32,}/g, "[redacted]");
 }
 
 function isSuccessCode(code: unknown): boolean {

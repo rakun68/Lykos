@@ -170,11 +170,11 @@ export function measureSpecialist(
   return { ...m, complete: true, tokens: m.tokens, bytes: m.bytes, hash: m.hash };
 }
 
-export function piDefaultBaseline(): ReturnType<typeof measureSpecialist> {
+export function engineDefaultBaseline(): ReturnType<typeof measureSpecialist> {
   return measureSpecialist(ENGINE_DEFAULT_TOOLS);
 }
 
-export function piDefaultPlusSubagentsBaseline(): ReturnType<typeof measureSpecialist> {
+export function enginePlusSubagentsBaseline(): ReturnType<typeof measureSpecialist> {
   return measureSpecialist(ENGINE_DEFAULT_PLUS_SUBAGENTS);
 }
 

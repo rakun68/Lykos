@@ -442,10 +442,10 @@ export function prepareEditArguments(input: unknown): unknown {
 
   const claudeKeys = OLD_STRING_KEYS.filter((k) => args[k] !== undefined);
   if (claudeKeys.length > 0) {
-    const piKeys = ["edits", "oldText", "newText"].filter((k) => args[k] !== undefined);
-    if (piKeys.length > 0) {
+    const engineKeys = ["edits", "oldText", "newText"].filter((k) => args[k] !== undefined);
+    if (engineKeys.length > 0) {
       throw new Error(
-        `edit was given both the old_string shape (${claudeKeys.join(", ")}) and the edits[] shape (${piKeys.join(", ")}). ` +
+        `edit was given both the old_string shape (${claudeKeys.join(", ")}) and the edits[] shape (${engineKeys.join(", ")}). ` +
           `Use one: either { path, edits: [{ oldText, newText, replaceAll? }] } or { path, old_string, new_string, replace_all? }.`,
       );
     }

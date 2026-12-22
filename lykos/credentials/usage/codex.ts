@@ -5,6 +5,7 @@
 
 import { Buffer } from "node:buffer";
 import type { UsageFetchInput, UsageProvider, UsageReport, UsageWindow } from "./types.js";
+import { isRecord } from "../../is-record.js";
 
 export const CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 const CODEX_USAGE_PATH = "wham/usage";
@@ -25,10 +26,6 @@ export function normalizeCodexBaseUrl(baseUrl?: string): string {
   const host = parsed.host.toLowerCase();
   if (host !== "chatgpt.com" && host !== "chat.openai.com") return CODEX_BASE_URL;
   return `${parsed.origin}/backend-api`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function toNumber(value: unknown): number | undefined {

@@ -43,9 +43,9 @@ async function run(tool: { prepareArguments?: (a: unknown) => unknown; execute: 
 
 /** The same call through Engine's tool and Lykos's, in two directories holding the same file. */
 async function bothWays(content: string, args: unknown): Promise<{ engine: Outcome; lykos: Outcome }> {
-  const piDir = mkdtempSync(resolve(tmpdir(), "lykos-edit-engine-"));
+  const engineDir = mkdtempSync(resolve(tmpdir(), "lykos-edit-engine-"));
   const lykosDir = mkdtempSync(resolve(tmpdir(), "lykos-edit-lykos-"));
-  const engine = await run(createEditToolDefinition(piDir) as never, piDir, content, args);
+  const engine = await run(createEditToolDefinition(engineDir) as never, engineDir, content, args);
   const lykos = await run(buildEditTool({ cwd: lykosDir, gate: new AutoApproveGate() }) as never, lykosDir, content, args);
   return { engine, lykos };
 }
