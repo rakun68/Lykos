@@ -24,6 +24,11 @@ function sleepCmd(ms: number): string {
   return `node -e "setTimeout(() => console.log('slept-${ms}'), ${ms})"`;
 }
 
+// The D14 tests need a quick script to finish in the foreground. Starting its worker can take over 500 ms on a
+// busy machine. The held scripts outlast every step, and each test stops them.
+const FOREGROUND_MS = 5_000;
+const HELD_MS = 60_000;
+
 describe("P24 T318: background scripts", () => {
   it("with background_after_ms: 200, a ~1s script returns still running, the session continues, the job ends with its result, and nested ids never repeat", async () => {
     const run = await runScriptedSession({
@@ -80,17 +85,17 @@ describe("P24 T318: background scripts", () => {
     let job1 = "";
     let job2 = "";
     const run = await runScriptedSession({
-      config: bgConfig(500, 2),
+      config: bgConfig(FOREGROUND_MS, 2),
       files: { "a.txt": "ok\n" },
       script: [
         // 1st script moves to background
-        script(`await tools.bash({ command: ${JSON.stringify(sleepCmd(4000))} }); return "bg1"`),
+        script(`await tools.bash({ command: ${JSON.stringify(sleepCmd(HELD_MS))} }); return "bg1"`),
         (ctx) => {
           const m = /job `(job-[^`]+)`/.exec(lastToolResult(ctx).text);
           assert.ok(m?.[1], lastToolResult(ctx).text);
           job1 = m[1];
           // 2nd script moves to background (now 2/2 running)
-          return script(`await tools.bash({ command: ${JSON.stringify(sleepCmd(4000))} }); return "bg2"`);
+          return script(`await tools.bash({ command: ${JSON.stringify(sleepCmd(HELD_MS))} }); return "bg2"`);
         },
         (ctx) => {
           const m = /job `(job-[^`]+)`/.exec(lastToolResult(ctx).text);
@@ -127,16 +132,16 @@ describe("P24 T318: background scripts", () => {
     let job1 = "";
     let job2 = "";
     const run = await runScriptedSession({
-      config: bgConfig(500, 4),
+      config: bgConfig(FOREGROUND_MS, 4),
       files: { "a.txt": "ok\n" },
       script: [
-        script(`await tools.bash({ command: ${JSON.stringify(sleepCmd(3000))} }); return "bg1"`),
+        script(`await tools.bash({ command: ${JSON.stringify(sleepCmd(HELD_MS))} }); return "bg1"`),
         (ctx) => {
           const text = lastToolResult(ctx).text;
           assert.match(text, /still running in the background/);
           job1 = /job `(job-[^`]+)`/.exec(text)?.[1] ?? "";
           assert.ok(job1);
-          return script(`await tools.bash({ command: ${JSON.stringify(sleepCmd(3000))} }); return "bg2"`);
+          return script(`await tools.bash({ command: ${JSON.stringify(sleepCmd(HELD_MS))} }); return "bg2"`);
         },
         (ctx) => {
           const text = lastToolResult(ctx).text;
