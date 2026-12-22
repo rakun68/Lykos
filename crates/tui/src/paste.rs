@@ -330,6 +330,49 @@ pub fn waiting(keys: usize) -> io::Result<Option<Event>> {
     }
 }
 
+/// Puts `text` on the Windows clipboard. False when another program holds it open or there is no memory for it.
+#[cfg(windows)]
+pub fn set_clipboard(text: &str) -> bool {
+    use std::ffi::c_void;
+    #[link(name = "user32", kind = "raw-dylib")]
+    extern "system" {
+        fn OpenClipboard(owner: *mut c_void) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(format: u32, data: *mut c_void) -> *mut c_void;
+        fn CloseClipboard() -> i32;
+    }
+    #[link(name = "kernel32", kind = "raw-dylib")]
+    extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+        fn GlobalLock(mem: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(mem: *mut c_void) -> i32;
+        fn GlobalFree(mem: *mut c_void) -> *mut c_void;
+    }
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    let wide: Vec<u16> = text.replace("\r\n", "\n").replace('\n', "\r\n").encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: the block holds `wide` whole and is written before it is handed over; `SetClipboardData` owns it once it
+    // succeeds, and it is freed here only when it does not. The clipboard is closed on every path that opened it.
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return false;
+        }
+        let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
+        let at = if mem.is_null() { mem } else { GlobalLock(mem) };
+        let mut set = false;
+        if !at.is_null() {
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), at.cast::<u16>(), wide.len());
+            GlobalUnlock(mem);
+            set = EmptyClipboard() != 0 && !SetClipboardData(CF_UNICODETEXT, mem).is_null();
+        }
+        if !set && !mem.is_null() {
+            GlobalFree(mem);
+        }
+        CloseClipboard();
+        set
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

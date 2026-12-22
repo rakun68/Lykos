@@ -214,7 +214,7 @@ impl Client {
 /// resuming a session (`session.start`, `session.move`, `session.options` with `wake: true`), waiting for a session
 /// child to exit (`session.move`, `session.archive`), git worktree operations, transcript export, or sign-in.
 /// They get no timeout; cutting one off would report a failure for work the server still finishes.
-fn unbounded(method: &str, params: &Value) -> bool {
+pub fn unbounded(method: &str, params: &Value) -> bool {
     match method {
         "session.aside"
         | "session.recap"
@@ -350,8 +350,6 @@ fn follow_stream(
     sink: &mut impl FnMut(Update) -> bool,
     stop: &AtomicBool,
 ) -> Result<()> {
-    // An unreadable line was skipped, so some session has a gap in its seqs.
-    let mut gap = false;
     loop {
         let v = match recv() {
             Ok(Some(v)) => v,
@@ -362,7 +360,6 @@ fn follow_stream(
                 if !sink(Update::Malformed(format!("skipped an unreadable line from the engine server: {m}"))) || stop.load(Ordering::Relaxed) {
                     return Ok(());
                 }
-                gap = true;
                 continue;
             }
             Err(e) => return Err(e),
@@ -370,7 +367,10 @@ fn follow_stream(
         if v.get("event").is_none() {
             continue;
         }
-        if let Some(filler) = gap.then(|| gap_filler(&v, &seen.lock().unwrap())).flatten() {
+        // A session with a gap in its seqs (an unreadable line was skipped, or the server lost some) goes on after it:
+        // the store drops an event that does not follow the last one, so the session would freeze without a word.
+        let filler = gap_filler(&v, &seen.lock().unwrap());
+        if let Some(filler) = filler {
             record_seen(&mut seen.lock().unwrap(), &filler);
             if !sink(Update::Event(filler)) {
                 return Ok(());

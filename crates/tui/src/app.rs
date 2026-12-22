@@ -393,6 +393,13 @@ pub struct App {
     /// The session and draft a clipboard read was asked for: an image that comes back after the draft was sent or
     /// the tab changed is not attached to whatever prompt is there now.
     paste_for: Option<(Option<String>, u64)>,
+    /// The prompt being typed and the scroll of each tab left, for when it is shown again.
+    parked: BTreeMap<String, (Editor, usize)>,
+    /// Answers sent and not yet confirmed, by request id: one that fails to arrive puts its request back.
+    answered: BTreeMap<String, (String, lykos_client::RequestData)>,
+    /// When a key was last typed, and since when a request that came in the middle of typing takes none (`TYPING_GRACE`).
+    typed_at: Option<Instant>,
+    pub(crate) grace: Option<Instant>,
     /// Counts sent drafts, so a draft can be told apart from the next one in the same session.
     draft_gen: u64,
     /// Tabs opened on an existing session (reopened, watched, moved): the next session's picks are not theirs.
@@ -444,6 +451,8 @@ pub struct App {
     /// The transcript item the timeline jumps to, and the scroll the view found for it.
     pub jump: Cell<Option<usize>>,
     pub jumped: Cell<Option<usize>>,
+    /// The transcript's rows in the last frame, for which session and width: what a scrolled-up view is held by.
+    pub last_total: Cell<Option<((String, u16), usize)>>,
     /// The transcript's kept blocks (P5 #44), the layout the last frame drew, and where.
     pub layout_cache: RefCell<Cache>,
     /// The approval or question prompt (P5 #46), and the diff an approval shows.
@@ -486,7 +495,7 @@ pub struct App {
     /// When ctrl+c (`app.exit`) was last pressed: a second press within `EXIT_WINDOW` quits.
     pub exit_armed: Option<Instant>,
     /// The slash command this TUI last sent, and when: what a `report` event answers.
-    reporting: Option<(String, Instant)>,
+    reporting: Option<Reporting>,
     /// From the start until the engine server's settings arrive: the loading screen shows instead of the TUI.
     pub loading: bool,
     /// A question the TUI asks for itself (`form.rs`), shown in the request dialog before a session's.
@@ -574,6 +583,17 @@ const SUGGESTED: [(&str, &str); 7] = [
 
 /// The slash commands' group in the palette, and the groups' order.
 pub const SLASH_GROUP: &str = "Commands";
+/// A slash command sent, when, and to which session (`None`: the one about to start).
+#[derive(Clone, Debug)]
+struct Reporting {
+    command: String,
+    at: Instant,
+    session: Option<String>,
+}
+
+/// A request that comes while a sentence is being typed takes no key until the typing pauses this long.
+pub(crate) const TYPING_GRACE: Duration = Duration::from_millis(500);
+
 /// How long after a slash command its report still opens a popup.
 const REPORT_WINDOW: Duration = Duration::from_secs(60);
 
@@ -644,6 +664,10 @@ impl App {
             asides: 0,
             shell_running: None,
             pending_asides: BTreeMap::new(),
+            parked: BTreeMap::new(),
+            answered: BTreeMap::new(),
+            typed_at: None,
+            grace: None,
             files: None,
             files_dir: None,
             input_cols: 80,
@@ -661,6 +685,7 @@ impl App {
             worktrees: None,
             jump: Cell::new(None),
             jumped: Cell::new(None),
+            last_total: Cell::new(None),
             layout_cache: RefCell::new(Cache::default()),
             req: crate::request::Ui::default(),
             req_diff: RefCell::new(None),
@@ -822,9 +847,14 @@ impl App {
     fn selected_text(&self) -> String {
         let (Some(sel), Some(lay)) = (self.selection, self.laid.borrow().clone()) else { return String::new() };
         let ((r0, c0), (r1, c1)) = sel.ordered();
-        let mut out = Vec::new();
+        use crate::markdown::copy;
+        let mut out = String::new();
         for r in r0..=r1 {
             let Some(row) = lay.row(r) else { continue };
+            // A code block's language is a label, not its text.
+            if row.copy & copy::LABEL != 0 && r0 != r1 {
+                continue;
+            }
             let (from, to) = (if r == r0 { c0 } else { 0 }, if r == r1 { c1 + 1 } else { usize::MAX });
             let mut line = String::new();
             let mut col = row.indent as usize;
@@ -835,9 +865,19 @@ impl App {
                 }
                 col += w;
             }
-            out.push(line.trim_end().to_string());
+            // Code is drawn a column in, for its background.
+            let line = if row.copy & copy::CODE != 0 && from <= row.indent as usize { line.strip_prefix(' ').unwrap_or(&line) } else { &line };
+            // A line the window wrapped is copied as the one line it is.
+            if r > r0 {
+                out.push_str(match row.copy {
+                    m if m & copy::SPACE != 0 => " ",
+                    m if m & copy::WORD != 0 => "",
+                    _ => "\n",
+                });
+            }
+            out.push_str(line.trim_end());
         }
-        out.join("\n")
+        out
     }
 
     /// A short message over the top left corner for `TOAST_TIME` (#58 item 5): what every passing message uses. The
@@ -1035,6 +1075,11 @@ impl App {
 
     /// The request connection works. It does not end a loss the events thread reported: only a resubscription
     /// (`reconnected`) does, so a refused or dropped events connection is never shown as ready.
+    /// `--prompt`: a first prompt, sent once there is a session to send it to.
+    pub fn queue_first(&mut self, text: String) {
+        self.enqueue(text, Vec::new());
+    }
+
     pub fn connected(&mut self) -> Vec<Action> {
         if !matches!(self.link, Link::Lost(_)) {
             self.link = Link::Ready;
@@ -1161,15 +1206,46 @@ impl App {
         out
     }
 
+    /// No session is shown: what a new one starts with is what the lists and the footer name.
+    fn leave(&mut self) {
+        self.session = None;
+        self.options = None;
+    }
+
     /// Shows another open session: its tab, its transcript from the newest row, and its lists.
     fn activate(&mut self, id: String) -> Vec<Action> {
         if self.session.as_ref() == Some(&id) {
             return Vec::new();
         }
         self.tabs.open(&id);
+        self.settle();
+        if self.req.editing {
+            self.leave_editing();
+        }
         let held = self.drafts.remove(&id);
-        self.session = Some(id);
-        self.scroll = 0;
+        let register = self.editor.register.clone();
+        let (editor, scroll) = self.parked.remove(&id).unwrap_or_default();
+        match self.session.replace(id) {
+            Some(left) => {
+                let typed = std::mem::replace(&mut self.editor, editor);
+                self.parked.insert(left, (typed, self.scroll));
+            }
+            // From the home screen the text typed there comes along, after the tab's own.
+            None => {
+                let typed = std::mem::replace(&mut self.editor, editor);
+                if self.editor.is_empty() {
+                    self.editor = typed;
+                } else if !typed.is_empty() {
+                    let own = self.editor.expanded();
+                    self.editor.set(&format!("{own}\n{}", typed.expanded()));
+                }
+            }
+        }
+        self.editor.register = register;
+        self.menu = None;
+        self.search = None;
+        self.selection = None;
+        self.scroll = scroll;
         self.options = None;
         self.armed = None;
         if let Some(text) = held {
@@ -1288,17 +1364,35 @@ impl App {
         self.failed(message, None);
     }
 
-    pub fn failed(&mut self, message: String, prompt: Option<(String, Vec<PastedImage>)>) {
+    /// The session under way could not start: what waited for it comes back to the prompt.
+    pub fn start_failed(&mut self, message: String) {
         self.starting = false;
-        // Nothing took the prompt: put it back, as the user typed it, ahead of anything typed since.
-        let lost = prompt.or_else(|| {
-            if self.session.is_none() && !self.queue.is_empty() {
-                Some(self.queue_take_all())
-            } else {
-                None
+        let waiting = (self.session.is_none() && !self.queue.is_empty()).then(|| self.queue_take_all());
+        self.failed(message, waiting);
+    }
+
+    /// An answer that never reached the session: its request shows again.
+    pub fn answer_failed(&mut self, request_id: &str, message: String) {
+        if let Some((session, request)) = self.answered.remove(request_id) {
+            if let Some(s) = self.store.sessions.get_mut(&session) {
+                s.requests.insert(0, request);
             }
-        });
-        if let Some((text, images)) = lost {
+        }
+        self.failed(message, None);
+    }
+
+    /// The request answered goes at once; it comes back if the answer cannot be sent.
+    pub(crate) fn take_request(&mut self, session: &str, request_id: &str) {
+        let Some(s) = self.store.sessions.get_mut(session) else { return };
+        if let Some(at) = s.requests.iter().position(|r| r.request_id == request_id) {
+            let request = s.requests.remove(at);
+            self.answered.insert(request_id.to_string(), (session.to_string(), request));
+        }
+    }
+
+    pub fn failed(&mut self, message: String, prompt: Option<(String, Vec<PastedImage>)>) {
+        // Nothing took the prompt: put it back, as the user typed it, ahead of anything typed since.
+        if let Some((text, images)) = prompt {
             let now = self.editor.text().to_string();
             self.editor.set(&if now.is_empty() { text } else { format!("{text}\n{now}") });
             self.reattach(images);
@@ -1306,9 +1400,7 @@ impl App {
         if message.contains("untrusted workspace") {
             self.dialog = Some(Dialog::Trust { cwd: self.cwd.clone() });
         }
-        if message.contains("timed out") {
-            self.toast(ToastKind::Error, message.clone());
-        }
+        self.toast(ToastKind::Error, message.clone());
         self.notice = Some(message);
     }
 
@@ -1339,6 +1431,7 @@ impl App {
             self.store.sessions.remove(&id);
             self.drafts.remove(&id);
             self.pending_asides.remove(&id);
+            self.parked.remove(&id);
             self.opened.remove(&id);
             self.existing.remove(&id);
             self.turn_live.remove(&id);
@@ -1356,7 +1449,7 @@ impl App {
             out.extend(self.mode_refresh());
         }
         // `/mode`, `/permissions mode` or a plan's exit switched the mode, and saved it for the project: the badge reads it.
-        if let EventData::System { text } = &event.data {
+        if let EventData::System { text, .. } = &event.data {
             if text.starts_with("mode: ") || text.starts_with("permission mode is now ") {
                 out.push(self.mode_call());
             }
@@ -1478,17 +1571,29 @@ impl App {
         }
         // Something new on the open session (a message, a tool call, a line, a question) brings a scrolled-up transcript
         // back to its end, as Claude Code's terminal does. More text for the block already open does not, so the
-        // transcript can still be read further up while a reply streams.
-        if mine && (blocks(self) > before || matches!(event.data, EventData::Request { .. })) && self.scroll_now() > 0 {
+        // transcript can still be read further up while a reply streams; nor does anything while text is selected.
+        if mine && (blocks(self) > before || matches!(event.data, EventData::Request { .. })) && self.scroll_now() > 0 && self.selected_text().is_empty() {
             self.scroll = 0;
             self.jumped.set(None);
             self.jump.set(None);
             self.nav = None;
             self.selection = None;
         }
+        if let (EventData::Request { request }, true) = (&event.data, applied) {
+            if mine {
+                self.grace = self.typed_at.filter(|t| now.saturating_duration_since(*t) < TYPING_GRACE);
+            } else if self.tabs.open.contains(&event.session) {
+                let title = self.store.sessions.get(&event.session).and_then(|s| s.summary.title.clone()).unwrap_or_else(|| "Another tab".into());
+                let what = if request.kind == "approval" { "needs an approval" } else { "asks a question" };
+                self.toast(ToastKind::Warning, format!("{} {what}", first_line(&title)));
+            }
+        }
+        if let EventData::RequestResolved { request_id, .. } = &event.data {
+            self.answered.remove(request_id);
+        }
         // A session that ends before it ever ran leaves no tab behind: why it could not start is a toast.
         let never_ran = was_starting && !self.ran.contains(&event.session);
-        if let EventData::System { text } = &event.data {
+        if let EventData::System { text, .. } = &event.data {
             if never_ran {
                 self.start_error = Some(text.clone());
             }
@@ -1527,7 +1632,7 @@ impl App {
                 let next = self.tabs.close(&event.session);
                 self.tabs.forget_closed(&event.session);
                 if self.session.as_ref() == Some(&event.session) {
-                    self.session = None;
+                    self.leave();
                     return self.show(next);
                 }
                 return Vec::new();
@@ -1558,13 +1663,20 @@ impl App {
         {
             return self.flush();
         }
+        if let (EventData::Report { text, .. }, false) = (&event.data, mine) {
+            // Asked in a tab left since: held for it.
+            if self.reporting.as_ref().is_some_and(|r| r.session.as_deref() == Some(event.session.as_str())) {
+                self.on_report(&event.session, text);
+            }
+            return Vec::new();
+        }
         if Some(&event.session) == self.session.as_ref() {
             if let EventData::Report { text, context, .. } = &event.data {
                 if let (Some(data), Some(Dialog::Context { scroll, .. })) = (context, &self.dialog) {
                     self.dialog = Some(Dialog::Context { data: Some(data.clone()), scroll: *scroll });
                     self.reporting = None;
                 } else {
-                    self.on_report(text);
+                    self.on_report(&event.session, text);
                 }
                 return Vec::new();
             }
@@ -1634,18 +1746,7 @@ impl App {
 
     pub fn on_aside(&mut self, session: String, question: String, answer: Result<String, String>) {
         self.asides = self.asides.saturating_sub(1);
-        let title = format!("/btw {}", first_line(&question));
-        let shown = self.session.as_deref() == Some(session.as_str());
-        if shown && self.dialog.is_none() {
-            self.dialog = Some(Dialog::Aside { title, answer, scroll: 0 });
-            return;
-        }
-        self.pending_asides.entry(session.clone()).or_default().push_back(PendingAside { title, answer });
-        if shown {
-            self.toast(ToastKind::Info, "/btw answer ready".into());
-        } else {
-            self.tabs.finished(&session, self.session.as_deref());
-        }
+        self.popup(&session, format!("/btw {}", first_line(&question)), answer);
     }
 
     /// Opens the next held `/btw` answer for the active session, if no dialog is open.
@@ -1668,10 +1769,34 @@ impl App {
         self.pending_asides.get(session).is_some_and(|q| !q.is_empty())
     }
 
+    fn expect_report(&mut self, text: &str) {
+        let session = self.session.clone();
+        self.reporting = text.starts_with('/').then(|| Reporting { command: text.split_whitespace().next().unwrap_or("").to_string(), at: Instant::now(), session });
+    }
+
+    /// Opens a popup, or holds it until the dialog open now closes and its session is the one shown.
+    fn popup(&mut self, session: &str, title: String, answer: Result<String, String>) {
+        let shown = self.session.as_deref() == Some(session);
+        if shown && self.dialog.is_none() {
+            self.dialog = Some(Dialog::Aside { title, answer, scroll: 0 });
+            return;
+        }
+        let ready = format!("{} answer ready", title.split_whitespace().next().unwrap_or("The"));
+        self.pending_asides.entry(session.to_string()).or_default().push_back(PendingAside { title, answer });
+        if shown {
+            self.toast(ToastKind::Info, ready);
+        } else {
+            self.tabs.finished(session, self.session.as_deref());
+        }
+    }
+
     /// A slash command this TUI sent answered: one line is a toast, more a popup; a second answer to the same command
     /// joins the popup. An answer nobody here asked for (a replay, another client's command) is left out.
-    fn on_report(&mut self, text: &str) {
-        let Some((command, at)) = &self.reporting else { return };
+    fn on_report(&mut self, session: &str, text: &str) {
+        let Some(Reporting { command, at, session: asked }) = &self.reporting else { return };
+        if asked.as_deref().is_some_and(|s| s != session) {
+            return;
+        }
         if at.elapsed() > REPORT_WINDOW {
             self.reporting = None;
             return;
@@ -1690,12 +1815,13 @@ impl App {
                 return;
             }
         }
-        if !text.contains('\n') && text.chars().count() <= 100 && self.dialog.is_none() {
+        if !text.contains('\n') && text.chars().count() <= 100 {
             let kind = if text.starts_with("lykos:") { ToastKind::Error } else { ToastKind::Info };
             self.toast(kind, text.trim_start_matches("lykos: ").to_string());
             return;
         }
-        self.dialog = Some(Dialog::Aside { title, answer: Ok(text.to_string()), scroll: 0 });
+        let text = text.to_string();
+        self.popup(session, title, Ok(text));
     }
 
     /// `session.options`' answer: what the lists show.
@@ -1832,7 +1958,7 @@ impl App {
                     self.toast(ToastKind::Info, "Compaction is already running".into());
                     return Vec::new();
                 }
-                self.reporting = text.starts_with('/').then(|| (text.split_whitespace().next().unwrap_or("").to_string(), Instant::now()));
+                self.expect_report(&text);
                 vec![Action::Prompt { session, text, images: Vec::new() }]
             }
             None => self.without_session(&text),
@@ -2422,7 +2548,7 @@ impl App {
                 Item::User(t) | Item::Followup(t) => out.push(format!("## User\n\n{t}")),
                 Item::Assistant(t) => out.push(format!("## Assistant\n\n{}", t.trim_end())),
                 Item::Tool { name, summary, .. } => out.push(format!("**Tool: {name}** {summary}")),
-                Item::Thinking(..) | Item::System(_) | Item::ReplyEnd { .. } | Item::Compaction { .. } | Item::Recap(_) => {}
+                Item::Thinking(..) | Item::System(_) | Item::Error(_) | Item::Retry { .. } | Item::ReplyEnd { .. } | Item::Compaction { .. } | Item::Recap(_) => {}
             }
         }
         out.join("\n\n") + "\n"
@@ -2448,7 +2574,7 @@ impl App {
         let out = match id {
             // OpenCode opens the home screen; the next prompt starts the session.
             "session.new" => {
-                self.session = None;
+                self.leave();
                 self.scroll = 0;
                 self.mode_refresh()
             }
@@ -2469,7 +2595,8 @@ impl App {
             "session.tab.close" => {
                 let Some(id) = current else { return Some(Vec::new()) };
                 let next = self.tabs.close(&id);
-                self.session = None;
+                self.leave();
+                self.parked.remove(&id);
                 self.prune();
                 let mut out = self.show(next);
                 // The last tab closed shows the launch directory's mode.
@@ -2960,7 +3087,7 @@ impl App {
         }
         // A session that closed (its child exited) takes no more prompts: the next one starts a new session.
         if self.status() == Some(SessionStatus::Closed) {
-            self.session = None;
+            self.leave();
         }
         let Some(id) = self.session.clone() else {
             if self.starting {
@@ -2975,6 +3102,14 @@ impl App {
         }
         let (text, images) = self.pop_queue(0);
         vec![Action::Prompt { session: id, text, images }]
+    }
+
+    /// The queued prompts of the session shown: another tab's show in their own.
+    pub fn queue_here(&self) -> &[String] {
+        match &self.queue_owner {
+            Some(owner) if self.session.as_ref() != Some(owner) => &[],
+            _ => &self.queue,
+        }
     }
 
     /// Removes and returns the queued prompt at `index` along with its attached clipboard images. Every change to the
@@ -3311,8 +3446,14 @@ impl App {
         if key.code == KeyCode::Esc && self.sidebar_esc() {
             return Vec::new();
         }
+        if self.typing_grace(&key, now) {
+            return Vec::new();
+        }
         if let Some(answer) = self.request_key(&key) {
             return answer;
+        }
+        if matches!(key.code, KeyCode::Char(_)) && !(ctrl || alt || sup) {
+            self.typed_at = Some(now);
         }
         if self.composer.is_some() {
             if let Some(out) = self.composer_key(&key) {
@@ -4558,13 +4699,13 @@ impl App {
             return Vec::new();
         };
         if self.status() == Some(SessionStatus::Closed) {
-            self.session = None;
+            self.leave();
         }
         if let Some(out) = self.slash_here(&text) {
             return out;
         }
         // A command's answer comes back as a report: it shows here only while this is what was asked.
-        self.reporting = text.starts_with('/').then(|| (text.split_whitespace().next().unwrap_or("").to_string(), Instant::now()));
+        self.expect_report(&text);
         if let (Some(id), Some(SessionStatus::Idle | SessionStatus::Running | SessionStatus::Waiting)) = (self.session.clone(), self.status()) {
             // A `!` command still running holds the prompt, so the command's output goes with it.
             if self.link == Link::Ready && !self.compacting() && self.shell_running.as_deref() != Some(id.as_str()) {
@@ -5024,7 +5165,7 @@ mod tests {
         app.connected();
         typed(&mut app, "hi");
         assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Start { model: None }]);
-        app.failed("untrusted workspace: /w".into(), None);
+        app.start_failed("untrusted workspace: /w".into());
         assert_eq!(app.editor.text(), "hi");
         assert!(app.queue.is_empty());
         assert_eq!(app.notice.as_deref(), Some("untrusted workspace: /w"));
@@ -5060,29 +5201,100 @@ mod tests {
         vec![Action::Answer { session: "s1".into(), request_id: id.into(), answer: a.into() }]
     }
 
+    /// A key that answers, then the request back as if the answer had not arrived.
+    fn press_back(app: &mut App, k: KeyEvent) -> Vec<Action> {
+        let out = press(app, k);
+        app.answer_failed("r3", "lost".into());
+        out
+    }
+
+    #[test]
+    fn an_answered_request_goes_at_once_and_comes_back_if_the_answer_is_lost() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Waiting);
+        request(&mut app, 3, "approval", "bash: run ls", &[("y", "Allow once"), ("n", "Deny")]);
+        request(&mut app, 4, "approval", "bash: run pwd", &[("y", "Allow once"), ("n", "Deny")]);
+        assert_eq!(press(&mut app, key(KeyCode::Char('y'))), answer("r3", "y"));
+        assert_eq!(app.request().map(|r| r.request_id.as_str()), Some("r4"), "the next one shows without waiting for the server");
+        app.answer_failed("r3", "the pipe closed".into());
+        assert_eq!(app.request().map(|r| r.request_id.as_str()), Some("r3"));
+        assert_eq!(said(&app), Some("the pipe closed"));
+    }
+
+    #[test]
+    fn a_request_that_comes_mid_sentence_takes_no_key_until_the_typing_pauses() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Waiting);
+        let t = Instant::now();
+        app.on_key(key(KeyCode::Char('o')), t, 10);
+        app.on_event_at(
+            &Event {
+                event: "request".into(),
+                session: "s1".into(),
+                seq: 3,
+                from: None,
+                data: EventData::Request {
+                    request: lykos_client::RequestData { request_id: "r3".into(), kind: "approval".into(), title: "bash: rm".into(), detail: "rm".into(), body: None, patch: None, options: vec![lykos_client::RequestOption { value: "y".into(), label: "Allow".into(), note: None }], assumption: None, secret: false },
+                },
+            },
+            t + Duration::from_millis(100),
+        );
+        assert_eq!(app.on_key(key(KeyCode::Char('y')), t + Duration::from_millis(300), 10), vec![]);
+        assert_eq!(app.on_key(key(KeyCode::Enter), t + Duration::from_millis(700), 10), vec![], "each key holds it on");
+        assert_eq!(app.editor.text(), "oy", "the letters go where they were meant");
+        assert_eq!(app.on_key(key(KeyCode::Char('y')), t + Duration::from_millis(1300), 10), answer("r3", "y"));
+    }
+
+    #[test]
+    fn each_tab_keeps_its_own_unsent_prompt() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Idle);
+        app.started("s2".into());
+        status_of(&mut app, "s2", 1, SessionStatus::Idle);
+        typed(&mut app, "for s2");
+        app.activate("s1".into());
+        assert_eq!(app.editor.text(), "");
+        typed(&mut app, "for s1");
+        app.activate("s2".into());
+        assert_eq!(app.editor.text(), "for s2");
+        app.activate("s1".into());
+        assert_eq!(app.editor.text(), "for s1");
+    }
+
+    #[test]
+    fn a_background_tab_that_waits_says_so() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        app.started("s2".into());
+        status_of(&mut app, "s2", 1, SessionStatus::Idle);
+        request(&mut app, 3, "approval", "bash: run ls", &[("y", "Allow once")]);
+        assert_eq!(said(&app), Some("Another tab needs an approval"));
+    }
+
     #[test]
     fn a_question_answers_by_number_by_row_or_by_typing() {
         let mut app = idle();
         status(&mut app, 2, SessionStatus::Waiting);
         typed(&mut app, "draft");
         request(&mut app, 3, "question", "which?", &[("1", "a"), ("2", "b")]);
-        assert_eq!(press(&mut app, key(KeyCode::Char('2'))), answer("r3", "2"));
+        app.grace = None;
+        assert_eq!(press_back(&mut app, key(KeyCode::Char('2'))), answer("r3", "2"));
         assert_eq!(press(&mut app, key(KeyCode::Char('x'))), vec![], "a letter on an option row does nothing");
         press(&mut app, key(KeyCode::Down));
-        assert_eq!(press(&mut app, key(KeyCode::Enter)), answer("r3", "2"), "enter picks the row moved to");
+        assert_eq!(press_back(&mut app, key(KeyCode::Enter)), answer("r3", "2"), "enter picks the row moved to");
         press(&mut app, key(KeyCode::Up));
         assert_eq!(app.req.selected, 2, "up from the first row wraps to \"Type your own answer\"");
         typed(&mut app, "mine");
         assert!(app.req.editing);
         assert_eq!(app.editor.text(), "mine", "the draft prompt steps aside while the answer is typed");
-        assert_eq!(press(&mut app, key(KeyCode::Enter)), answer("r3", "mine"));
+        assert_eq!(press_back(&mut app, key(KeyCode::Enter)), answer("r3", "mine"));
         assert_eq!(app.editor.text(), "draft", "and comes back once it is sent");
         press(&mut app, key(KeyCode::Char('3')));
         assert!(app.req.editing, "the custom row's number starts typing");
         press(&mut app, key(KeyCode::Esc));
         assert!(!app.req.editing);
         assert_eq!(app.editor.text(), "draft");
-        assert_eq!(press(&mut app, key(KeyCode::Esc)), answer("r3", ""), "dismissed: the question's assumption");
+        assert_eq!(press_back(&mut app, key(KeyCode::Esc)), answer("r3", ""), "dismissed: the question's assumption");
     }
 
     #[test]
@@ -5091,8 +5303,8 @@ mod tests {
         status(&mut app, 2, SessionStatus::Waiting);
         request(&mut app, 3, "question", "why?", &[]);
         typed(&mut app, "because");
-        assert_eq!(press(&mut app, key(KeyCode::Enter)), answer("r3", "because"));
-        assert_eq!(press(&mut app, key(KeyCode::Esc)), answer("r3", ""));
+        assert_eq!(press_back(&mut app, key(KeyCode::Enter)), answer("r3", "because"));
+        assert_eq!(press_back(&mut app, key(KeyCode::Esc)), answer("r3", ""));
     }
 
     #[test]
@@ -5100,20 +5312,20 @@ mod tests {
         let mut app = idle();
         status(&mut app, 2, SessionStatus::Waiting);
         request(&mut app, 3, "approval", "bash: run ls", &[("y", "Allow once"), ("a", "Always"), ("f", "Folder"), ("n", "Deny")]);
-        assert_eq!(press(&mut app, key(KeyCode::Enter)), answer("r3", "y"));
+        assert_eq!(press_back(&mut app, key(KeyCode::Enter)), answer("r3", "y"));
         press(&mut app, key(KeyCode::Right));
         press(&mut app, key(KeyCode::Char('l')));
-        assert_eq!(press(&mut app, key(KeyCode::Enter)), answer("r3", "f"));
+        assert_eq!(press_back(&mut app, key(KeyCode::Enter)), answer("r3", "f"));
         press(&mut app, key(KeyCode::Left));
         assert_eq!(app.req.selected, 3, "left from the first option wraps");
-        assert_eq!(press(&mut app, key(KeyCode::Char('a'))), answer("r3", "a"), "the gate's letters answer directly");
+        assert_eq!(press_back(&mut app, key(KeyCode::Char('a'))), answer("r3", "a"), "the gate's letters answer directly");
         assert_eq!(press(&mut app, key(KeyCode::Char('z'))), vec![], "any other letter does nothing");
         assert_eq!(app.editor.text(), "");
         press(&mut app, ctrl('f'));
         assert!(app.req.expanded);
         assert_eq!(press(&mut app, key(KeyCode::Esc)), vec![], "esc leaves full screen first");
         assert!(!app.req.expanded);
-        assert_eq!(press(&mut app, key(KeyCode::Esc)), answer("r3", "n"));
+        assert_eq!(press_back(&mut app, key(KeyCode::Esc)), answer("r3", "n"));
     }
 
     #[test]
@@ -6142,7 +6354,7 @@ mod tests {
         app.connected();
         event(&mut app, "live-1", 1, summary("live-1", Some("ledger-1"), SessionStatus::Starting));
         app.started("live-1".into());
-        event(&mut app, "live-1", 2, EventData::System { text: "the session could not start: unknown model".into() });
+        event(&mut app, "live-1", 2, EventData::System { text: "the session could not start: unknown model".into(), level: None });
         event(&mut app, "live-1", 3, summary("live-1", Some("ledger-1"), SessionStatus::Closed));
         assert!(app.tabs.open.is_empty());
         assert_eq!(app.session, None);
@@ -6157,7 +6369,7 @@ mod tests {
         event(&mut app, "s1", 1, summary("s1", Some("L1"), SessionStatus::Idle));
         app.started("s1".into());
         event(&mut app, "s1", 2, summary("s1", Some("L1"), SessionStatus::Starting));
-        event(&mut app, "s1", 3, EventData::System { text: "the session could not start: claimed elsewhere".into() });
+        event(&mut app, "s1", 3, EventData::System { text: "the session could not start: claimed elsewhere".into(), level: None });
         event(&mut app, "s1", 4, EventData::PromptSet { text: "keep this long prompt".into() });
         event(&mut app, "s1", 5, summary("s1", Some("L1"), SessionStatus::Closed));
         assert_eq!(app.editor.text(), "keep this long prompt");
@@ -6171,7 +6383,7 @@ mod tests {
         event(&mut bg, "s2", 1, summary("s2", Some("L2"), SessionStatus::Idle));
         bg.started("s2".into());
         event(&mut bg, "s1", 2, summary("s1", Some("L1"), SessionStatus::Starting));
-        event(&mut bg, "s1", 3, EventData::System { text: "the session could not start: claimed elsewhere".into() });
+        event(&mut bg, "s1", 3, EventData::System { text: "the session could not start: claimed elsewhere".into(), level: None });
         event(&mut bg, "s1", 4, EventData::PromptSet { text: "background prompt".into() });
         event(&mut bg, "s1", 5, summary("s1", Some("L1"), SessionStatus::Closed));
         assert_eq!(bg.editor.text(), "background prompt");
@@ -6194,7 +6406,7 @@ mod tests {
         status(&mut app, 3, SessionStatus::Idle);
         // The parent ended into its fork, and the fork was refused.
         status(&mut app, 4, SessionStatus::Starting);
-        event(&mut app, "s1", 5, EventData::System { text: "the session could not start: snapshot-captured".into() });
+        event(&mut app, "s1", 5, EventData::System { text: "the session could not start: snapshot-captured".into(), level: None });
         status(&mut app, 6, SessionStatus::Closed);
         assert_eq!(app.tabs.open, ["s1"]);
         assert_eq!(app.session.as_deref(), Some("s1"));
@@ -6525,6 +6737,34 @@ mod tests {
     }
 
     #[test]
+    fn a_scrolled_up_view_stays_on_its_rows_while_the_reply_grows() {
+        let mut app = conversation(10);
+        event(&mut app, "s1", 32, EventData::MessageDelta { text: "start".into(), output_tokens: None });
+        draw(&app);
+        app.on_scroll(true, 12);
+        draw(&app);
+        let top = app.frame.get().unwrap().top;
+        event(&mut app, "s1", 33, EventData::MessageDelta { text: "\n\nmore\n\nand more\n\nand more".into(), output_tokens: None });
+        draw(&app);
+        assert_eq!(app.frame.get().unwrap().top, top);
+        app.on_scroll(false, 1);
+        draw(&app);
+        assert_eq!(app.frame.get().unwrap().top, top + 1, "and scrolls on from there");
+    }
+
+    #[test]
+    fn a_copy_joins_the_lines_the_window_wrapped_and_leaves_codes_padding_out() {
+        let mut app = idle();
+        app.prefs.verbosity = crate::transcript::Verbosity::Medium;
+        let words = (0..30).map(|n| format!("word{n}")).collect::<Vec<_>>().join(" ");
+        event(&mut app, "s1", 2, EventData::MessageDelta { text: format!("{words}\n\n```sh\nls -la\n  pwd\n```\n"), output_tokens: None });
+        draw(&app);
+        let lay = app.laid.borrow().clone().unwrap();
+        app.selection = Some(Selection { anchor: (0, 0), head: (lay.total - 1, 200), dragged: true });
+        assert_eq!(app.selected_text().trim(), format!("{words}\n\nls -la\n  pwd"));
+    }
+
+    #[test]
     fn new_output_brings_a_scrolled_up_transcript_back_to_its_end() {
         let mut app = conversation(10);
         app.scroll_chat(true, 6);
@@ -6686,7 +6926,7 @@ mod tests {
         let mut app = idle();
         event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into(), prompt_id: None });
         event(&mut app, "s1", 3, EventData::ToolStart { tool_id: "t1".into(), name: "bash".into(), summary: "ls".into(), args: Value::Null, parent_id: None });
-        event(&mut app, "s1", 4, EventData::ToolEnd { tool_id: "t1".into(), name: "bash".into(), ok: true, preview: None, diff: None, parent_id: None, duration_ms: None });
+        event(&mut app, "s1", 4, EventData::ToolEnd { note: None, tool_id: "t1".into(), name: "bash".into(), ok: true, preview: None, diff: None, parent_id: None, duration_ms: None });
         event(&mut app, "s1", 5, EventData::MessageDelta { text: "done here".into(), output_tokens: None });
         draw(&app);
         let f = app.frame.get().unwrap();
@@ -6699,7 +6939,7 @@ mod tests {
         app.on_mouse(mouse(MouseEventKind::Up(MouseButton::Left), (x, y)), Instant::now());
         assert_eq!(app.opened["s1"].values().copied().collect::<Vec<_>>(), [true], "the click opened it");
         let s: String = draw(&app).cells.iter().map(|c| c.ch).collect();
-        assert!(s.contains("$ bash ls"), "its tool shows {s}");
+        assert!(s.contains("$ ls"), "its tool shows {s}");
         // Select "done" on the answer's row.
         let lay = app.laid.borrow().clone().unwrap();
         let f = app.frame.get().unwrap();
@@ -6730,7 +6970,7 @@ mod tests {
         let out = (1..=8).map(|n| format!("out-{n}")).collect::<Vec<_>>().join("\n");
         event(&mut app, "s1", 2, EventData::MessageUser { text: "go".into(), prompt_id: None });
         event(&mut app, "s1", 3, EventData::ToolStart { tool_id: "t1".into(), name: "bash".into(), summary: "seq 8".into(), args: Value::Null, parent_id: None });
-        event(&mut app, "s1", 4, EventData::ToolEnd { tool_id: "t1".into(), name: "bash".into(), ok: true, preview: Some(out), diff: None, parent_id: None, duration_ms: None });
+        event(&mut app, "s1", 4, EventData::ToolEnd { note: None, tool_id: "t1".into(), name: "bash".into(), ok: true, preview: Some(out), diff: None, parent_id: None, duration_ms: None });
         event(&mut app, "s1", 5, EventData::MessageDelta { text: "done".into(), output_tokens: None });
         let before: String = draw(&app).cells.iter().map(|c| c.ch).collect();
         assert!(before.contains("… +5 lines") && before.contains("out-8") && !before.contains("out-1"), "{before}");
@@ -6751,7 +6991,7 @@ mod tests {
         assert!(expanded.contains("out-1") && expanded.contains("out-8") && !expanded.contains("… +5 lines"), "{expanded}");
 
         let lay = app.laid.borrow().clone().unwrap();
-        let tool_row = (0..lay.total).find(|&r| lay.row(r).is_some_and(|x| x.text == "$ bash seq 8")).expect("tool header row");
+        let tool_row = (0..lay.total).find(|&r| lay.row(r).is_some_and(|x| x.text == "$ seq 8")).expect("tool header row");
         click(&mut app, tool_row);
         let collapsed: String = draw(&app).cells.iter().map(|c| c.ch).collect();
         assert!(collapsed.contains("… +5 lines") && !collapsed.contains("out-1"), "{collapsed}");

@@ -793,7 +793,7 @@ export class EngineServer {
       } else {
         // Nothing to show is not an empty conversation: say so, and start the process now, so its preflight's
         // refusal (or its own reading of the archive) reaches the client before anything is typed.
-        this.emit(live, { type: "system", text: `error: the transcript of ${resume} could not be read` });
+        this.emit(live, { type: "system", text: `error: the transcript of ${resume} could not be read`, level: "error" });
         this.log(`[${tag}] could not read the transcript of ${resume}; starting it`);
         this.setStatus(live, "starting");
         this.spawnChild(live, start, tag, ended);
@@ -838,7 +838,7 @@ export class EngineServer {
     child.on("error", (err) => {
       this.log(`[${tag}] ${err.message}`);
       if (child.pid === undefined || child.exitCode !== null) {
-        this.emit(live, { type: "system", text: `error: the session could not start: ${err.message}` });
+        this.emit(live, { type: "system", text: `error: the session could not start: ${err.message}`, level: "error" });
         end();
       }
     });
@@ -997,7 +997,7 @@ export class EngineServer {
         s.asides.get(msg.id)?.(msg);
         return;
       case "exit":
-        if (!msg.ok) this.emit(s, { type: "system", text: `the session could not start: ${msg.message ?? "unknown error"}` });
+        if (!msg.ok) this.emit(s, { type: "system", text: `the session could not start: ${msg.message ?? "unknown error"}`, level: "error" });
         // The child's exit handler releases ownership and then the session can be reopened.
         return;
       default:

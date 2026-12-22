@@ -20,7 +20,7 @@ import { slashCandidates } from "../surface/commands.js";
 import type { AsideAnswer, AsidePurpose } from "../session/aside.js";
 import type { SessionOptions } from "../session/session-options.js";
 import { createEventUi, toolEndData } from "./event-ui.js";
-import { toolSummary } from "../surface/s0.js";
+import { toolSummary } from "../surface/tool-line.js";
 import type { ShellRun } from "../session/shell-mode.js";
 import { emitBranch, emitHistory } from "./transcript-events.js";
 import type { ProviderAddQuestion } from "../config/provider-add.js";

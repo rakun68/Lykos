@@ -21,6 +21,34 @@ impl Span {
     }
 }
 
+/// What a copy does with a drawn row, as an empty first span whose link is one of these: the row goes on with the line
+/// above it (after the space the wrap dropped, or mid-word), is code (its first column is padding), or is a code
+/// block's language, which nobody wrote as text.
+const MARKS: [(&str, u8); 4] = [("\0space", copy::SPACE), ("\0word", copy::WORD), ("\0code", copy::CODE), ("\0label", copy::LABEL)];
+
+pub mod copy {
+    pub const SPACE: u8 = 1;
+    pub const WORD: u8 = 2;
+    pub const CODE: u8 = 4;
+    pub const LABEL: u8 = 8;
+}
+
+fn mark(row: &mut Vec<Span>, bit: u8) {
+    if let Some((m, _)) = MARKS.iter().find(|(_, b)| *b == bit) {
+        row.insert(0, Span { link: Some((*m).into()), ..Span::default() });
+    }
+}
+
+/// Takes a row's marks off it.
+pub fn take_marks(row: &mut Vec<Span>) -> u8 {
+    let mut bits = 0;
+    while let Some(b) = row.first().filter(|s| s.text.is_empty()).and_then(|s| s.link.as_deref()).and_then(|l| MARKS.iter().find(|(m, _)| *m == l)).map(|(_, b)| *b) {
+        bits |= b;
+        row.remove(0);
+    }
+    bits
+}
+
 /// The styles of one frame's palette.
 struct Look {
     text: Style,
@@ -65,7 +93,7 @@ fn heading(level: usize) -> Style {
         1 => p.accent,
         2 => p.pine,
         3 => p.gold,
-        4 => p.love,
+        4 => p.text,
         _ => p.subtle,
     };
     let s = Style::fg(fg).bold();
@@ -1437,7 +1465,9 @@ fn code_block(body: &[&str], lang: &str, width: usize, l: &Look, out: &mut Vec<V
     if !lang.is_empty() {
         let label = format!(" {lang}");
         let w = display_width(&label);
-        out.push(vec![Span::new(label, Style { fg: c().muted, bg: l.code_bg, attr: Attr::ITALIC }), Span::new(" ".repeat(width.saturating_sub(w)), pad)]);
+        let mut row = vec![Span::new(label, Style { fg: c().muted, bg: l.code_bg, attr: Attr::ITALIC }), Span::new(" ".repeat(width.saturating_sub(w)), pad)];
+        mark(&mut row, copy::LABEL);
+        out.push(row);
     }
     for line in body {
         let mut spans = highlight(line, fam, &mut state, &pal);
@@ -1450,11 +1480,14 @@ fn code_block(body: &[&str], lang: &str, width: usize, l: &Look, out: &mut Vec<V
             }
             _ => pad,
         };
-        for row in wrap_spans(&spans, width.saturating_sub(2)) {
+        for mut row in wrap_spans(&spans, width.saturating_sub(2)) {
+            let bits = take_marks(&mut row);
             let w: usize = row.iter().map(|s| display_width(&s.text)).sum();
             let mut r = vec![Span::new(" ", pad)];
             r.extend(row);
             r.push(Span::new(" ".repeat(width.saturating_sub(w + 1)), pad));
+            mark(&mut r, bits);
+            mark(&mut r, copy::CODE);
             out.push(r);
         }
     }
@@ -1755,14 +1788,17 @@ fn css_code(line: &str, st: &mut CodeState, p: &Palette, out: &mut Vec<Span>) {
 
 fn wrap_into(out: &mut Vec<Vec<Span>>, first: Vec<Span>, rest: Vec<Span>, spans: Vec<Span>, width: usize) {
     let pw = first.iter().map(|s| display_width(&s.text)).sum::<usize>().max(rest.iter().map(|s| display_width(&s.text)).sum());
-    for (k, row) in wrap_spans(&spans, width.saturating_sub(pw).max(4)).into_iter().enumerate() {
+    for (k, mut row) in wrap_spans(&spans, width.saturating_sub(pw).max(4)).into_iter().enumerate() {
+        let bits = take_marks(&mut row);
         let mut r = if k == 0 { first.clone() } else { rest.clone() };
         r.extend(row);
+        mark(&mut r, bits);
         out.push(r);
     }
 }
 
-/// `spans` in rows of `width` columns: at spaces where it can, mid-word where a word is wider than the row.
+/// `spans` in rows of `width` columns: at spaces where it can, mid-word where a word is wider than the row. A row that
+/// goes on with the one above is marked with how they join.
 pub fn wrap_spans(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
     let width = width.max(1);
     let mut clusters: Vec<(&str, usize, usize)> = Vec::with_capacity(spans.iter().map(|s| s.text.len()).sum());
@@ -1817,13 +1853,18 @@ pub fn wrap_spans(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
         k = e;
     }
     ranges.push((start, clusters.len()));
+    let mut above = None;
     ranges
         .into_iter()
         .map(|(a, b)| {
             let mut row: Vec<Span> = Vec::new();
+            match above.replace(b) {
+                Some(end) => mark(&mut row, if end == a { copy::WORD } else { copy::SPACE }),
+                None => {}
+            }
             for &(g, s, _) in &clusters[a..b] {
                 match row.last_mut() {
-                    Some(last) if last.style == spans[s].style && last.link == spans[s].link => last.text.push_str(g),
+                    Some(last) if last.style == spans[s].style && last.link == spans[s].link && !last.text.is_empty() => last.text.push_str(g),
                     _ => row.push(Span { text: g.to_string(), style: spans[s].style, link: spans[s].link.clone() }),
                 }
             }
@@ -1835,6 +1876,15 @@ pub fn wrap_spans(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is drawn: the rows without what they tell a copy.
+    fn render(source: &str, width: usize) -> Vec<Vec<Span>> {
+        let mut rows = super::render(source, width);
+        for r in &mut rows {
+            take_marks(r);
+        }
+        rows
+    }
 
     #[test]
     fn a_diff_tints_its_changed_lines_the_whole_width() {

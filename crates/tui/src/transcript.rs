@@ -14,11 +14,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use lykos_client::{Item, Session, SessionStatus, ToolState};
-use lykos_term::{Attr, Style};
+use lykos_term::{display_width, Attr, Style};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::markdown::{self, Span};
 use crate::theme::{self, c};
-use crate::wrap::wrap;
+use crate::wrap::{wrap, wrap_marked};
 
 pub const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
@@ -183,15 +184,18 @@ pub struct Row {
     pub bg_inset: u16,
     /// An answer's rows: its markdown drawn (`markdown.rs`); `text` is then what they say, for a copy.
     pub spans: Vec<Span>,
+    /// What a copy does with it (`markdown::copy`).
+    pub copy: u8,
 }
 
 impl Row {
     pub fn plain(indent: u16, text: String, style: Style) -> Row {
-        Row { indent, text, style, bar: None, bg: None, bg_inset: 0, spans: Vec::new() }
+        Row { indent, text, style, bar: None, bg: None, bg_inset: 0, spans: Vec::new(), copy: 0 }
     }
 
-    pub fn rich(indent: u16, spans: Vec<Span>) -> Row {
-        Row { indent, text: spans.iter().map(|s| s.text.as_str()).collect(), style: theme::text(), bar: None, bg: None, bg_inset: 0, spans }
+    pub fn rich(indent: u16, mut spans: Vec<Span>) -> Row {
+        let copy = markdown::take_marks(&mut spans);
+        Row { indent, text: spans.iter().map(|s| s.text.as_str()).collect(), style: theme::text(), bar: None, bg: None, bg_inset: 0, spans, copy }
     }
 
     /// The link drawn `col` columns into the row, if one is.
@@ -393,7 +397,7 @@ fn activity_label(ctx: &Ctx, ids: &[usize]) -> (String, bool) {
 }
 
 /// `GroupContent`'s exploration label: "Explored: 2 reads, 1 search".
-fn exploration_label(ctx: &Ctx, ids: &[usize], done: bool) -> String {
+fn exploration_label(ctx: &Ctx, ids: &[usize], done: bool, width: usize) -> String {
     let mut counts: Vec<(&str, usize)> = Vec::new();
     for &i in ids {
         let Item::Tool { name, .. } = &ctx.items[i] else { continue };
@@ -411,7 +415,26 @@ fn exploration_label(ctx: &Ctx, ids: &[usize], done: bool) -> String {
         .iter()
         .map(|(n, k)| format!("{k} {}", if *k == 1 { n.to_string() } else if *n == "search" || *n == "fetch" { format!("{n}es") } else { format!("{n}s") }))
         .collect();
-    format!("{}: {}", if done { "Explored" } else { "Exploring" }, names.join(", "))
+    let mut label = format!("{}: {}", if done { "Explored" } else { "Exploring" }, names.join(", "));
+    // What was read and searched for, as far as the line goes.
+    let mut seen: Vec<&str> = Vec::new();
+    for &i in ids {
+        let Item::Tool { name, summary, .. } = &ctx.items[i] else { continue };
+        let line = summary.lines().next().unwrap_or_default();
+        let what = if name == "read" { line.rsplit(['/', '\\']).next().unwrap_or(line) } else { line };
+        if what.is_empty() || what == name || seen.contains(&what) {
+            continue;
+        }
+        let sep = if seen.is_empty() { " · " } else { ", " };
+        if display_width(&label) + sep.len() + display_width(what) + 2 > width {
+            label.push_str(if seen.is_empty() { "" } else { ", …" });
+            break;
+        }
+        label.push_str(sep);
+        label.push_str(&crate::editor::sanitize(what));
+        seen.push(what);
+    }
+    label
 }
 
 /// Lays out one node. Group lines are noted in `heads`, by row, for the mouse.
@@ -445,7 +468,7 @@ fn render(ctx: &Ctx, node: &Node, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                     let done = closed || ids.iter().all(|&i| !ctx.active(i));
                     let icon = if done { '→' } else { ctx.spinner() };
                     heads.push((rows.len(), id));
-                    push_wrapped(rows, indent, &format!("{icon} {}", exploration_label(ctx, &ids, done)), w, theme::muted());
+                    push_wrapped(rows, indent, &format!("{icon} {}", exploration_label(ctx, &ids, done, w.saturating_sub(2))), w, theme::muted());
                     if open {
                         for child in children {
                             render(ctx, child, indent + 2, rows, heads);
@@ -466,7 +489,7 @@ fn render(ctx: &Ctx, node: &Node, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                         let word = busy_word(turn_of(ctx.items, thoughts[0]));
                         format!("{} {}", ctx.spinner(), latest.map_or(format!("{word}…"), |t| format!("{word}: {t}")))
                     } else {
-                        let mut h = format!("{} Thought", if open { '-' } else { '+' });
+                        let mut h = format!("{} Thought", if open { '−' } else { '+' });
                         let took: Vec<u64> = thoughts.iter().filter_map(|&i| if let Item::Thinking(_, ms) = &ctx.items[i] { *ms } else { None }).collect();
                         if !took.is_empty() {
                             h.push_str(&format!(" for {}", fmt_duration(took.iter().sum())));
@@ -486,13 +509,13 @@ fn render(ctx: &Ctx, node: &Node, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                         let bg_inset = 2;
                         let text_indent = 3;
                         let box_w = ctx.width.saturating_sub(text_indent as usize + 1);
-                        let edge = Row { indent: 0, text: String::new(), style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() };
+                        let edge = Row { indent: 0, text: String::new(), style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new(), copy: 0 };
                         rows.push(edge.clone());
                         for &i in &thoughts {
                             if let Item::Thinking(t, _) = &ctx.items[i] {
                                 let clean = crate::editor::sanitize(t.trim());
                                 for line in wrap(&clean, box_w) {
-                                    rows.push(Row { indent: text_indent, text: line, style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() });
+                                    rows.push(Row { indent: text_indent, text: line, style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new(), copy: 0 });
                                 }
                             }
                         }
@@ -516,8 +539,58 @@ fn thought_style() -> Style {
 
 fn push_wrapped(rows: &mut Vec<Row>, indent: u16, text: &str, width: usize, style: Style) {
     let clean = crate::editor::sanitize(text);
-    for line in wrap(&clean, width) {
-        rows.push(Row::plain(indent, line, style));
+    for (line, copy) in wrap_marked(&clean, width) {
+        rows.push(Row { copy, ..Row::plain(indent, line, style) });
+    }
+}
+
+/// The columns a call's line takes while it is closed: a script typed into the shell must not fill the screen.
+const HEAD_ROWS: usize = 2;
+
+/// A call's line. Closed, it is cut to `HEAD_ROWS`; returns whether it was, or would be.
+fn push_head(rows: &mut Vec<Row>, indent: u16, text: &str, note: Option<&str>, width: usize, style: Style, open: bool) -> bool {
+    let width = width.max(1);
+    let note = note.map(|n| format!(" ({n})")).unwrap_or_default();
+    let max_bytes = (HEAD_ROWS + 1) * width.max(20) * 8;
+    let cut = text.len() > max_bytes;
+    let bounded = if cut && !open { &text[..floor_char_boundary(text, max_bytes)] } else { text };
+    let clean = crate::editor::sanitize(bounded);
+    let mut lines = wrap_marked(clean.trim_end(), width);
+    let long = cut || lines.len() > HEAD_ROWS;
+    if long && !open {
+        lines.truncate(HEAD_ROWS);
+        if let Some((last, _)) = lines.last_mut() {
+            *last = cut_width(last, width.saturating_sub(1 + display_width(&note)));
+            last.push('…');
+            last.push_str(&note);
+        }
+    } else if !note.is_empty() {
+        match lines.last_mut() {
+            Some((last, _)) if display_width(last) + display_width(&note) <= width => last.push_str(&note),
+            _ => lines.push((note.trim_start().to_string(), 0)),
+        }
+    }
+    rows.extend(lines.into_iter().map(|(line, copy)| Row { copy, ..Row::plain(indent, line, style) }));
+    long
+}
+
+/// `text` cut to `width` columns.
+fn cut_width(text: &str, width: usize) -> String {
+    let mut used = 0;
+    text.graphemes(true)
+        .take_while(|g| {
+            used += lykos_term::grapheme_width(g);
+            used <= width
+        })
+        .collect()
+}
+
+/// A call as its line says it: its icon, its name and what it was given. A shell's icon says its name.
+fn call_line(icon: char, name: &str, summary: &str) -> String {
+    match (is_shell_tool(name), summary.is_empty() || summary == name) {
+        (true, false) => format!("{icon} {summary}"),
+        (_, true) => format!("{icon} {name}"),
+        _ => format!("{icon} {name} {summary}"),
     }
 }
 
@@ -527,11 +600,11 @@ fn push_wrapped(rows: &mut Vec<Row>, indent: u16, text: &str, width: usize, styl
 pub fn prompt_rows(text: &str, width: usize, user: bool, rows: &mut Vec<Row>) {
     let user_bg = Style::default().on(c().surface);
     let bar = Style::fg(if user { c().accent } else { c().muted }).on(c().surface);
-    let edge = Row { indent: 0, text: String::new(), style: theme::text(), bar: Some(bar), bg: Some(user_bg), bg_inset: 0, spans: Vec::new() };
+    let edge = Row { indent: 0, text: String::new(), style: theme::text(), bar: Some(bar), bg: Some(user_bg), bg_inset: 0, spans: Vec::new(), copy: 0 };
     rows.push(edge.clone());
     let clean = crate::editor::sanitize(text);
-    for line in wrap(&clean, width.saturating_sub(3)) {
-        rows.push(Row { indent: 2, text: line, style: theme::text(), bar: Some(bar), bg: Some(user_bg), bg_inset: 0, spans: Vec::new() });
+    for (line, copy) in wrap_marked(&clean, width.saturating_sub(3)) {
+        rows.push(Row { indent: 2, text: line, style: theme::text(), bar: Some(bar), bg: Some(user_bg), bg_inset: 0, spans: Vec::new(), copy });
     }
     rows.push(edge);
     rows.push(Row::blank());
@@ -572,7 +645,7 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                 Vec::new()
             } else {
                 let mut spans = vec![Span { text: format!("{} ", ctx.spinner()), style: gold, link: None }];
-                spans.extend(shimmer(&format!("{}...", busy_word(turn_of(ctx.items, i))), ctx.tick, gold, c().text, ctx.look.animations));
+                spans.extend(shimmer(&format!("{}…", busy_word(turn_of(ctx.items, i))), ctx.tick, gold, c().text, ctx.look.animations));
                 spans
             };
             let header = if !spans.is_empty() {
@@ -580,10 +653,10 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
             } else {
                 ms.map_or("Thought".to_string(), |ms| format!("Thought for {}", fmt_duration(ms)))
             };
-            rows.push(Row { indent: indent + 2, text: header, style: gold, bar: None, bg: None, bg_inset: 0, spans });
+            rows.push(Row { indent: indent + 2, text: header, style: gold, bar: None, bg: None, bg_inset: 0, spans, copy: 0 });
             thought_box(ctx, text, rows);
         }
-        Item::Tool { id: tool_id, name, summary, state, preview, diff, duration_ms, children, .. } => {
+        Item::Tool { id: tool_id, name, summary, state, note, preview, diff, duration_ms, children, .. } => {
             if name == "codemode" || !children.is_empty() {
                 let id = (i, Kind::Codemode);
                 let open = ctx.expanded(id);
@@ -605,13 +678,16 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                 push_wrapped(rows, indent + 3, &format!("{icon} {name} ({meta})"), w.saturating_sub(3), style);
                 if open {
                     for child in children {
-                        let (c_icon, c_status, c_style) = match child.state {
-                            ToolState::Running => (ctx.spinner(), "running", Style::fg(c().accent)),
-                            ToolState::Ok => (tool_icon(&child.name), "ok", theme::muted()),
-                            ToolState::Error => ('✗', "error", Style::fg(c().love)),
+                        let (c_icon, c_style) = match child.state {
+                            ToolState::Running => (ctx.spinner(), Style::fg(c().accent)),
+                            ToolState::Ok => (tool_icon(&child.name), theme::muted()),
+                            ToolState::Error => ('✗', Style::fg(c().love)),
                         };
                         let c_dur = child.duration_ms.map(|ms| format!(" {}", fmt_duration(ms))).unwrap_or_default();
-                        push_wrapped(rows, indent + 5, &format!("{c_icon} {} {c_status}{c_dur}", child.name), w.saturating_sub(5), c_style);
+                        let room = w.saturating_sub(5);
+                        let what = crate::editor::sanitize(child.summary.lines().next().unwrap_or_default());
+                        let line = cut_width(&call_line(c_icon, &child.name, &what), room.saturating_sub(display_width(&c_dur)));
+                        rows.push(Row::plain(indent + 5, format!("{line}{c_dur}"), c_style));
                     }
                 }
                 if *state == ToolState::Error {
@@ -626,16 +702,17 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                     ToolState::Error => ('✗', Style::fg(c().love)),
                 };
                 let head_row = rows.len();
-                if is_own_shell(tool_id) {
+                let id = (i, Kind::Tool);
+                let open = *state != ToolState::Running && ctx.expanded(id);
+                let note = note.as_deref();
+                let long = if is_own_shell(tool_id) {
                     // Claude Code's bash mode: `!` and the command, in the shell mode's colour.
                     let mark = if *state == ToolState::Running { ctx.spinner() } else { '!' };
-                    push_wrapped(rows, indent + 3, &format!("{mark} {summary}"), w.saturating_sub(3), Style::fg(c().love));
+                    push_head(rows, indent + 3, &format!("{mark} {summary}"), note, w.saturating_sub(3), Style::fg(c().love), open)
                 } else {
-                    push_wrapped(rows, indent + 3, &format!("{icon} {name} {summary}"), w.saturating_sub(3), style);
-                }
+                    push_head(rows, indent + 3, &call_line(icon, name, summary), note, w.saturating_sub(3), style, open)
+                };
                 if *state != ToolState::Running {
-                    let id = (i, Kind::Tool);
-                    let open = ctx.expanded(id);
                     let body_indent = indent + 5;
                     let body_w = w.saturating_sub(5);
                     let expandable = if *state == ToolState::Error {
@@ -644,6 +721,9 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                         })
                     } else if let Some(d) = diff.as_ref().filter(|d| !d.lines.is_empty()) {
                         push_tool_diff_body(rows, heads, id, d, body_indent, body_w, open)
+                    } else if is_shell_tool(name) && preview.as_deref().is_none_or(|p| p.trim().is_empty()) {
+                        rows.push(Row::plain(body_indent, "(no output)".into(), theme::muted()));
+                        false
                     } else if is_shell_tool(name) {
                         preview.as_deref().is_some_and(|p| {
                             push_tool_text_body(rows, heads, id, p, body_indent, body_w, theme::muted(), SHELL_COLLAPSED_LINES, true, open)
@@ -656,13 +736,18 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                     } else {
                         false
                     };
-                    if expandable {
+                    if expandable || long {
                         heads.push((head_row, id));
                     }
                 }
             }
         }
         Item::System(text) => push_wrapped(rows, indent + 3, text, w.saturating_sub(3), theme::muted()),
+        Item::Error(text) => push_wrapped(rows, indent + 3, &format!("✗ {text}"), w.saturating_sub(3), Style::fg(c().love)),
+        Item::Retry { reason, attempt, max_attempts } => {
+            let tries = if *attempt == 1 { "Retried once".to_string() } else { format!("Retried {attempt} times") };
+            push_wrapped(rows, indent + 3, &format!("! {tries} (at most {max_attempts}): {reason}"), w.saturating_sub(3), Style::fg(c().gold));
+        }
         // Claude Code's away summary: dim, after a reference mark.
         Item::Recap(text) => {
             push_wrapped(rows, indent + 3, &format!("※ {}", text.trim()), w.saturating_sub(3), theme::muted());
@@ -682,7 +767,7 @@ fn item_rows(ctx: &Ctx, i: usize, indent: u16, rows: &mut Vec<Row>, heads: &mut 
                     let id = (i, Kind::Compaction);
                     let open = ctx.expanded(id);
                     heads.push((rows.len(), id));
-                    push_wrapped(rows, indent, &format!("{} Compaction", if open { '-' } else { '+' }), w, style);
+                    push_wrapped(rows, indent, &format!("{} Compaction", if open { '−' } else { '+' }), w, style);
                     if open {
                         thought_box(ctx, summary.as_deref().unwrap_or_default(), rows);
                     }
@@ -705,11 +790,11 @@ fn thought_box(ctx: &Ctx, text: &str, rows: &mut Vec<Row>) {
     let bg_inset = 2;
     let text_indent = 3;
     let box_w = ctx.width.saturating_sub(text_indent as usize + 1);
-    let edge = Row { indent: 0, text: String::new(), style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() };
+    let edge = Row { indent: 0, text: String::new(), style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new(), copy: 0 };
     rows.push(edge.clone());
     let clean = crate::editor::sanitize(text.trim());
     for line in wrap(&clean, box_w) {
-        rows.push(Row { indent: text_indent, text: line, style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new() });
+        rows.push(Row { indent: text_indent, text: line, style: thought_style(), bar: None, bg, bg_inset, spans: Vec::new(), copy: 0 });
     }
     rows.push(edge);
     rows.push(Row::blank());
@@ -883,7 +968,8 @@ fn push_tool_text_body(
     true
 }
 
-/// Renders an edit/write tool's inline diff using `diff.rs`'s colouring helpers.
+/// Renders an edit/write tool's inline diff in `diff.rs`'s colours, each line numbered where the patch says which it is:
+/// a new file from 1, a patch from its hunks' headers. Between hunks a `⋯` row stands for what is left out.
 fn push_tool_diff_body(
     rows: &mut Vec<Row>,
     heads: &mut Vec<(usize, GroupId)>,
@@ -893,80 +979,115 @@ fn push_tool_diff_body(
     width: usize,
     open: bool,
 ) -> bool {
+    let more = diff_data.more_added + diff_data.more_removed;
     let total = diff_data.lines.len();
     if total == 0 {
         return false;
     }
+    let hunks = diff_data.lines.iter().any(|l| l.kind == "hunk");
+    let numbered = hunks || diff_data.lines.iter().all(|l| l.kind == "add");
+    let digits = if numbered { last_number(&diff_data.lines).to_string().len() } else { 0 };
     let body_w = width.max(1);
-    let text_w = body_w.saturating_sub(2).max(1);
+    let text_w = body_w.saturating_sub(2 + if numbered { digits + 1 } else { 0 }).max(1);
     // Collapsed, the body is bounded in rows as the shell body is: one minified line must not lay out thousands of
     // rows, nor sanitize megabytes, on every frame. One row more than the limit fits; past that, the limit and a label.
     let budget = if open { usize::MAX } else { DIFF_COLLAPSED_LINES + 1 };
     let start = rows.len();
     let mut ends = Vec::new(); // the row count after each line laid out whole
     let mut cut = false;
+    let (mut old, mut new) = (1u32, 1u32);
     for line in &diff_data.lines {
         let left = budget - (rows.len() - start);
         if left == 0 {
             cut = true;
             break;
         }
-        let w = if line.kind == "hunk" { body_w } else { text_w };
-        let max_bytes = left.saturating_mul(w.max(20)).saturating_mul(8);
+        if line.kind == "hunk" {
+            let around;
+            (old, new, around) = hunk_start(&line.text);
+            if rows.len() > start || !around.is_empty() {
+                let text = cut_width(&crate::editor::sanitize(&format!("⋯ {around}")), body_w);
+                rows.push(Row { bg: Some(Style::default().on(c().surface)), bg_inset: indent, ..Row::plain(indent, text.trim_end().to_string(), theme::muted().on(c().surface)) });
+            }
+            ends.push(rows.len() - start);
+            continue;
+        }
+        let max_bytes = left.saturating_mul(text_w.max(20)).saturating_mul(8);
         let bounded = if open || line.text.len() <= max_bytes { &line.text[..] } else { &line.text[..floor_char_boundary(&line.text, max_bytes)] };
         let clean = crate::editor::sanitize(bounded);
-        let mut pieces = wrap(&clean, w);
+        let mut pieces = wrap(&clean, text_w);
         let whole = bounded.len() == line.text.len() && pieces.len() <= left;
         pieces.truncate(left);
-        push_diff_line(rows, line.kind.as_str(), pieces, indent);
+        let kind = match line.kind.as_str() {
+            "add" => crate::diff::Kind::Add,
+            "del" => crate::diff::Kind::Del,
+            _ => crate::diff::Kind::Ctx,
+        };
+        let no = if kind == crate::diff::Kind::Del { old } else { new };
+        old += u32::from(kind != crate::diff::Kind::Add);
+        new += u32::from(kind != crate::diff::Kind::Del);
+        push_diff_line(rows, kind, pieces, indent, numbered.then_some((no, digits)));
         if !whole {
             cut = true;
             break;
         }
         ends.push(rows.len() - start);
     }
-    if open {
+    let long = rows.len() - start > DIFF_COLLAPSED_LINES + 1;
+    if open || !cut {
+        if more > 0 {
+            rows.push(Row::plain(indent, hidden_label(more), theme::muted()));
+        }
         // Open, it can still be closed when its closed form would be cut.
-        return rows.len() - start > DIFF_COLLAPSED_LINES + 1;
-    }
-    if !cut {
-        return false;
+        return open && long;
     }
     let keep = DIFF_COLLAPSED_LINES.min(rows.len() - start);
     rows.truncate(start + keep);
     let whole_lines = ends.iter().filter(|&&e| e <= keep).count();
     heads.push((rows.len(), id));
-    rows.push(Row::plain(indent, hidden_label(total - whole_lines), theme::muted()));
+    rows.push(Row::plain(indent, hidden_label(total - whole_lines + more), theme::muted()));
     true
 }
 
-/// One diff line's wrapped pieces, coloured by its kind: a hunk header, or an added, removed or context line.
-fn push_diff_line(rows: &mut Vec<Row>, kind: &str, pieces: Vec<String>, indent: u16) {
-    if kind == "hunk" {
-        let style = crate::diff::header_style();
-        let bg = Some(Style::default().on(c().surface));
-        for piece in pieces {
-            rows.push(Row { indent, text: piece, style, bar: None, bg, bg_inset: indent, spans: Vec::new() });
+/// Where a hunk starts in the old file and the new, and the code its header names (`@@ -4,2 +4,3 @@ fn main`).
+fn hunk_start(header: &str) -> (u32, u32, &str) {
+    let mut parts = header.trim_start_matches('@').trim_start().splitn(3, ' ');
+    let mut number = |sign: char| parts.next().and_then(|p| p.strip_prefix(sign)).and_then(|p| p.split(',').next()).and_then(|n| n.parse().ok()).unwrap_or(1);
+    let (old, new) = (number('-'), number('+'));
+    (old, new, parts.next().map_or("", |r| r.trim_start_matches('@').trim()))
+}
+
+/// The highest line number a diff shows.
+fn last_number(lines: &[lykos_client::DiffLine]) -> u32 {
+    let (mut old, mut new, mut last) = (1u32, 1u32, 1u32);
+    for l in lines {
+        match l.kind.as_str() {
+            "hunk" => (old, new, _) = hunk_start(&l.text),
+            "add" => new += 1,
+            "del" => old += 1,
+            _ => (old, new) = (old + 1, new + 1),
         }
-        return;
+        last = last.max(old.max(new).saturating_sub(1));
     }
-    let dk = match kind {
-        "add" => crate::diff::Kind::Add,
-        "del" => crate::diff::Kind::Del,
-        _ => crate::diff::Kind::Ctx,
-    };
-    let (line_bg, gutter_bg) = crate::diff::background(dk);
-    let (ch, sign_fg) = crate::diff::sign(dk);
+    last
+}
+
+/// One diff line's wrapped pieces, coloured by its kind, after its number and sign.
+fn push_diff_line(rows: &mut Vec<Row>, kind: crate::diff::Kind, pieces: Vec<String>, indent: u16, number: Option<(u32, usize)>) {
+    let (line_bg, gutter_bg) = crate::diff::background(kind);
+    let (ch, sign_fg) = crate::diff::sign(kind);
     let sign_style = Style::fg(sign_fg).on(gutter_bg.bg);
     let text_style = Style::fg(c().text).on(line_bg.bg);
     for (idx, piece) in pieces.into_iter().enumerate() {
-        let prefix = if idx == 0 { format!("{ch} ") } else { "  ".to_string() };
-        let plain = format!("{prefix}{piece}");
+        let no = number.map_or(String::new(), |(n, digits)| if idx == 0 { format!("{n:>digits$} ") } else { " ".repeat(digits + 1) });
+        let sign = if idx == 0 { format!("{ch} ") } else { "  ".to_string() };
+        let text = format!("{no}{sign}{piece}");
         let spans = vec![
-            Span { text: prefix, style: sign_style, link: None },
+            Span { text: no, style: gutter_bg, link: None },
+            Span { text: sign, style: sign_style, link: None },
             Span { text: piece, style: text_style, link: None },
         ];
-        rows.push(Row { indent, text: plain, style: text_style, bar: None, bg: Some(line_bg), bg_inset: indent, spans });
+        rows.push(Row { indent, text, style: text_style, bar: None, bg: Some(line_bg), bg_inset: indent, spans, copy: 0 });
     }
 }
 
@@ -1267,7 +1388,7 @@ mod tests {
     }
 
     fn tool(name: &str, state: ToolState) -> Item {
-        Item::Tool { id: name.into(), name: name.into(), summary: "x".into(), state, preview: None, diff: None, duration_ms: None, children: Vec::new(), tool_count: 0 }
+        Item::Tool { id: name.into(), name: name.into(), summary: "x".into(), state, note: None, preview: None, diff: None, duration_ms: None, children: Vec::new(), tool_count: 0 }
     }
 
     fn session(items: Vec<Item>, status: SessionStatus) -> Session {
@@ -1307,8 +1428,8 @@ mod tests {
         let t = text(&l);
         assert_eq!(t[1], "− 1 command, 1 edit, 2 thoughts, 1 read, 1 tool");
         assert!(t.contains(&"+ Thought: Reading the code".to_string()), "{t:?}");
-        assert!(t.contains(&"→ Explored: 1 read, 1 search".to_string()), "{t:?}");
-        assert!(t.contains(&"$ bash x".to_string()), "{t:?}");
+        assert!(t.contains(&"→ Explored: 1 read, 1 search · x".to_string()), "{t:?}");
+        assert!(t.contains(&"$ x".to_string()), "{t:?}");
     }
 
     #[test]
@@ -1316,7 +1437,7 @@ mod tests {
         let s = session(work(), SessionStatus::Idle);
         let cache = RefCell::new(Cache::default());
         let medium = Look { verbosity: Verbosity::Medium, ..Look::default() };
-        assert_eq!(text(&layout(&cache, &s, medium, 60, 0, None)), ["go", "+ Thought: Reading the code", "→ Explored: 1 read, 1 search", "$ bash x", "← edit x", "+ Thought", "done"]);
+        assert_eq!(text(&layout(&cache, &s, medium, 60, 0, None)), ["go", "+ Thought: Reading the code", "→ Explored: 1 read, 1 search · x", "$ x", "(no output)", "← edit x", "+ Thought", "done"]);
         let high = Look { verbosity: Verbosity::High, ..Look::default() };
         let t = text(&layout(&cache, &s, high, 60, 0, None));
         assert!(t.contains(&"→ read x".to_string()) && t.contains(&"✱ grep x".to_string()), "{t:?}");
@@ -1336,7 +1457,7 @@ mod tests {
         let head = (0..grouped.total).find_map(|i| grouped.head_at(i)).unwrap();
         let opened = BTreeMap::from([(head, true)]);
         let expanded = layout(&cache, &s, medium, 60, 0, Some(&opened));
-        assert!(find_row(&expanded, "- Thought").unwrap().bg.is_none(), "expanded - Thought header stays above the box");
+        assert!(find_row(&expanded, "− Thought").unwrap().bg.is_none(), "expanded − Thought header stays above the box");
         let first_exp = find_row(&expanded, "first").expect("expanded thought row");
         assert!(first_exp.bg == Some(Style::default().on(c().thought)) && first_exp.bar.is_none() && first_exp.bg_inset == 2, "thoughts under - Thought use thought role inset by 2 cols");
         // At Low verbosity (nested inside Activity with indent = 2), inset must still be 2, not 4.
@@ -1377,9 +1498,9 @@ mod tests {
         push(&mut store, EventData::ToolStart { tool_id: "t1".into(), name: "bash".into(), summary: "sleep".into(), args: serde_json::Value::Null, parent_id: None });
         push(&mut store, EventData::ToolStart { tool_id: "t2".into(), name: "read".into(), summary: "a.rs".into(), args: serde_json::Value::Null, parent_id: None });
         assert_eq!(phase(&store.sessions["s1"]), "running read");
-        push(&mut store, EventData::ToolEnd { tool_id: "t2".into(), name: "read".into(), ok: true, preview: None, diff: None, parent_id: None, duration_ms: None });
+        push(&mut store, EventData::ToolEnd { note: None, tool_id: "t2".into(), name: "read".into(), ok: true, preview: None, diff: None, parent_id: None, duration_ms: None });
         assert_eq!(phase(&store.sessions["s1"]), "running bash");
-        push(&mut store, EventData::ToolEnd { tool_id: "t1".into(), name: "bash".into(), ok: true, preview: None, diff: None, parent_id: None, duration_ms: None });
+        push(&mut store, EventData::ToolEnd { note: None, tool_id: "t1".into(), name: "bash".into(), ok: true, preview: None, diff: None, parent_id: None, duration_ms: None });
         assert_eq!(phase(&store.sessions["s1"]), "waiting for the model");
     }
 
@@ -1425,8 +1546,8 @@ mod tests {
         // A click on a group in the settled run lays it out again.
         let s = session(vec![Item::User("go".into()), tool("bash", ToolState::Ok), Item::Assistant("ok".into())], SessionStatus::Idle);
         let opened = BTreeMap::from([((1, Kind::Activity), true)]);
-        assert!(text(&layout(&cache, &s, look, 60, 0, Some(&opened))).contains(&"$ bash x".to_string()));
-        assert!(!text(&layout(&cache, &s, look, 60, 0, None)).contains(&"$ bash x".to_string()));
+        assert!(text(&layout(&cache, &s, look, 60, 0, Some(&opened))).contains(&"$ x".to_string()));
+        assert!(!text(&layout(&cache, &s, look, 60, 0, None)).contains(&"$ x".to_string()));
     }
 
     #[test]
@@ -1466,7 +1587,7 @@ mod tests {
         assert!(Rc::ptr_eq(before.block(0).0, after.block(0).0), "the first block is kept");
         assert!(Rc::ptr_eq(before.block(late - 1).0, after.block(late - 1).0), "the block right before the tool is kept");
         assert!(!Rc::ptr_eq(before.block(late).0, after.block(late).0), "the tool's own block is laid out again");
-        assert!(text(&after).contains(&"$ bash x".to_string()));
+        assert!(text(&after).contains(&"$ x".to_string()));
         eprintln!("relayout after a late tool end, 10,000 items: {took:?}");
     }
 
@@ -1499,6 +1620,7 @@ mod tests {
                 parent_id: Some("cm-1".into()),
             });
             push(lykos_client::EventData::ToolEnd {
+                note: None,
                 tool_id: cid,
                 name: name.into(),
                 ok: idx % 40 != 0,
@@ -1509,6 +1631,7 @@ mod tests {
             });
         }
         push(lykos_client::EventData::ToolEnd {
+            note: None,
             tool_id: "cm-1".into(),
             name: "codemode".into(),
             ok: true,
@@ -1551,8 +1674,8 @@ mod tests {
             &expanded_rows[..3]
         );
         assert_eq!(expanded_rows.len(), 203, "user + codemode header + 200 nested rows + assistant");
-        assert!(expanded_rows.iter().any(|r| r.contains("read ok 5ms")), "ok nested row");
-        assert!(expanded_rows.iter().any(|r| r.contains("read error 5ms")), "failed nested row");
+        assert!(expanded_rows.iter().any(|r| r.contains("→ read") && r.ends_with(" 5ms")), "ok nested row");
+        assert!(expanded_rows.iter().any(|r| r.contains("✗ read") && r.ends_with(" 5ms")), "failed nested row");
     }
 
     #[test]
@@ -1589,7 +1712,7 @@ fix the wrap".into()) });
 
         let open = layout(&cache, s, Look::default(), 60, 0, Some(&BTreeMap::from([(head, true)])));
         let t = text(&open);
-        assert_eq!(&t[1..4], ["- Compaction", "## Goal", "fix the wrap"], "{t:?}");
+        assert_eq!(&t[1..4], ["− Compaction", "## Goal", "fix the wrap"], "{t:?}");
         assert!(t.contains(&"fix the wrap".to_string()));
         assert_eq!(find_row(&open, "fix the wrap").unwrap().bg, Some(Style::default().on(c().thought)), "the thought's box");
     }
@@ -1688,6 +1811,7 @@ fix the wrap".into()) });
             name: name.into(),
             summary: summary.into(),
             state,
+            note: None,
             preview: preview.map(str::to_string),
             diff,
             duration_ms: None,
@@ -1707,7 +1831,7 @@ fix the wrap".into()) });
         let medium = Look { verbosity: Verbosity::Medium, ..Look::default() };
         let collapsed = layout(&cache, &s, medium, 60, 0, None);
         let t = text(&collapsed);
-        assert_eq!(t, ["run", "$ bash seq 10", "… +7 lines", "line 8", "line 9", "line 10", "done"]);
+        assert_eq!(t, ["run", "$ seq 10", "… +7 lines", "line 8", "line 9", "line 10", "done"]);
         let head = (0..collapsed.total).find_map(|r| collapsed.head_at(r)).expect("bash tool is expandable");
         let opened = BTreeMap::from([(head, true)]);
         let expanded = layout(&cache, &s, medium, 60, 0, Some(&opened));
@@ -1722,7 +1846,7 @@ fix the wrap".into()) });
         let four = "a\nb\nc\nd";
         let s4 = session(vec![Item::User("run".into()), tool_with("bash", "four", ToolState::Ok, Some(four), None)], SessionStatus::Idle);
         let l4 = layout(&cache, &s4, medium, 60, 0, None);
-        assert_eq!(text(&l4), ["run", "$ bash four", "a", "b", "c", "d"]);
+        assert_eq!(text(&l4), ["run", "$ four", "a", "b", "c", "d"]);
     }
 
     #[test]
@@ -1732,7 +1856,7 @@ fix the wrap".into()) });
         for n in 1..=13 {
             lines.push(lykos_client::DiffLine { kind: "add".into(), text: format!("new line {n}") });
         }
-        let diff = lykos_client::DiffData { path: "src/lib.rs".into(), lines };
+        let diff = lykos_client::DiffData { path: "src/lib.rs".into(), lines, ..Default::default() };
         let s = session(
             vec![Item::User("fix".into()), tool_with("edit", "src/lib.rs", ToolState::Ok, None, Some(diff)), Item::Assistant("ok".into())],
             SessionStatus::Idle,
@@ -1742,10 +1866,11 @@ fix the wrap".into()) });
         let collapsed = layout(&cache, &s, medium, 80, 0, None);
         let t = text(&collapsed);
         assert!(t.contains(&"← edit src/lib.rs".to_string()), "{t:?}");
-        assert!(t.contains(&"@@ -1,1 +1,14 @@".to_string()), "{t:?}");
+        assert!(!t.iter().any(|l| l.contains("@@")), "the raw header is not shown: {t:?}");
+        assert!(t.contains(&" 1 - old line".to_string()) && t.contains(&" 9 + new line 9".to_string()), "numbered: {t:?}");
         assert!(t.iter().any(|l| l.contains("- old line")), "{t:?}");
         assert!(t.iter().any(|l| l.contains("+ new line 1")), "{t:?}");
-        assert!(t.contains(&"… +5 lines".to_string()), "15 diff lines -> 10 shown + 5 hidden: {t:?}");
+        assert!(t.contains(&"… +4 lines".to_string()), "14 changed lines -> 10 shown + 4 hidden: {t:?}");
         assert!(!t.iter().any(|l| l.contains("new line 13")), "{t:?}");
 
         let del_row = (0..collapsed.total).filter_map(|r| collapsed.row(r)).find(|r| r.text.contains("- old line")).expect("del row");
@@ -1768,14 +1893,14 @@ fix the wrap".into()) });
             lykos_client::DiffLine { kind: "add".into(), text: line },
             lykos_client::DiffLine { kind: "add".into(), text: "after".into() },
         ];
-        let diff = lykos_client::DiffData { path: "app.min.js".into(), lines };
+        let diff = lykos_client::DiffData { path: "app.min.js".into(), lines, ..Default::default() };
         let s = session(vec![Item::User("fix".into()), tool_with("edit", "app.min.js", ToolState::Ok, None, Some(diff))], SessionStatus::Idle);
         let cache = RefCell::new(Cache::default());
         let medium = Look { verbosity: Verbosity::Medium, ..Look::default() };
         let collapsed = layout(&cache, &s, medium, 80, 0, None);
         let t = text(&collapsed);
-        let body = t.iter().filter(|l| l.starts_with("+ ") || l.starts_with("  x")).count();
-        assert_eq!(body, DIFF_COLLAPSED_LINES - 1, "the hunk and nine rows of the long line: {t:?}");
+        let body = t.iter().filter(|l| l.starts_with("1 + ") || l.starts_with("    x")).count();
+        assert_eq!(body, DIFF_COLLAPSED_LINES, "ten rows of the long line: {t:?}");
         assert!(t.contains(&"… +2 lines".to_string()), "the long line and the one after it are hidden: {t:?}");
         let head = (0..collapsed.total).find_map(|r| collapsed.head_at(r)).expect("the diff expands");
         let open = layout(&cache, &s, medium, 80, 0, Some(&BTreeMap::from([(head, true)])));
@@ -1823,7 +1948,7 @@ fix the wrap".into()) });
         let high = Look { verbosity: Verbosity::High, ..Look::default() };
         let collapsed = layout(&cache, &s, high, 80, 0, None);
         let t = text(&collapsed);
-        assert_eq!(t, ["inspect", "→ Explored: 1 read", "→ read src/main.rs"], "read has no body by default: {t:?}");
+        assert_eq!(t, ["inspect", "→ Explored: 1 read · main.rs", "→ read src/main.rs"], "read has no body by default: {t:?}");
 
         let read_head = (0..collapsed.total).filter_map(|r| collapsed.head_at(r)).find(|(_, k)| *k != Kind::Exploration).expect("read with preview can be toggled");
         let expanded = layout(&cache, &s, high, 80, 0, Some(&BTreeMap::from([(read_head, true)])));
@@ -1841,7 +1966,7 @@ fix the wrap".into()) });
         let cache = RefCell::new(Cache::default());
         let medium = Look { verbosity: Verbosity::Medium, ..Look::default() };
         let t = text(&layout(&cache, &s, medium, 80, 0, None));
-        assert_eq!(t, ["go", "$ bash echo", "red    col"]);
+        assert_eq!(t, ["go", "$ echo", "red    col"]);
     }
 
     #[test]
@@ -1864,7 +1989,7 @@ fix the wrap".into()) });
         assert!(a.block(1).0.rows.len() <= 5, "10,000-line collapsed bash renders bounded rows, got {}", a.block(1).0.rows.len());
         assert!(a.block(2).0.rows.len() <= 5, "50,000-char single-line collapsed bash renders bounded rows, got {}", a.block(2).0.rows.len());
         let t1: Vec<&str> = a.block(1).0.rows.iter().map(|r| r.text.as_str()).collect();
-        assert_eq!(t1, ["$ bash huge", "… +9997 lines", "output line 9998", "output line 9999", "output line 10000"]);
+        assert_eq!(t1, ["$ huge", "… +9997 lines", "output line 9998", "output line 9999", "output line 10000"]);
         assert!(Rc::ptr_eq(a.block(1).0, b.block(1).0), "settled tool block with body is cached across frames");
     }
 
@@ -1881,7 +2006,7 @@ fix the wrap".into()) });
         let opened_act = BTreeMap::from([((1, Kind::Activity), true)]);
         let act_open = layout(&cache, &s, Look::default(), 60, 0, Some(&opened_act));
         let t = text(&act_open);
-        assert!(t.contains(&"$ bash cmd".to_string()) && t.contains(&"… +3 lines".to_string()) && t.contains(&"row 6".to_string()), "{t:?}");
+        assert!(t.contains(&"$ cmd".to_string()) && t.contains(&"… +3 lines".to_string()) && t.contains(&"row 6".to_string()), "{t:?}");
         let tool_head = (0..act_open.total).filter_map(|r| act_open.head_at(r)).find(|(_, k)| *k != Kind::Activity).expect("nested bash head");
         let both = BTreeMap::from([((1, Kind::Activity), true), (tool_head, true)]);
         let full = text(&layout(&cache, &s, Look::default(), 60, 0, Some(&both)));
@@ -1896,12 +2021,14 @@ fix the wrap".into()) });
                 lykos_client::DiffLine { kind: "add".into(), text: "pub fn a() {}".into() },
                 lykos_client::DiffLine { kind: "add".into(), text: "pub fn b() {}".into() },
             ],
+            ..Default::default()
         };
         let cm_err = Item::Tool {
             id: "cm".into(),
             name: "codemode".into(),
             summary: "script".into(),
             state: ToolState::Error,
+            note: None,
             preview: Some("script timed out".into()),
             diff: None,
             duration_ms: Some(1200),

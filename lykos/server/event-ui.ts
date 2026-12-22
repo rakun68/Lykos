@@ -6,8 +6,9 @@
 import type { ApprovalRequest } from "../gate/approval.js";
 import type { InteractiveSession } from "../session/interactive.js";
 import { effortLabel } from "../config/model-efforts.js";
-import { bindExtensionNotify, deriveHud, ownRunCostUsd, ownRunCostUsdForDate, previewResult, priorUnrecordedTodayCostUsd, toolSummary, type AgentUi, type AgentUiOptions, type StreamEvent } from "../surface/s0.js";
+import { bindExtensionNotify, deriveHud, ownRunCostUsd, ownRunCostUsdForDate, previewResult, priorUnrecordedTodayCostUsd, type AgentUi, type AgentUiOptions, type StreamEvent } from "../surface/s0.js";
 import { extractDiff, type ConversationView } from "../surface/renderers/conversation.js";
+import { toolNote, toolSummary } from "../surface/tool-line.js";
 import { renderJson } from "../surface/renderers/json.js";
 import type { EventData, SessionStatus, UsageData } from "./protocol.js";
 import { headTokens } from "../session/context-breakdown.js";
@@ -21,14 +22,16 @@ import { headOf, tailOf } from "../text-cut.js";
 const PREVIEW_MAX = 8 * 1024;
 const SHELL_TOOLS = new Set(["bash", "powershell", "shell"]);
 const RETRY_REASON_MAX = 48;
+/** The transcript's row holds more than the footer. */
+const RETRY_DETAIL_MAX = 300;
 
 /** Condenses a provider error into a single short phrase for the retry footer (LIVE-3). */
-export function shortRetryReason(raw: string | undefined): string {
+export function shortRetryReason(raw: string | undefined, max = RETRY_REASON_MAX): string {
   const firstLine = (raw ?? "").split(/\r?\n/, 1)[0] ?? "";
   const cleaned = firstLine.replace(/^(?:Error|APIError|ProviderError):\s*/i, "").replace(/\s+/g, " ").trim();
   if (cleaned.length === 0) return "provider error";
-  if (cleaned.length <= RETRY_REASON_MAX) return cleaned;
-  return `${headOf(cleaned, RETRY_REASON_MAX - 1).trimEnd()}…`;
+  if (cleaned.length <= max) return cleaned;
+  return `${headOf(cleaned, max - 1).trimEnd()}…`;
 }
 
 /** A long tool output as the TUI shows it: the tail for a shell command (its end says how it went), else the head. */
@@ -51,13 +54,14 @@ export function toolEndData(
   extra?: { parentId?: string; durationMs?: number },
 ): EventData {
   const diff = isError ? undefined : extractDiff(name, args, result);
-  const full = previewResult(result);
+  const { note, output: full } = toolNote(name, args, result, previewResult(result));
   const preview = full !== undefined && full.length > PREVIEW_MAX ? cutPreview(full, SHELL_TOOLS.has(name)) : full;
   return {
     type: "tool.end",
     toolId,
     name,
     ok: !isError,
+    ...(note !== undefined ? { note } : {}),
     ...(preview !== undefined ? { preview } : {}),
     ...(diff !== undefined ? { diff } : {}),
     ...(extra?.parentId !== undefined ? { parentId: extra.parentId } : {}),
@@ -268,6 +272,9 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
     writeSystem(text) {
       hooks.emit({ type: "system", text });
     },
+    writeError(text) {
+      hooks.emit({ type: "system", text, level: "error" });
+    },
     writeReport(command, text, context) {
       hooks.emit({ type: "report", command, text, ...(context !== undefined ? { context } : {}) });
     },
@@ -446,6 +453,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
               maxAttempts: typeof ev.maxAttempts === "number" ? ev.maxAttempts : 1,
               delayMs: typeof ev.delayMs === "number" && Number.isFinite(ev.delayMs) ? Math.max(0, Math.round(ev.delayMs)) : 0,
               reason: shortRetryReason(ev.errorMessage),
+              detail: shortRetryReason(ev.errorMessage, RETRY_DETAIL_MAX),
             });
             break;
           case "auto_retry_end":

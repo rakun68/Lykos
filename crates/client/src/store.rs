@@ -33,6 +33,8 @@ pub enum Item {
         name: String,
         summary: String,
         state: ToolState,
+        /// How it went in a few words (`exit 101`), once it ended.
+        note: Option<String>,
         preview: Option<String>,
         diff: Option<DiffData>,
         duration_ms: Option<u64>,
@@ -41,6 +43,10 @@ pub enum Item {
         tool_count: u32,
     },
     System(String),
+    /// A note that says something went wrong: a failed turn, a blocked prompt.
+    Error(String),
+    /// A run of provider retries: why the first failed, how many there were, and the most there may be.
+    Retry { reason: String, attempt: u64, max_attempts: u64 },
     /// A compaction: running until it ends, then the summary the model is sent in place of what it cut, or
     /// `failed` (cancelled, or the engine's error).
     Compaction { running: bool, summary: Option<String>, failed: Option<String> },
@@ -291,6 +297,7 @@ impl Session {
                     name: name.clone(),
                     summary: summary.clone(),
                     state: ToolState::Running,
+                    note: None,
                     preview: None,
                     diff: None,
                     duration_ms: None,
@@ -309,7 +316,7 @@ impl Session {
                     }
                 }
             }
-            EventData::ToolEnd { tool_id, ok, preview: p, diff: d, parent_id, duration_ms: dur, .. } => {
+            EventData::ToolEnd { tool_id, ok, note: n, preview: p, diff: d, parent_id, duration_ms: dur, .. } => {
                 if let Some(pid) = parent_id {
                     let child = self.items.iter_mut().enumerate().rev().find_map(|(i, it)| match it {
                         Item::Tool { id, children, .. } if id == pid => {
@@ -325,10 +332,11 @@ impl Session {
                     }
                 }
                 let found = self.items.iter_mut().enumerate().rev().find_map(|(i, it)| match it {
-                    Item::Tool { id, state, preview, diff, duration_ms, .. } if id == tool_id => Some((i, state, preview, diff, duration_ms)),
+                    Item::Tool { id, state, note, preview, diff, duration_ms, .. } if id == tool_id => Some((i, state, note, preview, diff, duration_ms)),
                     _ => None,
                 });
-                if let Some((i, state, preview, diff, duration_ms)) = found {
+                if let Some((i, state, note, preview, diff, duration_ms)) = found {
+                    *note = n.clone();
                     *state = if *ok { ToolState::Ok } else { ToolState::Error };
                     *duration_ms = *dur;
                     *preview = p.clone();
@@ -338,9 +346,9 @@ impl Session {
                     self.touched(i);
                 }
             }
-            EventData::System { text } => {
+            EventData::System { text, level } => {
                 self.close_stream();
-                self.items.push(Item::System(text.clone()));
+                self.items.push(if level.as_deref() == Some("error") { Item::Error(text.clone()) } else { Item::System(text.clone()) });
             }
             EventData::Compaction { phase, aborted, error, summary: s } => {
                 if phase == "queued" {
@@ -377,8 +385,21 @@ impl Session {
                     }
                 }
             }
-            EventData::Retry { phase, attempt, max_attempts, delay_ms, reason, .. } => {
+            EventData::Retry { phase, attempt, max_attempts, delay_ms, reason, detail, .. } => {
                 if phase == "start" {
+                    // Kept in the transcript, so a turn that took long says why: one row a run of retries.
+                    let at = self.items.len().checked_sub(1);
+                    match (at, self.items.last_mut()) {
+                        (Some(i), Some(Item::Retry { attempt: a, .. })) if *attempt > *a => {
+                            *a = *attempt;
+                            self.touched(i);
+                        }
+                        _ => {
+                            self.close_stream();
+                            let reason = detail.clone().or_else(|| reason.clone()).unwrap_or_default();
+                            self.items.push(Item::Retry { reason, attempt: *attempt, max_attempts: *max_attempts });
+                        }
+                    }
                     self.retry = Some(RetryInfo {
                         attempt: *attempt,
                         max_attempts: *max_attempts,

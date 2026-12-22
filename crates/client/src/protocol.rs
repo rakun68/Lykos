@@ -267,7 +267,7 @@ pub struct CommandInfo {
     /// As typed, with its slash.
     pub name: String,
     pub description: String,
-    /// "builtin", "skill", "extension" or "pi-extension".
+    /// "builtin", "skill", "extension" or "engine-extension".
     pub source: String,
 }
 
@@ -340,10 +340,16 @@ pub struct JobLog {
     pub size: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DiffData {
     pub path: String,
     pub lines: Vec<DiffLine>,
+    /// How many changed lines `lines` leaves out, added and removed: the server cuts a long one.
+    #[serde(default)]
+    pub more_added: usize,
+    #[serde(default)]
+    pub more_removed: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -406,6 +412,9 @@ pub enum EventData {
         tool_id: String,
         name: String,
         ok: bool,
+        /// How it went in a few words, shown after the call: `exit 101`, `14 matches`.
+        #[serde(default)]
+        note: Option<String>,
         #[serde(default)]
         preview: Option<String>,
         #[serde(default)]
@@ -424,7 +433,12 @@ pub enum EventData {
     #[serde(rename = "transcript.replayed")]
     TranscriptReplayed,
     #[serde(rename = "system")]
-    System { text: String },
+    System {
+        text: String,
+        /// `error` when it says something went wrong; none for a plain note.
+        #[serde(default)]
+        level: Option<String>,
+    },
     /// A compaction was queued for turn end (`phase` "queued"), dropped from that queue ("dequeued"), began
     /// ("start") or ended ("end"); an end carries the summary the model is sent in place of what it cut, or why it
     /// has none.
@@ -450,6 +464,9 @@ pub enum EventData {
         delay_ms: u64,
         #[serde(default)]
         reason: Option<String>,
+        /// The provider's error in full, where `reason` is cut for the footer.
+        #[serde(default)]
+        detail: Option<String>,
         #[serde(default)]
         success: Option<bool>,
         #[serde(default)]

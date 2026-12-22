@@ -5,13 +5,14 @@
 //! the old TUI: `y`, `a`, `f` or `n` for an approval, an option's number or typed text for a question, and nothing
 //! for the question's stated assumption.
 use std::rc::Rc;
+use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use lykos_client::RequestData;
 use lykos_term::{Buffer, Cell, Style};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{Action, App};
+use crate::app::{Action, App, TYPING_GRACE};
 use crate::diff;
 use crate::theme::{self, c};
 use crate::wrap::wrap;
@@ -66,7 +67,28 @@ impl App {
         }
         self.req = Ui::default();
         let Some(session) = self.session.clone() else { return Vec::new() };
+        self.take_request(&session, &r.request_id);
         vec![Action::Answer { session, request_id: r.request_id.clone(), answer }]
+    }
+
+    /// Whether a key belongs to the sentence being typed when a request came, not to the request: a `y` or an Enter meant
+    /// for the prompt must not approve anything. Letters go on into the prompt until the typing pauses.
+    pub(crate) fn typing_grace(&mut self, key: &KeyEvent, now: Instant) -> bool {
+        let Some(at) = self.grace else { return false };
+        if self.request().is_none() || now.saturating_duration_since(at) >= TYPING_GRACE {
+            self.grace = None;
+            return false;
+        }
+        if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) {
+            return false;
+        }
+        self.grace = Some(now);
+        match key.code {
+            KeyCode::Char(ch) => self.editor.insert_char(ch),
+            KeyCode::Backspace => self.editor.backspace(),
+            _ => {}
+        }
+        true
     }
 
     /// A key while a request waits. `None` passes it on: a key with ctrl or alt (the palette, the tabs), and, while an
@@ -165,7 +187,7 @@ impl App {
         }
     }
 
-    fn leave_editing(&mut self) {
+    pub(crate) fn leave_editing(&mut self) {
         self.req.editing = false;
         if let Some(draft) = self.req.draft.take() {
             self.editor.set(&draft);

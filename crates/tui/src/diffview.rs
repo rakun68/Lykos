@@ -708,7 +708,7 @@ mod tests {
         app.on_event(&ev(1, lykos_client::EventData::SessionStatus { session: summary }));
         app.on_event(&ev(2, lykos_client::EventData::MessageUser { text: "go".into(), prompt_id: None }));
         app.on_event(&ev(3, lykos_client::EventData::ToolStart { tool_id: "t1".into(), name: "edit".into(), summary: "b.rs".into(), args: serde_json::Value::Null, parent_id: None }));
-        app.on_event(&ev(4, lykos_client::EventData::ToolEnd { tool_id: "t1".into(), name: "edit".into(), ok: true, preview: None, diff: Some(lykos_client::DiffData { path: "C:\\w\\src\\b.rs".into(), lines: Vec::new() }), parent_id: None, duration_ms: None }));
+        app.on_event(&ev(4, lykos_client::EventData::ToolEnd { note: None, tool_id: "t1".into(), name: "edit".into(), ok: true, preview: None, diff: Some(lykos_client::DiffData { path: "C:\\w\\src\\b.rs".into(), lines: Vec::new(), ..Default::default() }), parent_id: None, duration_ms: None }));
         app.open_diff();
         for _ in 0..3 {
             press(&mut app, KeyCode::Char('d'));

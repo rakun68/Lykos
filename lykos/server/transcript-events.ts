@@ -6,7 +6,7 @@ import type { TranscriptRecord } from "../session/replay.js";
 import { activeBranch, lastAnsweredModel } from "../session/active-branch.js";
 import { INTERRUPTED_OUTCOME, interruptedToolCalls, resumedSettings } from "../session/replay.js";
 import { readSessionMeta, readTranscript, readTranscriptYielding, transcriptFilePath } from "../session/transcript.js";
-import { toolSummary } from "../surface/s0.js";
+import { toolSummary } from "../surface/tool-line.js";
 import { toolEndData } from "./event-ui.js";
 import type { EventData } from "./protocol.js";
 
@@ -202,7 +202,7 @@ ${r.summary}` });
         }
         return;
       case "error":
-        this.emit({ type: "system", text: `error: ${r.message}` });
+        this.emit({ type: "system", text: `error: ${r.message}`, level: "error" });
         return;
       default:
         return;

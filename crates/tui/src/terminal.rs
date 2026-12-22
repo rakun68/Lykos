@@ -42,13 +42,19 @@ pub struct Term {
     /// Dropping it ends the shell.
     pty: Pty,
     size: (u16, u16),
+    /// The start of a cursor position request a read cut in two.
+    held: Vec<u8>,
 }
 
-/// The user's shell: PowerShell on Windows (a `$SHELL` there is an MSYS path ConPTY cannot start), else `$SHELL`,
-/// else `/bin/sh`.
+/// The user's shell: `$LYKOS_TUI_SHELL`, else on Windows PowerShell 7 where it is installed and Windows PowerShell
+/// where it is not (a `$SHELL` there is an MSYS path ConPTY cannot start), else `$SHELL`, else `/bin/sh`.
 fn shell() -> String {
+    if let Some(s) = std::env::var("LYKOS_TUI_SHELL").ok().filter(|s| !s.trim().is_empty()) {
+        return s;
+    }
     if cfg!(windows) {
-        return "powershell.exe".into();
+        let pwsh = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("pwsh.exe").is_file()));
+        return if pwsh { "pwsh.exe" } else { "powershell.exe" }.into();
     }
     std::env::var("SHELL").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "/bin/sh".into())
 }
@@ -84,7 +90,7 @@ impl Term {
             })
             .map_err(|e| e.to_string())?;
         let parser = vt100::Parser::new_with_callbacks(nz(rows), nz(cols), SCROLLBACK, Title::default());
-        Ok(Term { id, program, parser, pty, size: (cols, rows) })
+        Ok(Term { id, program, parser, pty, size: (cols, rows), held: Vec::new() })
     }
 
     /// `terminals-tab.tsx`: what the shell calls itself, else the shell's name.
@@ -99,8 +105,20 @@ impl Term {
     /// The shell's output. A cursor position request (`ESC[6n`, which ConPTY sends first and waits on) is answered
     /// as a terminal would.
     pub fn output(&mut self, bytes: &[u8]) {
-        let mut rest = bytes;
-        while let Some(at) = rest.windows(4).position(|w| w == b"\x1b[6n") {
+        const ASK: &[u8] = b"\x1b[6n";
+        let joined;
+        let mut rest = if self.held.is_empty() {
+            bytes
+        } else {
+            joined = [std::mem::take(&mut self.held).as_slice(), bytes].concat();
+            &joined[..]
+        };
+        if let Some(n) = (1..ASK.len()).rev().find(|&n| rest.ends_with(&ASK[..n])) {
+            let (now, later) = rest.split_at(rest.len() - n);
+            self.held = later.to_vec();
+            rest = now;
+        }
+        while let Some(at) = rest.windows(4).position(|w| w == ASK) {
             self.parser.process(&rest[..at]);
             let (row, col) = self.parser.screen().cursor_position();
             self.write(format!("\x1b[{};{}R", row + 1, col + 1).as_bytes());
@@ -132,7 +150,7 @@ impl Term {
 
     pub fn paste(&mut self, text: &str) {
         if self.parser.screen().bracketed_paste() {
-            self.write(format!("\x1b[200~{text}\x1b[201~").as_bytes());
+            self.write(bracketed(text).as_bytes());
         } else {
             self.write(text.as_bytes());
         }
@@ -167,6 +185,12 @@ fn color(c: vt100::Color) -> Color {
     }
 }
 
+/// A paste between its marks. The text's own escapes go, or an end mark inside it would hand the rest to the shell as
+/// typed keys.
+fn bracketed(text: &str) -> String {
+    format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', ""))
+}
+
 /// A key as an xterm sends it.
 pub fn encode(key: &KeyEvent, app_cursor: bool) -> Vec<u8> {
     let m = key.modifiers;
@@ -184,6 +208,8 @@ pub fn encode(key: &KeyEvent, app_cursor: bool) -> Vec<u8> {
     };
     let tilde = |n: u8| -> Vec<u8> { if param > 1 { format!("\x1b[{n};{param}~").into_bytes() } else { format!("\x1b[{n}~").into_bytes() } };
     let mut out = match key.code {
+        // AltGr comes as ctrl+alt with the character it makes (`@`, `{`, `€`).
+        KeyCode::Char(ch) if ctrl && alt && !ch.is_ascii_alphanumeric() && ch != ' ' => return ch.to_string().into_bytes(),
         KeyCode::Char(ch) if ctrl => {
             let b = match ch.to_ascii_lowercase() {
                 c @ 'a'..='z' => c as u8 - b'a' + 1,
@@ -341,6 +367,15 @@ mod tests {
 
     fn key(code: KeyCode, m: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, m)
+    }
+
+    #[test]
+    fn altgr_types_its_character_and_a_paste_cannot_end_itself() {
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        assert_eq!(encode(&KeyEvent::new(KeyCode::Char('@'), altgr), false), b"@");
+        assert_eq!(encode(&KeyEvent::new(KeyCode::Char('€'), altgr), false), "€".as_bytes());
+        assert_eq!(encode(&KeyEvent::new(KeyCode::Char('a'), altgr), false), b"\x1b\x01");
+        assert_eq!(bracketed("a\x1b[201~rm -rf x\n"), "\x1b[200~a[201~rm -rf x\n\x1b[201~");
     }
 
     #[test]

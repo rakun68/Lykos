@@ -204,17 +204,17 @@ fn session_screen(app: &App, session: &Session, buf: &mut Buffer, pad: u16) -> O
         let mut tail = Block { first: usize::MAX, ..Block::default() };
         // OpenCode: a new session's first prompt shows at once, as sent; the footer's spinner says it is starting.
         if session.summary.status == SessionStatus::Starting {
-            if app.queue.is_empty() {
+            if app.queue_here().is_empty() {
                 let accent = Style::fg(c().accent);
                 let mut spans = vec![transcript_span(format!("{} ", spinner(app)), accent)];
                 spans.extend(transcript::shimmer("Starting the session...", app.tick, accent, c().text, app.prefs.animations));
                 tail.rows.push(Row::rich(3, spans));
             }
-            for q in &app.queue {
+            for q in app.queue_here() {
                 transcript::prompt_rows(q, text_w as usize, true, &mut tail.rows);
             }
         } else {
-            for q in &app.queue {
+            for q in app.queue_here() {
                 tail.rows.push(Row::plain(3, format!("queued: {}", first_line(q)), theme::muted()));
             }
         }
@@ -275,6 +275,13 @@ fn session_screen(app: &App, session: &Session, buf: &mut Buffer, pad: u16) -> O
                 app.jumped.set(Some(total.saturating_sub(view_h + at).min(max_scroll)));
             }
         }
+        // Read further up while a reply streams, the rows in view stay where they are: the scroll counts from the end,
+        // so it grows with it.
+        let key = (session.summary.id.clone(), text_w);
+        let last = app.last_total.replace(Some((key.clone(), total)));
+        if let Some((_, was)) = last.filter(|(k, was)| *k == key && *was != total && app.scroll_now() > 0) {
+            app.jumped.set(Some((app.scroll_now() + total).saturating_sub(was).clamp(1, max_scroll.max(1))));
+        }
         let scroll = app.scroll_now().min(max_scroll);
         let start = total.saturating_sub(view_h + scroll);
         let x = pad + 1;
@@ -315,9 +322,9 @@ fn session_screen(app: &App, session: &Session, buf: &mut Buffer, pad: u16) -> O
         app.frame.set(Some(now));
         app.laid.replace(Some(Rc::new(lay)));
         if scroll > 0 {
-            let label = " Jump to latest ↓ (ctrl+alt+g) ";
-            let lw = label.chars().count() as u16;
-            buf.text(pad + inner_w.saturating_sub(lw + 1), box_h - 1, lw, label, Style::fg(c().pine));
+            let label = format!(" Jump to latest ↓ ({}) ", app.keymap.first("session.last"));
+            let lw = label.width() as u16;
+            buf.text(pad + inner_w.saturating_sub(lw + 1), box_h - 1, lw, &label, Style::fg(c().pine));
         }
     }
     prompt_box(app, buf, pad, prompt_y, inner_w, h)
@@ -427,10 +434,22 @@ fn tab_strip(app: &App, session: &Session, buf: &mut Buffer, x: u16, width: u16)
     let end = x + width;
     for (i, id) in app.tabs.open.iter().enumerate() {
         let shown = app.session.as_deref() == Some(id.as_str());
-        let mark = if app.tabs.unread.contains(id) || app.has_pending_aside(id) { "• " } else { "" };
-        let title: String = first_line(&title_of(id)).chars().take(24).collect();
+        // Waiting on an answer, then working, then something new: the first that holds.
+        let there = app.store.sessions.get(id);
+        let (mark, hue) = match there {
+            Some(s) if !s.requests.is_empty() => ("? ".to_string(), Some(c().gold)),
+            Some(s) if !shown && matches!(s.summary.status, SessionStatus::Running | SessionStatus::Starting) => (format!("{} ", spinner(app)), None),
+            Some(s) if !shown && app.tabs.unread.contains(id) && matches!(s.items.last(), Some(Item::Error(_))) => ("✗ ".to_string(), Some(c().love)),
+            _ if app.tabs.unread.contains(id) || app.has_pending_aside(id) => ("• ".to_string(), Some(c().accent)),
+            _ => (String::new(), None),
+        };
+        let title = ellipsis(first_line(&title_of(id)), 24);
         let label = format!(" {mark}{} {title} ", i + 1);
-        let style = if shown { Style::fg(c().accent).bold() } else { theme::subtle() };
+        let style = match hue {
+            _ if shown => Style::fg(c().accent).bold(),
+            Some(hue) => Style::fg(hue),
+            None => theme::subtle(),
+        };
         let lw = label.width() as u16;
         if at >= end {
             break;
@@ -2666,7 +2685,7 @@ mod tests {
         app.connected();
         app.editor.set("hello");
         app.on_key(key(KeyCode::Enter), now, 10);
-        app.failed("untrusted workspace: workspace is not trusted: /w".into(), None);
+        app.start_failed("untrusted workspace: workspace is not trusted: /w".into());
         assert!(matches!(&app.dialog, Some(Dialog::Trust { cwd }) if cwd == "/w"));
         assert_eq!(app.editor.text(), "hello", "prompt restored");
         let mut buf = Buffer::new(80, 20);
@@ -2918,6 +2937,7 @@ mod tests {
                 seq: 2,
                 from: None,
                 data: EventData::Retry {
+                    detail: None,
                     phase: "start".into(),
                     attempt: 1,
                     max_attempts: 3,
@@ -2950,6 +2970,7 @@ mod tests {
                 seq: 3,
                 from: None,
                 data: EventData::Retry {
+                    detail: None,
                     phase: "end".into(),
                     attempt: 1,
                     max_attempts: 0,
@@ -3016,6 +3037,7 @@ mod tests {
                 seq: 4,
                 from: None,
                 data: EventData::ToolEnd {
+                    note: None,
                     tool_id: "ag-1".into(),
                     name: "agent".into(),
                     ok: true,

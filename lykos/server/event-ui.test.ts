@@ -509,7 +509,7 @@ describe("the status line during a run", () => {
 
     const retries = events.filter((e) => (e as { type: string }).type === "retry");
     assert.deepEqual(retries, [
-      { type: "retry", phase: "start", attempt: 1, maxAttempts: 3, delayMs: 5000, reason: "429 rate limit exceeded" },
+      { type: "retry", phase: "start", attempt: 1, maxAttempts: 3, delayMs: 5000, reason: "429 rate limit exceeded", detail: "429 rate limit exceeded" },
       { type: "retry", phase: "end", attempt: 1, success: true },
     ]);
   });

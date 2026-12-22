@@ -609,6 +609,11 @@ export async function runInteractiveLoop(opts: RunInteractiveLoopOpts): Promise<
     else stderrWrite(text.endsWith("\n") ? text : `${text}\n`);
   };
 
+  const chromeError = (text: string) => {
+    if (ui?.writeError) ui.writeError(text);
+    else chrome(text);
+  };
+
   let turnRunning = false;
   let compacting = false;
   let compactionAborted = false;
@@ -1518,7 +1523,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
       sessionSpentUsd,
     });
     if (verdict.tripped) {
-      chrome(`lykos: blocked — ${verdict.reason}`);
+      chromeError(`lykos: blocked — ${verdict.reason}`);
       if (shellNotice !== undefined) opts.shellNotes?.restore(shellNotice);
       if (specialistNotice !== undefined) heldNotices.specialist = specialistNotice;
       if (modeNotice !== undefined) heldNotices.mode = modeNotice;
@@ -1527,13 +1532,13 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     }
     const inline = turnOpts?.automatic === true ? [] : (lineSource.takeImages?.() ?? []);
     const attached = turnOpts?.automatic === true || opts.attachImages === undefined ? undefined : await opts.attachImages(rawText, inline);
-    for (const problem of attached?.problems ?? []) chrome(`lykos: ${problem}`);
+    for (const problem of attached?.problems ?? []) chromeError(`lykos: ${problem}`);
     if (attached?.refused !== undefined) {
       if (shellNotice !== undefined) opts.shellNotes?.restore(shellNotice);
       if (specialistNotice !== undefined) heldNotices.specialist = specialistNotice;
       if (modeNotice !== undefined) heldNotices.mode = modeNotice;
       if (outputStyleNotice !== undefined) heldNotices.outputStyle = outputStyleNotice;
-      chrome(`lykos: ${attached.refused}`);
+      chromeError(`lykos: ${attached.refused}`);
       return false;
     }
     delete heldNotices.specialist;
@@ -1590,7 +1595,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
       if (m.stopReason !== "error" || m === reportedFailure) return;
       reportedFailure = m;
       const message = m.errorMessage ?? "the model call failed";
-      chrome(`error: ${message}`);
+      chromeError(`error: ${message}`);
       opts.recorder?.error?.(message);
       return;
     }
@@ -1776,9 +1781,9 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         // A clipboard image pasted with a steer goes with it, as with a prompt.
         const inline = lineSource.takeImages?.() ?? [];
         const attached = inline.length > 0 && opts.attachImages !== undefined ? await opts.attachImages(steerText, inline) : undefined;
-        for (const problem of attached?.problems ?? []) chrome(`lykos: ${problem}`);
+        for (const problem of attached?.problems ?? []) chromeError(`lykos: ${problem}`);
         if (attached?.refused !== undefined) {
-          chrome(`lykos: ${attached.refused}`);
+          chromeError(`lykos: ${attached.refused}`);
           continue;
         }
         ui?.writeUser(steerText);

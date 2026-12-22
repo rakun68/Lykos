@@ -61,6 +61,10 @@ enum Msg {
     Started(String),
     /// A request failed; for a prompt, its text, to put back.
     Failed(String, Option<(String, Vec<editor::PastedImage>)>),
+    /// The session under way could not start.
+    StartFailed(String),
+    /// An answer did not reach its session: the request's id, and why.
+    AnswerFailed(String, String),
     /// A compaction's cancel failed, for that session.
     CancelFailed(String, String),
     Files(String, Vec<String>),
@@ -73,7 +77,7 @@ enum Msg {
     /// `config.keybinds`' answer.
     Keybinds(Result<Value, String>),
     /// `session.options`' answer.
-    Options(Result<SessionOptions, String>),
+    Options(String, Result<SessionOptions, String>),
     /// An `Action::Call`'s answer.
     Reply(Then, Result<Value, String>),
     /// A terminal's output, or `None` once its shell exited (P5 #48).
@@ -95,17 +99,19 @@ struct Args {
     trust: bool,
     mini: bool,
     session: Option<String>,
+    prompt: Option<String>,
 }
 
-const HELP: &str = "lykos-tui [--cwd DIR] [--model PROVIDER/MODEL] [--trust-workspace] [--mini] [-s ID]\n\
+const HELP: &str = "lykos-tui [--cwd DIR] [--model PROVIDER/MODEL] [--trust-workspace] [--mini] [-s ID] [--prompt TEXT]\n\
   --cwd DIR            the workspace (default: the current directory)\n\
   --model M            the model for new sessions (default: the config's)\n\
   --trust-workspace    start sessions in a workspace not yet trusted\n\
   --mini               no full screen: the transcript goes into the terminal's scrollback\n\
-  -s, --session ID     resume the ledger session ID\n";
+  -s, --session ID     resume the ledger session ID\n\
+  --prompt TEXT        send TEXT as the first prompt\n";
 
 fn args() -> Result<Args, String> {
-    let mut out = Args { cwd: String::new(), model: None, trust: false, mini: false, session: None };
+    let mut out = Args { cwd: String::new(), model: None, trust: false, mini: false, session: None, prompt: None };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -114,6 +120,7 @@ fn args() -> Result<Args, String> {
             "--trust-workspace" => out.trust = true,
             "--mini" => out.mini = true,
             "-s" | "--session" => out.session = Some(it.next().ok_or("--session needs a session id")?),
+            "--prompt" => out.prompt = Some(it.next().ok_or("--prompt needs a text")?),
             "-h" | "--help" => return Err(HELP.into()),
             "-V" | "--version" => return Err(format!("lykos-tui {}\n", env!("CARGO_PKG_VERSION"))),
             other => return Err(format!("unknown argument: {other}\n{HELP}")),
@@ -162,6 +169,9 @@ fn run(args: Args) -> io::Result<()> {
         app.on_config(Ok(v));
     }
     app.resume = args.session.clone();
+    if let Some(p) = args.prompt.clone().filter(|p| !p.trim().is_empty()) {
+        app.queue_first(p);
+    }
     app.history = history::History::load(Some(PathBuf::from(&args.cwd).join(".lykos").join("history.json")));
     app.stash = stash::Stash::load(state_dir().map(|d| d.join("prompt-stash.jsonl")));
     app.prefs = prefs::Prefs::load(state_dir().map(|d| d.join("state.json")));
@@ -260,6 +270,7 @@ fn run(args: Args) -> io::Result<()> {
         for msg in first.into_iter().chain(std::iter::from_fn(|| rx.try_recv().ok())) {
             if let Msg::Input(TermEvent::Resize(w, h)) = msg {
                 term.resize(w, h);
+                app.input_cols = view::input_cols(&app, w);
                 dirty = true;
                 continue;
             }
@@ -383,9 +394,12 @@ fn run(args: Args) -> io::Result<()> {
     if mini.is_some() {
         frame(&mut term, &app, &mut mini)?;
         term.leave()?;
-        exit_splash(&mut term, &app);
     }
     drop(guard);
+    if let Some(line) = resume_line(&app) {
+        print!("{line}");
+        let _ = io::stdout().flush();
+    }
     if let Some(note) = app.exit_running_notice() {
         let _ = writeln!(io::stderr(), "{note}");
     }
@@ -422,14 +436,12 @@ fn entry_splash(term: &mut Terminal<io::Stdout>, cwd: &str) {
     term.print_above(&rows);
 }
 
-/// `mini/splash.ts` `buildExit`: the session's title and the command that continues it.
-fn exit_splash(term: &mut Terminal<io::Stdout>, app: &App) {
-    let Some(s) = app.current() else { return };
-    let Some(id) = &s.summary.ledger_session_id else { return };
-    let title = s.summary.title.clone().unwrap_or_else(|| "New session".into());
-    let w = term.writer();
-    let _ = write!(w, "\r\n  Session  \x1b[1m{title}\x1b[0m\r\n  Continue \x1b[1mlykos-tui --mini -s {id}\x1b[0m\r\n");
-    let _ = w.flush();
+/// `mini/splash.ts` `buildExit`, in both modes: the session's title and the command that continues it.
+fn resume_line(app: &App) -> Option<String> {
+    let s = app.current()?;
+    let id = s.summary.ledger_session_id.as_ref().filter(|_| !s.items.is_empty())?;
+    let title: String = s.summary.title.as_deref().unwrap_or("New session").chars().filter(|c| !c.is_control()).collect();
+    Some(format!("\r\n  Session  \x1b[1m{title}\x1b[0m\r\n  Continue \x1b[1mlykos resume {id}\x1b[0m\r\n"))
 }
 
 fn handle(app: &mut App, msg: Msg, height: usize) -> (bool, Vec<Action>) {
@@ -479,6 +491,14 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> (bool, Vec<Action>) {
             app.failed(m, prompt);
             (true, Vec::new())
         }
+        Msg::StartFailed(m) => {
+            app.start_failed(m);
+            (true, Vec::new())
+        }
+        Msg::AnswerFailed(request, m) => {
+            app.answer_failed(&request, m);
+            (true, Vec::new())
+        }
         Msg::CancelFailed(session, m) => {
             app.cancel_failed(&session, m);
             (true, Vec::new())
@@ -504,7 +524,9 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> (bool, Vec<Action>) {
             app.on_config(result);
             (true, Vec::new())
         }
-        Msg::Options(result) => {
+        // The lists of a tab left since are not the shown one's.
+        Msg::Options(session, _) if app.session.as_ref() != Some(&session) => (false, Vec::new()),
+        Msg::Options(_, result) => {
             if let Err(e) = &result {
                 if e.contains("timed out") {
                     app.toast(app::ToastKind::Error, e.clone());
@@ -621,6 +643,11 @@ fn open_url(url: &str) {
 }
 
 fn copy(term: &mut Terminal<io::Stdout>, text: &str) {
+    // Windows' own console drops OSC 52, so a local TUI sets the clipboard itself; over SSH only the terminal can.
+    #[cfg(windows)]
+    if std::env::var_os("SSH_CONNECTION").is_none() && paste::set_clipboard(text) {
+        return;
+    }
     let w = term.writer();
     let _ = write!(w, "\x1b]52;c;{}\x07", base64(text.as_bytes()));
     let _ = w.flush();
@@ -769,6 +796,7 @@ fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>, cancel: Arc
         if let Err(e) = res {
             let msg = match &action {
                 Action::CancelCompaction { session } => Msg::CancelFailed(session.clone(), e.to_string()),
+                Action::Answer { request_id, .. } => Msg::AnswerFailed(request_id.clone(), e.to_string()),
                 _ => Msg::Failed(e.to_string(), None),
             };
             if tx.send(msg).is_err() {
@@ -781,6 +809,7 @@ fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>, cancel: Arc
 /// The request thread: connects (starting a server when none runs), follows events, then sends each action.
 fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg>, cancel: Arc<AtomicBool>) {
     let timeout = opts.request_timeout;
+    let apart = opts.clone();
     let mut client = match Client::connect(opts) {
         Ok(c) => c,
         Err(e) => {
@@ -798,6 +827,15 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
     let keybinds = client.request_with("config.keybinds", json!({ "cwd": args.cwd }), timeout, Some(&cancel)).map_err(|e| e.to_string());
     let _ = tx.send(Msg::Keybinds(keybinds));
     let mut trust = args.trust;
+    // A call with no time limit (a session starting, a worktree made, an export) goes on a connection of its own: the
+    // prompts and lists of every other tab must not wait behind it.
+    let slow = |method: &'static str, params: Value, answer: Box<dyn FnOnce(Result<Value, String>) -> Msg + Send>| {
+        let (opts, tx, cancel) = (apart.clone(), tx.clone(), cancel.clone());
+        let _ = thread::Builder::new().name("lykos-slow".into()).spawn(move || {
+            let result = Client::connect(opts).and_then(|mut c| c.request_with(method, params, timeout, Some(&cancel))).map_err(|e| e.to_string());
+            let _ = tx.send(answer(result));
+        });
+    };
     for action in actions {
         let reply = match &action {
             Action::Start { model } => {
@@ -808,7 +846,11 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
                 if trust {
                     p["trust"] = Value::Bool(true);
                 }
-                client.request_with("session.start", p, timeout, Some(&cancel)).map(|v| Msg::Started(v["id"].as_str().unwrap_or_default().to_string()))
+                slow("session.start", p, Box::new(|r| match r {
+                    Ok(v) => Msg::Started(v["id"].as_str().unwrap_or_default().to_string()),
+                    Err(e) => Msg::StartFailed(e),
+                }));
+                continue;
             }
             Action::Prompt { session, text, images } => {
                 let mut params = json!({ "session": session, "text": text });
@@ -826,13 +868,24 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
                 Err(e) => Msg::CancelFailed(session.clone(), e.to_string()),
             }),
             Action::Answer { session, request_id, answer } => client.request_with("session.answer", json!({ "session": session, "requestId": request_id, "answer": answer }), timeout, Some(&cancel)).map(|_| Msg::Connected),
+            Action::Options { session, wake: true } => {
+                let id = session.clone();
+                slow("session.options", json!({ "session": session, "wake": true }), Box::new(|r| Msg::Options(id, r.and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())))));
+                continue;
+            }
             Action::Options { session, wake } => Ok(Msg::Options(
+                session.clone(),
                 client.request_with("session.options", json!({ "session": session, "wake": wake }), timeout, Some(&cancel)).map_err(|e| e.to_string()).and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())),
             )),
             Action::Call { method, params, then } => {
                 let mut params = params.clone();
                 if *method == "session.start" && trust {
                     params["trust"] = Value::Bool(true);
+                }
+                if lykos_client::unbounded(method, &params) {
+                    let then = then.clone();
+                    slow(method, params, Box::new(|r| Msg::Reply(then, r)));
+                    continue;
                 }
                 let res = client.request_with(method, params, timeout, Some(&cancel)).map_err(|e| e.to_string());
                 if *method == "workspace.trust" && res.is_ok() {
