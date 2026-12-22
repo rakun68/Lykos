@@ -41,6 +41,7 @@
 
 import {
   TranscriptWriter,
+  transcriptDir,
   writeSessionMeta,
   type CaptureMode,
   type RecoveryEvent,
@@ -211,7 +212,7 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
     if (plan.firstTurn !== undefined) this.nextTurn = plan.firstTurn;
     for (const { ts_utc, turn_index: _turnIndex, ...event } of plan.fork?.records ?? []) {
       if (event.kind === "usage" || event.kind === "outcome") continue;
-      this.writer.append(event as TranscriptEventInput, new Date(ts_utc));
+      this.writer.copyFrom(transcriptDir(this.ledgerPath, plan.fromSessionId), event as TranscriptEventInput, new Date(ts_utc));
     }
     this.resumeMarker({
       from: plan.fromSessionId,

@@ -29,7 +29,7 @@
 // that directly. Documented here rather than silently relabelling it.
 
 import type { ContainmentRecord } from "../containment/containment.js";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { gunzip, gunzipSync } from "node:zlib";
 import { readFile } from "node:fs/promises";
@@ -645,6 +645,33 @@ export class TranscriptWriter {
       ...rest,
       result: { truncated: true, bytes, artifact: `artifacts/${fileName}` },
     };
+  }
+
+  /**
+   * T266: a record copied from the session whose folder is `from`, at the time it was first written. A spilled call
+   * points at a file in that folder: the file is copied under a number of its own, so the pointer stays true here.
+   * One that cannot be copied keeps no name, because the parent's name is another call's here.
+   */
+  copyFrom(from: string, event: TranscriptEventInput, ts: Date): void {
+    this.append(event.kind === "tool_call" ? { ...event, result: this.copySpilled(from, event.result) } : event, ts);
+  }
+
+  private copySpilled(from: string, result: unknown): unknown {
+    if (result === null || typeof result !== "object") return result;
+    const spill = result as { truncated?: unknown; artifact?: unknown };
+    if (spill.truncated !== true || typeof spill.artifact !== "string") return result;
+    const name = /^artifacts\/\d+-([\w-]+\.json)$/.exec(spill.artifact)?.[1];
+    if (name === undefined) return result;
+    const fileName = `${String(this.artifactSeq + 1).padStart(4, "0")}-${name}`;
+    try {
+      mkdirSync(this.artifactsDir, { recursive: true });
+      copyFileSync(join(from, spill.artifact), join(this.artifactsDir, fileName));
+      this.artifactBytesTotal += statSync(join(this.artifactsDir, fileName)).size;
+    } catch {
+      return { ...spill, artifact: "artifacts/not-copied.json" };
+    }
+    this.artifactSeq += 1;
+    return { ...spill, artifact: `artifacts/${fileName}` };
   }
 
   /** T111.1: bytes this session spilled to `artifacts/`. 0 means nothing was ever oversized. */

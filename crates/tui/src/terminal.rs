@@ -152,7 +152,7 @@ impl Term {
         if self.parser.screen().bracketed_paste() {
             self.write(bracketed(text).as_bytes());
         } else {
-            self.write(text.as_bytes());
+            self.write(unbracketed(text).as_bytes());
         }
     }
 
@@ -183,6 +183,12 @@ fn color(c: vt100::Color) -> Color {
         vt100::Color::Idx(i) => Color::Indexed(i),
         vt100::Color::Rgb(r, g, b) => Color::Rgb(r, g, b),
     }
+}
+
+/// A paste as keys: each line ends in the Enter key's `\r`, as terminals send it. PowerShell 5.1 reads `\n` as
+/// Ctrl+Enter, which opens a line above, and so turned the lines around.
+fn unbracketed(text: &str) -> String {
+    text.replace("\r\n", "\r").replace('\n', "\r")
 }
 
 /// A paste between its marks. The text's own escapes go, or an end mark inside it would hand the rest to the shell as
@@ -376,6 +382,11 @@ mod tests {
         assert_eq!(encode(&KeyEvent::new(KeyCode::Char('€'), altgr), false), "€".as_bytes());
         assert_eq!(encode(&KeyEvent::new(KeyCode::Char('a'), altgr), false), b"\x1b\x01");
         assert_eq!(bracketed("a\x1b[201~rm -rf x\n"), "\x1b[200~a[201~rm -rf x\n\x1b[201~");
+    }
+
+    #[test]
+    fn a_plain_paste_ends_its_lines_as_enter_does() {
+        assert_eq!(unbracketed("echo one\r\necho two\necho three"), "echo one\recho two\recho three");
     }
 
     #[test]

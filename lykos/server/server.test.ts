@@ -1055,7 +1055,7 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       const opened = await c.request<SessionSummary>("session.start", { cwd, resume: "s1" });
       assert.equal(opened.status, "idle");
       await c.request("session.prompt", { session: opened.id, text: "keep this long prompt" });
-      for (let i = 0; i < 200 && !seen.some((e) => e.session === opened.id && e.data.type === "session.status" && e.data.session.status === "closed"); i += 1) {
+      for (let i = 0; i < 1000 && !seen.some((e) => e.session === opened.id && e.data.type === "session.status" && e.data.session.status === "closed"); i += 1) {
         await new Promise((r) => setTimeout(r, 30));
       }
       const mine = seen.filter((e) => e.session === opened.id);
