@@ -476,7 +476,7 @@ export function createSealTestCommandAllowance(
     }
 
     const testGlobs = config.seal.test_globs ?? DEFAULT_TEST_GLOBS;
-    const seals = cachedSeals.filter((s) => !s.untrustedKey && !s.invalidSignature && !s.missingAtHead);
+    const seals = cachedSeals.filter((s) => s.unresolvedBase === undefined && !s.untrustedKey && !s.invalidSignature && !s.missingAtHead);
 
     const templates: string[] = [];
     if (seals.length > 0) {

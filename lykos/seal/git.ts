@@ -25,6 +25,11 @@ export function resolveRef(ref: string, cwd: string, env?: NodeJS.ProcessEnv): s
   }
 }
 
+/** A base branch's commit. A clone or CI checkout of one branch has only the remote's copy of the base. */
+export function resolveBase(base: string, cwd: string, env?: NodeJS.ProcessEnv): string | null {
+  return resolveRef(`${base}^{commit}`, cwd, env) ?? resolveRef(`refs/remotes/origin/${base}^{commit}`, cwd, env);
+}
+
 export function getCurrentBranch(cwd: string, env?: NodeJS.ProcessEnv): string {
   try {
     return gitExec(["symbolic-ref", "--short", "HEAD"], cwd, env);

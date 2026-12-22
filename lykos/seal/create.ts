@@ -21,6 +21,7 @@ import {
   isAncestor,
   listTrackedFiles,
   resolveHead,
+  resolveBase,
   resolveRef,
 } from "./git.js";
 import { startWorktreeContainment } from "./contained-worktree.js";
@@ -103,7 +104,7 @@ export async function sealCreate(opts: SealCreateOptions): Promise<SealCreateRes
   const { resolved: config } = loadConfig({ cwd, ...(env ? { env } : {}) });
   useConfiguredShellPath(config.delegation.shell_path);
   const baseBranch = opts.base !== undefined && opts.base !== "" ? opts.base : (configBase && configBase.length > 0) ? configBase : detectDefaultBase(cwd);
-  const baseSha = resolveRef(baseBranch, cwd, env);
+  const baseSha = resolveBase(baseBranch, cwd, env);
   if (!baseSha) {
     return {
       ok: false,
@@ -150,7 +151,7 @@ export async function sealCreate(opts: SealCreateOptions): Promise<SealCreateRes
   const activeAtWriter = activeSeals({ cwd, env, base: baseBranch, commit: writerCommit });
 
   for (const prev of activeAtWriter) {
-    if (prev.untrustedKey || prev.invalidSignature || prev.baseChanged) continue;
+    if (prev.unresolvedBase !== undefined || prev.untrustedKey || prev.invalidSignature || prev.baseChanged) continue;
     if (!isAncestor(prev.sealCommit, writerCommit, cwd, env)) continue;
 
     const isSameBranch = prev.relPath === sealRelPath;
