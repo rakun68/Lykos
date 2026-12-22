@@ -1465,9 +1465,9 @@ describe("lykos-seal default extension (T199)", () => {
   it("does not return a successful upheld ruling when no reseal was created", async () => {
     const root = mkdtempSync(join(tmpdir(), "lykos-seal-reseal-fail-"));
     const home = mkdtempSync(join(tmpdir(), "lykos-seal-home-"));
-    const savedHome = process.env.HOME;
+    const savedHome = process.env.LYKOS_HOME_DIR;
     try {
-      process.env.HOME = home; // no ~/.lykos/seal-keys: sealCreate cannot sign a reseal
+      process.env.LYKOS_HOME_DIR = join(home, ".lykos"); // no ~/.lykos/seal-keys: sealCreate cannot sign a reseal
       git(root, "init", "-q", "-b", "main");
       git(root, "config", "user.name", "T");
       git(root, "config", "user.email", "t@example.com");
@@ -1510,7 +1510,7 @@ describe("lykos-seal default extension (T199)", () => {
       assert.equal(res.isError, true, `the tool reported a plain upheld ruling with no reseal: ${text}`);
       assert.match(text, /reseal/i);
     } finally {
-      if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+      if (savedHome === undefined) delete process.env.LYKOS_HOME_DIR; else process.env.LYKOS_HOME_DIR = savedHome;
       rmSync(root, { recursive: true, force: true });
       rmSync(home, { recursive: true, force: true });
     }
@@ -1804,9 +1804,9 @@ describe("lykos-seal default extension (T199)", () => {
   it("an upheld dispute on a branch of its own writes that branch's seal and prunes the parent seal", async () => {
     const root = mkdtempSync(join(tmpdir(), "lykos-seal-branch-"));
     const home = mkdtempSync(join(tmpdir(), "lykos-seal-home-"));
-    const savedHome = process.env.HOME;
+    const savedHome = process.env.LYKOS_HOME_DIR;
     try {
-      process.env.HOME = home;
+      process.env.LYKOS_HOME_DIR = join(home, ".lykos");
       mkdirSync(join(home, ".lykos", "seal-keys"), { recursive: true });
       git(root, "init", "-q", "-b", "main");
       git(root, "config", "user.name", "T");
@@ -1890,7 +1890,7 @@ describe("lykos-seal default extension (T199)", () => {
       assert.ok(existsSync(join(root, ".lykos/seals/feat-2.json")), "feat-2.json was created");
       assert.equal(existsSync(join(root, ".lykos/seals/feat.json")), false, "feat.json was pruned");
     } finally {
-      if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+      if (savedHome === undefined) delete process.env.LYKOS_HOME_DIR; else process.env.LYKOS_HOME_DIR = savedHome;
       rmSync(root, { recursive: true, force: true });
       rmSync(home, { recursive: true, force: true });
     }

@@ -201,7 +201,7 @@ const StopInputShape = {
 const DecideInputShape = {
   session_id: z.string().min(1).describe("Session ID to decide on (required)."),
   decision: z.enum(DECISIONS).describe("accept or reject its result, record that it is merged, or discard it."),
-  reason: z.string().trim().min(1).describe("Why (required)."),
+  reason: z.string().describe("Why (required)."),
   cause: z.string().optional().describe(`One of: ${CAUSES.join(", ")}.`),
   actor: z.string().optional().describe("Who decided. Default: coordinator."),
 };
