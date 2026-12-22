@@ -215,7 +215,13 @@ impl Conn {
                     slice = Some(slice.map_or(cap, |s| s.min(cap)));
                 }
                 let slice = slice.unwrap_or(Duration::from_millis(20)).max(Duration::from_millis(1));
-                self.reader.set_read_timeout(Some(slice))?;
+                // macOS refuses (`EINVAL`) once the other end has closed: what it sent last is still there to read, and
+                // such a read does not wait.
+                if let Err(e) = self.reader.set_read_timeout(Some(slice)) {
+                    if e.kind() != io::ErrorKind::InvalidInput {
+                        return Err(Error::Io(e));
+                    }
+                }
                 match self.reader.read(&mut chunk) {
                     Ok(0) => return finish_eof(&mut self.buf),
                     Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
