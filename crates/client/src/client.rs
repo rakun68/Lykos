@@ -186,6 +186,11 @@ impl Client {
                 Err(Error::Timeout(_)) => return Err(Error::Timeout(timeout_message(method, timeout.unwrap_or_default()))),
                 Err(e) => return Err(e),
             };
+            // Said of the connection, not of one request (a request too large): the server closes it next.
+            if v["id"].as_i64() == Some(-1) {
+                self.conn = None;
+                return Err(Error::Server(v["error"]["message"].as_str().unwrap_or("the engine server refused the request").to_string()));
+            }
             if v["id"].as_u64() != Some(id) {
                 continue;
             }

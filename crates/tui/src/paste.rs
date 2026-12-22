@@ -340,6 +340,9 @@ pub fn set_clipboard(text: &str) -> bool {
         fn EmptyClipboard() -> i32;
         fn SetClipboardData(format: u32, data: *mut c_void) -> *mut c_void;
         fn CloseClipboard() -> i32;
+        #[allow(clippy::too_many_arguments)]
+        fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: *mut c_void, menu: *mut c_void, module: *mut c_void, param: *mut c_void) -> *mut c_void;
+        fn DestroyWindow(window: *mut c_void) -> i32;
     }
     #[link(name = "kernel32", kind = "raw-dylib")]
     extern "system" {
@@ -354,7 +357,17 @@ pub fn set_clipboard(text: &str) -> bool {
     // SAFETY: the block holds `wide` whole and is written before it is handed over; `SetClipboardData` owns it once it
     // succeeds, and it is freed here only when it does not. The clipboard is closed on every path that opened it.
     unsafe {
-        if OpenClipboard(std::ptr::null_mut()) == 0 {
+        // `EmptyClipboard` makes the window that opened the clipboard its owner, and `SetClipboardData` is only promised
+        // to work for an owner. A console program has no window of its own: a message-only one serves.
+        const HWND_MESSAGE: *mut c_void = -3isize as *mut c_void;
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let none = std::ptr::null_mut();
+        let window = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), 0, 0, 0, 0, 0, HWND_MESSAGE, none, none, none);
+        if window.is_null() {
+            return false;
+        }
+        if OpenClipboard(window) == 0 {
+            DestroyWindow(window);
             return false;
         }
         let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
@@ -369,6 +382,7 @@ pub fn set_clipboard(text: &str) -> bool {
             GlobalFree(mem);
         }
         CloseClipboard();
+        DestroyWindow(window);
         set
     }
 }

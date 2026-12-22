@@ -366,6 +366,13 @@ pub struct InputArea {
     pub first: usize,
 }
 
+/// Prompts waiting for a session that is not shown.
+struct ParkedQueue {
+    owner: Option<String>,
+    queue: Vec<String>,
+    images: Vec<Vec<PastedImage>>,
+}
+
 pub struct App {
     pub cwd: String,
     pub store: Store,
@@ -389,6 +396,8 @@ pub struct App {
     /// The session the queue was typed for; None while it waits for a session to start. Switching tabs never moves a
     /// queued prompt to another conversation: it goes to this one when it is idle.
     pub queue_owner: Option<String>,
+    /// The queues of the sessions not shown, each with its owner: one session's prompts never join another's.
+    parked_queues: Vec<ParkedQueue>,
     /// Undone prompts a background tab sent back (P5 #42): they reach the box when that tab is shown.
     drafts: BTreeMap<String, String>,
     /// The session and draft a clipboard read was asked for: an image that comes back after the draft was sent or
@@ -397,7 +406,7 @@ pub struct App {
     /// The prompt being typed and the scroll of each tab left, for when it is shown again.
     parked: BTreeMap<String, (Editor, usize)>,
     /// Answers sent and not yet confirmed, by request id: one that fails to arrive puts its request back.
-    answered: BTreeMap<String, (String, lykos_client::RequestData)>,
+    answered: BTreeMap<(String, String), lykos_client::RequestData>,
     /// When a key was last typed, and since when a request that came in the middle of typing takes none (`TYPING_GRACE`).
     typed_at: Option<Instant>,
     pub(crate) grace: Option<Instant>,
@@ -651,6 +660,7 @@ impl App {
             queue: Vec::new(),
             queue_images: Vec::new(),
             queue_owner: None,
+            parked_queues: Vec::new(),
             drafts: BTreeMap::new(),
             paste_for: None,
             draft_gen: 0,
@@ -999,7 +1009,7 @@ impl App {
         matches!(self.status(), Some(SessionStatus::Running | SessionStatus::Waiting))
             || self.compacting()
             || self.starting
-            || (!self.queue.is_empty() && self.session.is_some())
+            || (!self.queue_here().is_empty() && self.session.is_some())
     }
 
     /// Whether the screen changes with time alone: a spinner, or an armed key that will lapse.
@@ -1091,11 +1101,13 @@ impl App {
         if !matches!(self.link, Link::Lost(_)) {
             self.link = Link::Ready;
         }
-        let mut out = self.flush();
+        // The session asked for first: a prompt given with it (`--session x --prompt y`) waits for it, not for a new one.
+        let mut out = match self.resume.take() {
+            Some(id) => self.open_session(&id, None),
+            None => Vec::new(),
+        };
+        out.extend(self.flush());
         out.push(self.mode_call());
-        if let Some(id) = self.resume.take() {
-            out.extend(self.open_session(&id, None));
-        }
         out
     }
 
@@ -1193,9 +1205,19 @@ impl App {
 
     fn show_started(&mut self, id: String, fresh: bool) -> Vec<Action> {
         self.starting = false;
+        // The tab left keeps its own text and place. A tab this one replaces (a move, a resume) hands them over.
+        let keep = self.session.as_ref().is_some_and(|left| *left != id && self.tabs.open.contains(left));
         self.tabs.open(&id);
-        if self.queue_owner.is_none() {
+        // What waited for a session to start is this one's.
+        if self.queue_owner.is_none() && !self.queue.is_empty() {
             self.queue_owner = Some(id.clone());
+        }
+        for parked in &mut self.parked_queues {
+            parked.owner.get_or_insert_with(|| id.clone());
+        }
+        self.queue_for(Some(id.clone()));
+        if keep {
+            self.swap_editor(&id);
         }
         self.session = Some(id);
         self.scroll = 0;
@@ -1219,27 +1241,22 @@ impl App {
         self.options = None;
     }
 
-    /// Shows another open session: its tab, its transcript from the newest row, and its lists.
-    fn activate(&mut self, id: String) -> Vec<Action> {
-        if self.session.as_ref() == Some(&id) {
-            return Vec::new();
-        }
-        self.tabs.open(&id);
+    /// The prompt box of the session about to show, and its place in the transcript; those of the one left are kept
+    /// with it. `session` still names the one left.
+    fn swap_editor(&mut self, id: &str) {
         self.settle();
         if self.req.editing {
             self.leave_editing();
         }
-        let held = self.drafts.remove(&id);
         let register = self.editor.register.clone();
-        let (editor, scroll) = self.parked.remove(&id).unwrap_or_default();
-        match self.session.replace(id) {
+        let (editor, scroll) = self.parked.remove(id).unwrap_or_default();
+        let typed = std::mem::replace(&mut self.editor, editor);
+        match self.session.clone() {
             Some(left) => {
-                let typed = std::mem::replace(&mut self.editor, editor);
                 self.parked.insert(left, (typed, self.scroll));
             }
             // From the home screen the text typed there comes along, after the tab's own.
             None => {
-                let typed = std::mem::replace(&mut self.editor, editor);
                 if self.editor.is_empty() {
                     self.editor = typed;
                 } else if !typed.is_empty() {
@@ -1253,6 +1270,18 @@ impl App {
         self.search = None;
         self.selection = None;
         self.scroll = scroll;
+    }
+
+    /// Shows another open session: its tab, its transcript from the newest row, and its lists.
+    fn activate(&mut self, id: String) -> Vec<Action> {
+        if self.session.as_ref() == Some(&id) {
+            return Vec::new();
+        }
+        self.tabs.open(&id);
+        self.queue_for(Some(id.clone()));
+        let held = self.drafts.remove(&id);
+        self.swap_editor(&id);
+        self.session = Some(id);
         self.options = None;
         self.armed = None;
         if let Some(text) = held {
@@ -1374,14 +1403,18 @@ impl App {
     /// The session under way could not start: what waited for it comes back to the prompt.
     pub fn start_failed(&mut self, message: String) {
         self.starting = false;
-        let waiting = (self.session.is_none() && !self.queue.is_empty()).then(|| self.queue_take_all());
+        // Those of a session that runs stay with it.
+        let shown = self.queue_owner.clone();
+        self.queue_for(None);
+        let waiting = (!self.queue.is_empty()).then(|| self.queue_take_all());
+        self.queue_for(shown);
         self.failed(message, waiting);
     }
 
     /// An answer that never reached the session: its request shows again.
-    pub fn answer_failed(&mut self, request_id: &str, message: String) {
-        if let Some((session, request)) = self.answered.remove(request_id) {
-            if let Some(s) = self.store.sessions.get_mut(&session) {
+    pub fn answer_failed(&mut self, session: &str, request_id: &str, message: String) {
+        if let Some(request) = self.answered.remove(&(session.to_string(), request_id.to_string())) {
+            if let Some(s) = self.store.sessions.get_mut(session) {
                 s.requests.insert(0, request);
             }
         }
@@ -1393,7 +1426,7 @@ impl App {
         let Some(s) = self.store.sessions.get_mut(session) else { return };
         if let Some(at) = s.requests.iter().position(|r| r.request_id == request_id) {
             let request = s.requests.remove(at);
-            self.answered.insert(request_id.to_string(), (session.to_string(), request));
+            self.answered.insert((session.to_string(), request_id.to_string()), request);
         }
     }
 
@@ -1596,7 +1629,7 @@ impl App {
             }
         }
         if let EventData::RequestResolved { request_id, .. } = &event.data {
-            self.answered.remove(request_id);
+            self.answered.remove(&(event.session.clone(), request_id.clone()));
         }
         // A session that ends before it ever ran leaves no tab behind: why it could not start is a toast.
         let never_ran = was_starting && !self.ran.contains(&event.session);
@@ -1665,7 +1698,7 @@ impl App {
             }
         }
         if Some(&event.session) != self.session.as_ref()
-            && self.queue_owner.as_ref() == Some(&event.session)
+            && (self.queue_owner.as_ref() == Some(&event.session) || self.parked_queues.iter().any(|q| q.owner.as_ref() == Some(&event.session)))
             && matches!(event.data, EventData::SessionStatus { .. } | EventData::Compaction { .. })
         {
             return self.flush();
@@ -3077,8 +3110,52 @@ impl App {
         }
     }
 
-    /// Sends the first queued prompt once there is a connection and an idle session for it, starting one if none.
+    /// Sends each session's first queued prompt once there is a connection and the session is idle, starting one for
+    /// prompts that have none.
     fn flush(&mut self) -> Vec<Action> {
+        let mut out = self.flush_queue();
+        let ready: Vec<Option<String>> = self
+            .parked_queues
+            .iter()
+            .map(|q| q.owner.clone())
+            .filter(|o| o.as_ref().and_then(|id| self.store.sessions.get(id)).is_some_and(|s| matches!(s.summary.status, SessionStatus::Idle | SessionStatus::Closed)))
+            .collect();
+        for owner in ready {
+            let shown = self.queue_owner.clone();
+            // The dialog on the shown queue stays where it is.
+            let dialog = if matches!(self.dialog, Some(Dialog::Queue { .. })) { self.dialog.take() } else { None };
+            self.queue_for(owner);
+            out.extend(self.flush_queue());
+            self.queue_for(shown);
+            if dialog.is_some() {
+                self.dialog = dialog;
+            }
+        }
+        out
+    }
+
+    /// Makes `queue` the one of `owner` (None: the prompts waiting for a session to start); the one it was is kept.
+    fn queue_for(&mut self, owner: Option<String>) {
+        if self.queue_owner == owner && !self.queue.is_empty() {
+            return;
+        }
+        if matches!(self.dialog, Some(Dialog::Queue { .. })) {
+            self.dialog = None;
+        }
+        let queue = std::mem::take(&mut self.queue);
+        let images = std::mem::take(&mut self.queue_images);
+        if !queue.is_empty() {
+            self.parked_queues.push(ParkedQueue { owner: self.queue_owner.take(), queue, images });
+        }
+        if let Some(at) = self.parked_queues.iter().position(|q| q.owner == owner) {
+            let own = self.parked_queues.swap_remove(at);
+            self.queue = own.queue;
+            self.queue_images = own.images;
+        }
+        self.queue_owner = owner;
+    }
+
+    fn flush_queue(&mut self) -> Vec<Action> {
         if self.queue.is_empty() {
             self.queue_owner = None;
             return Vec::new();
@@ -4387,7 +4464,7 @@ impl App {
             },
             Local::StashList if self.stash.entries.is_empty() => self.toast(ToastKind::Info, "no stashed prompts".into()),
             Local::StashList => self.dialog = Some(Dialog::Stash { selected: 0 }),
-            Local::Queue if self.queue.is_empty() => self.toast(ToastKind::Info, "no queued prompts".into()),
+            Local::Queue if self.queue_here().is_empty() => self.toast(ToastKind::Info, "no queued prompts".into()),
             Local::Queue => self.dialog = Some(Dialog::Queue { selected: 0 }),
             Local::Images if self.editor.images().is_empty() => self.toast(ToastKind::Info, "no images attached".into()),
             Local::Images => self.dialog = Some(Dialog::Images { index: 0 }),
@@ -4744,9 +4821,7 @@ impl App {
 
     /// Queues a prompt for the session shown now (or for the one about to start).
     fn enqueue(&mut self, text: String, images: Vec<PastedImage>) {
-        if self.queue.is_empty() {
-            self.queue_owner = self.session.clone().filter(|_| self.status() != Some(SessionStatus::Closed));
-        }
+        self.queue_for(self.session.clone().filter(|_| self.status() != Some(SessionStatus::Closed)));
         self.queue.push(text);
         self.queue_images.push(images);
     }
@@ -5219,7 +5294,7 @@ mod tests {
     /// A key that answers, then the request back as if the answer had not arrived.
     fn press_back(app: &mut App, k: KeyEvent) -> Vec<Action> {
         let out = press(app, k);
-        app.answer_failed("r3", "lost".into());
+        app.answer_failed("s1", "r3", "lost".into());
         out
     }
 
@@ -5231,7 +5306,7 @@ mod tests {
         request(&mut app, 4, "approval", "bash: run pwd", &[("y", "Allow once"), ("n", "Deny")]);
         assert_eq!(press(&mut app, key(KeyCode::Char('y'))), answer("r3", "y"));
         assert_eq!(app.request().map(|r| r.request_id.as_str()), Some("r4"), "the next one shows without waiting for the server");
-        app.answer_failed("r3", "the pipe closed".into());
+        app.answer_failed("s1", "r3", "the pipe closed".into());
         assert_eq!(app.request().map(|r| r.request_id.as_str()), Some("r3"));
         assert_eq!(said(&app), Some("the pipe closed"));
     }
@@ -5383,6 +5458,62 @@ mod tests {
         assert_eq!(status_of(&mut app, "s2", 1, SessionStatus::Idle), vec![], "the shown tab never takes another's queue");
         assert_eq!(status_of(&mut app, "s1", 3, SessionStatus::Idle), vec![Action::Prompt { session: "s1".into(), text: "for s1".into(), images: Vec::new() }]);
         assert!(app.queue.is_empty() && app.queue_owner.is_none());
+    }
+
+    /// Queues `text` in the shown tab, as <leader>return does.
+    fn queue(app: &mut App, text: &str) {
+        typed(app, text);
+        press(app, ctrl('x'));
+        press(app, key(KeyCode::Enter));
+    }
+
+    #[test]
+    fn each_tab_has_a_queue_of_its_own() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        queue(&mut app, "for s1");
+        app.started("s2".into());
+        status_of(&mut app, "s2", 1, SessionStatus::Running);
+        assert!(!app.running() || app.status() == Some(SessionStatus::Running));
+        queue(&mut app, "for s2");
+        assert_eq!(app.queue_here(), ["for s2"]);
+        let sent = |s: &str, t: &str| vec![Action::Prompt { session: s.into(), text: t.into(), images: Vec::new() }];
+        assert_eq!(status_of(&mut app, "s1", 3, SessionStatus::Idle), sent("s1", "for s1"));
+        assert_eq!(app.queue_here(), ["for s2"], "another tab's prompt goes, this one's waits");
+        assert_eq!(status_of(&mut app, "s2", 2, SessionStatus::Idle), sent("s2", "for s2"));
+        assert!(app.queue.is_empty() && app.parked_queues.is_empty());
+    }
+
+    #[test]
+    fn a_session_opened_from_the_list_leaves_the_draft_in_its_own_tab() {
+        let mut app = idle();
+        typed(&mut app, "for s1");
+        app.opened_existing("s2".into());
+        assert_eq!(app.editor.text(), "");
+        app.activate("s1".into());
+        assert_eq!(app.editor.text(), "for s1");
+    }
+
+    #[test]
+    fn a_prompt_given_with_a_session_waits_for_that_session() {
+        let mut app = App::new("/w".into());
+        app.resume = Some("L1".into());
+        app.queue_first("go on".into());
+        let out = app.connected();
+        assert!(!out.iter().any(|a| matches!(a, Action::Start { .. })), "no new session: {out:?}");
+        assert_eq!(app.on_reply(Then::Started { replaces: None }, Ok(json!({ "id": "s1" }))).len(), 0);
+        assert_eq!(status(&mut app, 1, SessionStatus::Idle), vec![Action::Prompt { session: "s1".into(), text: "go on".into(), images: Vec::new() }]);
+    }
+
+    #[test]
+    fn an_answer_lost_in_one_tab_is_not_settled_by_another_tabs_request_of_the_same_id() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Waiting);
+        request(&mut app, 3, "approval", "bash: run ls", &[("y", "Allow once"), ("n", "Deny")]);
+        assert_eq!(press(&mut app, key(KeyCode::Char('y'))), answer("r3", "y"));
+        app.on_event(&Event { event: "request.resolved".into(), session: "s2".into(), seq: 1, from: None, data: EventData::RequestResolved { request_id: "r3".into(), answer: "y".into() } });
+        app.answer_failed("s1", "r3", "lost".into());
+        assert_eq!(app.request().map(|r| r.request_id.as_str()), Some("r3"));
     }
 
     #[test]

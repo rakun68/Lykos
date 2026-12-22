@@ -64,8 +64,8 @@ enum Msg {
     Failed(String, Option<(String, Vec<editor::PastedImage>)>),
     /// The session under way could not start.
     StartFailed(String),
-    /// An answer did not reach its session: the request's id, and why.
-    AnswerFailed(String, String),
+    /// An answer did not reach its session: the session, the request's id, and why.
+    AnswerFailed(String, String, String),
     /// A compaction's cancel failed, for that session.
     CancelFailed(String, String),
     Files(String, Vec<String>),
@@ -500,8 +500,8 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> (bool, Vec<Action>) {
             app.start_failed(m);
             (true, Vec::new())
         }
-        Msg::AnswerFailed(request, m) => {
-            app.answer_failed(&request, m);
+        Msg::AnswerFailed(session, request, m) => {
+            app.answer_failed(&session, &request, m);
             (true, Vec::new())
         }
         Msg::CancelFailed(session, m) => {
@@ -816,7 +816,7 @@ fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>, cancel: Arc
         if let Err(e) = res {
             let msg = match &action {
                 Action::CancelCompaction { session } => Msg::CancelFailed(session.clone(), e.to_string()),
-                Action::Answer { request_id, .. } => Msg::AnswerFailed(request_id.clone(), e.to_string()),
+                Action::Answer { session, request_id, .. } => Msg::AnswerFailed(session.clone(), request_id.clone(), e.to_string()),
                 _ => Msg::Failed(e.to_string(), None),
             };
             if tx.send(msg).is_err() {
