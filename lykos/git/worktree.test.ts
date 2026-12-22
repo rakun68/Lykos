@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -118,6 +118,22 @@ describe("a writing call works on a worktree of its own (T184)", () => {
     mkdirSync(join(root, "proj"), { recursive: true });
     writeFileSync(join(root, "proj", "s1.lock"), "2147483646\n");
     acquireWorktree(input(workspace, root)).release();
+  });
+
+  it("a lock whose process id another process has now is taken over", () => {
+    const workspace = repo();
+    const root = tmp();
+    mkdirSync(join(root, "proj"), { recursive: true });
+    const lock = join(root, "proj", "s1.lock");
+    // This process is alive, and started long after the lock was written: it is not the one that took it.
+    writeFileSync(lock, `${process.pid}\n`);
+    utimesSync(lock, new Date("2020-01-01"), new Date("2020-01-01"));
+    acquireWorktree(input(workspace, root)).release();
+    const made = createNamedWorktree({ workspace, projectId: "proj", name: "reused", root });
+    const named = join(root, "proj", "reused.lock");
+    writeFileSync(named, `${process.pid}\n`);
+    utimesSync(named, new Date("2020-01-01"), new Date("2020-01-01"));
+    assert.equal(removeNamedWorktree({ workspace, projectId: "proj", path: made.path, root }).removed, true);
   });
 
   it("work left uncommitted is saved on the branch, not deleted with the worktree", () => {
