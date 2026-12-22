@@ -37,7 +37,7 @@ pub enum Local {
     Run(&'static str),
 }
 
-pub const LOCAL: [(Local, &str, &str); 29] = [
+pub const LOCAL: [(Local, &str, &str); 33] = [
     (Local::Btw, "/btw", "Ask a side question; the answer stays out of the conversation"),
     (Local::Recap, "/recap", "Recap the task and the next step"),
     (Local::Editor, "/editor", "Open the prompt in your editor"),
@@ -61,6 +61,10 @@ pub const LOCAL: [(Local, &str, &str); 29] = [
     (Local::Permissions, "/permissions", "Manage permissions"),
     (Local::Debug, "/debug", "View debug info"),
     (Local::Run("command.palette.show"), "/config", "Open settings and command palette"),
+    (Local::Run("session.new"), "/new", "Start a new session"),
+    (Local::Run("session.new"), "/clear", "Start a new session"),
+    (Local::Run("session.toggle.thinking"), "/thinking", "Expand or collapse thinking"),
+    (Local::Run("session.verbosity.cycle"), "/verbose", "Cycle how much of each tool call shows"),
     (Local::Run("session.list"), "/sessions", "Switch session"),
     (Local::Run("open.menu"), "/open", "Open session or project"),
     (Local::Run("session.timeline"), "/timeline", "Jump to message"),
@@ -79,7 +83,7 @@ pub fn bare(name: &str) -> Option<Local> {
         "/permissions" => Some(Local::Permissions),
         "/login" => Some(Local::Connect),
         "/resume" => Some(Local::Run("session.list")),
-        "/new" | "/clear" => Some(Local::Run("session.new")),
+        "/hotkeys" => Some(Local::Help),
         "/rename" => Some(Local::Run("session.rename")),
         _ => None,
     }
@@ -319,6 +323,14 @@ pub fn closest_commands(word: &str, session_commands: &[CommandInfo], limit: usi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_built_in_commands_are_the_servers() {
+        let ts = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../lykos/surface/commands.ts")).unwrap();
+        let list = ts.split("BUILTIN_COMMANDS").nth(1).and_then(|s| s.split("\n];").next()).unwrap();
+        let theirs: std::collections::BTreeSet<&str> = list.split("name: \"").skip(1).filter_map(|s| s.split('"').next()).collect();
+        assert_eq!(theirs, SESSION_BUILTINS.iter().copied().collect());
+    }
 
     #[test]
     fn slash_completes_at_the_start_and_at_after_a_space() {

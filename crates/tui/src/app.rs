@@ -139,6 +139,7 @@ pub enum Purpose {
     Worktree,
     Cd,
     PermissionDir,
+    Export { id: String, cwd: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -195,7 +196,7 @@ pub enum Dialog {
     /// `dialog-workspaces.tsx`.
     Worktrees { selected: usize, confirm: Option<String> },
     /// A line typed: a session's new name, a worktree's name, a directory.
-    Input { title: String, text: String, purpose: Purpose },
+    Input { title: String, text: Editor, purpose: Purpose },
     /// `/connect`'s popup: a provider's API key, or a custom provider and its key.
     Provider(crate::form::ProviderForm),
     /// A configured provider's accounts: each credential, and a row to add one. `confirm` is the credential a
@@ -1010,6 +1011,12 @@ impl App {
     pub fn animating(&self) -> bool {
         self.running() || self.status() == Some(SessionStatus::Starting) || matches!(self.dialog, Some(Dialog::Login(_))) || self.armed.is_some() || self.leader.is_some() || self.exit_armed.is_some() || !self.toasts.is_empty() || self.asides > 0 || self.shell_running.is_some() || self.link == Link::Connecting || matches!(self.dialog, Some(Dialog::Output { .. }))
             || self.current().is_some_and(|s| !s.foreground.is_empty() || s.retry.is_some())
+    }
+
+    /// How often an animating screen draws: its timers alone need once a second when animations are off.
+    pub fn tick_every(&self) -> Duration {
+        let short = !self.toasts.is_empty() || self.armed.is_some() || self.leader.is_some() || self.exit_armed.is_some();
+        if self.prefs.animations || short { crate::TICK } else { Duration::from_secs(1) }
     }
 
     /// Live retry backoff label for the footer (LIVE-3 / GAP-15), counting down seconds from `delay_ms`.
@@ -2155,11 +2162,11 @@ impl App {
     pub fn session_rows(&self, query: &str, confirm: Option<&str>) -> Vec<Row> {
         let Some(past) = &self.past else { return Vec::new() };
         let me = self.ledger_id();
-        let today = today_utc();
+        let now = crate::clock::now();
         let delete = self.keymap.first("session.delete");
         let make = |r: &HistoryRow, group: String| {
             let title = if confirm == Some(r.id.as_str()) { format!("Press {delete} again to confirm") } else { r.title.clone().unwrap_or_else(|| "Untitled session".into()) };
-            let time = r.started_utc.get(11..16).unwrap_or_default().to_string();
+            let time = crate::clock::local(&r.started_utc).map_or_else(String::new, |(_, t)| t);
             let mut detail = match &r.project_name {
                 Some(p) => format!("{p} · {time}"),
                 None => time,
@@ -2182,8 +2189,8 @@ impl App {
         let (archived, roots): (Vec<&HistoryRow>, Vec<&HistoryRow>) = roots.partition(|r| r.archived);
         let mut out: Vec<Row> = self.prefs.pinned.iter().filter_map(|p| roots.iter().find(|r| &r.id == p)).map(|r| make(r, "Pinned".into())).collect();
         for r in roots.iter().filter(|r| !self.prefs.pinned.contains(&r.id)) {
-            let day = r.started_utc.get(..10).unwrap_or_default();
-            out.push(make(r, if day == today { "Today".into() } else { day.to_string() }));
+            let day = crate::clock::local(&r.started_utc).map_or_else(String::new, |(d, _)| d);
+            out.push(make(r, crate::clock::day_label(&day, now)));
         }
         out.extend(archived.iter().map(|r| make(r, "Archived".into())));
         out
@@ -2618,7 +2625,7 @@ impl App {
             "session.rename" => match self.ledger_id() {
                 Some(id) => {
                     let text = self.current().and_then(|s| s.summary.title.clone()).unwrap_or_default();
-                    self.dialog = Some(Dialog::Input { title: "Rename session".into(), text, purpose: Purpose::Rename { id, cwd: self.work_dir(), all: None } });
+                    self.dialog = Some(Dialog::Input { title: "Rename session".into(), text: field(&text), purpose: Purpose::Rename { id, cwd: self.work_dir(), all: None } });
                     Vec::new()
                 }
                 None => self.need_session(),
@@ -2644,8 +2651,8 @@ impl App {
             // P22's Markdown, as `lykos export` writes it, to a file in the workspace named after the session.
             "session.export" => match self.ledger_id() {
                 Some(id) => {
-                    let file = format!("session-{id}.md");
-                    vec![Action::Call { method: "session.export", params: json!({ "cwd": self.work_dir(), "ledgerSessionId": id, "file": file }), then: Then::Exported }]
+                    self.dialog = Some(Dialog::Input { title: "Export to".into(), text: field(&format!("session-{id}.md")), purpose: Purpose::Export { id, cwd: self.work_dir() } });
+                    Vec::new()
                 }
                 None => self.need_session(),
             },
@@ -2653,7 +2660,7 @@ impl App {
             "session.cd" => match self.live() {
                 Some(_) => {
                     let text = self.current().map(|s| s.summary.cwd.clone()).unwrap_or_default();
-                    self.dialog = Some(Dialog::Input { title: "Change working directory".into(), text, purpose: Purpose::Cd });
+                    self.dialog = Some(Dialog::Input { title: "Change working directory".into(), text: field(&text), purpose: Purpose::Cd });
                     Vec::new()
                 }
                 None => self.need_session(),
@@ -2743,7 +2750,7 @@ impl App {
             let Some(r) = chosen else { return Vec::new() };
             let cwd = cwd_of(self, &r.value).unwrap_or_else(|| self.cwd.clone());
             let text = self.past.as_ref().and_then(|p| p.rows.iter().find(|x| x.id == r.value)).and_then(|x| x.title.clone()).unwrap_or_default();
-            self.dialog = Some(Dialog::Input { title: "Rename session".into(), text, purpose: Purpose::Rename { id: r.value, cwd, all: Some(all) } });
+            self.dialog = Some(Dialog::Input { title: "Rename session".into(), text: field(&text), purpose: Purpose::Rename { id: r.value, cwd, all: Some(all) } });
             return Vec::new();
         }
         if has("session.pin.toggle") {
@@ -2800,7 +2807,7 @@ impl App {
             return vec![Action::Call { method: "session.move", params: json!({ "session": session, "cwd": r.value }), then: Then::Started { replaces: Some(session) } }];
         }
         if has("dialog.move_session.new") {
-            self.dialog = Some(Dialog::Input { title: "New worktree".into(), text: String::new(), purpose: Purpose::Worktree });
+            self.dialog = Some(Dialog::Input { title: "New worktree".into(), text: Editor::default(), purpose: Purpose::Worktree });
             return Vec::new();
         }
         if has("dialog.move_session.delete") {
@@ -2826,7 +2833,7 @@ impl App {
         Vec::new()
     }
 
-    fn input_key(&mut self, key: &KeyEvent, ids: &[&str], title: String, mut text: String, purpose: Purpose) -> Vec<Action> {
+    fn input_key(&mut self, key: &KeyEvent, ids: &[&str], title: String, text: Editor, purpose: Purpose) -> Vec<Action> {
         if ids.contains(&"dialog.close") {
             self.dialog = match purpose {
                 Purpose::Worktree => Some(Dialog::Worktrees { selected: 0, confirm: None }),
@@ -2836,7 +2843,7 @@ impl App {
             return Vec::new();
         }
         if ids.contains(&"dialog.select.submit") {
-            let value = text.trim().to_string();
+            let value = text.text().trim().to_string();
             if value.is_empty() {
                 return Vec::new();
             }
@@ -2860,18 +2867,36 @@ impl App {
                     Some(session) => vec![Action::Call { method: "session.move", params: json!({ "session": session, "cwd": value }), then: Then::Started { replaces: Some(session) } }],
                     None => self.need_session(),
                 },
+                Purpose::Export { id, cwd } => vec![Action::Call { method: "session.export", params: json!({ "cwd": cwd, "ledgerSessionId": id, "file": value }), then: Then::Exported }],
                 Purpose::PermissionDir => {
                     self.dialog = Some(Dialog::Permissions { selected: 0, confirm: None });
                     self.set_permission(format!("dir add {value}"))
                 }
             };
         }
-        if key.code == KeyCode::Backspace {
-            text.pop();
-        } else if let KeyCode::Char(c) = key.code {
-            if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) {
-                text.push(c);
-            }
+        let mut text = text;
+        let word = key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Backspace if word => text.delete_word_backward(),
+            KeyCode::Backspace => text.backspace(),
+            KeyCode::Delete if word => text.delete_word_forward(),
+            KeyCode::Delete => text.delete(),
+            KeyCode::Left if word => text.word_backward(false),
+            KeyCode::Left => text.left(false),
+            KeyCode::Right if word => text.word_forward(false),
+            KeyCode::Right => text.right(false),
+            KeyCode::Home => text.buffer_home(false),
+            KeyCode::End => text.buffer_end(false),
+            KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) => match c {
+                'a' => text.buffer_home(false),
+                'e' => text.buffer_end(false),
+                'k' => text.delete_to_line_end(),
+                'u' => text.delete_to_line_start(),
+                'w' => text.delete_word_backward(),
+                _ => {}
+            },
+            KeyCode::Char(c) if !word && !key.modifiers.contains(KeyModifiers::SUPER) => text.insert_char(c),
+            _ => {}
         }
         self.dialog = Some(Dialog::Input { title, text, purpose });
         Vec::new()
@@ -3208,7 +3233,8 @@ impl App {
                     query.push_str(&line);
                     *selected = 0;
                 }
-                Dialog::Input { text, .. } | Dialog::ModelPicker { rename: Some(text), .. } => text.push_str(&line),
+                Dialog::Input { text, .. } => text.insert_str(&line),
+                Dialog::ModelPicker { rename: Some(text), .. } => text.push_str(&line),
                 Dialog::ModelPicker { query, selected, rename: None, .. } => {
                     query.push_str(&line);
                     *selected = 0;
@@ -4462,7 +4488,7 @@ impl App {
                         return self.set_permission(format!("outside write {next}"));
                     }
                     PermRow::AddDir if has("dialog.select.submit") => {
-                        self.dialog = Some(Dialog::Input { title: "Add extra directory".into(), text: String::new(), purpose: Purpose::PermissionDir });
+                        self.dialog = Some(Dialog::Input { title: "Add extra directory".into(), text: Editor::default(), purpose: Purpose::PermissionDir });
                         return Vec::new();
                     }
                     PermRow::RevokeAll if has("dialog.select.submit") => {
@@ -4967,22 +4993,11 @@ pub fn same_dir(a: &str, b: &str) -> bool {
     a.chars().map(norm).eq(b.chars().map(norm))
 }
 
-fn today_utc() -> String {
-    utc_date(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64)
-}
-
-/// `YYYY-MM-DD` of a time in seconds since the epoch, in UTC.
-pub fn utc_date(secs: i64) -> String {
-    let z = secs.div_euclid(86_400) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}")
+/// A dialog's text field holding `text`, the cursor at its end.
+fn field(text: &str) -> Editor {
+    let mut e = Editor::default();
+    e.set(text);
+    e
 }
 
 fn dialog_selected(d: &Dialog) -> Option<usize> {
@@ -5769,11 +5784,11 @@ mod tests {
         typed(&mut app, "/btw why?");
         press(&mut app, key(KeyCode::Enter));
         let purpose = Purpose::Rename { id: "s1".into(), cwd: "/w".into(), all: None };
-        app.dialog = Some(Dialog::Input { title: "Rename session".into(), text: "half-typed".into(), purpose: purpose.clone() });
+        app.dialog = Some(Dialog::Input { title: "Rename session".into(), text: field("half-typed"), purpose: purpose.clone() });
         app.on_aside("s1".into(), "why?".into(), Ok("because".into()));
         assert_eq!(
             app.dialog,
-            Some(Dialog::Input { title: "Rename session".into(), text: "half-typed".into(), purpose }),
+            Some(Dialog::Input { title: "Rename session".into(), text: field("half-typed"), purpose }),
             "open form dialog and typed text must stay intact"
         );
         assert_eq!(said(&app), Some("/btw answer ready"));
@@ -6503,7 +6518,8 @@ mod tests {
         app.connected();
         app.started("s1".into());
         status_in(&mut app, "s1", 1, SessionStatus::Idle, "/t/one");
-        let out = app.run("session.export", Instant::now(), 10).unwrap();
+        app.run("session.export", Instant::now(), 10).unwrap();
+        let out = press(&mut app, key(KeyCode::Enter));
         assert_eq!(calls(&out), [("session.export", json!({ "cwd": "/t/one", "ledgerSessionId": "L1", "file": "session-L1.md" }))]);
         app.run("session.rename", Instant::now(), 10).unwrap();
         assert!(matches!(&app.dialog, Some(Dialog::Input { purpose: Purpose::Rename { cwd, .. }, .. }) if cwd == "/t/one"));
@@ -6630,7 +6646,7 @@ mod tests {
         let mut app = two_tabs();
         press(&mut app, ctrl('x'));
         press(&mut app, key(KeyCode::Char('l')));
-        let today = format!("{}T09:30:00Z", today_utc());
+        let today = format!("{}T09:30:00Z", crate::clock::utc_date(crate::clock::now()));
         app.on_reply(Then::History, Ok(json!({
             "rows": [{ "id": "D1", "title": null, "startedUtc": today, "endedUtc": null, "model": null, "parentSessionId": null, "archived": false, "resumable": false, "projectPath": null, "projectName": null }],
             "live": {},
@@ -6649,7 +6665,7 @@ mod tests {
         press(&mut app, ctrl('x'));
         let out = press(&mut app, key(KeyCode::Char('l')));
         assert_eq!(calls(&out), [("sessions.history", json!({ "cwd": "/w", "all": false, "archived": true }))]);
-        let today = format!("{}T09:30:00Z", today_utc());
+        let today = format!("{}T09:30:00Z", crate::clock::utc_date(crate::clock::now()));
         let history = json!({
             "rows": [
                 { "id": "L2", "title": "second", "startedUtc": today, "endedUtc": null, "model": null, "parentSessionId": null, "archived": false, "resumable": true, "projectPath": null, "projectName": null },
@@ -6660,9 +6676,10 @@ mod tests {
             "live": { "L1": "s1", "L2": "s2" }
         });
         app.on_reply(Then::History, Ok(history));
+        let day = |d: &str| crate::clock::day_label(d, crate::clock::now());
         let rows = app.session_rows("", None);
         let groups: Vec<(&str, &str)> = rows.iter().map(|r| (r.value.as_str(), r.group.as_str())).collect();
-        assert_eq!(groups, [("L2", "Today"), ("L1", "2026-01-02"), ("L0", "2026-01-01")], "root sessions only, by day");
+        assert_eq!(groups, [("L2", "Today"), ("L1", day("2026-01-02").as_str()), ("L0", day("2026-01-01").as_str())], "root sessions only, by day");
         assert!(rows[0].current, "the session shown is marked");
         // Pin the third: it moves to the top under Pinned.
         press(&mut app, key(KeyCode::Down));
@@ -6697,7 +6714,7 @@ mod tests {
         ], "live": {} })));
         let rows = app.session_rows("", None);
         let groups: Vec<(&str, &str)> = rows.iter().map(|r| (r.value.as_str(), r.group.as_str())).collect();
-        assert_eq!(groups, [("L5", "2026-01-03"), ("L0", "Archived")], "archived last, pinned or not");
+        assert_eq!(groups, [("L5", crate::clock::day_label("2026-01-03", crate::clock::now()).as_str()), ("L0", "Archived")], "archived last, pinned or not");
         assert!(rows[1].detail.starts_with("archived"), "{}", rows[1].detail);
         assert_eq!(app.session_rows("old", None)[0].value, "L0", "a search finds it");
         press(&mut app, key(KeyCode::Down));
@@ -7016,8 +7033,14 @@ mod tests {
         assert_eq!(app.run("session.copy.id", Instant::now(), 10).unwrap(), vec![Action::Copy("L9".into())]);
         assert_eq!(said(&app), Some("Session ID copied to clipboard!"));
         press(&mut app, ctrl('x'));
-        let out = press(&mut app, key(KeyCode::Char('x')));
-        assert_eq!(calls(&out), [("session.export", json!({ "cwd": "/w", "ledgerSessionId": "L9", "file": "session-L9.md" }))]);
+        assert!(press(&mut app, key(KeyCode::Char('x'))).is_empty(), "the path is asked first");
+        press(&mut app, key(KeyCode::Home));
+        for _ in 0..8 {
+            press(&mut app, key(KeyCode::Delete));
+        }
+        press(&mut app, key(KeyCode::Char('o')));
+        let out = press(&mut app, key(KeyCode::Enter));
+        assert_eq!(calls(&out), [("session.export", json!({ "cwd": "/w", "ledgerSessionId": "L9", "file": "oL9.md" }))]);
         let out = app.run("session.move", Instant::now(), 10).unwrap();
         assert_eq!(calls(&out), [("worktree.list", json!({ "cwd": "/w" }))]);
         app.on_reply(Then::Worktrees, Ok(json!([{ "path": "/w", "branch": "main", "head": "abc", "main": true, "sessions": true }, { "path": "/t/one", "branch": "lykos/one", "head": "def", "main": false }])));

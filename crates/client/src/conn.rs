@@ -151,6 +151,9 @@ impl Conn {
         let mut chunk = [0u8; 8192];
         #[cfg(windows)]
         let mut poll_step = Duration::from_millis(1);
+        // Most answers come within this many 1 ms polls; only a slower one is looked for less often.
+        #[cfg(windows)]
+        let mut quick = 40u32;
         loop {
             while let Some(line) = take_line(&mut self.buf) {
                 let s = String::from_utf8(line).map_err(|e| Error::Malformed(e.to_string()))?;
@@ -187,7 +190,11 @@ impl Conn {
                         if !wait.is_zero() {
                             std::thread::sleep(wait);
                         }
-                        poll_step = (poll_step * 2).min(Duration::from_millis(10));
+                        if quick > 0 {
+                            quick -= 1;
+                        } else {
+                            poll_step = (poll_step * 2).min(Duration::from_millis(10));
+                        }
                     }
                     Some(avail) => {
                         poll_step = Duration::from_millis(1);

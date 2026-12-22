@@ -152,6 +152,13 @@ pub fn sanitize(text: &str) -> String {
     out
 }
 
+/// Two fields are the same when they show the same: the text and the cursor.
+impl PartialEq for Editor {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text && self.cursor == other.cursor
+    }
+}
+
 impl Editor {
     pub fn text(&self) -> &str {
         &self.text

@@ -44,7 +44,7 @@ impl<W: Write> Terminal<W> {
         let footer = footer.clamp(1, height.saturating_sub(1).max(1));
         let mut t = Terminal::new(out, width, footer);
         t.screen_h = Some(height);
-        t.top = row.min(height - 1);
+        t.top = row.min(height.saturating_sub(1));
         t.make_room(footer);
         t
     }
@@ -54,9 +54,9 @@ impl<W: Write> Terminal<W> {
         let h = self.screen_h.unwrap_or(rows);
         let over = (self.top + rows).saturating_sub(h);
         if over > 0 {
-            push_move(&mut self.pending, 0, h - 1);
+            push_move(&mut self.pending, 0, h.saturating_sub(1));
             self.pending.extend_from_slice(&b"\n".repeat(over as usize));
-            self.top -= over;
+            self.top = self.top.saturating_sub(over);
         }
     }
 
@@ -90,7 +90,7 @@ impl<W: Write> Terminal<W> {
         let footer = self.back.height.min(height.saturating_sub(1).max(1));
         self.front = Buffer::new(width, footer);
         self.back = Buffer::new(width, footer);
-        self.top = self.top.min(height - footer);
+        self.top = self.top.min(height.saturating_sub(footer));
         push_move(&mut self.pending, 0, self.top);
         self.pending.extend_from_slice(b"\x1b[J");
         self.full = true;
@@ -380,6 +380,25 @@ fn push_move(out: &mut Vec<u8>, x: u16, y: u16) {
     out.push(b'H');
 }
 
+/// Whether the terminal takes 24-bit colour; without it a colour goes as the nearest of the 256.
+static TRUECOLOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_truecolor(on: bool) {
+    TRUECOLOR.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The nearest of the 256-colour palette's cube and grey ramp.
+fn nearest_256(r: u8, g: u8, b: u8) -> u8 {
+    let level = |v: u8| if v < 48 { 0 } else if v < 115 { 1 } else { (v - 35) / 40 };
+    let value = |l: u8| if l == 0 { 0 } else { 55 + 40 * i32::from(l) };
+    let far = |x: [i32; 3]| (x[0] - i32::from(r)).pow(2) + (x[1] - i32::from(g)).pow(2) + (x[2] - i32::from(b)).pow(2);
+    let (cr, cg, cb) = (level(r), level(g), level(b));
+    let mean = (i32::from(r) + i32::from(g) + i32::from(b)) / 3;
+    let step = ((mean - 3) / 10).clamp(0, 23);
+    let grey = 8 + 10 * step;
+    if far([grey; 3]) < far([value(cr), value(cg), value(cb)]) { 232 + step as u8 } else { 16 + 36 * cr + 6 * cg + cb }
+}
+
 fn push_color(out: &mut Vec<u8>, color: Color, base: u32) {
     match color {
         Color::Reset => push_num(out, base + 9),
@@ -388,6 +407,7 @@ fn push_color(out: &mut Vec<u8>, color: Color, base: u32) {
             out.extend_from_slice(b";5;");
             push_num(out, i as u32);
         }
+        Color::Rgb(r, g, b) if !TRUECOLOR.load(std::sync::atomic::Ordering::Relaxed) => push_color(out, Color::Indexed(nearest_256(r, g, b)), base),
         Color::Rgb(r, g, b) => {
             push_num(out, base + 8);
             out.extend_from_slice(b";2;");
@@ -534,6 +554,17 @@ mod tests {
     }
 
     /// Neon's TUI gaps, F4: a colour change sends that colour only; turning an attribute off resets.
+    #[test]
+    fn a_colour_has_a_nearest_of_the_256() {
+        assert_eq!([nearest_256(255, 0, 0), nearest_256(0, 0, 0), nearest_256(255, 255, 255), nearest_256(128, 128, 128)], [196, 16, 231, 244]);
+    }
+
+    #[test]
+    fn a_terminal_no_rows_tall_is_no_crash() {
+        let mut t = Terminal::inline(Vec::new(), 10, 0, 3, 2);
+        t.resize(10, 0);
+    }
+
     #[test]
     fn a_style_change_sends_only_what_changed() {
         let red = Style { fg: Color::Rgb(255, 0, 0), bg: Color::Rgb(1, 2, 3), attr: Attr::BOLD };

@@ -2,6 +2,7 @@
 //! thread (starting one when none runs), and from then on waits on one channel for keys, server events and
 //! request replies. It sleeps while nothing on screen moves and draws only after a change.
 mod app;
+mod clock;
 mod composer;
 mod diff;
 mod diffview;
@@ -177,7 +178,11 @@ fn run(args: Args) -> io::Result<()> {
     app.prefs = prefs::Prefs::load(state_dir().map(|d| d.join("state.json")));
     if let Some(name) = app.prefs.theme.clone() {
         theme::set(&name);
+    } else if light_background(std::env::var("COLORFGBG").ok().as_deref()) {
+        theme::set(theme::c().pair);
     }
+    #[cfg(unix)]
+    lykos_term::set_truecolor(matches!(std::env::var("COLORTERM").as_deref(), Ok("truecolor" | "24bit")) || std::env::var("TERM").is_ok_and(|t| ["kitty", "ghostty", "alacritty", "wezterm", "foot", "direct"].iter().any(|k| t.contains(k))));
     app.input_cols = view::input_cols(&app, w);
     if std::env::var_os("BENCH_STREAM").is_some() {
         bench(&mut app, &mut term);
@@ -251,7 +256,7 @@ fn run(args: Args) -> io::Result<()> {
     let mut last_tick = Instant::now();
     loop {
         // Asleep with nothing to animate, the loop still wakes when a recap falls due.
-        let wake = if app.animating() { Some(TICK.saturating_sub(last_tick.elapsed())) } else { app.recap_due().map(|at| at.saturating_duration_since(Instant::now())) };
+        let wake = if app.animating() { Some(app.tick_every().saturating_sub(last_tick.elapsed())) } else { app.recap_due().map(|at| at.saturating_duration_since(Instant::now())) };
         let first = if let Some(wait) = wake {
             match rx.recv_timeout(wait) {
                 Ok(m) => Some(m),
@@ -279,7 +284,7 @@ fn run(args: Args) -> io::Result<()> {
             dirty |= changed;
             actions.extend(acts);
         }
-        if app.animating() && last_tick.elapsed() >= TICK {
+        if app.animating() && last_tick.elapsed() >= app.tick_every() {
             actions.extend(app.on_tick(Instant::now()));
             last_tick = Instant::now();
             dirty = true;
@@ -695,14 +700,32 @@ fn base64(bytes: &[u8]) -> String {
 
 /// The files `@` completes: git's tracked and untracked-but-not-ignored files, as OpenCode lists them through
 /// ripgrep's ignore rules; outside a repository, a walk that skips dot directories, capped at 20,000.
+/// Whether the terminal says its background is light (`COLORFGBG`, `fg;bg` as ANSI colours).
+fn light_background(colorfgbg: Option<&str>) -> bool {
+    matches!(colorfgbg.and_then(|v| v.rsplit(';').next()), Some("7" | "15"))
+}
+
+/// The most files `@` lists.
+const MAX_FILES: usize = 200_000;
+
 fn list_files(cwd: &str) -> Vec<String> {
     let git = std::process::Command::new("git")
         .args(["ls-files", "-co", "--exclude-standard"])
         .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .output();
-    if let Some(out) = git.ok().filter(|o| o.status.success()) {
-        return String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect();
+        .spawn();
+    if let Ok(mut child) = git {
+        let mut files = Vec::new();
+        let lines = child.stdout.take().map(io::BufReader::new).into_iter().flat_map(|r| io::BufRead::split(r, b'\n'));
+        for line in lines.map_while(Result::ok).take(MAX_FILES) {
+            files.push(String::from_utf8_lossy(&line).trim_end_matches('\r').to_string());
+        }
+        // Past the cap the pipe is closed and git ends by itself.
+        if child.wait().is_ok_and(|s| s.success()) || files.len() == MAX_FILES {
+            return files;
+        }
     }
     let mut out = Vec::new();
     let mut stack = vec![PathBuf::from(cwd)];
@@ -714,7 +737,8 @@ fn list_files(cwd: &str) -> Vec<String> {
                 continue;
             }
             let path = e.path();
-            if path.is_dir() {
+            // The entry's own type: a link to a directory is not followed, it may lead back up.
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
                 stack.push(path);
             } else if let Ok(rel) = path.strip_prefix(cwd) {
                 out.push(rel.to_string_lossy().replace('\\', "/"));
@@ -1158,6 +1182,24 @@ fn resolve_editor_program(prog: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_light_terminal_is_told_by_colorfgbg() {
+        assert!(light_background(Some("0;15")) && light_background(Some("0;default;7")));
+        assert!(!light_background(Some("15;0")) && !light_background(Some("")) && !light_background(None));
+    }
+
+    #[test]
+    fn the_file_list_follows_no_link_and_ends_past_a_failed_git() {
+        let dir = std::env::temp_dir().join(format!("lykos-files-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/a.txt"), "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&dir, dir.join("sub/up")).unwrap();
+        let files = list_files(dir.to_str().unwrap());
+        assert!(files.contains(&"sub/a.txt".to_string()) && files.len() <= 2, "{files:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn parse_editor_command_respects_quotes_and_windows_paths() {

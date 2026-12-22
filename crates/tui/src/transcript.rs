@@ -1277,7 +1277,7 @@ pub fn layout(cache: &RefCell<Cache>, session: &Session, look: Look, width: usiz
         cache.stream = StreamCache::default();
     } else if session.tool_ends != cache.tool_ends {
         // A tool that finished changed its own item: only the blocks from it on are laid out again.
-        let from = session.changed.get(cache.tool_ends as usize..).and_then(|c| c.iter().min().copied()).unwrap_or(0);
+        let from = session.changed_since(cache.tool_ends).unwrap_or(0);
         cache.blocks.retain(|_, (last, _, _)| *last < from);
     }
     // A click lays the settled run out again, from the kept blocks.

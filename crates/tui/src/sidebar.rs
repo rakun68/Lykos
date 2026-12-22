@@ -283,9 +283,9 @@ fn rows(app: &App, s: &Session, width: usize, bg: Color) -> Vec<Row> {
         Some(u) if u.run_usd.is_some_and(|c| c > 0.0) => {
             let c = u.run_usd.unwrap_or(0.0);
             if u.run_cost_partial {
-                Some(format!("${c:.2}+? spent"))
+                Some(format!("{}+? spent", crate::view::usd(Some(c))))
             } else {
-                Some(format!("${c:.2} spent"))
+                Some(format!("{} spent", crate::view::usd(Some(c))))
             }
         }
         Some(u) if u.calls > 0 && u.run_usd.is_none() => Some("cost unknown".into()),
@@ -322,13 +322,13 @@ fn rows(app: &App, s: &Session, width: usize, bg: Color) -> Vec<Row> {
             for t in &content.todos {
                 // `component/todo-item.tsx` and `util/todo.ts` `todoMarker`.
                 let (mark, style) = match t.status {
-                    Status::Pending => ("[ ] ", muted),
-                    Status::Doing => ("[•] ", Style::fg(p.gold).on(bg)),
-                    Status::Done => ("[✓] ", muted),
-                    Status::Dropped => ("[-] ", muted.dim()),
+                    Status::Pending => ("◻ ", muted),
+                    Status::Doing => ("◼ ", Style::fg(p.gold).on(bg)),
+                    Status::Done => ("✔ ", muted),
+                    Status::Dropped => ("– ", muted.dim()),
                 };
-                for (i, piece) in crate::wrap::wrap(&t.text, width.saturating_sub(4)).into_iter().enumerate() {
-                    out.push(Row { left: vec![(if i == 0 { mark } else { "    " }.into(), style), (piece, style)], ..Row::default() });
+                for (i, piece) in crate::wrap::wrap(&t.text, width.saturating_sub(2)).into_iter().enumerate() {
+                    out.push(Row { left: vec![(if i == 0 { mark } else { "  " }.into(), style), (piece, style)], ..Row::default() });
                 }
             }
         }
@@ -551,7 +551,7 @@ mod tests {
     fn a_wide_screen_shows_it_beside_the_session() {
         let app = session();
         let s = screen(&app, 160, 30);
-        for want in ["New session", "Context", "12,345 tokens", "6% used", "$0.50 spent", "▼ Todo", "[•] write the sidebar", "[✓] read the code", "Modified Files", "src/a.rs", "+2 -1", "C:/w"] {
+        for want in ["New session", "Context", "12,345 tokens", "6% used", "$0.50 spent", "▼ Todo", "◼ write the sidebar", "✔ read the code", "Modified Files", "src/a.rs", "+2 -1", "C:/w"] {
             assert!(s.contains(want), "{want}: {s}");
         }
         assert_eq!(crate::diffview::session_width(&app, 160), 128);

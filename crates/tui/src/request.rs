@@ -214,8 +214,9 @@ fn presentation(app: &App, r: &RequestData) -> (Option<String>, Vec<String>) {
         "bash" => (None, vec![format!("$ {}", r.detail)]),
         "write" => (Some(format!("← Write {}", path(&r.detail))), Vec::new()),
         "edit" => (Some(format!("← Edit {}", path(&r.detail))), Vec::new()),
-        "read" => (Some(format!("→ Read {}", path(&r.detail))), vec![format!("Path: {}", path(&r.detail))]),
-        _ => (Some(format!("⚙ {}", r.title)), vec![r.detail.clone()]),
+        "read" => (Some(format!("→ Read {}", path(&r.detail))), Vec::new()),
+        // The gate's title is `kind: summary`, and the summary is the detail: it is said once.
+        _ => (Some(format!("⚙ {}", r.title)), if r.title.ends_with(&r.detail) { Vec::new() } else { vec![r.detail.clone()] }),
     }
 }
 
@@ -297,14 +298,26 @@ fn actions_height(app: &App, r: &RequestData, width: u16) -> u16 {
         2
     } else if one_row(app, r, width) {
         3
+    } else if stacked(r, width) {
+        r.options.len() as u16 + 3
     } else {
         4
     }
 }
 
+/// An option as its button says it: the key that takes it, then what it does.
+fn button(o: &lykos_client::RequestOption) -> String {
+    if o.value.chars().count() == 1 { format!(" {} {} ", o.value, o.label) } else { format!(" {} ", o.label) }
+}
+
+/// Whether the decisions are too wide for one row and stand one under the other.
+fn stacked(r: &RequestData, width: u16) -> bool {
+    4 + r.options.iter().map(|o| button(o).width() + 1).sum::<usize>() > width as usize
+}
+
 /// Whether the decisions and the hints fit on one row (`SessionQuestion` stacks them when narrow).
 fn one_row(app: &App, r: &RequestData, width: u16) -> bool {
-    let options: usize = r.options.iter().map(|o| o.label.width() + 3).sum();
+    let options: usize = r.options.iter().map(|o| button(o).width() + 1).sum();
     let hints = app.keymap.first("permission.prompt.fullscreen").width() + " fullscreen  ⇆ select  enter confirm".width();
     width >= 80 && 3 + options + 1 + hints + 3 <= width as usize
 }
@@ -453,16 +466,17 @@ fn actions(app: &App, r: &RequestData, ui: &Ui, buf: &mut Buffer, x: u16, y: u16
         return;
     }
     let mut col = x + 3;
+    let column = stacked(r, width);
     for (i, o) in r.options.iter().enumerate() {
         let on = ui.selected == i;
         let style = if on { Style::fg(c().surface).on(c().accent) } else { Style::fg(c().text).on(c().overlay) };
-        let label = format!(" {} ", o.label);
-        let start = col;
-        col = buf.text(col, y + 1, (x + width).saturating_sub(col), &label, style) + 1;
-        app.hits.borrow_mut().request_options.push((y + 1, start, col - 1, i));
+        let row = y + 1 + if column { i as u16 } else { 0 };
+        let start = if column { x + 3 } else { col };
+        col = buf.text(start, row, (x + width).saturating_sub(start), &button(o), style) + 1;
+        app.hits.borrow_mut().request_options.push((row, start, col - 1, i));
     }
     if !one_row(app, r, width) {
-        draw_hints(buf, x + 3, y + 2);
+        draw_hints(buf, x + 3, y + if column { r.options.len() as u16 + 1 } else { 2 });
     } else {
         draw_hints(buf, (x + width).saturating_sub(hint_w as u16 + 3).max(col + 1), y + 1);
     }

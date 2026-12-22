@@ -66,6 +66,9 @@ pub struct RetryInfo {
     pub reason: String,
 }
 
+/// How many in-place changes a session remembers for its views, at least.
+const CHANGED_KEPT: usize = 1024;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     pub summary: SessionSummary,
@@ -81,7 +84,7 @@ pub struct Session {
     pub last_seq: u64,
     /// Tool calls finished, and nested ones started: what a view kept from the items reads again when it changes.
     pub tool_ends: u64,
-    /// Which item each of those changed, in order (`changed.len() == tool_ends`): a view lays out again only
+    /// Which item each of those changed, in order, the oldest dropped: a view lays out again only
     /// from the earliest item changed since it last looked, not the whole transcript (PR 88 audit finding 47).
     pub changed: Vec<usize>,
     /// The session's background jobs, and its shell calls holding the turn (P5 #48).
@@ -118,6 +121,16 @@ impl Session {
     fn touched(&mut self, i: usize) {
         self.tool_ends += 1;
         self.changed.push(i);
+        // A view reads what changed since its last frame; one further behind than this lays out everything.
+        if self.changed.len() >= 2 * CHANGED_KEPT {
+            self.changed.drain(..CHANGED_KEPT);
+        }
+    }
+
+    /// The earliest item changed since a view had seen `ends` changes; None when that is no longer known.
+    pub fn changed_since(&self, ends: u64) -> Option<usize> {
+        let dropped = self.tool_ends.checked_sub(self.changed.len() as u64)?;
+        self.changed.get(ends.checked_sub(dropped)? as usize..)?.iter().min().copied()
     }
 
     fn close_stream(&mut self) {
@@ -598,5 +611,20 @@ mod tests {
             store.sessions["s1"].items,
             vec![Item::Compaction { running: false, summary: None, failed: Some("Compaction did not finish".into()) }]
         );
+    }
+}
+
+#[cfg(test)]
+mod changed {
+    use super::*;
+
+    #[test]
+    fn a_view_asks_what_changed_since_it_looked_and_the_list_stays_small() {
+        let mut s = Session::new(serde_json::from_value(serde_json::json!({ "id": "s", "title": null, "status": "idle", "cwd": "/", "model": "m", "startedAt": "", "origin": "tui", "ledgerSessionId": null })).unwrap());
+        for i in 0..5000 {
+            s.touched(i);
+        }
+        assert!(s.changed.len() < 2 * CHANGED_KEPT);
+        assert_eq!((s.changed_since(4998), s.changed_since(5000), s.changed_since(3)), (Some(4998), None, None));
     }
 }

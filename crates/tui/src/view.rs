@@ -44,13 +44,13 @@ fn toasts(app: &App, buf: &mut Buffer) {
         if y >= buf.height || room < 8 {
             break;
         }
-        let mark = match t.kind {
-            ToastKind::Success => c().pine,
-            ToastKind::Warning => c().gold,
-            ToastKind::Error => c().love,
-            ToastKind::Info => c().accent,
+        let (mark, icon) = match t.kind {
+            ToastKind::Success => (c().pine, "✓ "),
+            ToastKind::Warning => (c().gold, "! "),
+            ToastKind::Error => (c().love, "✗ "),
+            ToastKind::Info => (c().accent, ""),
         };
-        let lines = wrap(t.text.trim_end(), (room - 4) as usize);
+        let lines = wrap(&format!("{icon}{}", t.text.trim_end()), (room - 4) as usize);
         let tw = (lines.iter().map(|l| l.width()).max().unwrap_or(0) as u16 + 4).min(room);
         let x = buf.width - p - tw;
         let bg = Style::default().on(c().overlay);
@@ -172,6 +172,11 @@ fn home(app: &App, buf: &mut Buffer, pad: u16) -> Option<(u16, u16)> {
     for (i, line) in logo.iter().enumerate() {
         let lw = line.chars().count() as u16;
         buf.text((w.saturating_sub(lw)) / 2, top + i as u16, lw, line, Style::fg(c().accent));
+    }
+    let tip = "/ commands · @ files · ! shell";
+    let vw = tip.width() as u16;
+    if vw <= w {
+        buf.text((w - vw) / 2, top + logo.len() as u16, vw, tip, theme::muted());
     }
     let y = top + logo.len() as u16 + 2;
     let cursor = prompt_box(app, buf, x, y, width, h);
@@ -605,7 +610,7 @@ fn completion(app: &App, m: &Menu, buf: &mut Buffer, x: u16, prompt_y: u16, widt
         hits.menu = Some((x, top, width, h));
         hits.menu_rows = (0..shown.len()).map(|i| (top + i as u16, first + i)).collect();
     }
-    let label_w = shown.iter().map(|e| e.label.chars().count()).max().unwrap_or(0).min(width as usize / 2) as u16;
+    let label_w = shown.iter().map(|e| e.label.width()).max().unwrap_or(0).min(width as usize / 2) as u16;
     for (i, e) in shown.iter().enumerate() {
         let y = top + i as u16;
         let on = first + i == m.selected;
@@ -655,6 +660,17 @@ fn runs(runs: Vec<(String, Style)>) -> Line {
 
 fn heading(text: &str) -> Line {
     Line { heading: true, ..line(text, Style::fg(c().accent).bold()) }
+}
+
+/// What a session is doing, in words.
+fn status_words(s: &Session) -> String {
+    match s.summary.status {
+        SessionStatus::Idle => "Idle".into(),
+        SessionStatus::Starting => "Starting".into(),
+        SessionStatus::Closed => "Closed".into(),
+        SessionStatus::Running => format!("Running: {}", transcript::phase(s)),
+        SessionStatus::Waiting => "Waiting for your answer".into(),
+    }
 }
 
 /// A key and, when a config layer set it, the layer.
@@ -793,7 +809,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
                         let right = if *confirm == Some(a.id) {
                             "d again to remove".to_string()
                         } else {
-                            format!("{kind} · added {}", crate::app::utc_date((a.created_at / 1000.0) as i64))
+                            format!("{kind} · added {}", crate::clock::local_date((a.created_at / 1000.0) as i64))
                         };
                         let rs = if *confirm == Some(a.id) { Style::fg(c().love) } else { theme::muted() };
                         lines.push(pair(a.label.clone(), right, theme::text(), rs));
@@ -886,14 +902,16 @@ fn dialog(app: &App, buf: &mut Buffer) {
         Dialog::Help { scroll } => {
             let mut rows = vec![
                 line(format!("Press {} to see all available actions and commands in any context.", k("command.palette.show")), theme::muted()),
-                pair("Leader", format!("{} · {}", app.keymap.leader_label(), layer_name(app.keymap.source("leader"))), theme::text(), keyed),
+                pair("Leader", keys_with_layer(app.keymap.leader_label(), app.keymap.source("leader")), theme::text(), keyed),
             ];
             for g in keymap::GROUPS {
                 rows.push(heading(g));
                 for d in keymap::DEFS.iter().filter(|d| d.group == g) {
                     let keys = app.keymap.keys(d.id);
-                    let keys = if keys.is_empty() { "none".to_string() } else { keys };
-                    rows.push(pair(d.title, format!("{keys} · {}", layer_name(app.keymap.source(d.id))), theme::text(), keyed));
+                    // An action with no key is dimmed, with nothing in the key column.
+                    let style = if keys.is_empty() { theme::muted() } else { theme::text() };
+                    let keys = if keys.is_empty() && app.keymap.source(d.id) != "default" { "none".to_string() } else { keys };
+                    rows.push(pair(d.title, if keys.is_empty() { keys } else { keys_with_layer(keys, app.keymap.source(d.id)) }, style, keyed));
                 }
             }
             scrolled = Some(*scroll);
@@ -944,7 +962,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
                     };
                     let mut rows = vec![
                         row("Engine server", link),
-                        row("Session", app.current().map_or_else(|| "none".into(), |s| format!("{:?}", s.summary.status).to_lowercase())),
+                        row("Session", app.current().map_or_else(|| "none".into(), |s| status_words(s))),
                         row("Model", app.model_now().unwrap_or_else(unknown)),
                         row("Effort", app.effort_now().unwrap_or_else(|| "none".into())),
                         row("Specialist", app.specialist_now().unwrap_or_else(unknown)),
@@ -1114,7 +1132,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
             scrolled = Some(*scroll);
             ("Context Usage".into(), context_lines(app, data.as_ref()), None, format!("↑↓ scroll · {close}"))
         }
-        Dialog::Input { title, text, .. } => (title.clone(), vec![line(format!("{text}▏"), theme::text())], None, format!("{} confirm · {close}", k("dialog.select.submit"))),
+        Dialog::Input { title, text, .. } => (title.clone(), vec![line(format!("{}▏{}", &text.text()[..text.cursor()], &text.text()[text.cursor()..]), theme::text())], None, format!("{} confirm · {close}", k("dialog.select.submit"))),
         Dialog::Aside { title, answer, scroll } => {
             let to_lines = |w: usize| -> Vec<Line> {
                 match answer {
@@ -1200,7 +1218,10 @@ fn dialog(app: &App, buf: &mut Buffer) {
     let dh = body + 4 + search_h;
     let (x, y) = ((w - dw) / 2, h.saturating_sub(dh) / 2);
     buf.fill(x, y, dw, dh, Style::default().on(c().surface));
-    buf.text(x + 2, y + 1, dw.saturating_sub(4), &title, theme::text().on(c().surface).bold());
+    // What follows two spaces is a hint, not the name.
+    let (name, hint) = title.split_once("  ").unwrap_or((&title, ""));
+    let end = buf.text(x + 2, y + 1, dw.saturating_sub(4), name, theme::text().on(c().surface).bold());
+    buf.text(end + 2, y + 1, (x + dw).saturating_sub(end + 4), hint, theme::muted().on(c().surface));
     let esc = k("dialog.close");
     let ew = esc.width() as u16;
     if ew + title.width() as u16 + 6 < dw {
@@ -1327,7 +1348,7 @@ fn select_lines(rows: &[ListRow], selected: usize) -> (Vec<Line>, Option<usize>)
             at = Some(lines.len());
         }
         let mark = if r.current { "● " } else { "  " };
-        let right = if r.favorite { format!("{} *", r.detail) } else { r.detail.clone() };
+        let right = if r.favorite { format!("{} ★", r.detail) } else { r.detail.clone() };
         // The row in use (a configured provider, the model chosen) in the accent colour, to tell it apart.
         let title = if r.current { Style::fg(c().accent) } else { theme::text() };
         lines.push(pair(format!("{mark}{}", r.title), right, title, theme::muted()));
@@ -1673,8 +1694,15 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
             let armed_style = !queued_compact && app.armed.is_some();
             let hint_w = 1 + 3 + rest.len() as u16;
             let word_end = left_end.saturating_sub(hint_w);
-            for s in transcript::shimmer(&format!("{}...", crate::transcript::busy_word(turn)), app.tick, accent, c().text, app.prefs.animations) {
+            // The word says nothing about the turn: it goes first when the phase would not fit beside it.
+            let word = format!("{}...", crate::transcript::busy_word(turn));
+            let phase_w = app.current().map_or(0, |s| crate::transcript::phase(s).width() as u16 + 8);
+            let word = if col + word.width() as u16 + phase_w <= word_end { word } else { String::new() };
+            for s in transcript::shimmer(&word, app.tick, accent, c().text, app.prefs.animations) {
                 col = buf.text(col, y, word_end.saturating_sub(col), &s.text, s.style);
+            }
+            if word.is_empty() {
+                col -= 1;
             }
             let avail = left_end.saturating_sub(col + hint_w) as usize;
             let elapsed = app.turn_elapsed().map(|d| fmt_elapsed(d.as_secs()));
@@ -1730,9 +1758,9 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
         }
         Link::Ready => {
             let (text, style) = if app.leader.is_some() {
-                ("ctrl+x  enter queue · e editor · i images · q queued".to_string(), Style::fg(c().gold))
+                (leader_hint(app), Style::fg(c().gold))
             } else if app.search.is_some() {
-                ("history search · ctrl+r older · enter send · any key keeps it".to_string(), Style::fg(c().gold))
+                (format!("history search · {} older · enter send · any key keeps it", app.keymap.first("prompt.history.search")), Style::fg(c().gold))
             } else if let Some(n) = &app.notice {
                 (n.clone(), Style::fg(c().love))
             } else {
@@ -1745,26 +1773,38 @@ pub(crate) fn footer_line(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u1
     // btw.tsx's footer slot: `/btw` and a spinner while an aside waits.
     if app.asides > 0 && app.link == Link::Ready {
         let label = format!("{} /btw", spinner(app));
-        let lw = label.chars().count() as u16;
+        let lw = label.width() as u16;
         if lw + rw + 4 <= width {
             buf.text(x + width - rw - lw - 3, y, lw, &label, Style::fg(c().accent));
         }
     }
     if let Some(r) = right.filter(|_| rw + 2 <= width) {
-        buf.text(x + width - rw, y, rw, &r, theme::muted());
+        let rx = x + width - rw;
+        buf.text(rx, y, rw, &r, theme::muted());
+        // The alert stands out by how bad it is; the rest of the line is quiet.
+        if let Some((before, badge)) = r.find('⚠').map(|i| r.split_at(i)) {
+            let alerts = app.current().and_then(|s| s.usage.as_ref()).map(|u| &u.alerts);
+            let worst = |s: &str| alerts.is_some_and(|a| a.iter().any(|a| a.severity == s));
+            let colour = if worst("danger") { c().love } else if worst("warn") { c().gold } else { c().muted };
+            buf.text(rx + before.width() as u16, y, rw, badge.split(" · ").next().unwrap_or(badge), Style::fg(colour));
+        }
     }
 }
 
-/// `feature-plugins/sidebar/context.tsx`'s two facts, `N tokens` and `P% used`, on one line.
+/// The keys the leader waits for, as they are bound now: `ctrl+x  enter queue · e editor`.
+fn leader_hint(app: &App) -> String {
+    let leader = app.keymap.leader_label();
+    let of = |id: &str, what: &str| Some(format!("{} {what}", app.keymap.first(id).strip_prefix(leader.as_str())?.trim_start()));
+    let keys: Vec<String> = [("prompt.queue", "queue"), ("prompt.editor", "editor"), ("prompt.images.view", "images"), ("session.queued_prompts", "queued")].iter().filter_map(|(id, what)| of(id, what)).collect();
+    format!("{leader}  {}", keys.join(" · "))
+}
+
+/// The context's tokens; its share of the window is the bar's, above the prompt.
 fn context_label(app: &App) -> Option<String> {
     let u = app.current()?.usage.as_ref()?;
     let tokens = u.context_tokens?;
     let est = if u.context_estimated { "~" } else { "" };
-    let mut s = format!("{est}{} tokens", group(tokens.round() as u64));
-    if let Some(p) = u.context_percent {
-        s.push_str(&format!(" · {est}{}% used", p.round() as u64));
-    }
-    Some(s)
+    Some(format!("{est}{} tokens", group(tokens.round() as u64)))
 }
 
 /// `renderers/line.ts` `renderTriadLine` (P5 #53): fresh input, cache hit, cache write, output; the context; the
@@ -1809,13 +1849,13 @@ pub(crate) fn tokens(n: f64) -> String {
     }
 }
 
-/// `format.ts` `fmtUsd`: four places below a cent, three above; `$?` when unpriced, never `$0.00`.
+/// A cost, the same everywhere it shows: cents, `<$0.01` below one; `$?` when unpriced, never `$0.00`.
 pub(crate) fn usd(v: Option<f64>) -> String {
     match v {
         None => "$?".into(),
         Some(v) if v.is_nan() => "$?".into(),
-        Some(v) if v.abs() < 0.01 => format!("${v:.4}"),
-        Some(v) => format!("${v:.3}"),
+        Some(v) if v > 0.0 && v < 0.005 => "<$0.01".into(),
+        Some(v) => format!("${v:.2}"),
     }
 }
 
@@ -1829,7 +1869,7 @@ pub(crate) fn usd_with_partial(v: Option<f64>, partial: bool) -> String {
     }
 }
 
-/// `line.ts` `alertBadge`: the most severe alert's id, and how many more.
+/// `line.ts` `alertBadge`: the most severe alert in words, and how many more.
 fn alert_badge(alerts: &[lykos_client::Alert]) -> Option<String> {
     let rank = |s: &str| match s {
         "danger" => 2,
@@ -1838,8 +1878,8 @@ fn alert_badge(alerts: &[lykos_client::Alert]) -> Option<String> {
     };
     let top = alerts.iter().max_by_key(|a| rank(&a.severity))?;
     Some(match alerts.len() - 1 {
-        0 => format!("⚠ {}", top.id),
-        rest => format!("⚠ {} +{rest}", top.id),
+        0 => format!("⚠ {}", ellipsis(first_line(&top.message), 40)),
+        rest => format!("⚠ {} +{rest}", ellipsis(first_line(&top.message), 40)),
     })
 }
 
@@ -2061,7 +2101,7 @@ mod tests {
             cache: Some(lykos_client::CacheGauge { model: "m".into(), pct: Some(0.74), status: "fresh".into() }),
             alerts: vec![
                 lykos_client::Alert { id: "budget.run".into(), severity: "warn".into(), message: "near the cap".into(), remedy: "raise it".into() },
-                lykos_client::Alert { id: "context.full".into(), severity: "danger".into(), message: "m".into(), remedy: "r".into() },
+                lykos_client::Alert { id: "context.full".into(), severity: "danger".into(), message: "context 91%".into(), remedy: "r".into() },
             ],
             outcome: Some(lykos_client::Outcome { value: "success".into(), source: Some("verification_command".into()), verified: true }),
             ..Default::default()
@@ -2069,10 +2109,10 @@ mod tests {
         app.on_event(&Event { event: "x".into(), session: "s1".into(), seq: 6, from: None, data: EventData::Usage { usage } });
         assert_eq!(
             usage_line(&app, 200).as_deref(),
-            Some("↑1.2k ⚡74% ✎ 500 ↓230 · 12,345 tokens · 6% used · cache 74% fresh · $0.038 · ⚠ context.full +1")
+            Some("↑1.2k ⚡74% ✎ 500 ↓230 · 12,345 tokens · cache 74% fresh · $0.04 · ⚠ context 91% +1")
         );
-        assert_eq!(usage_line(&app, 50).as_deref(), Some("⚡74% · 6% ctx · $0.038 · ⚠ context.full +1"));
-        assert_eq!(usage_line(&app, 30).as_deref(), Some("$0.038 · ⚠ context.full +1"));
+        assert_eq!(usage_line(&app, 50).as_deref(), Some("⚡74% · 6% ctx · $0.04 · ⚠ context 91% +1"));
+        assert_eq!(usage_line(&app, 30).as_deref(), Some("$0.04 · ⚠ context 91% +1"));
         assert_eq!(usage_line(&app, 5), None);
         app.dialog = Some(Dialog::Info { info: Info::Usage });
         let mut buf = Buffer::new(100, 40);
@@ -2116,7 +2156,13 @@ mod tests {
         assert!(s.contains("← Edit a.rs"), "the path relative to the workspace: {s}");
         assert!(s.contains("-old") || s.contains("- old") || s.contains("old"), "{s}");
         assert!(s.contains("new"), "{s}");
-        assert!(s.contains(" Allow once ") && s.contains(" Deny "), "{s}");
+        assert!(s.contains(" y Allow once ") && s.contains(" n Deny "), "{s}");
+        // Too narrow for one row, they stand one under the other, whole.
+        let mut narrow = Buffer::new(44, 40);
+        draw(&app, &mut narrow);
+        let n = screen(&narrow);
+        let row = |t: &str| n.lines().position(|l| l.contains(t)).unwrap_or_else(|| panic!("{t}: {n}"));
+        assert_eq!((row("a Always allow edit this session"), row("n Deny")), (row("y Allow once") + 1, row("y Allow once") + 2), "{n}");
         assert!(s.contains("ctrl+f fullscreen") && s.contains("enter confirm"), "{s}");
         app.on_key(crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Right), std::time::Instant::now(), 10);
         let mut buf = Buffer::new(100, 30);
@@ -2235,7 +2281,7 @@ mod tests {
         draw(&app, &mut buf);
         let s = screen(&buf);
         assert!(s.contains("Press ctrl+p to see all available actions"), "{s}");
-        assert!(s.contains("Leader") && s.contains("ctrl+x · default"), "{s}");
+        assert!(s.contains("Leader") && s.contains("ctrl+x") && !s.contains("· default") && !s.contains("none"), "{s}");
         // The help grows as actions are added, so find the input actions by scrolling rather than at a fixed offset.
         let found = (0..400).step_by(10).any(|scroll| {
             app.dialog = Some(Dialog::Help { scroll });
@@ -2319,7 +2365,7 @@ mod tests {
         draw(&app, &mut buf);
         let s = screen(&buf);
         assert!(s.contains("Build · deepseek-v4-flash · low"), "{s}");
-        assert!(s.lines().nth(1).is_some_and(|l| l.contains("┃ Copied to clipboard")), "{s}");
+        assert!(s.lines().nth(1).is_some_and(|l| l.contains("┃ ✓ Copied to clipboard")), "{s}");
     }
 
     fn push_todo(app: &mut App, id: &str, list: &str, seq: u64) {
@@ -2382,7 +2428,7 @@ mod tests {
         // Past 120 columns the sidebar beside shows the list: the panel steps aside.
         let mut wide = Buffer::new(160, 30);
         draw(&app, &mut wide);
-        assert!(!screen(&wide).contains("◼ Run the tests"), "{}", screen(&wide));
+        assert_eq!(screen(&wide).matches("◼ Run the tests").count(), 1, "{}", screen(&wide));
         // All done: nothing left to show.
         push_todo(&mut app, "t4", "task list (0 open of 3):\n1 [x] Read the parser\n2 [x] Fix the off-by-one\n3 [x] Run the tests", 10);
         let mut buf = Buffer::new(100, 30);
@@ -2424,8 +2470,8 @@ mod tests {
         draw(&app, &mut narrow);
         let footer = screen(&narrow).lines().last().unwrap().to_string();
         assert!(footer.contains("esc interrupt"), "esc interrupt stays visible on an 80-col screen: {footer:?}");
-        assert!(footer.contains("6%"), "usage line is not overwritten on an 80-col screen: {footer:?}");
-        for want in ["Fix it", "On it.", "read src/main.rs", "claude-opus · high", "12,345 tokens · 6% used", "esc interrupt", "▰▱▱▱▱▱▱▱▱▱ 6%"] {
+        assert!(footer.contains("12,345 tokens · $?"), "usage line is not overwritten on an 80-col screen: {footer:?}");
+        for want in ["Fix it", "On it.", "read src/main.rs", "claude-opus · high", "12,345 tokens · $?", "esc interrupt", "▰▱▱▱▱▱▱▱▱▱ 6%"] {
             assert!(s.contains(want), "missing {want:?} in\n{s}");
         }
         app.dialog = Some(Dialog::Info { info: Info::Status });
@@ -3058,8 +3104,8 @@ mod tests {
     fn live7_unpriced_and_partial_costs_show_question_mark_never_zero() {
         assert_eq!(usd_with_partial(None, false), "$?");
         assert_eq!(usd_with_partial(None, true), "$?");
-        assert_eq!(usd_with_partial(Some(0.0384), false), "$0.038");
-        assert_eq!(usd_with_partial(Some(0.0384), true), "$0.038+?");
+        assert_eq!(usd_with_partial(Some(0.0384), false), "$0.04");
+        assert_eq!(usd_with_partial(Some(0.0384), true), "$0.04+?");
 
         let mut app = App::new("C:/work".into());
         app.connected();
@@ -3108,7 +3154,7 @@ mod tests {
             },
         });
         let line_partial = usage_line(&app, 120).expect("usage line");
-        assert!(line_partial.contains("$0.500+?"), "partial shows +?: {line_partial:?}");
+        assert!(line_partial.contains("$0.50+?"), "partial shows +?: {line_partial:?}");
         let mut sbuf2 = Buffer::new(140, 24);
         crate::sidebar::draw(&app, &mut sbuf2);
         let sb_partial = screen(&sbuf2);
