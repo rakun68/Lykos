@@ -92,6 +92,12 @@ describe("supersede reads", () => {
     assert.equal(textOf(messages[1]!), words(300));
   });
 
+  it("a selector-free read cut at the read limit does not supersede the ranges past it", () => {
+    const messages = [...readPair("a.ts", words(500), { offset: 3000 }), ...readPair("a.ts", words(500)), chatter(1)];
+    messages[3]!.details = { truncation: { truncated: true } };
+    assert.equal(run(messages), undefined);
+  });
+
   it("two reads of the same range supersede; different ranges do not", () => {
     const same = [...readPair("a.ts", words(100), { offset: 1, limit: 50 }), ...readPair("a.ts", words(100), { offset: 1, limit: 50 })];
     run(same);

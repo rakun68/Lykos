@@ -1,7 +1,7 @@
 // T168 (ADR-0031) — exact text replacement for `edit`: Engine's matching, plus `replaceAll`.
 //
 // **Provenance.** `normalizeForFuzzyMatch`, `fuzzyFindText`, the replacement
-// planner, `applyReplacementsPreservingUnchangedLines`, the `normalizeToLF` /
+// planner, the `normalizeToLF` /
 // `restoreLineEndings` / `detectLineEnding` trio and every error sentence are a
 // port of `dist/core/tools/edit-diff.js` in `@lykos/coding-agent`
 // 0.84.3 (MIT, Mario Zechner; the package ships no LICENSE file, its
@@ -13,7 +13,8 @@
 // in every other case; `edit-match.test.ts` pins that behaviour case by case.
 // When Engine is upgraded, diff this file against its `edit-diff.js` first.
 //
-// **What is Lykos's own.** The `replaceAll` flag, and the rules around it:
+// **What is Lykos's own.** A fuzzy match replaces only what it matched (Engine rewrites the lines it touches in
+// normalized form), every untouched line keeps its own ending, and the `replaceAll` flag with the rules around it:
 //
 // - An entry with `replaceAll` is matched EXACTLY, with no fuzzy fallback.
 //   Fuzzy matching decides which text the model meant when it mis-transcribed
@@ -107,75 +108,112 @@ function getLineSpans(content: string): Span[] {
   });
 }
 
-function getReplacementLineRange(lines: Span[], replacement: Replacement): { startLine: number; endLine: number } {
-  const replacementStart = replacement.matchIndex;
-  const replacementEnd = replacement.matchIndex + replacement.matchLength;
-  let startLine = -1;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (replacementStart >= line.start && replacementStart < line.end) {
-      startLine = i;
-      break;
-    }
-  }
-  if (startLine === -1) throw new Error("Replacement range is outside the base content.");
-  let endLine = startLine;
-  while (endLine < lines.length && lines[endLine]!.end < replacementEnd) endLine++;
-  if (endLine >= lines.length) throw new Error("Replacement range is outside the base content.");
-  return { startLine, endLine: endLine + 1 };
-}
-
-function applyReplacements(content: string, replacements: readonly Replacement[], offset = 0): string {
+function applyReplacements(content: string, replacements: readonly Replacement[]): string {
   let result = content;
   for (let i = replacements.length - 1; i >= 0; i--) {
     const replacement = replacements[i]!;
-    const matchIndex = replacement.matchIndex - offset;
-    result = result.substring(0, matchIndex) + replacement.newText + result.substring(matchIndex + replacement.matchLength);
+    const { matchIndex, matchLength } = replacement;
+    result = result.substring(0, matchIndex) + replacement.newText + result.substring(matchIndex + matchLength);
   }
   return result;
 }
 
+interface Cluster {
+  /** Offsets in the normalized line. */
+  at: number;
+  length: number;
+  /** Offsets in the original line. */
+  from: number;
+  to: number;
+}
+
+/** One line's characters, each with its normalized place. Undefined when the line folds across characters (Hangul jamo). */
+function lineClusters(original: string, normalized: string): Cluster[] | undefined {
+  const clusters: Cluster[] = [];
+  let folded = "";
+  for (const m of original.matchAll(/\P{M}\p{M}*|\p{M}+/gu)) {
+    const text = m[0].normalize("NFKC");
+    clusters.push({ at: folded.length, length: text.length, from: m.index, to: m.index + m[0].length });
+    folded += text;
+  }
+  // The later folds (quotes, dashes, spaces) replace one unit with one, so only NFKC can move an offset.
+  return folded.startsWith(original.normalize("NFKC").trimEnd()) && normalized.length <= folded.length ? clusters : undefined;
+}
+
 /**
- * Apply replacements matched against `baseContent` to `originalContent` while
- * preserving unchanged line blocks from the original. `baseContent` is a
- * normalized view of the original: each replacement is widened to the lines it
- * touches, those lines are rewritten from the normalized base, and every other
- * line is copied back from the original, so a fuzzy edit does not rewrite the
- * whitespace of lines it never touched.
+ * Where a span of the normalized text sits in the original, so a fuzzy edit replaces what it matched and leaves the
+ * rest of the line's quotes, dashes and trailing spaces alone. A span that starts or ends inside a character the fold
+ * made longer (`ﬁ`) takes the whole character.
  */
-export function applyReplacementsPreservingUnchangedLines(
-  originalContent: string,
-  baseContent: string,
-  replacements: readonly Replacement[],
-): string {
-  const originalLines = splitLinesWithEndings(originalContent);
-  const baseLines = getLineSpans(baseContent);
-  if (originalLines.length !== baseLines.length) {
-    throw new Error("Cannot preserve unchanged lines because the base content has a different line count.");
+function toOriginal(original: string, normalized: string, replacements: readonly Replacement[]): Replacement[] {
+  const originalLines = getLineSpans(original);
+  const normalizedLines = getLineSpans(normalized);
+  if (originalLines.length !== normalizedLines.length) {
+    throw new Error("Cannot place the match because the normalized content has a different line count.");
   }
-  const groups: { startLine: number; endLine: number; replacements: Replacement[] }[] = [];
-  const sortedReplacements = [...replacements].sort((a, b) => a.matchIndex - b.matchIndex);
-  for (const replacement of sortedReplacements) {
-    const range = getReplacementLineRange(baseLines, replacement);
-    const current = groups[groups.length - 1];
-    if (current && range.startLine < current.endLine) {
-      current.endLine = Math.max(current.endLine, range.endLine);
-      current.replacements.push(replacement);
-      continue;
+  const place = (offset: number, end: boolean): number => {
+    if (offset >= normalized.length) {
+      const last = normalizedLines.at(-1);
+      if (last === undefined || normalized.endsWith("\n")) return original.length;
     }
-    groups.push({ ...range, replacements: [replacement] });
-  }
-  let originalLineIndex = 0;
+    let index = normalizedLines.findIndex((l) => offset >= l.start && offset < l.end);
+    if (index === -1) index = normalizedLines.length - 1;
+    const from = normalizedLines[index]!;
+    const to = originalLines[index]!;
+    const within = offset - from.start;
+    if (within === 0) return to.start;
+    const line = original.slice(to.start, to.end).replace(/\n$/, "");
+    const clusters = lineClusters(line, normalized.slice(from.start, from.end).replace(/\n$/, ""));
+    if (clusters === undefined) return end ? to.start + line.length : to.start;
+    // An end sits after the last character it covers; a start before the first.
+    const hit = end
+      ? clusters.find((c) => c.at < within && within <= c.at + c.length)
+      : clusters.find((c) => c.at <= within && within < c.at + c.length);
+    return hit === undefined ? to.start + line.length : to.start + (end ? hit.to : hit.from);
+  };
+  return replacements.map((r) => {
+    const start = place(r.matchIndex, false);
+    const end = r.matchLength === 0 ? start : place(r.matchIndex + r.matchLength, true);
+    return { ...r, matchIndex: start, matchLength: end - start };
+  });
+}
+
+/**
+ * The replacements made on the file's own text, whose line endings `normalizeToLF` folded for matching: every line an
+ * edit does not touch keeps its ending, a lone `\r` included. New text takes the ending of the lines it replaces, else
+ * of the line it is on, else the file's first.
+ */
+function applyToRaw(raw: string, replacements: readonly Replacement[]): string {
+  const fallback = detectLineEnding(raw);
   let result = "";
-  for (const group of groups) {
-    result += originalLines.slice(originalLineIndex, group.startLine).join("");
-    const groupStartOffset = baseLines[group.startLine]!.start;
-    const groupEndOffset = baseLines[group.endLine - 1]!.end;
-    result += applyReplacements(baseContent.slice(groupStartOffset, groupEndOffset), group.replacements, groupStartOffset);
-    originalLineIndex = group.endLine;
+  let copied = 0;
+  let at = 0;
+  let normalized = 0;
+  const seek = (target: number): number => {
+    for (; normalized < target; normalized += 1) at += raw[at] === "\r" && raw[at + 1] === "\n" ? 2 : 1;
+    return at;
+  };
+  for (const r of replacements) {
+    const start = seek(r.matchIndex);
+    const end = seek(r.matchIndex + r.matchLength);
+    const ending = /\r?\n/.exec(raw.slice(start, end))?.[0] ?? /\r?\n/.exec(raw.slice(end))?.[0] ?? fallback;
+    result += raw.slice(copied, start) + restoreLineEndings(r.newText, ending === "\r\n" ? "\r\n" : "\n");
+    copied = end;
   }
-  result += originalLines.slice(originalLineIndex).join("");
-  return result;
+  return result + raw.slice(copied);
+}
+
+/** The bytes of a text file as text, or undefined when they are not UTF-8: writing them back would lose them. */
+export function decodeUtf8(bytes: Uint8Array): string | undefined {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+export function notUtf8Message(path: string): string {
+  return `${path} is not UTF-8 text, so editing it here would corrupt it. Nothing was written. Convert it, or change it with a program that knows its encoding.`;
 }
 
 interface FuzzyMatch {
@@ -288,15 +326,16 @@ export interface AppliedEdits {
   perEdit: number[];
   /** Whether any entry carried `replaceAll`, which is what changes the shape of the result sentence. */
   anyReplaceAll: boolean;
+  /** Makes the same replacements on the text `normalizeToLF` was given, keeping its line endings. */
+  applyTo: (raw: string) => string;
 }
 
 /**
  * Apply one or more replacements to LF-normalized content. Every entry is
  * matched against the same original content, and the replacements are then
  * applied back to front so offsets stay stable. If a plain entry needed the
- * fuzzy fallback, the operation runs in fuzzy-normalized space and overlays
- * those line-level changes onto the original, so unchanged lines keep their
- * bytes.
+ * fuzzy fallback, the operation runs in fuzzy-normalized space and each match
+ * is then placed in the original, so text outside it keeps its bytes.
  */
 export function applyEditsToNormalizedContent(
   normalizedContent: string,
@@ -359,12 +398,11 @@ export function applyEditsToNormalizedContent(
   }
 
   const baseContent = normalizedContent;
-  const newContent = usedFuzzyMatch
-    ? applyReplacementsPreservingUnchangedLines(normalizedContent, replacementBaseContent, matched)
-    : applyReplacements(replacementBaseContent, matched);
+  const placed = usedFuzzyMatch ? toOriginal(normalizedContent, replacementBaseContent, matched) : matched;
+  const newContent = applyReplacements(normalizedContent, placed);
   if (baseContent === newContent) throw noChangeError(path, total);
 
-  return { baseContent, newContent, replacements: matched.length, perEdit, anyReplaceAll };
+  return { baseContent, newContent, replacements: matched.length, perEdit, anyReplaceAll, applyTo: (raw) => applyToRaw(raw, placed) };
 }
 
 // ---------------------------------------------------------------------------

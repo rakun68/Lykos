@@ -12,7 +12,7 @@ import { describe, it } from "node:test";
 import { createEditToolDefinition } from "@lykos/coding-agent";
 import { AutoApproveGate } from "../gate/approval.js";
 import { buildEditTool } from "./edit.js";
-import { applyEditsToNormalizedContent, prepareEditArguments, type TextEdit } from "./edit-match.js";
+import { applyEditsToNormalizedContent, decodeUtf8, normalizeToLF, prepareEditArguments, type TextEdit } from "./edit-match.js";
 
 interface Outcome {
   error?: string;
@@ -88,8 +88,8 @@ const ENGINE_CASES: Array<{ name: string; content: string; args: Record<string, 
   },
   {
     name: "fuzzy plus exact in one call",
-    content: "alpha  \nbeta\ngamma\n",
-    args: { path: "a.ts", edits: [e("alpha", "ALPHA"), e("gamma", "GAMMA")] },
+    content: "“alpha”\nbeta\ngamma\n",
+    args: { path: "a.ts", edits: [e('"alpha"', "ALPHA"), e("gamma", "GAMMA")] },
   },
   {
     name: "unique exactly but not after normalization, so not unique",
@@ -269,5 +269,28 @@ describe("prepareEditArguments", () => {
   it("rejects a half-given old_string shape with a message that says what is missing", () => {
     assert.throws(() => prepareEditArguments({ path: "a", old_string: "o" }), /needs both old_string and new_string/);
     assert.throws(() => prepareEditArguments({ path: "a", old_string: "o", new_string: "n", replace_all: "yes" }), /replace_all must be true or false/);
+  });
+});
+
+describe("an edit changes only what it matched", () => {
+  const edited = (raw: string, edits: TextEdit[]) =>
+    applyEditsToNormalizedContent(normalizeToLF(raw), edits, "f.ts").applyTo(raw);
+
+  it("keeps the quotes, dashes and trailing spaces around a fuzzy match", () => {
+    assert.equal(
+      edited("a “x” – “y” ﬁn   \nb\n", [{ oldText: '"y"', newText: "z" }]),
+      "a “x” – z ﬁn   \nb\n",
+    );
+    assert.equal(edited("ﬁ “a” b\n", [{ oldText: 'fi "a"', newText: "Q" }]), "Q b\n");
+    assert.equal(edited("p\n1–2  \nq  \n", [{ oldText: "1-2\nq", newText: "3\n4" }]), "p\n3\n4  \n");
+  });
+  it("keeps every other line's ending, and a lone carriage return", () => {
+    assert.equal(edited("a\r\nb\nc\rd\r\ne\n", [{ oldText: "b", newText: "B\nB2" }]), "a\r\nB\nB2\nc\rd\r\ne\n");
+    assert.equal(edited("a\nb\r\nc\n", [{ oldText: "b", newText: "B\nB2" }]), "a\nB\r\nB2\r\nc\n");
+    assert.equal(edited("a\r\nb\r\nc", [{ oldText: "a\nb", newText: "1\n2" }, { oldText: "c", newText: "3\n4" }]), "1\r\n2\r\n3\r\n4");
+  });
+  it("refuses bytes that are not UTF-8", () => {
+    assert.equal(decodeUtf8(Buffer.from([0x63, 0x61, 0x66, 0xe9])), undefined);
+    assert.equal(decodeUtf8(Buffer.from("﻿é")), "﻿é");
   });
 });

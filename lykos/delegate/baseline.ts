@@ -20,6 +20,7 @@ import { resolveHostBash, noBashMessage } from "../process/host-bash.js";
 import { localExecutor, type ProjectExecutor } from "../tools/executor.js";
 import { TREE_KILL_SPAWN_OPTIONS, killExecChild } from "../tools/job-runner.js";
 import { withLedger, type Ledger } from "../ledger/use.js";
+import { onUtf8 } from "../utf8.js";
 
 /** The lockfiles whose content decides the dependencies a verification run saw. */
 const LOCKFILES = new Set([
@@ -225,13 +226,13 @@ export async function measureBaseline(input: RunBaselineInput): Promise<Measurem
     let stderr = "";
     let merged = "";
     const child = executor.spawn(command, [], { cwd: worktree.dir, shell: true, env, containerPaths: true, windowsHide: true, ...TREE_KILL_SPAWN_OPTIONS });
-    child.stdout?.on("data", (c: Buffer | string) => {
-      stdout += c.toString();
-      merged += c.toString();
+    onUtf8(child.stdout, (text) => {
+      stdout += text;
+      merged += text;
     });
-    child.stderr?.on("data", (c: Buffer | string) => {
-      stderr += c.toString();
-      merged += c.toString();
+    onUtf8(child.stderr, (text) => {
+      stderr += text;
+      merged += text;
     });
     const timeoutMs = input.timeoutMs ?? DEFAULT_BASELINE_TIMEOUT_MS;
     let timedOut = false;

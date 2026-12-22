@@ -50,6 +50,7 @@
 import { localExecutor, type ProjectExecutor } from "../tools/executor.js";
 import { TREE_KILL_SPAWN_OPTIONS, killExecChild } from "../tools/job-runner.js";
 import { splitShellSegments, tokenizeSegment } from "./exploration.js";
+import { onUtf8 } from "../utf8.js";
 
 export type HookEvent = "session_start" | "turn_start" | "pre_tool" | "post_tool" | "session_end";
 
@@ -460,11 +461,11 @@ const runHookCommand = (
       ...TREE_KILL_SPAWN_OPTIONS,
     });
     let output = "";
-    const append = (chunk: Buffer): void => {
-      if (output.length < 4 * 1024 * 1024) output += chunk.toString("utf8");
+    const append = (text: string): void => {
+      if (output.length < 4 * 1024 * 1024) output += text;
     };
-    child.stdout?.on("data", append);
-    child.stderr?.on("data", append);
+    onUtf8(child.stdout, append);
+    onUtf8(child.stderr, append);
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;

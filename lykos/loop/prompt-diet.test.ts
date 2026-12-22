@@ -24,9 +24,8 @@ import {
   truncationMarker,
   unchangedMarker,
   utf8ByteLength,
-  utf8Prefix,
-  utf8Suffix,
 } from "./prompt-diet.js";
+import { utf8Prefix, utf8Suffix } from "../utf8.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 

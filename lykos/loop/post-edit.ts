@@ -60,6 +60,7 @@ import { TREE_KILL_SPAWN_OPTIONS, killExecChild } from "../tools/job-runner.js";
 import { localExecutor, type ProjectExecutor } from "../tools/executor.js";
 import { NULL_EVENT_SINK, type LykosEventSink } from "../extensions/api.js";
 import { redactValue } from "../ledger/redact.js";
+import { onUtf8 } from "../utf8.js";
 
 export interface PostEditPolicy {
   enabled: boolean;
@@ -273,11 +274,11 @@ const runCommand = (executor: ProjectExecutor, command: string, cwd: string, tim
     let output = "";
     // Bounded in memory as well as in what is shown: a compiler in a loop can
     // emit megabytes, and holding all of it to then keep 4 KB is pointless.
-    const append = (chunk: Buffer) => {
-      if (output.length < 1_000_000) output += chunk.toString("utf8");
+    const append = (text: string) => {
+      if (output.length < 1_000_000) output += text;
     };
-    child.stdout?.on("data", append);
-    child.stderr?.on("data", append);
+    onUtf8(child.stdout, append);
+    onUtf8(child.stderr, append);
     // Claimed BEFORE the kill, not after it. Killing the tree makes the shell
     // exit, so `close` fires while the kill is still being awaited — and a
     // `close` allowed to settle the promise there would report the shell's

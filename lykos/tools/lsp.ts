@@ -68,6 +68,7 @@ import {
   type LspServerPool,
   type LspTextEdit,
 } from "./lsp-client.js";
+import { decodeUtf8, notUtf8Message } from "./edit-match.js";
 
 export const LSP_TOOL_NAME = "lsp";
 
@@ -755,7 +756,12 @@ async function runRename(
   for (const [absolutePath, edits] of [...byFile.entries()].sort()) {
     let before: string;
     try {
-      before = await readFile(absolutePath, "utf8");
+      const decoded = decodeUtf8(await readFile(absolutePath));
+      if (decoded === undefined) {
+        failures.push(notUtf8Message(displayPath(opts.cwd, absolutePath)));
+        continue;
+      }
+      before = decoded;
     } catch (err) {
       failures.push(
         `${displayPath(opts.cwd, absolutePath)}: cannot be read (${err instanceof Error ? err.message : String(err)}).`,

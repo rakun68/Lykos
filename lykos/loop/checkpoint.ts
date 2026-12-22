@@ -199,7 +199,26 @@ export function createCheckpoint(deps: CheckpointDeps, label: string, meta: Chec
     tree = written.stdout;
   }
 
+  // Another session in this repository can move the ref between the read and the write. The write names the value it
+  // read, so the loser starts again from the new tip instead of dropping the other's checkpoint.
+  for (let attempt = 1; ; attempt += 1) {
+    const result = commitCheckpoint(deps, git, tree, label, meta);
+    if (result !== "moved") return result;
+    if (attempt === REF_ATTEMPTS) return { status: "skipped", reason: "another session kept moving the checkpoint ref" };
+  }
+}
+
+const REF_ATTEMPTS = 5;
+
+function commitCheckpoint(
+  deps: CheckpointDeps,
+  git: GitRunner,
+  tree: string,
+  label: string,
+  meta: CheckpointMeta,
+): CheckpointResult | "moved" {
   const parent = git(["rev-parse", "--verify", "--quiet", CHECKPOINT_REF], deps.cwd);
+  const old = parent.ok ? parent.stdout : "";
   if (meta.tree === undefined && parent.ok && parent.stdout.length > 0) {
     const parentTree = git(["rev-parse", `${CHECKPOINT_REF}^{tree}`], deps.cwd);
     if (parentTree.ok && parentTree.stdout === tree) return { status: "unchanged", tree, commit: parent.stdout };
@@ -227,7 +246,11 @@ export function createCheckpoint(deps: CheckpointDeps, label: string, meta: Chec
   });
   if (!commit.ok) return { status: "skipped", reason: `git commit-tree failed: ${commit.stderr}` };
 
-  const updated = git(["update-ref", CHECKPOINT_REF, commit.stdout], deps.cwd);
+  const updated = git(["update-ref", CHECKPOINT_REF, commit.stdout, old.length > 0 ? old : "0".repeat(commit.stdout.length)], deps.cwd);
+  if (!updated.ok) {
+    const now = git(["rev-parse", "--verify", "--quiet", CHECKPOINT_REF], deps.cwd);
+    if ((now.ok ? now.stdout : "") !== old) return "moved";
+  }
   if (!updated.ok) return { status: "skipped", reason: `git update-ref failed: ${updated.stderr}` };
   // D2: fired here and only here — after the ref actually moved. An
   // `unchanged` turn wrote no commit and a `skipped` one wrote nothing at all,
@@ -395,6 +418,9 @@ function restoreCheckpointEntry(deps: CheckpointDeps, target: CheckpointEntry): 
   if (dir === undefined) return { status: "error", message: "not a git repository" };
 
   const safety = createCheckpoint(deps, `before rewind to ${target.commit.slice(0, 8)}`);
+  if (safety.status === "skipped") {
+    return { status: "error", message: `nothing was restored: the current files could not be saved first (${safety.reason})` };
+  }
   const safetyCommit = safety.status === "created" ? safety.commit : undefined;
 
   const inCheckpoint = new Set(filesInTree(deps, target.commit));

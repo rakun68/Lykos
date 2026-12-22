@@ -218,6 +218,11 @@ function readKey(args: unknown): { path: string; selector: string | undefined } 
   return { path, selector: hasSelector ? `${String(a.offset ?? "")}:${String(a.limit ?? "")}` : undefined };
 }
 
+function isTruncatedRead(details: unknown): boolean {
+  const truncation = (details as { truncation?: { truncated?: unknown } } | undefined)?.truncation;
+  return truncation?.truncated === true;
+}
+
 function resultText(m: MessageLike): string | undefined {
   if (!Array.isArray(m.content) || m.content.length !== 1) return undefined;
   const block = m.content[0] as { type?: string; text?: string };
@@ -269,9 +274,11 @@ export function planPrunes(
     const key = readKey(call.args);
     if (key === undefined) continue;
     if (resultText(m) === unchangedMarker(key.path)) continue;
-    const superseded = key.selector === undefined ? bareSeen.has(key.path) : bareSeen.has(key.path) || seen.has(`${key.path}\0${key.selector}`);
-    if (key.selector === undefined) bareSeen.add(key.path);
-    else seen.add(`${key.path}\0${key.selector}`);
+    // A bare read cut at the read tool's limit shows the head of the file only, so it does not stand in for a range.
+    const whole = key.selector === undefined && !isTruncatedRead(m.details);
+    const superseded = bareSeen.has(key.path) || seen.has(`${key.path}\0${key.selector ?? ""}`);
+    if (whole) bareSeen.add(key.path);
+    else seen.add(`${key.path}\0${key.selector ?? ""}`);
     if (superseded) consider(i, "superseded");
   }
   if (candidates.length === 0) return undefined;

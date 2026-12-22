@@ -15,6 +15,7 @@ import {
   renderRestore,
   restoreCheckpoint,
   restoreCheckpointByHash,
+  spawnGit,
 } from "./checkpoint.js";
 
 /**
@@ -193,7 +194,45 @@ describe("Lykos's runtime state is never checkpointed or restored", () => {
   });
 });
 
+describe("two sessions in one repository", () => {
+  it("keeps both checkpoints when the ref moves between the read and the write", () => {
+    const dir = repo();
+    try {
+      let raced = false;
+      const git: GitRunner = (args, cwd, env) => {
+        if (args[0] === "update-ref" && !raced) {
+          raced = true;
+          writeFileSync(join(dir, "other.txt"), "other\n");
+          assert.equal(createCheckpoint({ cwd: dir }, "the other session").status, "created");
+        }
+        return spawnGit(args, cwd, env);
+      };
+      writeFileSync(join(dir, "a.txt"), "mine\n");
+      assert.equal(createCheckpoint({ cwd: dir, git }, "this session").status, "created");
+      assert.deepEqual(listCheckpoints({ cwd: dir }).map((c) => c.label), ["this session", "the other session"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("restoreCheckpoint", () => {
+  it("restores nothing when the current files cannot be saved first", () => {
+    const dir = repo();
+    try {
+      createCheckpoint({ cwd: dir }, "one");
+      writeFileSync(join(dir, "a.txt"), "unsaved work\n");
+      const git: GitRunner = (args, cwd, env) =>
+        args[0] === "write-tree" ? { ok: false, stdout: "", stderr: "disk full" } : spawnGit(args, cwd, env);
+      const result = restoreCheckpoint({ cwd: dir, git }, 0);
+      assert.equal(result.status, "error");
+      assert.match((result as { message: string }).message, /could not be saved first.*disk full/);
+      assert.equal(readFileSync(join(dir, "a.txt"), "utf8"), "unsaved work\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("puts back a modified file and a deleted one", () => {
     const dir = repo();
     try {

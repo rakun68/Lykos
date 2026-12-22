@@ -24,6 +24,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { utf8Prefix, utf8Suffix } from "../utf8.js";
 
 /** Tighter than Engine's built-in 50KB live cap; larger than T19's 16KB stale snip. */
 export const DEFAULT_TOOL_RESULT_MAX_BYTES = 32_768;
@@ -154,24 +155,6 @@ export function utf8ByteLength(text: string): number {
 
 function stripBom(text: string): string {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
-}
-
-/** Prefix of `text` whose UTF-8 encoding is at most `maxBytes`, never splitting a code point. */
-export function utf8Prefix(text: string, maxBytes: number): string {
-  const buf = Buffer.from(text, "utf8");
-  if (buf.length <= maxBytes) return text;
-  let end = maxBytes;
-  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end -= 1;
-  return buf.subarray(0, end).toString("utf8");
-}
-
-/** Suffix of `text` whose UTF-8 encoding is at most `maxBytes`. */
-export function utf8Suffix(text: string, maxBytes: number): string {
-  const buf = Buffer.from(text, "utf8");
-  if (buf.length <= maxBytes) return text;
-  let start = buf.length - maxBytes;
-  while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start += 1;
-  return buf.subarray(start).toString("utf8");
 }
 
 export function truncationMarker(keptBytes: number, totalBytes: number): string {

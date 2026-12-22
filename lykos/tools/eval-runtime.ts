@@ -115,7 +115,10 @@ function capture(chunk) {
   if (room <= 0) { truncated = true; return true; }
   const bytes = Buffer.byteLength(s, "utf8");
   if (bytes > room) {
-    captured += Buffer.from(s, "utf8").subarray(0, room).toString("utf8");
+    const buf = Buffer.from(s, "utf8");
+    let end = room;
+    while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
+    captured += buf.subarray(0, end).toString("utf8");
     capturedBytes = MAX_OUTPUT;
     truncated = true;
     return true;
