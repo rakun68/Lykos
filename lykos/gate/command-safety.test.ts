@@ -105,7 +105,7 @@ describe("classifyCommandRisk", () => {
 describe("allowlistPattern", () => {
   it("is the command word plus its first non-flag argument", () => {
     assert.equal(allowlistPattern("npm test"), "npm test");
-    assert.equal(allowlistPattern("npm run build --silent"), "npm run");
+    assert.equal(allowlistPattern("npm run build --silent"), "npm run build");
     assert.equal(allowlistPattern("tsc --noEmit"), "tsc");
     assert.equal(allowlistPattern("git commit -m 'x'"), "git commit");
   });
@@ -157,7 +157,7 @@ describe("isAllowlisted", () => {
 
 describe("patternsFor", () => {
   it("lists every pattern a command would need approved", () => {
-    assert.deepEqual(patternsFor("npm test && npm run build"), ["npm test", "npm run"]);
+    assert.deepEqual(patternsFor("npm test && npm run build"), ["npm test", "npm run build"]);
     assert.deepEqual(patternsFor("cd x && tsc"), ["tsc"], "neutral segments contribute nothing");
   });
 

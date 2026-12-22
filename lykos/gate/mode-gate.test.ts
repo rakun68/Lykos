@@ -72,13 +72,13 @@ describe("P5 #55 ModeGate", () => {
     for (const mode of ["manual", "accept-edits"] as const) {
       const human = asker(["allow"]);
       const gate = new ModeGate(human);
-      gate.setAllowlist(new Set(["npm run"]));
+      gate.setAllowlist(new Set(["npm run build"]));
       gate.setMode(mode);
       assert.equal(await gate.request(bash("npm run build")), "allow", `${mode}: the person answered`);
       assert.equal(human.asked.length, 1, `${mode}: it asked`);
     }
     const gate = new ModeGate(asker([]));
-    gate.setAllowlist(new Set(["npm run"]));
+    gate.setAllowlist(new Set(["npm run build"]));
     gate.setMode("auto");
     assert.equal(await gate.request(bash("npm run build")), "allow", "Auto honoured it before, and still does");
   });

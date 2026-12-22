@@ -30,7 +30,7 @@
 // worth reading. That is the narrowest form of "do not weaken the trust
 // boundary" that still delivers the requested zero-friction Auto mode.
 
-import { EXPLORER_COMMANDS, classifyShellSegment, parseGitCommand, splitShellSegments, tokenizeSegment, writesThroughRedirect } from "../loop/exploration.js";
+import { EXPLORER_COMMANDS, classifyShellSegment, hasUnreadShellForm, parseGitCommand, splitShellSegments, tokenizeSegment, writesThroughRedirect } from "../loop/exploration.js";
 import { matchCriticalCommand } from "./critical-commands.js";
 import { argumentsAreUnsafe, isSystemCommand, setsUnsafeVariable } from "./read-only-flags.js";
 
@@ -264,9 +264,40 @@ function significantTokens(segment: string): string[] {
   return tokens.map((t, n) => (n === 0 ? basename(t) : t));
 }
 
-/** T208: returns the significant head token of a shell segment (e.g. "mkdir" for "mkdir -p out"). */
-export function segmentHead(segment: string): string | undefined {
-  return significantTokens(segment)[0];
+/**
+ * T208: true when the segment is one of `commands` itself, with nothing around it. Inside `bash -c "cp a b; …"` or
+ * `nice -n 5 cp …` the path rules do not see the paths, so those ask.
+ */
+export function isPlainFileCommand(segment: string, commands: ReadonlySet<string>): boolean {
+  return commands.has(basename(tokenizeSegment(segment)[0] ?? "")) && !isUnsafeRead(segment);
+}
+
+const SHELLS: ReadonlySet<string> = new Set(["sh", "bash", "zsh", "ksh", "dash"]);
+
+/** The command text a shell is given with `-c`, or undefined when the segment is no shell. `plain`: the line is that and no more. */
+function shellPayload(segment: string): { text: string; plain: boolean } | undefined {
+  const tokens = transparentTokens(segment);
+  if (tokens[0] === undefined || !SHELLS.has(tokens[0])) return undefined;
+  const c = tokens.findIndex((t, i) => i > 0 && /^-[^-]*c/.test(t));
+  return { text: c === -1 ? "" : (tokens[c + 1] ?? ""), plain: tokens.length === 3 && /^-l?c$/.test(tokens[1]!) };
+}
+
+/** What `xargs` may run unasked: readers with no option that writes or runs a program, since its input can be one. */
+const XARGS_READERS: ReadonlySet<string> = new Set([
+  "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "ls", "stat", "nl", "cut", "strings", "du", "basename", "dirname", "realpath", "readlink",
+]);
+
+function xargsOnlyReads(tokens: readonly string[]): boolean {
+  let i = 1;
+  for (; i < tokens.length && tokens[i]!.startsWith("-"); i += 1) {
+    const option = tokens[i]!;
+    if (/^-[nPL]$/.test(option) && /^\d+$/.test(tokens[i + 1] ?? "")) i += 1;
+    // The text `-I` replaces must not be the command's own name.
+    else if (option === "-I" && /^(?:\{\}|%)$/.test(tokens[i + 1] ?? "")) i += 1;
+    else if (option === "-d") i += 1;
+    else if (!/^-(?:[0rt]+|[nPL]\d+)$/.test(option)) return false;
+  }
+  return XARGS_READERS.has(tokens[i] ?? "");
 }
 
 /** True when any short-flag cluster in `args` carries one of `letters`, so `-rf` matches `r`. Long forms are matched separately by `hasLongFlag`. */
@@ -319,7 +350,89 @@ const OPAQUE_COMMANDS: ReadonlySet<string> = new Set([
   "exec",
   "watch",
   "ssh",
+  "py",
+  "tsx",
+  "ts-node",
+  "lua",
+  "osascript",
+  "gawk",
+  "mawk",
+  "nawk",
+  "uvx",
+  "pipx",
+  "bundle",
+  "mise",
+  "corepack",
+  // Run the command after their own arguments.
+  "timeout",
+  "busybox",
+  "toybox",
+  "setsid",
+  "builtin",
+  "coproc",
+  "parallel",
+  "flock",
+  "chroot",
+  "unshare",
+  "nsenter",
+  "strace",
+  "ltrace",
+  "script",
+  "expect",
+  "su",
+  "runuser",
+  "wsl",
+  "start",
+  "winpty",
+  "ionice",
+  "taskset",
+  "source",
+  ".",
+  "trap",
+  "alias",
+  // Shell keywords: the command is the next word.
+  "if",
+  "then",
+  "elif",
+  "else",
+  "fi",
+  "for",
+  "while",
+  "until",
+  "do",
+  "done",
+  "case",
+  "esac",
+  "select",
+  "function",
 ]);
+
+/** Commands whose subcommand runs whatever is named after it, or sets what runs later. */
+const OPAQUE_SUBCOMMANDS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["npm", new Set(["exec", "x", "explore", "config", "set"])],
+  ["pnpm", new Set(["exec", "dlx", "config", "set"])],
+  ["yarn", new Set(["exec", "dlx", "config", "set"])],
+  ["uv", new Set(["run", "tool"])],
+  ["poetry", new Set(["run"])],
+  ["pipenv", new Set(["run"])],
+  ["go", new Set(["run", "env"])],
+  ["docker", new Set(["run", "exec", "compose", "container"])],
+  ["podman", new Set(["run", "exec", "compose", "container"])],
+  ["kubectl", new Set(["run", "exec", "debug"])],
+  ["git", new Set(["config", "bisect", "submodule", "rebase", "difftool", "mergetool"])],
+]);
+
+/** Package managers whose `run` takes a script: the script's name is part of the pattern. */
+const SCRIPT_RUNNERS: ReadonlySet<string> = new Set(["npm", "pnpm", "yarn"]);
+
+/** `python3.12` to `python`: the name the opaque list knows a command by. */
+function isOpaqueCommand(head: string): boolean {
+  if (OPAQUE_COMMANDS.has(head)) return true;
+  // A Windows spelling (`powershell.exe`, `rm.exe`) is not looked up anywhere else, so nothing is remembered for it.
+  if (/\.(?:exe|cmd|bat|com)$/i.test(head)) return true;
+  if (!/^[\w@+][\w.@+-]*$/.test(head)) return true;
+  return OPAQUE_COMMANDS.has(head.toLowerCase().replace(/[\d.]+$/, ""));
+}
 
 /** Commands whose mere presence is destructive, whatever the arguments. */
 const ALWAYS_DESTRUCTIVE: ReadonlySet<string> = new Set([
@@ -343,6 +456,8 @@ const ALWAYS_DESTRUCTIVE: ReadonlySet<string> = new Set([
  * therefore still prompts in Auto — nothing runs unasked on that path.
  */
 function isDestructiveSegment(segment: string): boolean {
+  const payload = shellPayload(segment);
+  if (payload !== undefined && payload.text.length > 0 && classifyCommandRisk(payload.text) === "destructive") return true;
   const tokens = significantTokens(segment);
   const head = tokens[0];
   if (head === undefined) return false;
@@ -404,12 +519,6 @@ function isUnsafeRead(segment: string): boolean {
   return argumentsAreUnsafe(head, tokens.slice(1));
 }
 
-/** True when the segment's command hides another command in an argument. See `OPAQUE_COMMANDS`. */
-function isOpaqueSegment(segment: string): boolean {
-  const head = transparentTokens(segment)[0];
-  return head !== undefined && OPAQUE_COMMANDS.has(head);
-}
-
 /**
  * `curl https://x | sh` — the pipe makes this destructive, but
  * `splitShellSegments` has already split it into `curl https://x` and `sh`,
@@ -444,6 +553,7 @@ export function classifyCommandRisk(command: string): CommandRisk {
   const segments = splitShellSegments(command);
   if (pipesNetworkIntoShell(segments)) return "destructive";
   if (segments.some(isDestructiveSegment)) return "destructive";
+  if (hasUnreadShellForm(command)) return "ordinary";
 
   // A command that explores nothing is not read-only (`echo hi`, `echo x > f`): a neutral segment may only ride along, and never through a redirect.
   let explored = false;
@@ -451,6 +561,17 @@ export function classifyCommandRisk(command: string): CommandRisk {
     if (writesThroughRedirect(seg) || isUnsafeRead(seg)) return "ordinary";
     if (classifyShellSegment(seg).kind === "neutral") continue;
     explored = true;
+
+    const payload = shellPayload(seg);
+    if (payload !== undefined) {
+      if (!payload.plain || classifyCommandRisk(payload.text) !== "read-only") return "ordinary";
+      continue;
+    }
+    const outer = transparentTokens(seg);
+    if (outer[0] === "xargs") {
+      if (!xargsOnlyReads(outer)) return "ordinary";
+      continue;
+    }
 
     const tokens = significantTokens(seg);
     if (tokens.length === 0) continue;
@@ -471,18 +592,12 @@ export function classifyCommandRisk(command: string): CommandRisk {
       return "ordinary";
     }
 
-    // If a wrapper like env, nice, nohup, time, xargs, etc. was used:
-    if (rawHead === "env" || rawHead === "nice" || rawHead === "nohup" || rawHead === "time" || rawHead === "xargs" || rawHead === "stdbuf") {
+    // If a wrapper like env, nice, nohup, time, etc. was used:
+    if (rawHead === "env" || rawHead === "nice" || rawHead === "nohup" || rawHead === "time" || rawHead === "stdbuf") {
       if (rawHead === "env" && innerHead === "env") {
         if (classifyShellSegment(seg).kind !== "explore") return "ordinary";
         continue;
       }
-      const unwrappedCls = classifyShellSegment(tokens.join(" "));
-      if (unwrappedCls.kind !== "explore") return "ordinary";
-      continue;
-    }
-
-    if (rawHead === "sh" || rawHead === "bash" || rawHead === "zsh" || rawHead === "ksh" || rawHead === "dash") {
       const unwrappedCls = classifyShellSegment(tokens.join(" "));
       if (unwrappedCls.kind !== "explore") return "ordinary";
       continue;
@@ -503,6 +618,9 @@ export function classifyCommandRisk(command: string): CommandRisk {
  * approved `npm test`. The "looks like a subcommand" test is deliberately
  * narrow — a bare word with no dot and no path separator — so filenames
  * never end up in the store.
+ *
+ * `npm run lint` keeps the script's name, because `npm run` is every script.
+ * A command that runs what it is given has no pattern at all.
  */
 export function allowlistPattern(segment: string): string | undefined {
   const tokens = transparentTokens(segment);
@@ -510,24 +628,41 @@ export function allowlistPattern(segment: string): string | undefined {
   if (head === undefined || head.length === 0) return undefined;
   // An interpreter or passthrough has no honest pattern: whatever it runs is
   // inside a string this module does not parse.
-  if (OPAQUE_COMMANDS.has(head)) return undefined;
+  if (isOpaqueCommand(head)) return undefined;
+  const opaque = OPAQUE_SUBCOMMANDS.get(head);
   if (head === "git") {
     const { subcommand } = parseGitCommand(tokens.slice(1));
+    if (subcommand !== undefined && opaque?.has(subcommand)) return undefined;
     return subcommand === undefined ? head : `${head} ${subcommand}`;
+  }
+  if (opaque !== undefined) {
+    // An option before the subcommand may take a value, which would be read as the subcommand.
+    const [sub, name] = tokens.slice(1);
+    if (sub === undefined || !SUBCOMMAND.test(sub) || opaque.has(sub)) return undefined;
+    if (SCRIPT_RUNNERS.has(head) && (sub === "run" || sub === "run-script")) {
+      return name !== undefined && SUBCOMMAND.test(name) ? `${head} run ${name}` : undefined;
+    }
+    return `${head} ${sub}`;
   }
   if (EXPLORER_COMMANDS.has(head)) {
     // These take files, not subcommands. A form that runs a program has no honest pattern, like an interpreter.
     return argumentsAreUnsafe(head, tokens.slice(1)) ? undefined : head;
   }
   const arg = tokens.slice(1).find((a) => !a.startsWith("-"));
-  if (arg !== undefined && /^[A-Za-z][A-Za-z0-9:_-]*$/.test(arg)) return `${head} ${arg}`;
+  if (arg !== undefined && SUBCOMMAND.test(arg)) return `${head} ${arg}`;
   return head;
 }
+
+/** A word that reads as a subcommand or a script's name, not a file. */
+const SUBCOMMAND = /^[A-Za-z][A-Za-z0-9:_-]*$/;
 
 /** Every pattern a command would need approved, in order, de-duplicated. Neutral segments (`cd`, `echo`) contribute nothing. */
 export function patternsFor(command: string): string[] {
   const out: string[] = [];
-  for (const seg of splitShellSegments(command)) {
+  const segments = splitShellSegments(command);
+  // Nothing is remembered for a line `isAllowlisted` would refuse whatever the store held.
+  if (hasUnreadShellForm(command) || segments.some(writesThroughRedirect)) return out;
+  for (const seg of segments) {
     if (classifyShellSegment(seg).kind === "neutral") continue;
     const pattern = allowlistPattern(seg);
     if (pattern !== undefined && !out.includes(pattern)) out.push(pattern);
@@ -550,11 +685,12 @@ export function isAllowlisted(command: string, allowed: ReadonlySet<string>): bo
   // A chain containing an opaque segment is never covered, even if every
   // other segment is. `patternsFor` already drops the opaque segment, so
   // without this an allowlisted `npm test && bash -c "…"` would pass on the
-  // strength of `npm test` alone.
+  // strength of `npm test` alone. Nor is one that writes a file through a
+  // redirect or sets a variable that chooses what runs.
+  if (hasUnreadShellForm(command)) return false;
   const segments = splitShellSegments(command);
-  if (segments.some((seg) => classifyShellSegment(seg).kind !== "neutral" && (isOpaqueSegment(seg) || isUnsafeRead(seg)))) {
-    return false;
-  }
+  if (segments.some((seg) => writesThroughRedirect(seg) || isUnsafeRead(seg))) return false;
+  if (segments.some((seg) => classifyShellSegment(seg).kind !== "neutral" && allowlistPattern(seg) === undefined)) return false;
   const patterns = patternsFor(command);
   if (patterns.length === 0) return false;
   return patterns.every((p) => allowed.has(p));

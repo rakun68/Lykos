@@ -98,8 +98,23 @@ function sedIsUnsafe(args: readonly string[]): boolean {
 
 /** Every argument is checked: only a program that never prints to a file or a command, or reads one, is a read. */
 function awkIsUnsafe(args: readonly string[]): boolean {
-  if (args.some((a) => /^-[fEilo]/.test(a) || /^--(?!field-separator|assign|version|help)/.test(a))) return true;
-  return args.some((a) => /\bprintf?\b[\s\S]*[>|]/.test(a) || /\bsystem\s*\(|\bgetline\b|\bENVIRON\b|@/.test(a));
+  // Only the options known to be harmless pass: others name a program file, or a file to write (`-d`, `-p`).
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--" || !arg.startsWith("-") || arg === "-") break;
+    if (/^(?:-[Fv]|--field-separator|--assign)$/.test(arg)) i += 1;
+    else if (!/^(?:-[Fv].|--(?:field-separator|assign)=|--(?:version|help)$)/s.test(arg)) return true;
+  }
+  return args
+    .map((a) => a.replace(/\\\r?\n/g, ""))
+    .some((a) => /\bprintf?\b[\s\S]*[>|]/.test(a) || /\bsystem\b|\bgetline\b|\bENVIRON\b|@/.test(a));
+}
+
+/** The words that are not options: a lone `-` is one, and so is everything after `--`. */
+function operandsOf(args: readonly string[]): string[] {
+  const end = args.indexOf("--");
+  const before = end === -1 ? args : args.slice(0, end);
+  return [...before.filter((a) => a === "-" || !a.startsWith("-")), ...(end === -1 ? [] : args.slice(end + 1))];
 }
 
 /** `git -c` and `--config-env` can name a pager or a diff program, so only settings that print differently pass. */
@@ -175,7 +190,7 @@ export function argumentsAreUnsafe(head: string, args: readonly string[]): boole
       return args.some((a) => /\benv\b|\$ENV\b/.test(a));
     // `uniq in out` writes `out`; an option's separate value counts too, which errs toward asking.
     case "uniq":
-      return args.filter((a) => !a.startsWith("-")).length > 1;
+      return operandsOf(args).length > 1;
     case "less":
     case "more":
       if (args.some((a) => a.startsWith("+"))) return true;

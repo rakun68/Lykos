@@ -44,14 +44,24 @@ const TRANSPARENT_WRAPPERS: ReadonlySet<string> = new Set([
  * both readings and the longer result kept, so a `#` either shell sees inside a string never hides
  * what follows. A quote that never closes keeps the rest of the line.
  */
-function stripComment(line: string): string {
-  const bash = stripCommentAs(line, false);
-  const literal = stripCommentAs(line, true);
-  return bash.length >= literal.length ? bash : literal;
+function stripComment(line: string, open: OpenQuotes): string {
+  const bash = stripCommentAs(line, false, open.bash);
+  const literal = stripCommentAs(line, true, open.literal);
+  open.bash = bash.quote;
+  open.literal = literal.quote;
+  return bash.text.length >= literal.text.length ? bash.text : literal.text;
 }
 
-function stripCommentAs(line: string, literal: boolean): string {
-  let quote: '"' | "'" | null = null;
+type Quote = '"' | "'" | null;
+
+/** The quote each reading has open where a line starts: a string can span lines, and a `#` in it is no comment. */
+interface OpenQuotes {
+  bash: Quote;
+  literal: Quote;
+}
+
+function stripCommentAs(line: string, literal: boolean, open: Quote): { text: string; quote: Quote } {
+  let quote = open;
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i]!;
     if (ch === "\\" && !literal && quote !== "'") {
@@ -68,10 +78,10 @@ function stripCommentAs(line: string, literal: boolean): string {
     }
     if (ch === "#") {
       const prev = i === 0 ? " " : line[i - 1]!;
-      if (/[\s;|&(]/.test(prev)) return line.slice(0, i);
+      if (/[\s;|&(]/.test(prev)) return { text: line.slice(0, i), quote };
     }
   }
-  return line;
+  return { text: line, quote };
 }
 
 /**
@@ -82,6 +92,7 @@ function stripHeredocBodies(command: string): string {
   const lines = command.split(/\r?\n/);
   const outLines: string[] = [];
   const pendingDelims: Array<{ delim: string; stripTabs: boolean }> = [];
+  const open: OpenQuotes = { bash: null, literal: null };
 
   for (let line of lines) {
     if (pendingDelims.length > 0) {
@@ -96,13 +107,14 @@ function stripHeredocBodies(command: string): string {
 
     // A comment runs to the end of the line and names nothing (`# see <<TAG` is not a heredoc,
     // `cat a # .env` does not read .env).
-    const code = stripComment(line);
+    const startQuote = open.bash;
+    const code = stripComment(line, open);
     outLines.push(code);
     line = code;
 
     // Look for heredoc operators on this line: << or <<-
     // Ignore <<< (here-strings), << inside quotes and << in arithmetic.
-    let quote: '"' | "'" | null = null;
+    let quote: Quote = startQuote;
     let i = 0;
     while (i < line.length) {
       const ch = line[i]!;
@@ -355,7 +367,8 @@ function unwrapCommandTokens(tokens: readonly string[]): string[] {
     const base = basename(tok).toLowerCase().replace(/\.exe$/, "");
     if (TRANSPARENT_WRAPPERS.has(base)) {
       i += 1;
-      while (i < tokens.length && tokens[i]!.startsWith("-")) {
+      // Its options, and a number one of them takes (`nice -n 10`).
+      while (i < tokens.length && /^(?:-|\d+$)/.test(tokens[i]!)) {
         i += 1;
       }
       continue;
@@ -414,22 +427,96 @@ function tokenizeLiteral(segment: string): string[] {
  * scanner does not know which shell will run the command. Both readings are checked.
  */
 export function commandPathAccesses(command: string): CommandPathAccess[] {
-  const stripped = stripHeredocBodies(command);
-  const segments = splitShellSegments(stripped);
-  const accesses: CommandPathAccess[] = [];
+  return scanCommand(command)
+    .filter((a) => !a.folder)
+    .map(({ path, access }) => ({ path, access }));
+}
 
-  for (const seg of segments) {
-    scanSegment(seg, false, accesses);
-    if (seg.includes("\\")) scanSegment(seg, true, accesses);
+interface ScannedAccess extends CommandPathAccess {
+  /** The path cannot be worked out from the text (a glob to write to, a variable, an unknown option): ask. */
+  unsure?: boolean;
+  /** A folder `cd` goes to, which the command does not name as a file. */
+  folder?: boolean;
+}
+
+/** More folders than this in one line, and where its paths lie is not worked out. */
+const MAX_FOLDERS = 16;
+
+/**
+ * The paths a command names, each from the folder the line is in by then. After `cd a && …` that is `a`. After a `cd`
+ * that may have failed, or ran in a subshell, both folders count, so a path is judged from each.
+ */
+function scanCommand(command: string): ScannedAccess[] {
+  const stripped = stripHeredocBodies(command);
+  const accesses: ScannedAccess[] = [];
+  // "" is the session's own folder.
+  let folders = [""];
+  // The part of the line not read yet, while it is only `cd x &&` one after another.
+  let rest: string | undefined = stripped.trimStart();
+
+  for (const seg of splitShellSegments(stripped)) {
+    const targets = folderTargets(seg);
+    if (targets === undefined) rest = undefined;
+    else {
+      const after: string | undefined = rest?.startsWith(seg) ? rest.slice(seg.length).trimStart() : undefined;
+      const certain: boolean = after?.startsWith("&&") === true && targets.length === 1;
+      rest = certain ? after!.slice(2).trimStart() : undefined;
+      const next: string[] = [];
+      for (const target of targets) {
+        if (target === undefined || isUnsurePath(target) || folders.length > MAX_FOLDERS) {
+          accesses.push({ path: target ?? "-", access: "read", unsure: true, folder: true });
+        } else next.push(...folders.map((folder) => inFolder(folder, target)));
+      }
+      accesses.push(...next.map((path) => ({ path, access: "read" as const, folder: true })));
+      folders = [...new Set(certain && next.length > 0 ? next : [...folders, ...next])];
+      continue;
+    }
+    const own: ScannedAccess[] = [];
+    scanSegment(seg, false, own);
+    if (seg.includes("\\")) scanSegment(seg, true, own);
+    for (const a of own) accesses.push(...folders.map((folder) => ({ ...a, path: inFolder(folder, a.path) })));
   }
 
   const seen = new Set<string>();
   return accesses.filter((a) => {
-    const key = `${a.access}\0${a.path}`;
+    const key = `${a.access}\0${a.unsure === true}\0${a.folder === true}\0${a.path}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
+}
+
+const FOLDER_COMMANDS: ReadonlySet<string> = new Set(["cd", "chdir", "pushd", "set-location", "sl", "push-location"]);
+
+/** Where a segment that changes the folder goes, in each reading of its backslashes; undefined in the list when unknown. */
+function folderTargets(seg: string): (string | undefined)[] | undefined {
+  const readings = [tokenizeSegment(seg), ...(seg.includes("\\") ? [tokenizeLiteral(seg)] : [])].map((t) => unwrapCommandTokens(t));
+  const head = readings[0]![0]?.toLowerCase();
+  if (head === "popd" || head === "pop-location") return [undefined];
+  if (head === undefined || !FOLDER_COMMANDS.has(head)) return undefined;
+  const targets = readings.map((tokens) => {
+    const target = tokens.slice(1).find((t) => t === "-" || !t.startsWith("-"));
+    // Bare `cd` goes home; `cd -` and `pushd +1` go somewhere the line does not say.
+    if (target === undefined) return head === "cd" ? "~" : undefined;
+    return target === "-" || target.startsWith("+") ? undefined : target;
+  });
+  return [...new Set(targets)];
+}
+
+function inFolder(folder: string, path: string): string {
+  if (folder === "" || /^(?:[\\/~]|[A-Za-z]:|\$HOME\b|\$\{HOME\})/.test(path)) return path;
+  return `${folder.replace(/[\\/]+$/, "")}/${path}`;
+}
+
+/** True when the shell turns this word into another path (a glob, a variable, `~user`). */
+function isUnsurePath(path: string): boolean {
+  return /[*?[\]{}$`]|^~[^\\/]/.test(path.replace(/^\$(?:HOME\b|\{HOME\})/, ""));
+}
+
+/** `a{b,c}` to `ab` and `ac`. A form it does not read keeps its braces, and is then unsure. */
+function expandBraces(word: string): string[] {
+  const m = /^([^{}]*)\{([^{}]*,[^{}]*)\}(.*)$/s.exec(word);
+  return m === null ? [word] : m[2]!.split(",").flatMap((part) => expandBraces(`${m[1]}${part}${m[3]}`));
 }
 
 /** Commands whose first operand is a pattern or a program, not a file, unless an option already gave it. */
@@ -487,8 +574,18 @@ function readerPaths(head: string, args: readonly string[]): string[] {
   return ["env", "printenv", "which", "whereis", "dirname", "basename"].includes(head) ? [] : readerOperands(head, args);
 }
 
+/** Long options that name no path. GNU takes any prefix of a long option, so one not spelled out here is unsure. */
+const PLAIN_LONG_OPTIONS: ReadonlySet<string> = new Set([
+  ...["--archive", "--force", "--interactive", "--link", "--no-clobber", "--no-dereference", "--dereference", "--parents", "--preserve", "--recursive"],
+  ...["--reflink", "--remove-destination", "--sparse", "--strip-trailing-slashes", "--no-target-directory", "--update", "--verbose", "--backup"],
+  ...["--no-create", "--mode", "--date", "--time", "--suffix"],
+]);
+
 /** `cp`, `mv`, `touch` and `mkdir`: what each reads and what it writes. */
-function fileCommandPaths(head: string, args: readonly string[]): CommandPathAccess[] {
+function fileCommandPaths(head: string, words: readonly string[]): ScannedAccess[] {
+  const args = words.flatMap(expandBraces);
+  const copies = head === "cp" || head === "mv";
+  let unknown = false;
   const operands: string[] = [];
   /** `touch -r`: the file whose times are copied. */
   const references: string[] = [];
@@ -499,28 +596,40 @@ function fileCommandPaths(head: string, args: readonly string[]): CommandPathAcc
     if (ended || !arg.startsWith("-") || arg === "-") operands.push(arg);
     else if (arg === "--") ended = true;
     else if (arg.startsWith("--target-directory=")) target = arg.slice(arg.indexOf("=") + 1);
-    else if ((head === "cp" || head === "mv") && (/^-[^-]*t$/.test(arg) || arg === "--target-directory")) target = args[(i += 1)];
-    else if ((head === "cp" || head === "mv") && /^-t./.test(arg)) target = arg.slice(2);
-    else if ((head === "touch" && /^-[dt]$/.test(arg)) || (head === "mkdir" && arg === "-m") || ((head === "cp" || head === "mv") && arg === "-S")) i += 1;
+    else if (copies && (/^-[^-St]*t$/.test(arg) || arg === "--target-directory")) target = args[(i += 1)];
+    else if (copies && /^-[^-St]*t./.test(arg)) target = arg.slice(arg.indexOf("t") + 1);
+    else if ((head === "touch" && /^-[dt]$/.test(arg)) || (head === "mkdir" && arg === "-m") || (copies && arg === "-S")) i += 1;
     else if (head === "touch" && (arg === "-r" || arg === "--reference")) references.push(args[(i += 1)] ?? "");
     else if (head === "touch" && arg.startsWith("--reference=")) references.push(arg.slice("--reference=".length));
     else if (head === "touch" && /^-r./.test(arg)) references.push(arg.slice(2));
+    else if (arg.startsWith("--") && !PLAIN_LONG_OPTIONS.has(arg.split("=", 1)[0]!)) unknown = true;
   }
-  if (head === "touch" || head === "mkdir") {
-    return [...references.map((path) => ({ path, access: "read" as const })), ...operands.map((path) => ({ path, access: "write" as const }))];
+  const write = (path: string): ScannedAccess => ({ path, access: "write", ...(isUnsurePath(path) ? { unsure: true } : {}) });
+  const out: ScannedAccess[] = references.map((path) => ({ path, access: "read" }));
+  if (!copies) out.push(...operands.map(write));
+  else {
+    const dest = target ?? (operands.length > 1 ? operands.pop() : undefined);
+    for (const path of operands) {
+      // A lone glob names its target too, and a variable can hold two words.
+      const unsure = isUnsurePath(path) && (dest === undefined || /[${}`]/.test(path));
+      out.push({ path, access: "read", ...(unsure ? { unsure } : {}) });
+      // `mv` removes its source, so it writes it too.
+      if (head === "mv") out.push({ ...write(path), ...(dest !== undefined && !unsure ? { unsure: false } : {}) });
+    }
+    if (dest !== undefined) {
+      out.push(write(dest));
+      // Into a folder the source keeps its name: `cp -r x/.git .` writes `.git`.
+      for (const path of operands) {
+        const name = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop()!;
+        if (/^\.[^.]/.test(name)) out.push(write(inFolder(dest, name)));
+      }
+    }
   }
-  const dest = target ?? (operands.length > 1 ? operands.pop() : undefined);
-  // `mv` removes its source, so it writes it too.
-  const out: CommandPathAccess[] = operands.flatMap((path) =>
-    head === "mv" ? [{ path, access: "read" as const }, { path, access: "write" as const }] : [{ path, access: "read" as const }],
-  );
-  if (dest !== undefined) {
-    out.push({ path: dest, access: "write" });
-  }
+  if (unknown) out.push({ path: ".", access: "write", unsure: true });
   return out;
 }
 
-function scanSegment(seg: string, literal: boolean, accesses: CommandPathAccess[]): void {
+function scanSegment(seg: string, literal: boolean, accesses: ScannedAccess[]): void {
   {
     const { cleanedSegment, redirects } = extractRedirectsAndCleanSegment(seg, literal);
     accesses.push(...redirects);
@@ -531,7 +640,11 @@ function scanSegment(seg: string, literal: boolean, accesses: CommandPathAccess[
 
     const head = basename(tokens[0]!).toLowerCase().replace(/\.exe$/, "");
 
-    if (head === "cat") {
+    if (/^(?:ba|z|k|da)?sh$/.test(head)) {
+      // `bash -c "…"`: the text is a command line of its own.
+      const c = tokens.findIndex((t, i) => i > 0 && /^-[^-]*c/.test(t));
+      if (c !== -1 && tokens[c + 1] !== undefined) accesses.push(...scanCommand(tokens[c + 1]!));
+    } else if (head === "cat") {
       let endOfOptions = false;
       for (let idx = 1; idx < tokens.length; idx++) {
         const tok = tokens[idx]!;
@@ -811,6 +924,9 @@ function scanSegment(seg: string, literal: boolean, accesses: CommandPathAccess[
   }
 }
 
+/** What an approval shows when the text does not say which file is meant. */
+const UNSURE_RULE = "a path that cannot be worked out from the command";
+
 /**
  * Expands leading ~/ or $HOME/ to ctx.home before decidePath (T212, Ruling 3).
  */
@@ -826,6 +942,11 @@ function expandHome(path: string, home: string): string {
   return path;
 }
 
+/** Git Bash's `/c/x` is `C:/x`, when the session's own folder is on a drive. */
+function fromMsysPath(path: string, cwd: string): string {
+  return /^[A-Za-z]:/.test(cwd) ? path.replace(/^\/([A-Za-z])(?=\/|$)/, (_, drive: string) => `${drive.toUpperCase()}:/`).replace(/^([A-Z]:)\/\//, "$1/") : path;
+}
+
 /**
  * Decides whether the paths named in a command are permitted by the path rules.
  * Strictest verdict wins (deny > ask > allow).
@@ -835,7 +956,7 @@ export function decideCommandPaths(
   rules: readonly PathRule[],
   ctx: PathContext,
 ): CommandPathsDecision {
-  const accesses = commandPathAccesses(command);
+  const accesses = scanCommand(command);
   if (accesses.length === 0) {
     return { decision: "allow", covered: false };
   }
@@ -845,9 +966,10 @@ export function decideCommandPaths(
   let bestReason: string | undefined;
   let isProtected = false;
 
-  for (const { path, access } of accesses) {
-    const target = expandHome(path, ctx.home);
-    const verdict = decidePath(target, access, rules, ctx);
+  for (const { path, access, unsure } of accesses) {
+    const target = fromMsysPath(expandHome(path, ctx.home), ctx.cwd);
+    const named = decidePath(target, access, rules, ctx);
+    const verdict = unsure && named.decision === "allow" ? { decision: "ask" as const, rule: UNSURE_RULE, reason: undefined, protected: undefined } : named;
 
     if (verdict.decision === "deny") {
       bestVerdict = "deny";
