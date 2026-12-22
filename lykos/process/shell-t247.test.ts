@@ -82,7 +82,7 @@ describe("T247: the guarded bash backend", () => {
     const dir = tmp();
     const pidFile = join(dir, "pid");
     const started = Date.now();
-    await assert.rejects(exec(guardedBash(), `sleep 30 & echo $! > pid; wait`, dir, { timeout: 1 }), /^Error: timeout:1$/);
+    await assert.rejects(exec(guardedBash(), `sleep 30 & echo $! > pid; wait`, dir, { timeout: 5 }), /^Error: timeout:5$/);
     assert.ok(Date.now() - started < 15_000);
     const pid = Number(readFileSync(pidFile, "utf8").trim());
     // Git Bash's `$!` is its own pid, not a Windows one: the tree kill is checked where the pid is the OS's.

@@ -27,7 +27,7 @@ export interface EngineAddress {
 
 export function engineDir(env: NodeJS.ProcessEnv = process.env): string {
   const override = env.LYKOS_ENGINE_DIR;
-  return resolve(override !== undefined && override !== "" ? override : join(lykosHomeDir(), "run"));
+  return resolve(override !== undefined && override !== "" ? override : join(lykosHomeDir(env), "run"));
 }
 
 export function engineAddress(dir: string = engineDir(), platform: NodeJS.Platform = process.platform): EngineAddress {

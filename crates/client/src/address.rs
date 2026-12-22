@@ -4,15 +4,21 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-/// The run directory: `LYKOS_ENGINE_DIR`, or `~/.lykos/run`.
+/// The run directory: `LYKOS_ENGINE_DIR`, or `run` in Lykos's home folder.
 pub fn engine_dir() -> io::Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("LYKOS_ENGINE_DIR").filter(|v| !v.is_empty()) {
-        return std::path::absolute(PathBuf::from(dir));
-    }
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no home directory"))?;
-    Ok(PathBuf::from(home).join(".lykos").join("run"))
+    user_dir("LYKOS_ENGINE_DIR", "run").ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no home directory"))
+}
+
+/// The folder `var` names, or `name` in Lykos's home folder: `LYKOS_HOME_DIR`, or `~/.lykos`, as `config/home.ts` has it.
+pub fn user_dir(var: &str, name: &str) -> Option<PathBuf> {
+    user_dir_in(var, name, |v| std::env::var_os(v).filter(|v| !v.is_empty()).map(PathBuf::from))
+}
+
+fn user_dir_in(var: &str, name: &str, env: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    let dir = env(var)
+        .or_else(|| env("LYKOS_HOME_DIR").map(|home| home.join(name)))
+        .or_else(|| env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|home| home.join(".lykos").join(name)))?;
+    std::path::absolute(dir).ok()
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -68,6 +74,18 @@ pub fn read_key(dir: &Path) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_home_folder_moves_with_lykos_home_dir() {
+        let root = std::env::temp_dir();
+        let find = |set: &[&str]| {
+            user_dir_in("LYKOS_ENGINE_DIR", "run", |v| (v == "HOME" || v == "USERPROFILE" || set.contains(&v)).then(|| root.join(v)))
+        };
+        let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        assert_eq!(find(&[]), Some(root.join(home).join(".lykos").join("run")));
+        assert_eq!(find(&["LYKOS_HOME_DIR"]), Some(root.join("LYKOS_HOME_DIR").join("run")));
+        assert_eq!(find(&["LYKOS_HOME_DIR", "LYKOS_ENGINE_DIR"]), Some(root.join("LYKOS_ENGINE_DIR")));
+    }
 
     #[test]
     fn hex_round_trips() {

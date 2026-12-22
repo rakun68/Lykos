@@ -615,13 +615,9 @@ fn remember_settings(cwd: &str, v: &serde_json::Value) {
     let _ = std::fs::write(&path, all.to_string());
 }
 
-/// Where the TUI keeps what is the user's, not the workspace's: `LYKOS_TUI_DIR`, or `~/.lykos/tui`.
+/// Where the TUI keeps what is the user's, not the workspace's: `LYKOS_TUI_DIR`, or `tui` in Lykos's home folder.
 fn state_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("LYKOS_TUI_DIR").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(dir));
-    }
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|v| !v.is_empty())?;
-    Some(PathBuf::from(home).join(".lykos").join("tui"))
+    lykos_client::address::user_dir("LYKOS_TUI_DIR", "tui")
 }
 
 /// OSC 52: the terminal puts the text on the system clipboard, over SSH too.

@@ -19,7 +19,7 @@ const STICKY_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 export function defaultCredentialDbPath(env: NodeJS.ProcessEnv = process.env): string {
   const override = env.LYKOS_CREDENTIALS_DB;
   if (override !== undefined && override.length > 0) return override;
-  return join(lykosHomeDir(), "credentials.db");
+  return join(lykosHomeDir(env), "credentials.db");
 }
 
 const DDL = `
