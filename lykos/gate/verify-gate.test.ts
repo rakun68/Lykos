@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
+  approvedTaskVerifier,
   buildRerunHook,
   buildTaskVerifier,
   discoverGateCommand,
@@ -15,6 +16,7 @@ import {
   type GateOutcome,
   type GatePolicy,
 } from "./verify-gate.js";
+import { ApprovalDeniedError, type ApprovalGate, type ApprovalRequest } from "./approval.js";
 import type { CommandRunner } from "../loop/post-edit.js";
 import { Ledger } from "../ledger/ledger.js";
 import type { VerificationRun } from "../session/verify-outcome.js";
@@ -171,6 +173,44 @@ describe("buildTaskVerifier — the gate at step granularity", () => {
     assert.ok(result.output.length < 500);
     assert.match(result.output, /HEAD/);
     assert.match(result.output, /TAIL/);
+  });
+});
+
+describe("approvedTaskVerifier: a model-written verify command passes the gate", () => {
+  const item = { id: 1, text: "x", status: "in_progress" as const, verify: "rm -rf x" };
+  const setup = (decision: "allow" | "deny", asksHuman: boolean) => {
+    const asked: ApprovalRequest[] = [];
+    const ran: string[] = [];
+    const gate: ApprovalGate = {
+      asksHuman,
+      pathRules: [],
+      pathContext: { cwd: "/repo", home: "/home/u", extraDirs: [], outside: { read: "ask", write: "ask" } },
+      request: async (req) => (asked.push(req), decision),
+    };
+    const verifier = approvedTaskVerifier(
+      async (i) => (ran.push(i.verify!), { ok: true, exitCode: 0, output: "" }),
+      { cwd: "/repo", gate },
+    );
+    return { asked, ran, verifier };
+  };
+
+  it("asks for the command as bash, then runs it", async () => {
+    const t = setup("allow", true);
+    assert.equal((await t.verifier(item)).ok, true);
+    assert.deepEqual(t.asked.map((r) => [r.kind, r.detail]), [["bash", "rm -rf x"]]);
+    assert.deepEqual(t.ran, ["rm -rf x"]);
+  });
+  it("runs nothing on a person's no, and stops the call", async () => {
+    const t = setup("deny", true);
+    await assert.rejects(t.verifier(item), ApprovalDeniedError);
+    assert.deepEqual(t.ran, []);
+  });
+  it("runs nothing when nobody can approve, and leaves the step unverified", async () => {
+    const t = setup("deny", false);
+    const result = await t.verifier(item);
+    assert.equal(result.ok, false);
+    assert.equal(result.problem, "not approved");
+    assert.deepEqual(t.ran, []);
   });
 });
 

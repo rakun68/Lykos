@@ -525,6 +525,12 @@ export class TerminalApprovalGate implements ApprovalGate {
   }
 }
 
+/** One spelling per file: Windows names are case-insensitive, so `.GitHub/x` and `.github/x` share an approval. */
+function protectedPathKey(path: string): string {
+  const key = posix.normalize(path.replace(/\\/g, "/"));
+  return process.platform === "win32" ? key.toLowerCase() : key;
+}
+
 interface AuthorizeOpts {
   isPath: boolean;
 }
@@ -568,7 +574,7 @@ async function authorize(
     }
     if (pathVerdict.decision === "ask") {
       isProtected = pathVerdict.protected === true;
-      const normalizedPath = posix.normalize(req.detail.replace(/\\/g, "/"));
+      const normalizedPath = protectedPathKey(req.detail);
       if (!isProtected || !sessionAllowedProtectedPaths.get(gate)?.has(normalizedPath)) {
         pathAsk = {
           rule: pathVerdict.rule ?? (isProtected ? "protected path" : "outside the project directory"),
@@ -642,7 +648,7 @@ async function authorize(
   if (decision === "allow") {
     if (isProtected) {
       const allowed = sessionAllowedProtectedPaths.get(gate) ?? new Set<string>();
-      allowed.add(posix.normalize(req.detail.replace(/\\/g, "/")));
+      allowed.add(protectedPathKey(req.detail));
       sessionAllowedProtectedPaths.set(gate, allowed);
     }
     return;

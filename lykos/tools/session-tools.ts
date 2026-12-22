@@ -6,6 +6,7 @@
 import type { ToolDefinition } from "@lykos/coding-agent";
 import type { ApprovalGate, DenialLog } from "../gate/approval.js";
 import type { InteractionMode } from "../gate/modes.js";
+import { approvedTaskVerifier } from "../gate/verify-gate.js";
 import type { LykosEventSink } from "../extensions/api.js";
 import type { LspServerDecl } from "../config/types.js";
 import { ASK_TOOL_NAME, buildAskTool, type AskHuman, type AskState } from "./ask.js";
@@ -669,7 +670,7 @@ export function loadTools(names: readonly string[], deps: LoadToolsDeps): Loaded
           buildTaskListTool({
             state: deps.taskList.state,
             onChange: deps.taskList.onChange,
-            ...(deps.taskList.verifier !== undefined ? { verifier: deps.taskList.verifier } : {}),
+            ...(deps.taskList.verifier !== undefined ? { verifier: approvedTaskVerifier(deps.taskList.verifier, deps) } : {}),
             ...(deps.taskList.events !== undefined ? { events: deps.taskList.events } : {}),
           }),
         ]

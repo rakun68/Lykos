@@ -258,11 +258,12 @@ describe("wrapper commands are classified by the command they run", () => {
     }
   });
 
+  it("asks before printing the environment, which holds the provider keys", () => {
+    for (const cmd of ["env", "env -i", "env FOO=BAR"]) assert.equal(classifyCommandRisk(cmd), "ordinary", cmd);
+  });
+
   it("classifies read-only wrapped work as read-only", () => {
     const READ_ONLY_CASES = [
-      "env",
-      "env -i",
-      "env FOO=BAR",
       "env git status",
       "nice git status",
       "nohup git status",

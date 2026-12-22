@@ -30,8 +30,9 @@
 // worth reading. That is the narrowest form of "do not weaken the trust
 // boundary" that still delivers the requested zero-friction Auto mode.
 
-import { classifyBashCommand, classifyShellSegment, parseGitCommand, splitShellSegments, tokenizeSegment, writesThroughRedirect } from "../loop/exploration.js";
+import { EXPLORER_COMMANDS, classifyShellSegment, parseGitCommand, splitShellSegments, tokenizeSegment, writesThroughRedirect } from "../loop/exploration.js";
 import { matchCriticalCommand } from "./critical-commands.js";
+import { argumentsAreUnsafe, isSystemCommand, setsUnsafeVariable } from "./read-only-flags.js";
 
 export type CommandRisk = "read-only" | "ordinary" | "destructive";
 
@@ -389,6 +390,20 @@ function isDestructiveSegment(segment: string): boolean {
   return false;
 }
 
+/** True when a segment with a read-only head can still write, run a program or print secrets (`rg --pre sh`, `sort -o`). */
+function isUnsafeRead(segment: string): boolean {
+  const raw = tokenizeSegment(segment);
+  if (setsUnsafeVariable(raw)) return true;
+  // `<(…)` and `>(…)` run a command; the splitter leaves it inside an argument.
+  if (/[<>]\(/.test(segment.replace(/\\.|'[^']*'|"(?:[^"\\]|\\.)*"/gs, ""))) return true;
+  const tokens = significantTokens(segment);
+  const head = tokens[0];
+  if (head === undefined) return false;
+  const typed = raw.find((t) => basename(t) === head);
+  if (typed !== undefined && !isSystemCommand(typed)) return true;
+  return argumentsAreUnsafe(head, tokens.slice(1));
+}
+
 /** True when the segment's command hides another command in an argument. See `OPAQUE_COMMANDS`. */
 function isOpaqueSegment(segment: string): boolean {
   const head = transparentTokens(segment)[0];
@@ -433,7 +448,7 @@ export function classifyCommandRisk(command: string): CommandRisk {
   // A command that explores nothing is not read-only (`echo hi`, `echo x > f`): a neutral segment may only ride along, and never through a redirect.
   let explored = false;
   for (const seg of segments) {
-    if (writesThroughRedirect(seg)) return "ordinary";
+    if (writesThroughRedirect(seg) || isUnsafeRead(seg)) return "ordinary";
     if (classifyShellSegment(seg).kind === "neutral") continue;
     explored = true;
 
@@ -500,6 +515,10 @@ export function allowlistPattern(segment: string): string | undefined {
     const { subcommand } = parseGitCommand(tokens.slice(1));
     return subcommand === undefined ? head : `${head} ${subcommand}`;
   }
+  if (EXPLORER_COMMANDS.has(head)) {
+    // These take files, not subcommands. A form that runs a program has no honest pattern, like an interpreter.
+    return argumentsAreUnsafe(head, tokens.slice(1)) ? undefined : head;
+  }
   const arg = tokens.slice(1).find((a) => !a.startsWith("-"));
   if (arg !== undefined && /^[A-Za-z][A-Za-z0-9:_-]*$/.test(arg)) return `${head} ${arg}`;
   return head;
@@ -533,7 +552,9 @@ export function isAllowlisted(command: string, allowed: ReadonlySet<string>): bo
   // without this an allowlisted `npm test && bash -c "…"` would pass on the
   // strength of `npm test` alone.
   const segments = splitShellSegments(command);
-  if (segments.some((seg) => classifyShellSegment(seg).kind !== "neutral" && isOpaqueSegment(seg))) return false;
+  if (segments.some((seg) => classifyShellSegment(seg).kind !== "neutral" && (isOpaqueSegment(seg) || isUnsafeRead(seg)))) {
+    return false;
+  }
   const patterns = patternsFor(command);
   if (patterns.length === 0) return false;
   return patterns.every((p) => allowed.has(p));

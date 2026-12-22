@@ -1,7 +1,7 @@
 // T212 (issue #68, ADR-0042) — path rules reach file commands in bash and powershell.
 
 import { basename } from "node:path";
-import { splitShellSegments, tokenizeSegment } from "../loop/exploration.js";
+import { EXPLORER_COMMANDS, parseGitCommand, splitShellSegments, tokenizeSegment } from "../loop/exploration.js";
 import { decidePath, type PathAccess, type PathContext, type PathRule } from "./path-rules.js";
 
 export interface CommandPathAccess {
@@ -432,6 +432,88 @@ export function commandPathAccesses(command: string): CommandPathAccess[] {
   });
 }
 
+/** Commands whose first operand is a pattern or a program, not a file, unless an option already gave it. */
+const PATTERN_FIRST: ReadonlyMap<string, RegExp> = new Map([
+  ...["grep", "egrep", "fgrep", "rg", "ripgrep", "ag"].map((c) => [c, /^(?:-[^-]*[ef]|--regexp|--file)/] as const),
+  ["awk", /^(?:-f|--file)/] as const,
+  ["jq", /^(?:-f|--from-file)/] as const,
+]);
+
+/** Options whose separate value is text, by command. Any other value is checked as a path, which errs toward asking. */
+const TEXT_OPTIONS: ReadonlyMap<string, readonly string[]> = new Map<string, readonly string[]>([
+  ...["grep", "egrep", "fgrep"].map((c) => [c, ["-e", "--regexp", "--include", "--exclude", "--exclude-dir"]] as const),
+  ...["rg", "ripgrep"].map((c) => [c, ["-e", "--regexp", "-g", "--glob", "--iglob", "-r", "--replace", "-t", "-T", "--type"]] as const),
+]);
+
+/** The operands of a command, with the values of `--option=value`; words after `--` are all operands. */
+function readerOperands(head: string, args: readonly string[]): string[] {
+  const out: string[] = [];
+  const text = TEXT_OPTIONS.get(head) ?? [];
+  const given = PATTERN_FIRST.get(head);
+  let skip = given !== undefined && !args.some((a) => given.test(a));
+  let ended = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (!ended && arg === "--") {
+      ended = true;
+      continue;
+    }
+    if (!ended && arg.startsWith("-")) {
+      if (text.includes(arg)) i += 1;
+      const eq = arg.indexOf("=");
+      if (eq !== -1 && !text.includes(arg.slice(0, eq))) out.push(arg.slice(eq + 1));
+      continue;
+    }
+    // A separate option value (`-A 3`) is not the pattern.
+    if (skip && text.length > 0 && /^\d+$/.test(arg)) continue;
+    if (skip) skip = false;
+    else out.push(arg);
+  }
+  return out.filter((p) => p.length > 0 && !/^\d+$/.test(p));
+}
+
+function readerPaths(head: string, args: readonly string[]): string[] {
+  if (head === "git") {
+    const { subcommand, rest } = parseGitCommand(args);
+    if (subcommand === undefined || !["show", "diff", "log", "blame", "grep", "cat-file"].includes(subcommand)) return [];
+    // `HEAD:.env` names the file after the colon.
+    return readerOperands(subcommand, rest).map((p) => p.replace(/^[^:\\/]{2,}:(?=.)/, ""));
+  }
+  if (head === "find" || head === "fd" || head === "fdfind") {
+    // find: the starting points come before the first test. fd: after its pattern.
+    const first = args.findIndex((a) => /^[-(!]/.test(a));
+    return head === "find" ? args.slice(0, first === -1 ? undefined : first) : args.filter((a) => !a.startsWith("-")).slice(1);
+  }
+  return ["env", "printenv", "which", "whereis", "dirname", "basename"].includes(head) ? [] : readerOperands(head, args);
+}
+
+/** `cp`, `mv`, `touch` and `mkdir`: what each reads and what it writes. */
+function fileCommandPaths(head: string, args: readonly string[]): CommandPathAccess[] {
+  const operands: string[] = [];
+  let target: string | undefined;
+  let ended = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (ended || !arg.startsWith("-") || arg === "-") operands.push(arg);
+    else if (arg === "--") ended = true;
+    else if (arg.startsWith("--target-directory=")) target = arg.slice(arg.indexOf("=") + 1);
+    else if ((head === "cp" || head === "mv") && (/^-[^-]*t$/.test(arg) || arg === "--target-directory")) target = args[(i += 1)];
+    else if ((head === "cp" || head === "mv") && /^-t./.test(arg)) target = arg.slice(2);
+    else if ((head === "touch" && /^-[dt]$/.test(arg)) || (head === "mkdir" && arg === "-m") || ((head === "cp" || head === "mv") && arg === "-S")) i += 1;
+    else if (head === "touch" && arg === "-r") operands.push(args[(i += 1)] ?? "");
+  }
+  if (head === "touch" || head === "mkdir") return operands.map((path) => ({ path, access: "write" as const }));
+  const dest = target ?? (operands.length > 1 ? operands.pop() : undefined);
+  // `mv` removes its source, so it writes it too.
+  const out: CommandPathAccess[] = operands.flatMap((path) =>
+    head === "mv" ? [{ path, access: "read" as const }, { path, access: "write" as const }] : [{ path, access: "read" as const }],
+  );
+  if (dest !== undefined) {
+    out.push({ path: dest, access: "write" });
+  }
+  return out;
+}
+
 function scanSegment(seg: string, literal: boolean, accesses: CommandPathAccess[]): void {
   {
     const { cleanedSegment, redirects } = extractRedirectsAndCleanSegment(seg, literal);
@@ -715,6 +797,10 @@ function scanSegment(seg: string, literal: boolean, accesses: CommandPathAccess[
         }
         idx += 1;
       }
+    } else if (head === "cp" || head === "mv" || head === "touch" || head === "mkdir") {
+      accesses.push(...fileCommandPaths(head, tokens.slice(1)).filter((a) => a.path.length > 0));
+    } else if (head === "git" || EXPLORER_COMMANDS.has(head)) {
+      accesses.push(...readerPaths(head, tokens.slice(1)).filter((p) => p !== "-" && p !== ".").map((path) => ({ path, access: "read" as const })));
     }
   }
 }

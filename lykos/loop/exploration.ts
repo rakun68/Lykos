@@ -68,7 +68,7 @@ export type CallClass =
  * (`sed -n '10,40p'`), but both can write — `sed -i` and any redirect are
  * caught by the mutation checks in `classifyShellSegment` below.
  */
-const EXPLORER_COMMANDS: ReadonlyMap<string, ExploreKind> = new Map<string, ExploreKind>([
+export const EXPLORER_COMMANDS: ReadonlyMap<string, ExploreKind> = new Map<string, ExploreKind>([
   ["ls", "search"],
   ["tree", "search"],
   ["find", "search"],
@@ -254,6 +254,38 @@ export interface ExploreToolCallLike {
  * commands. Backslash escapes and both quote styles are tracked here.
  */
 export function splitShellSegments(command: string): string[] {
+  return splitSegments(command, true);
+}
+
+/** The end (exclusive of the closer) of the substitution whose text starts at `from`, or the end of the line. */
+function substitutionEnd(command: string, from: number, closer: ")" | "`"): number {
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+  for (let i = from; i < command.length; i += 1) {
+    const ch = command[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (ch === "\\") i += 1;
+    else if (closer === "`") {
+      if (ch === "`") return i;
+    } else if (quote === '"' && ch === "$" && command[i + 1] === "(") i = substitutionEnd(command, i + 2, ")");
+    else if (ch === '"') quote = quote === null ? '"' : null;
+    else if (quote === '"') continue;
+    else if (ch === "'") quote = "'";
+    else if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      if (depth === 0) return i;
+      depth -= 1;
+    }
+  }
+  return command.length;
+}
+
+/**
+ * `quoted`: a substitution inside double quotes is a command of its own, placed before the segment it is part of.
+ * The exploration metric passes false: version 3 never counted those, and its rows stay comparable.
+ */
+function splitSegments(command: string, quoted: boolean): string[] {
   const segments: string[] = [];
   let current = "";
   let quote: '"' | "'" | null = null;
@@ -291,6 +323,14 @@ export function splitShellSegments(command: string): string[] {
       if (ch === '"') {
         current += ch;
         quote = null;
+      }
+      else if (quoted && (ch === "`" || (ch === "$" && command[i + 1] === "("))) {
+        const from = i + (ch === "`" ? 1 : 2);
+        const end = substitutionEnd(command, from, ch === "`" ? "`" : ")");
+        segments.push(...splitSegments(command.slice(from, end), true));
+        current += command.slice(i, end + 1);
+        i = end + 1;
+        continue;
       }
       else current += ch;
       i += 1;
@@ -552,7 +592,7 @@ export function classifyShellSegment(segment: string): SegmentClass {
  * inspect — a chain that greps and then heads the result is a search.
  */
 export function classifyBashCommand(command: string): CallClass {
-  const segments = splitShellSegments(command);
+  const segments = splitSegments(command, false);
   let best: ExploreKind | undefined;
   const rank: Record<ExploreKind, number> = { search: 0, read: 1, history: 2, inspect: 3 };
   for (const seg of segments) {
