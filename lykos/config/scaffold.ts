@@ -10,13 +10,13 @@ import { UPSTREAM_CACHE_OPTIMIZER_PACKAGE } from "../compat/pi-extensions.js";
 export const CONFIG_YAML = `version: 1
 
 # Providers and credential SOURCES, translated into Engine's models.json at
-# session start (docs/13-model-access.md D3.0a). Lykos never relocates,
+# session start. Lykos never relocates,
 # rewrites, or reads out of ~/.lykos/auth.json — it only declares what
 # should exist. \`auth\` names the route, recorded per call as calls.auth_mode.
 # \`source\` is \`$ENV_VAR\` or \`!command\`, never a literal key.
 # \`priced: true\` is a claim that rates AND cache semantics are verified in
 # prices.yaml; the ledger still consults the table and records \`unpriced\`
-# if the claim is a lie (T36 / D3.0c).
+# if the claim is wrong.
 providers:
   deepseek:
     auth: api_key
@@ -54,17 +54,17 @@ flags:
   routing: false
   draft_verify: false
   cache_stable_head: true
-  output_diet: true          # T23: YAGNI/one-liner rule. Budget/cheap-worker
+  output_diet: true          # YAGNI/one-liner rule. Budget/cheap-worker
                               # presets keep this on; a stronger preset sets
                               # it false in its own lykos_flags overlay.
 
 # threshold: a share of the model context window (default 0.80) — where
 # continuation stops and what the context-budget notice names. Recorded on the
 # session.
-# T188: supersede_reads overwrites an earlier read of a file once a newer read
+# supersede_reads overwrites an earlier read of a file once a newer read
 # of it exists; drop_useless overwrites a result its tool flagged as saying
 # nothing. Both are cache-guarded (see docs/reference/cli-and-config.md).
-# T190: method_order is the compaction methods in the order they are tried, each
+# method_order is the compaction methods in the order they are tried, each
 # falling through to the next when it fails or has nothing to give: note (the
 # agent's own self_compact note), handoff (a side call with no tools that writes
 # the note), shake (drops tool results, no model call), summary (Engine's own
@@ -75,7 +75,7 @@ compaction:
   drop_useless: true
   method_order: [note, handoff, shake, summary]
 
-# T99 (Phase 12): the post-edit feedback loop -- the biggest gap the strength
+# the post-edit feedback loop -- the biggest gap the strength
 # audit found. Between \`edit\` returning ok and the model deciding it is done,
 # Lykos used to learn nothing at all. This runs one command after every
 # SUCCESSFUL write or edit and appends its failure to the tool result the
@@ -83,13 +83,12 @@ compaction:
 #
 # Leave \`command\` empty and it is discovered from the project: an \`npm run
 # typecheck\` script if there is one, else \`npx tsc --noEmit\` for a TypeScript
-# project. A project where neither exists gets no loop, silently, which is
-# what every session had before T99.
+# project. A project where neither exists gets no loop, silently.
 #
 # Do NOT put the test suite here. A typecheck is seconds and answers "is this
 # coherent"; a test run is minutes and answers "is this correct", which is a
 # question worth asking once per task -- that is \`todo\`'s per-item verify
-# command and T100's gate, not this.
+# command and the verification gate, not this.
 feedback:
   enabled: true
   command: ""                # empty means: discover one from the project
@@ -97,9 +96,7 @@ feedback:
   max_output_bytes: 4000     # head and tail; the failing line is usually last
   slow_disable_seconds: 45   # a check this slow switches itself off and says so
 
-# T100 (Phase 12): the mechanical verification gate -- D6.2's free gate,
-# named twice in CLAUDE.md as the cheapest available writer of
-# outcome='success' and unbuilt through two phases. It runs ONCE per editing
+# the mechanical verification gate: it needs no model call. It runs ONCE per editing
 # session, after the ledger row is closed, and its exit code decides. It
 # costs zero tokens.
 #
@@ -120,7 +117,7 @@ gate:
   command: ""
   timeout_seconds: 900
   gate_read_only_sessions: false   # grading a read-only session says more about the repo than the session
-  # T167 (ADR-0030): when the command fails, rerun ONLY the failed test files,
+  # when the command fails, rerun ONLY the failed test files,
   # once. A test that passes on rerun is a flaky test: it is named in the
   # ledger, \`lykos show\` and \`lykos doctor\`, and the verdict is success --
   # unless the session edited that test's file, which stays fail. The command
@@ -128,14 +125,14 @@ gate:
   rerun_failures: true
   rerun_command: ""                # e.g. "npx vitest run {files}"; {files} is the failed files
 
-# T168 (ADR-0031): \`edit\` and \`write\` to an existing file are rejected, with
+# \`edit\` and \`write\` to an existing file are rejected, with
 # nothing written, unless this session has read it (a partial read counts) and
 # it has not changed since that read or since the last \`edit\`/\`write\` here.
 # A new file needs no read. Off by default; uncomment to turn it on.
 # edit:
 #   require_read: true
 
-# T150: what a session does as its context window fills. Exactly one runs,
+# what a session does as its context window fills. Exactly one runs,
 # and Engine's own compaction stays underneath all of them as the last resort.
 #   self-compact  the agent writes a note to self and compacts (default; until
 #                 it is built this falls back to engine, and the session says so)
@@ -144,7 +141,7 @@ gate:
 #   engine            Engine's own compaction only
 context_strategy: self-compact
 
-# T151: self-compact's thresholds, by the model's context-window tier. A window
+# self-compact's thresholds, by the model's context-window tier. A window
 # uses the largest tier at or below it; below the smallest, self-compact is
 # off. Token counts are decimal ("64k" = 64000). Uncomment to change: tiers
 # replaces the whole shipped table (smallest first; a larger tier may never
@@ -167,13 +164,13 @@ context_strategy: self-compact
 #     minimal: { notice: 20k, warning: 40k, cutoff: 60k }
 #   keep_recent_tokens: 20000   # recent context every compaction keeps (Engine's default)
 
-# T109: the cap for context_strategy: continue. A continuation starts another
+# the cap for context_strategy: continue. A continuation starts another
 # paid session; the gate and the persisted task list decide whether it fires,
 # and max is a hard cap, defaulting to one successor session.
 continuation:
   max: 1
 
-# T149: the setting of the lykos-reviewer default extension (the reviewer
+# the setting of the lykos-reviewer default extension (the reviewer
 # that did not write the code): one read-only child session after the gate,
 # on a session that edited files. OFF by default because it is an extra paid
 # call. Runs on the session's own model unless model names another
@@ -183,7 +180,7 @@ reviewer:
   enabled: false
   model: ""
 
-# T173: where this session's commands run. The session itself stays on this
+# where this session's commands run. The session itself stays on this
 # machine; bash, eval, background jobs, the post-edit check and the gate's test
 # command run in a Docker or Podman container with the project at /work.
 #   off       run commands here (default)
@@ -193,10 +190,10 @@ reviewer:
 # container off. The first contained session builds a toolchain image (Node,
 # git, Python, common Unix tools) from a Dockerfile Lykos ships.
 containment:
-  # level is unset on purpose: the default is off (T219, #75). Write a level
+  # level is unset on purpose: the default is off. Write a level
   # here only to pin it for all sessions.
   # level: off
-  # T180: a floor on the level (off < auto < required), read from this file and
+  # a floor on the level (off < auto < required), read from this file and
   # ~/.lykos/config.yaml only; the higher of the two applies. A session that asks
   # for less is refused before it boots, and an auto that finds no runtime counts
   # as off. Unset or off is no floor.
@@ -205,14 +202,14 @@ containment:
   network: open
   memory: 4g
   cpus: "2"
-  # T175: a command gets a small fixed environment, never this machine's. Name
+  # a command gets a small fixed environment, never this machine's. Name
   # the variables it may also receive. Files matching .env*, .npmrc, *.pem, *.key
   # and id_* always read as empty inside the container; secret_paths adds your
   # own patterns to those ('*' and '?' only; a pattern with a '/' matches from
   # the project root). Setting env_allowlist replaces its list.
   env_allowlist: []
   secret_paths: []
-  # T177: the image the commands run in. Unset, the project's
+  # the image the commands run in. Unset, the project's
   # .devcontainer/devcontainer.json names it (an "image", or a build.dockerfile
   # with its context, built through the runtime on each start so its layer
   # cache decides what changed), then the global config's image, and without
@@ -227,7 +224,7 @@ containment:
   # (remove it with docker rmi or podman rmi).
   # image: ""
 
-# T105 (Phase 12): project hooks -- a deterministic policy as a COMMAND
+# project hooks -- a deterministic policy as a COMMAND
 # rather than as prompt text. Five events: session_start, turn_start,
 # pre_tool, post_tool, session_end. A non-zero exit denies the call (on
 # pre_tool) or annotates it (everywhere else), and whatever the command
@@ -257,9 +254,8 @@ memory:
   scope: [project, global]
   max_inject_tokens: 500     # memory that bloats the prompt defeats its purpose
 
-# T69 (Phase 9): the repo map. Parameters only -- the switch is listing
-# lykos-repo-map in extensions: below (ADR-0028); it ships unlisted because
-# T67's gate returned HOLD on 30 exploration calls and 0 file edits.
+# the repo map. Parameters only -- the switch is listing
+# lykos-repo-map in extensions: below; it ships unlisted.
 # Turning it on is a deliberate act. flags.retrieval no longer
 # controls it. Above ~2000 tokens the map IS the context pollution it exists
 # to remove; the default sits under that on purpose.
@@ -268,7 +264,7 @@ retrieval:
     max_tokens: 1500
     max_files_per_dir: 6
 
-# T29: published third-party Engine extensions, declared rather than hardcoded.
+# published third-party Engine extensions, declared rather than hardcoded.
 # "lykos extensions install" is the installation surface; this list is the
 # ACTIVATION surface -- which of them a session loads, in what order.
 # "lykos doctor" reconciles the two and warns on a declaration not installed.
@@ -282,10 +278,10 @@ extensions:
   - name: ${UPSTREAM_CACHE_OPTIMIZER_PACKAGE}
     version: 2.8.6
     scope: [hop0]
-  # - name: lykos-repo-map   # ADR-0028: off unless listed; uncomment to turn on
-  - name: lykos-continuation # T150: the "continue" context strategy
-  - name: lykos-self-compact # T151: the "self-compact" strategy, the default
-  - name: lykos-prune        # T188: overwrite superseded reads and useless results (compaction.supersede_reads / drop_useless)
+  # - name: lykos-repo-map   # off unless listed; uncomment to turn on
+  - name: lykos-continuation # the "continue" context strategy
+  - name: lykos-self-compact # the "self-compact" strategy, the default
+  - name: lykos-prune        # overwrite superseded reads and useless results (compaction.supersede_reads / drop_useless)
 
 ui:
   theme: sky                 # shipped palette | user theme in .lykos/themes/ | auto
@@ -315,8 +311,7 @@ inherit_context: false
 
 Read-only exploration. Find files, locate symbols, answer "where is X" and
 "which files reference Y". Never edit, write, or commit — that boundary is
-enforced by \`tools:\` above, not by asking nicely in this prompt
-(docs/01-idea.md §5: restrictions must be framework-enforced).
+enforced by \`tools:\` above, not by this prompt.
 
 Return a compact summary: the files and line ranges that matter, and a short
 answer to what was asked. Do not return full file contents unless the calling
@@ -340,7 +335,7 @@ enforced by \`tools:\` above (read/grep/glob/bash only, no write or edit).
 
 Return the outcome plainly (pass/fail) plus only the failing output, not the
 full log. \`outcome_source: agent_claim\` is never trusted as success
-(AGENTS.md rule 6) — the calling worker still needs the exit code or the
+— the calling worker still needs the exit code or the
 actual failing assertion, not this agent's opinion that things went fine.
 `;
 
@@ -348,7 +343,7 @@ const GOTCHAS_MD = `# Project gotchas
 
 Non-obvious constraints and traps discovered while working in this repo.
 Not a place for facts retrieval could regenerate — file locations, function
-names, module structure. The test (DECISIONS.md, 2026-08-28): would
+names, module structure. The test: would
 rediscovering this cost more than one cheap search? If not, it does not
 belong here.
 `;

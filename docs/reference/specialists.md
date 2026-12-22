@@ -46,7 +46,7 @@ whose file is invalid, fails before a model call, a ledger row, or a session boo
 
 ## 1. The specialist vocabulary
 
-**Nineteen fields**, fixed by ADR-0023,
+**Twenty fields**, fixed by ADR-0023,
 ADR-0037 and ADR-0043 (amending ADR-0015). The table is the count;
 anything quoting a number quotes this table or quotes no number.
 
@@ -62,7 +62,7 @@ anything quoting a number quotes this table or quotes no number.
 
 These five are the fields Engine's own `Preset` shape shares. A specialist's `provider:` is accepted when the provider is in `providers:`, has its env var set, or has a `lykos login` in the pool.
 
-### 1.2 Lykos-owned fields (14)
+### 1.2 Lykos-owned fields (15)
 
 | Field | Meaning |
 | --- | --- |

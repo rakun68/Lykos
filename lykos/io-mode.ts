@@ -149,7 +149,7 @@ export function stdoutWrite(text: string): void {
   if (mode === "mcp") {
     throw new Error(
       "lykos: attempted to write to stdout while in mcp mode -- stdout is the JSON-RPC " +
-        "transport and nothing else may write to it (CLAUDE.md, docs/15-phase3-tasks.md T32)",
+        "transport and nothing else may write to it (docs/reference/mcp.md)",
     );
   }
   process.stdout.write(text);

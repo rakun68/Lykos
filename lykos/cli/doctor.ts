@@ -286,7 +286,7 @@ export function checkCredentialPools(
 }
 
 /**
- * T36.4 (docs/13-model-access.md §6): reachable and priced are separate
+ * T36.4: reachable and priced are separate
  * columns. Presence of a credential, never its content — every label is
  * run through redactSecrets so a planted token cannot leak even if a
  * future edit interpolates one.

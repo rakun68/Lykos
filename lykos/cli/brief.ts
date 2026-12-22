@@ -48,8 +48,8 @@ export interface RunBriefArgs {
 /**
  * Splits `lykos run`'s arguments into the task, `@path` files and the stdin
  * marker. A flag's value is never one of them (`RUN_VALUED_FLAGS`), and after
- * `--` the next argument is the task verbatim, even if it starts with `@` or
- * is `-`, as `firstPositional` already treats it.
+ * `--` the rest is the task verbatim, even if it starts with `@` or is `-`.
+ * Words given without quotes are one task: `lykos run fix the bug`.
  */
 export function parseRunBriefArgs(args: readonly string[], valued: readonly string[] = RUN_VALUED_FLAGS): RunBriefArgs {
   const consumesNext = new Set(valued.map((n) => `--${n}`));
@@ -57,9 +57,9 @@ export function parseRunBriefArgs(args: readonly string[], valued: readonly stri
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--") {
-      const next = args[i + 1];
-      if (out.message === undefined && next !== undefined) {
-        out.message = next;
+      const rest = args.slice(i + 1);
+      if (out.message === undefined && rest.length > 0) {
+        out.message = rest.join(" ");
         out.verbatim = true;
       }
       break;
@@ -76,7 +76,7 @@ export function parseRunBriefArgs(args: readonly string[], valued: readonly stri
       out.files.push(stripQuotes(arg.slice(1)));
       continue;
     }
-    if (out.message === undefined) out.message = arg;
+    out.message = out.message === undefined ? arg : `${out.message} ${arg}`;
   }
   return out;
 }

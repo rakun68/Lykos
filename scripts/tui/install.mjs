@@ -39,7 +39,7 @@ export async function install({ root, platform = process.platform, arch = proces
   if (existsSync(dest) && existsSync(stamp) && readFileSync(stamp, "utf8").trim() === version) return { path: dest, version, cached: true };
   const base = (env.LYKOS_TUI_RELEASE_URL || `https://github.com/rakun68/Lykos/releases/download/tui-v${version}`).replace(/\/$/, "");
   const get = async (name) => {
-    const res = await fetch(`${base}/${name}`);
+    const res = await fetch(`${base}/${name}`, { signal: AbortSignal.timeout(120_000) }); // a stalled network must not hang npm install
     if (!res.ok) throw new Error(`${base}/${name}: HTTP ${res.status}`);
     return Buffer.from(await res.arrayBuffer());
   };

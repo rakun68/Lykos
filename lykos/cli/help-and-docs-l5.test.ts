@@ -77,6 +77,19 @@ describe("L5 item 5: help comes from the table that dispatches", () => {
     assert.equal(res.stdout, (mod.usageText as () => string)(), "help is produced from the table");
   });
 
+  it("`lykos <command> --help` and `lykos help <command>` print that command's help and run nothing", async () => {
+    const mod = await load("./commands.js");
+    const help = (mod.commandHelp as (name: string) => string)("memory");
+    for (const args of [["memory", "--help"], ["memory", "add", "-h"], ["help", "memory"]]) {
+      const res = lykos(args);
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.stdout, help, args.join(" "));
+    }
+    assert.equal(lykos(["help", "nope"]).status, 1);
+    const asks = mod.asksForHelp as (rest: string[]) => boolean;
+    assert.equal(asks(["--", "--help"]), false, "after --, it is the task's text");
+  });
+
   it("every command help lists is a table entry with a handler, and every entry with help is listed", async () => {
     const mod = await load("./commands.js");
     const commands = mod.COMMANDS as Command[];

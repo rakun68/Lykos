@@ -201,7 +201,7 @@ const StartInputShape = {
 const StatusInputShape = {
   session_id: z.string().min(1).optional().describe("Check status of one session."),
   session_ids: z.array(z.string().min(1)).optional().describe("Check status of several sessions."),
-  wait_seconds: z.number().optional().describe("Wait up to this many seconds (clamped at 300) for sessions to finish before returning."),
+  wait_seconds: z.number().min(0).optional().describe("Wait up to this many seconds (clamped at 300) for sessions to finish before returning."),
   any: z.boolean().optional().describe("With wait_seconds and session_ids, return as soon as any one session finishes."),
 };
 
@@ -217,7 +217,7 @@ const StopInputShape = {
 const DecideInputShape = {
   session_id: z.string().min(1).describe("Session ID to decide on (required)."),
   decision: z.enum(DECISIONS).describe("accept or reject its result, record that it is merged, or discard it."),
-  reason: z.string().describe("Why (required)."),
+  reason: z.string().trim().min(1).describe("Why (required)."),
   cause: z.string().optional().describe(`One of: ${CAUSES.join(", ")}.`),
   actor: z.string().optional().describe("Who decided. Default: coordinator."),
 };
@@ -1166,7 +1166,7 @@ async function startTrackedSession(
         ...(deps.trustPath !== undefined ? { trustPath: deps.trustPath } : {}),
       });
     } catch (err) {
-      return toResult({ outcome: "blocked", reason: String(err), next: "fix_environment" });
+      return toResult({ outcome: "blocked", reason: err instanceof Error ? err.message : String(err), next: "fix_environment" });
     }
   }
 
@@ -1754,6 +1754,7 @@ async function handleStatus(
   // T243: a session another process owns (`lykos run`, another server) is read from the ledger. A mix of this
   // server's sessions and others' is read from the ledger too: this server's are admitted there as well.
   const elsewhere = ids.filter((id) => !registry.has(id));
+  let unknownIds: string[] = [];
   if (elsewhere.length > 0) {
     const views = ledgerViews(workspace, ids);
     if (views.length === ids.length) {
@@ -1772,8 +1773,9 @@ async function handleStatus(
       });
       return { content: [{ type: "text", text: JSON.stringify({ sessions }, null, 2) }] };
     }
+    const known = new Set(views.map((v) => v.session_id));
+    unknownIds = elsewhere.filter((id) => !known.has(id));
   }
-  const unknownIds = elsewhere;
   if (unknownIds.length > 0) {
     return toResult({
       outcome: "error",
@@ -1952,7 +1954,8 @@ async function handleStop(workspace: string, args: { session_id: string }, regis
       type: "text",
       text: JSON.stringify({
         session_id: args.session_id,
-        state: "stopped",
+        state: settled ? "stopped" : "stopping",
+        ...(settled ? {} : { message: "it was told to stop and is still ending what it started; its branch stays locked until it has", next: "wait" }),
       }, null, 2),
     }],
   };
@@ -2025,7 +2028,6 @@ interface ScriptArgs {
   containment?: "off" | "auto" | "required" | undefined;
   session_id?: string | undefined;
   request_id?: string | undefined;
-  sealed?: boolean | undefined;
   background?: boolean | undefined;
 }
 
@@ -2052,7 +2054,7 @@ async function handleScript(
       ...(deps.trustPath !== undefined ? { trustPath: deps.trustPath } : {}),
     });
   } catch (err) {
-    return toResult({ outcome: "blocked", reason: String(err), next: "fix_environment" });
+    return toResult({ outcome: "blocked", reason: err instanceof Error ? err.message : String(err), next: "fix_environment" });
   }
 
   const specialist = args.specialist?.trim() || "general";
@@ -2350,7 +2352,7 @@ export function createMcpServer(opts: CreateMcpServerOptions): McpServer & { poo
   server.registerTool(
     "lykos_start",
     {
-      description: "Start an asynchronous Lykos session with a specialist and return immediately with its session_id.",
+      description: "Start an asynchronous Lykos session with a specialist and return immediately with its session_id. The other tools that run a session block until it ends, minutes to hours: use this one when your client limits how long a call may take.",
       inputSchema: StartInputShape,
       annotations: WRITER_HINTS,
     },
@@ -2376,7 +2378,6 @@ export function createMcpServer(opts: CreateMcpServerOptions): McpServer & { poo
         containment: z.enum(["off", "auto", "required"]).optional().describe("Containment level."),
         session_id: z.string().optional().describe("Optional explicit session id."),
         request_id: z.string().optional().describe("Optional idempotency request id."),
-        sealed: z.boolean().optional().describe("Honor active test seals (default true)."),
         background: z.boolean().optional().describe("Return { session_id } immediately; read result with lykos_status."),
       },
       annotations: WRITER_HINTS,
@@ -2446,7 +2447,7 @@ export function createMcpServer(opts: CreateMcpServerOptions): McpServer & { poo
       try {
         trust = await ensureWorkspaceTrust({ workspace: opts.workspace, interactive: false, ...(deps.trustPath !== undefined ? { trustPath: deps.trustPath } : {}) });
       } catch (err) {
-        return toResult({ outcome: "blocked", reason: String(err), next: "fix_environment" });
+        return toResult({ outcome: "blocked", reason: err instanceof Error ? err.message : String(err), next: "fix_environment" });
       }
       const { runReview } = await import("./review.js");
       return toResult(
@@ -2477,7 +2478,7 @@ export function createMcpServer(opts: CreateMcpServerOptions): McpServer & { poo
       try {
         trust = await ensureWorkspaceTrust({ workspace: opts.workspace, interactive: false, ...(deps.trustPath !== undefined ? { trustPath: deps.trustPath } : {}) });
       } catch (err) {
-        return toResult({ outcome: "blocked", reason: String(err), next: "fix_environment" });
+        return toResult({ outcome: "blocked", reason: err instanceof Error ? err.message : String(err), next: "fix_environment" });
       }
       const { runCycle } = await import("./cycle.js");
       return toResult(

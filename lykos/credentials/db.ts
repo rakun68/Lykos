@@ -5,7 +5,7 @@
 // so a session with no logins, and every test, leaves the home directory alone.
 
 import Database from "better-sqlite3";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -93,6 +93,9 @@ export function openCredentialDb(path: string, opts: { create: boolean }): Crede
     if (!opts.create) return undefined;
     mkdirSync(dirname(path), { recursive: true });
     closeSync(openSync(path, "a", 0o600));
+    chmodSync(path, 0o600);
+  } else if (process.platform !== "win32" && (statSync(path).mode & 0o077) !== 0) {
+    // Copied in or restored with a wider mode: it holds keys, so only its owner reads it.
     chmodSync(path, 0o600);
   }
 

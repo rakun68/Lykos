@@ -341,6 +341,8 @@ describe("T243: the commands", () => {
     assert.equal(unknownRunFlag(["--model", "x", "--bogus", "brief"]), "--bogus");
     assert.equal(unknownRunFlag(["--max-steps", "3", "--in-place", "brief"]), undefined);
     assert.equal(unknownRunFlag(["--", "--not-a-flag"]), undefined);
+    assert.equal(unknownRunFlag(["-m", "x", "brief"]), "-m", "a short option is not taken as the brief");
+    assert.equal(unknownRunFlag(["-", "brief"]), undefined, "- is stdin");
     const parsed = parseFlags(["a", "--since", "1"], "wait", ["timeout"], ["any"]);
     assert.ok("error" in parsed && /unknown flag --since/.test(parsed.error));
     const ws = workspace();

@@ -114,7 +114,7 @@ export function runStatus(cwd: string, args: readonly string[]): number {
   }
   const next =
     views.length === 0 && cycles.length === 0
-      ? "run"
+      ? null
       : cycles.some((c) => c.next === "recover")
         ? "recover"
         : views.length === 0

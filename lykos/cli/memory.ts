@@ -4,7 +4,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { openLedgerSync } from "../ledger/use.js";
-import { stdoutWrite } from "../io-mode.js";
+import { stderrWrite, stdoutWrite } from "../io-mode.js";
 import {
   appendMemoryEntry,
   invalidateMemoryEntry,
@@ -59,7 +59,7 @@ export function runMemoryList(cwd: string, opts: RunOptions & { all?: boolean } 
 
 export function runMemoryAdd(cwd: string, text: string, opts: RunOptions & AppendOptions = {}): number {
   if (!text || text.trim().length === 0) {
-    process.stderr.write('lykos memory add: expected text, e.g. `lykos memory add "..."`\n');
+    stderrWrite('lykos memory add: expected text, e.g. `lykos memory add "..."`\n');
     return 1;
   }
   const scope = opts.scope ?? "project";
@@ -82,7 +82,7 @@ export interface ForgetOptions extends RunOptions {
 
 export function runMemoryForget(cwd: string, idOrMatch: string, opts: ForgetOptions = {}): number {
   if (!idOrMatch) {
-    process.stderr.write("lykos memory forget: expected an id or a text match, e.g. `lykos memory forget a1b2c3d4`\n");
+    stderrWrite("lykos memory forget: expected an id or a text match, e.g. `lykos memory forget a1b2c3d4`\n");
     return 1;
   }
   const candidates: { scope: MemoryScope; file: MemoryFile; path: string }[] = [];
@@ -101,12 +101,12 @@ export function runMemoryForget(cwd: string, idOrMatch: string, opts: ForgetOpti
 
   const total = hits.reduce((n, h) => n + h.matches.length, 0);
   if (total === 0) {
-    process.stderr.write(`lykos memory forget: no entry matching "${idOrMatch}"\n`);
+    stderrWrite(`lykos memory forget: no entry matching "${idOrMatch}"\n`);
     return 1;
   }
   if (total > 1) {
-    process.stderr.write(`lykos memory forget: "${idOrMatch}" matches more than one entry — be more specific, or use the id:\n`);
-    for (const h of hits) for (const m of h.matches) process.stderr.write(`  ${h.scope}/${h.file}  [${m.id}] ${m.text}\n`);
+    stderrWrite(`lykos memory forget: "${idOrMatch}" matches more than one entry — be more specific, or use the id:\n`);
+    for (const h of hits) for (const m of h.matches) stderrWrite(`  ${h.scope}/${h.file}  [${m.id}] ${m.text}\n`);
     return 1;
   }
 
@@ -116,7 +116,7 @@ export function runMemoryForget(cwd: string, idOrMatch: string, opts: ForgetOpti
   if (opts.purge === true) {
     const result = removeMemoryEntry(hit.path, id);
     if (result.status !== "removed") {
-      process.stderr.write(`lykos memory forget: unexpected: ${result.status}\n`);
+      stderrWrite(`lykos memory forget: unexpected: ${result.status}\n`);
       return 1;
     }
     stdoutWrite(`purged [${result.entry.id}] from ${hit.path} — the line is gone, not superseded\n`);
@@ -132,7 +132,7 @@ export function runMemoryForget(cwd: string, idOrMatch: string, opts: ForgetOpti
     return 0;
   }
   if (result.status !== "invalidated") {
-    process.stderr.write(`lykos memory forget: unexpected: ${result.status}\n`);
+    stderrWrite(`lykos memory forget: unexpected: ${result.status}\n`);
     return 1;
   }
   stdoutWrite(
@@ -161,7 +161,7 @@ export async function runMemoryRediscovered(
   try {
     if (opts.list === true || lesson.trim().length === 0) {
       if (opts.list !== true) {
-        process.stderr.write(
+        stderrWrite(
           'lykos memory rediscovered: expected the lesson, e.g. `lykos memory rediscovered "DeepSeek peak ' +
             'pricing swings 2x"` — or --list to read what has been filed.\n',
         );

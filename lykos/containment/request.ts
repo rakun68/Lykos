@@ -61,7 +61,7 @@ export type ContainmentRequest =
 
 /**
  * The effective containment of a session that is about to boot. A delegated
- * session whose layers never named a level gets `auto`. A level below the
+ * session whose layers never named a level gets `DELEGATED_DEFAULT_LEVEL`. A level below the
  * floor is refused here, before anything boots, naming the floor and the file
  * that set it. `auto` passes a floor of `auto`: whether it falls back is only
  * known once the runtime has been asked (`startContainment`'s `minimum`).

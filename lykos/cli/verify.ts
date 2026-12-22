@@ -3,7 +3,7 @@
 // Outcome recording lives in `session/verify-outcome.ts`.
 
 import { defaultLedgerPath } from "../ledger/ledger.js";
-import { stdoutWrite } from "../io-mode.js";
+import { stderrWrite, stdoutWrite } from "../io-mode.js";
 import {
   runVerify,
   type VerifyAnswer,
@@ -32,7 +32,7 @@ export interface VerifyCliOptions {
 export async function runVerifyCli(cwd: string, sessionIdOrPrefix: string, opts: VerifyCliOptions): Promise<number> {
   const answer = parseVerifyAnswer(opts);
   if ("error" in answer) {
-    process.stderr.write(`lykos verify: ${answer.error}\n`);
+    stderrWrite(`lykos verify: ${answer.error}\n`);
     return 1;
   }
   const result = await runVerify(sessionIdOrPrefix, {
@@ -64,7 +64,7 @@ export function parseVerifyAnswer(opts: VerifyCliOptions): { answer: VerifyAnswe
 
 export function reportVerify(result: VerifyResult): number {
   if (result.status === "error") {
-    process.stderr.write(`lykos verify: ${result.message}\n`);
+    stderrWrite(`lykos verify: ${result.message}\n`);
     return 1;
   }
   if (result.status === "skipped") {
