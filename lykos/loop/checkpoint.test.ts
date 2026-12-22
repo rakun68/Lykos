@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -195,6 +195,28 @@ describe("Lykos's runtime state is never checkpointed or restored", () => {
 });
 
 describe("two sessions in one repository", () => {
+  it("records its own files when the other stages between its add and its write-tree", () => {
+    const dir = repo();
+    try {
+      let raced = false;
+      const git: GitRunner = (args, cwd, env) => {
+        if (args[0] === "write-tree" && !raced) {
+          raced = true;
+          writeFileSync(join(dir, "a.txt"), "later\n");
+          assert.equal(createCheckpoint({ cwd: dir }, "the other session").status, "created");
+        }
+        return spawnGit(args, cwd, env);
+      };
+      writeFileSync(join(dir, "a.txt"), "mine\n");
+      const mine = createCheckpoint({ cwd: dir, git }, "this session");
+      assert.ok(mine.status === "created");
+      assert.equal(execFileSync("git", ["show", `${mine.commit}:a.txt`], { cwd: dir, encoding: "utf8" }), "mine\n");
+      assert.deepEqual(readdirSync(join(dir, ".git")).filter((f) => f.startsWith("lykos-checkpoint-index")), ["lykos-checkpoint-index"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps both checkpoints when the ref moves between the read and the write", () => {
     const dir = repo();
     try {

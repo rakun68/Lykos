@@ -136,6 +136,8 @@ interface Client {
 }
 
 const CHILD_EXIT_GRACE_MS = 10_000;
+/** After the grace period: how long a killed child has to be gone. */
+const KILL_WAIT_MS = 10_000;
 /** How long a session has to answer: its lists and jobs come from memory, a side question from a model. */
 const ANSWER_MS = 60_000;
 const ASIDE_MS = 10 * 60_000;
@@ -571,9 +573,17 @@ export class EngineServer {
         const { cwd: from, model, origin, title } = s.summary;
         await this.closeChild(s);
         const resume = { resume: id, model, origin };
+        let moved: LiveSession | undefined;
         try {
-          return await this.start({ ...resume, cwd }, s.ledgerPath, trustSource, title);
+          const summary = await this.start({ ...resume, cwd }, s.ledgerPath, trustSource, title);
+          moved = this.sessions.get(summary.id);
+          // An opened session has no process until it is asked for something: whether it can run there is known once it
+          // answers.
+          const reply = moved === undefined ? { error: "the session ended" } : await this.ask(moved, (id) => ({ kind: "options", id }));
+          if (reply.error !== undefined) throw new Error(`the session could not start in ${cwd}: ${reply.error}`);
+          return summary;
         } catch (err) {
+          if (moved !== undefined && this.sessions.has(moved.summary.id)) await this.closeChild(moved);
           // The session is closed by now: it opens again where it was, so the move that failed costs nothing.
           await this.start({ ...resume, cwd: from }, s.ledgerPath, await this.trustOf(from, true), title);
           throw err;
@@ -779,7 +789,16 @@ export class EngineServer {
       this.resuming.delete(resume);
       this.emit(live, { type: "session.status", session: { ...summary } });
       if (history !== undefined) {
-        const shown = history.show((data) => this.emit(live, data));
+        // Sent in slices too, so another tab's interrupt is not kept waiting by a long one. What this session is sent
+        // meanwhile waits until its history is whole.
+        live.held = [];
+        const emit = (data: EventData): void => this.emit(live, data);
+        const { events, settings: shown } = history;
+        await (await import("./transcript-events.js")).inSlices((function* () {
+          for (const data of events) yield emit(data);
+        })());
+        const held = live.held;
+        live.held = undefined;
         // PR 88 finding 25: the tab names the model its resume goes on with, the last that answered, not the boot model.
         const model = shown.model !== undefined && typeof params.model !== "string" ? shown.model : summary.model;
         // And the specialist and effort, so the footer reads "Build · model · high" before anything is typed.
@@ -790,6 +809,7 @@ export class EngineServer {
           this.emit(live, { type: "session.status", session: { ...summary } });
         }
         this.log(`[${tag}] opened ${resume} in ${cwd} from its transcript`);
+        for (const msg of held) this.toChild(live, msg);
       } else {
         // Nothing to show is not an empty conversation: say so, and start the process now, so its preflight's
         // refusal (or its own reading of the archive) reaches the client before anything is typed.
@@ -929,10 +949,19 @@ export class EngineServer {
       if (!("pid" in child)) return void child.kill();
       // Stuck in its teardown: what it started (shells, language servers) goes with it, or nothing would stop them.
       this.log(`[${s.summary.id.slice(0, 8)}] did not exit in ${CHILD_EXIT_GRACE_MS / 1000}s; stopping its process tree`);
-      void killTree(child);
+      // Whatever came of the tree, the child itself is killed: nothing waits on it for good.
+      void killTree(child).catch(() => undefined).finally(() => child.kill("SIGKILL"));
     }, CHILD_EXIT_GRACE_MS);
-    await s.exited;
+    let given: NodeJS.Timeout | undefined;
+    const late = new Promise<void>((resolve) => {
+      given = setTimeout(() => {
+        this.log(`[${s.summary.id.slice(0, 8)}] still has not exited; going on without it`);
+        resolve();
+      }, CHILD_EXIT_GRACE_MS + KILL_WAIT_MS);
+    });
+    await Promise.race([s.exited, late]);
     clearTimeout(timer);
+    clearTimeout(given);
   }
 
   private toChild(s: LiveSession, msg: ToChild): void {

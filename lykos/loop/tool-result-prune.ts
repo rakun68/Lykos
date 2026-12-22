@@ -216,9 +216,11 @@ function readKey(args: unknown, cwd: string | undefined): { path: string; file: 
   if (args === null || typeof args !== "object") return undefined;
   const a = args as { path?: unknown; offset?: unknown; limit?: unknown };
   if (typeof a.path !== "string" || a.path.length === 0 || a.path.includes("://")) return undefined;
+  // `read` drops a leading `@` from the path it is given.
+  const given = a.path.replace(/^@/, "");
   const path = a.path.replace(/\\/g, "/").replace(/^(\.\/)+/, "");
   const hasSelector = typeof a.offset === "number" || typeof a.limit === "number";
-  const whole = cwd === undefined ? posix.normalize(path) : resolve(cwd, a.path).replace(/\\/g, "/");
+  const whole = cwd === undefined ? posix.normalize(given.replace(/\\/g, "/")) : resolve(cwd, given).replace(/\\/g, "/");
   // Windows names one file in any case.
   const file = process.platform === "win32" ? whole.toLowerCase() : whole;
   return { path, file, selector: hasSelector ? `${String(a.offset ?? "")}:${String(a.limit ?? "")}` : undefined };

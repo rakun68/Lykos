@@ -28,8 +28,10 @@ export class LineReader {
         // Said before the close, so the client can tell the user more than that the server went away.
         socket.end(`${JSON.stringify({ id: -1, error: { message: `a request is limited to ${MAX_LINE / 1024 / 1024} MB; send smaller images` } })}\n`);
         this.buffer = "";
+        // The rest of the line is read and dropped: a client still writing it would otherwise never read the answer.
         socket.removeAllListeners("data");
-        setTimeout(() => socket.destroy(), 1000).unref();
+        socket.resume();
+        setTimeout(() => socket.destroy(), 5000).unref();
         return;
       }
       let nl: number;

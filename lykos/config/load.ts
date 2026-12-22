@@ -93,6 +93,13 @@ function readYamlFile(path: string): ConfigFile {
   return readYamlObjectFile(path) as ConfigFile;
 }
 
+/** The user's own setting for how long the engine server idles, checked as `loadConfig` checks it. No project is read. */
+export function globalServerIdleSeconds(env: NodeJS.ProcessEnv = process.env): number | undefined {
+  const layer = loadFileLayer("global", globalConfigPath(lykosHomeDir(env)));
+  validateTuiConfig(layer);
+  return layer.value.tui?.server_idle_seconds;
+}
+
 function loadFileLayer(name: "global" | "project", path: string): ConfigLayer {
   if (!existsSync(path)) return { name, path, present: false, value: {} };
   return { name, path, present: true, value: readYamlFile(path) };

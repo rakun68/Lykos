@@ -304,13 +304,13 @@ export type WebFetcher = (url: string, init: WebRequestInit) => Promise<WebRespo
 /** The real one, and the only thing in this module that opens a socket. */
 export const SYSTEM_WEB_FETCHER: WebFetcher = async (url, init) => {
   const { addresses, ...request } = init;
-  // Behind a proxy it is the proxy that resolves the name, so there is no connection here to pin.
-  const proxied = ["https_proxy", "http_proxy", "all_proxy"].some((v) => (process.env[v] ?? process.env[v.toUpperCase()] ?? "") !== "");
-  if (addresses === undefined || proxied) return (await fetch(url, request)) as unknown as WebResponseLike;
+  if (addresses === undefined) return (await fetch(url, request)) as unknown as WebResponseLike;
   // Loaded on the first page: a session that fetches none does not pay for it.
   const undici = await import("undici");
   // No connection is kept: the next request brings the addresses it was judged by.
-  const dispatcher = new undici.Agent({ pipelining: 0, connect: { lookup: pinnedLookup(addresses) } });
+  // A host the environment sends to a proxy goes there, and the proxy resolves its name. Every other connection,
+  // `NO_PROXY`'s included, is made here and pinned.
+  const dispatcher = new undici.EnvHttpProxyAgent({ pipelining: 0, connect: { lookup: pinnedLookup(addresses) } });
   try {
     return (await undici.fetch(url, { ...request, dispatcher })) as unknown as WebResponseLike;
   } finally {
@@ -341,9 +341,10 @@ function metaCharset(bytes: Buffer): string | undefined {
 
 /** The body as text in the charset its byte order mark, header or `<meta>` names; UTF-8 when none does. */
 export function decodePage(bytes: Buffer, contentType: string): string {
+  const utf8Mark = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
   const mark = bytes.length < 2 ? 0 : bytes.readUInt16BE(0);
   const charset =
-    (mark === 0xfffe ? "utf-16le" : mark === 0xfeff ? "utf-16be" : undefined) ??
+    (mark === 0xfffe ? "utf-16le" : mark === 0xfeff ? "utf-16be" : utf8Mark ? "utf-8" : undefined) ??
     CHARSET.exec(contentType)?.[1] ??
     (contentType === "" || isHtml(contentType) ? metaCharset(bytes) : undefined);
   try {
@@ -743,6 +744,7 @@ export function buildWebFetchTool(opts: WebFetchToolOpts): ToolDefinition {
         }
 
         if (response.status < 200 || response.status >= 300) {
+          discardBody(response);
           const reason = `lykos web_fetch: ${current} answered HTTP ${response.status}, so there is no page to read.`;
           return { content: text(reason), isError: true, details: { url: current, status: response.status, error: reason } };
         }

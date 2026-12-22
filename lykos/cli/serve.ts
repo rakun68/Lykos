@@ -2,12 +2,12 @@
  * `lykos serve` and `lykos server-session` (P5 #35). The first runs the engine server for this user; the second is
  * one of its session children and is never typed by hand.
  */
-import { loadConfig } from "../config/load.js";
+import { globalServerIdleSeconds } from "../config/load.js";
 import { DEFAULT_TUI_SERVER_IDLE_SECONDS } from "../config/defaults.js";
 import { stderrWrite } from "../io-mode.js";
 import type { ToChild } from "../server/session-child.js";
 
-export async function runServe(cwd: string, args: string[]): Promise<number> {
+export async function runServe(args: string[]): Promise<number> {
   let idleSeconds: number;
   const flag = args.indexOf("--idle");
   if (flag >= 0) {
@@ -18,9 +18,8 @@ export async function runServe(cwd: string, args: string[]): Promise<number> {
     }
   } else {
     // One server runs every project's sessions, so the project it happens to start in does not set its idle time.
-    const layers = loadConfig({ cwd }).layers;
-    const own = layers.find((l) => l.name === "global")?.value.tui?.server_idle_seconds;
-    idleSeconds = own ?? DEFAULT_TUI_SERVER_IDLE_SECONDS;
+    // Nor does a mistake in its config stop the server: that project's own sessions report it.
+    idleSeconds = globalServerIdleSeconds() ?? DEFAULT_TUI_SERVER_IDLE_SECONDS;
   }
   const { EngineServer } = await import("../server/server.js");
   // Tests only: a scripted session child in place of `lykos server-session`, as {command, args}.

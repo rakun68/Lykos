@@ -50,6 +50,8 @@
 // rewound to, losing the undone branch the rewind had just promised to keep.
 // A restore skips those paths even in a checkpoint taken before this rule.
 
+import { randomUUID } from "node:crypto";
+import { renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { GITIGNORE_LINES } from "../config/scaffold.js";
 import type { LykosEventSink } from "../extensions/api.js";
@@ -74,6 +76,33 @@ function stageProject(git: GitRunner, cwd: string, indexEnv: NodeJS.ProcessEnv):
   const added = git(["add", "-A"], cwd, indexEnv);
   if (!added.ok) return added;
   return dropRuntimeState(git, cwd, indexEnv);
+}
+
+/**
+ * The working tree as a tree object. The scratch index is this process's while it is used: two sessions staging into one
+ * index would record each other's files. It is taken by a rename and put back by one, so its stat cache stays warm for
+ * the next; a session that finds it taken starts a cold one.
+ */
+function stagedTree(git: GitRunner, cwd: string, dir: string): GitRun & { step: "add" | "write-tree" } {
+  const shared = join(dir, CHECKPOINT_INDEX);
+  const mine = `${shared}-${process.pid}-${randomUUID().slice(0, 8)}`;
+  try {
+    renameSync(shared, mine);
+  } catch {
+    // None yet, or another session has it.
+  }
+  const indexEnv = { GIT_INDEX_FILE: mine };
+  try {
+    const added = stageProject(git, cwd, indexEnv);
+    if (!added.ok) return { ...added, step: "add" };
+    return { ...git(["write-tree"], cwd, indexEnv), step: "write-tree" };
+  } finally {
+    try {
+      renameSync(mine, shared);
+    } catch {
+      rmSync(mine, { force: true });
+    }
+  }
 }
 
 /** Removes Lykos's runtime state from a scratch index; the files on disk are not touched. */
@@ -156,9 +185,7 @@ export function workingTreeFingerprint(deps: CheckpointDeps): string | undefined
   // sharing it keeps git's stat cache warm for each. A fresh index made the
   // first fingerprint in a session hash every file (measured: 2063 ms on a
   // 2164-file repository, against 16-25 ms warm).
-  const indexEnv = { GIT_INDEX_FILE: join(dir, CHECKPOINT_INDEX) };
-  if (!stageProject(git, deps.cwd, indexEnv).ok) return undefined;
-  const written = git(["write-tree"], deps.cwd, indexEnv);
+  const written = stagedTree(git, deps.cwd, dir);
   return written.ok ? written.stdout : undefined;
 }
 
@@ -188,14 +215,10 @@ export function createCheckpoint(deps: CheckpointDeps, label: string, meta: Chec
   if (meta.tree !== undefined) {
     tree = meta.tree;
   } else {
-    const indexEnv = { GIT_INDEX_FILE: join(dir, CHECKPOINT_INDEX) };
     // `add -A` against a scratch index: the user's own index is never read and
     // never written, so a half-staged change survives untouched.
-    const added = stageProject(git, deps.cwd, indexEnv);
-    if (!added.ok) return { status: "skipped", reason: `git add failed: ${added.stderr}` };
-
-    const written = git(["write-tree"], deps.cwd, indexEnv);
-    if (!written.ok) return { status: "skipped", reason: `git write-tree failed: ${written.stderr}` };
+    const written = stagedTree(git, deps.cwd, dir);
+    if (!written.ok) return { status: "skipped", reason: `git ${written.step} failed: ${written.stderr}` };
     tree = written.stdout;
   }
 
@@ -220,7 +243,7 @@ function commitCheckpoint(
   const parent = git(["rev-parse", "--verify", "--quiet", CHECKPOINT_REF], deps.cwd);
   const old = parent.ok ? parent.stdout : "";
   if (meta.tree === undefined && parent.ok && parent.stdout.length > 0) {
-    const parentTree = git(["rev-parse", `${CHECKPOINT_REF}^{tree}`], deps.cwd);
+    const parentTree = git(["rev-parse", `${old}^{tree}`], deps.cwd);
     if (parentTree.ok && parentTree.stdout === tree) return { status: "unchanged", tree, commit: parent.stdout };
   }
 

@@ -420,6 +420,7 @@ export function resumeTaskListState(file: TaskListFile | null): TaskListState {
  */
 export type TaskItemVerifier = (
   item: TaskItem,
+  signal?: AbortSignal,
 ) => Promise<{ ok: boolean; exitCode: number | null; output: string; problem?: string }>;
 
 export interface TaskListToolOpts {
@@ -469,7 +470,7 @@ export function buildTaskListTool(opts: TaskListToolOpts): ToolDefinition {
       done: Type.Optional(Type.Array(Type.Number(), { description: "Item ids that are finished." })),
       drop: Type.Optional(Type.Array(Type.Number(), { description: "Item ids that turned out not to be needed." })),
     }),
-    async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
+    async execute(_toolCallId, params, signal, _onUpdate, _ctx) {
       const text = (s: string) => [{ type: "text" as const, text: s }];
       const state = opts.state;
       state.calls += 1;
@@ -498,7 +499,7 @@ export function buildTaskListTool(opts: TaskListToolOpts): ToolDefinition {
       // T100: the gate runs BEFORE anything is applied, so a refused `done`
       // leaves the item exactly as it was rather than marked and reverted.
       if (opts.verifier !== undefined && update.done !== undefined && update.done.length > 0) {
-        const refusal = await runGate(state, update.done, opts.verifier);
+        const refusal = await runGate(state, update.done, opts.verifier, signal);
         if (refusal !== undefined) {
           state.gateRefusals += 1;
           state.version += 1;
@@ -563,13 +564,16 @@ async function runGate(
   state: TaskListState,
   ids: number[],
   verifier: TaskItemVerifier,
+  signal: AbortSignal | undefined,
 ): Promise<string | undefined> {
   const byId = new Map(state.items.map((i) => [i.id, i]));
   const failures: string[] = [];
   for (const id of ids) {
     const item = byId.get(id);
     if (item === undefined || item.verify === undefined) continue;
-    const run = await verifier(item);
+    const run = await verifier(item, signal);
+    // Cancelled: no verdict, and the step stays open.
+    if (signal?.aborted === true) throw new Error("todo: cancelled while a verify command ran; nothing was marked done");
     item.verified = {
       ok: run.ok,
       exitCode: run.exitCode,

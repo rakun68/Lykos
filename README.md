@@ -50,7 +50,7 @@ It runs three ways:
 
 ## Requirements
 
-- Node.js 22 or newer, with npm 11 or newer (`npm install -g npm@11`; Node.js 22 ships npm 10)
+- Node.js 22.19 or newer, with npm 11 or newer (`npm install -g npm@11`; Node.js 22 ships npm 10)
 - git
 - Docker or Podman, only if you want containment
 

@@ -26,6 +26,15 @@ async function main(argv: string[]): Promise<number> {
   // ADR-0065 decision 7: one home per level (`~/.lykos`), decided once for the
   // whole process before any command imports the engine.
   const lykosHome = adoptLykosHome(process.env);
+  // Asked for its help, a command prepares and migrates nothing.
+  if (rest.includes("--help") || rest.includes("-h")) {
+    const { asksForHelp, commandHelp, findCommand } = await import("./cli/commands.js");
+    const asked = findCommand(command);
+    if (asked !== undefined && asked.help.length > 0 && asksForHelp(rest)) {
+      stdoutWrite(commandHelp(asked.name)!);
+      return 0;
+    }
+  }
   const startsSession = command === "run" || command === "resume" || command === "mcp" || command === "session-child" || command === "server-session";
   if ((startsSession || command === "serve" || command === "extensions" || command === "login" || command === "logout") &&
       existsSync(join(lykosHome, LEGACY_HOST_DIRECTORY))) {
@@ -60,17 +69,12 @@ async function main(argv: string[]): Promise<number> {
   }
 
   // Loaded here, not at the top: bare `lykos` starts the TUI without the command table (P5 #52).
-  const { asksForHelp, commandHelp, findCommand, usageText } = await import("./cli/commands.js");
+  const { findCommand, usageText } = await import("./cli/commands.js");
   const cmd = findCommand(command);
   if (!cmd) {
     stderrWrite(`lykos: unknown command "${command}"\n\n`);
     stderrWrite(usageText());
     return 1;
-  }
-
-  if (cmd.help.length > 0 && asksForHelp(rest)) {
-    stdoutWrite(commandHelp(cmd.name)!);
-    return 0;
   }
 
   return await cmd.run(rest, {

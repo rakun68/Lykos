@@ -23,7 +23,8 @@ if (process.env.LYKOS_TEST_HOME === undefined) {
   });
   process.env.HOME = home;
   process.env.USERPROFILE = home;
-  delete process.env.LYKOS_HOME_DIR;
+  // Each names something of the user's, whatever the home is.
+  for (const name of ["LYKOS_HOME_DIR", "LYKOS_CODING_AGENT_DIR", "LYKOS_CREDENTIALS_DB", "LYKOS_ENGINE_DIR", "LYKOS_TUI_DIR"]) delete process.env[name];
 }
 
 for (const name of ["spawnSync", "execFileSync", "execSync"]) {

@@ -24,7 +24,7 @@
     "setup:test-tools": "node scripts/test-hermetic/install-tools.mjs"
   },
   "engines": {
-    "node": ">=22",
+    "node": ">=22.19.0",
     "npm": ">=11"
   },
   "dependencies": {

@@ -88,6 +88,8 @@ describe("L5 item 5: help comes from the table that dispatches", () => {
     assert.equal(lykos(["help", "nope"]).status, 1);
     const asks = mod.asksForHelp as (rest: string[]) => boolean;
     assert.equal(asks(["--", "--help"]), false, "after --, it is the task's text");
+    assert.equal(asks(["forget", "3", "--reason", "--help"]), false, "a flag's value is not a switch");
+    assert.equal(asks(["--yes", "--help"]), true);
   });
 
   it("every command help lists is a table entry with a handler, and every entry with help is listed", async () => {

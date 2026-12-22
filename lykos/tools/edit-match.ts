@@ -127,11 +127,12 @@ interface Cluster {
   to: number;
 }
 
-/** One line's characters, each with its normalized place. Undefined when the line folds across characters (Hangul jamo). */
+/** One line's characters, each with its normalized place. Conjoining Hangul jamo and
+ * half-width voice marks fold with what they follow. Undefined when the line folds across characters any other way. */
 function lineClusters(original: string, normalized: string): Cluster[] | undefined {
   const clusters: Cluster[] = [];
   let folded = "";
-  for (const m of original.matchAll(/\P{M}\p{M}*|\p{M}+/gu)) {
+  for (const m of original.matchAll(/[\uAC00-\uD7A3]?[\u1100-\u11FF\uA960-\uA97F\uD7B0-\uD7FF]+|\P{M}[\p{M}\uFF9E\uFF9F]*|\p{M}+/gu)) {
     const text = m[0].normalize("NFKC");
     clusters.push({ at: folded.length, length: text.length, from: m.index, to: m.index + m[0].length });
     folded += text;
@@ -164,7 +165,8 @@ function toOriginal(original: string, normalized: string, replacements: readonly
     if (within === 0) return to.start;
     const line = original.slice(to.start, to.end).replace(/\n$/, "");
     const clusters = lineClusters(line, normalized.slice(from.start, from.end).replace(/\n$/, ""));
-    if (clusters === undefined) return end ? to.start + line.length : to.start;
+    // Taking the whole line instead would delete the rest of it.
+    if (clusters === undefined) throw new Error("Cannot place the match on its line: copy the line's text exactly as the file has it.");
     // An end sits after the last character it covers; a start before the first.
     const hit = end
       ? clusters.find((c) => c.at < within && within <= c.at + c.length)

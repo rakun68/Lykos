@@ -527,13 +527,13 @@ describe("closing after the transport closed (PR review)", () => {
   it("waits on the teardown the transport's close started instead of returning at once", async () => {
     const ws = plainRepo();
     const h = heldRunner(ws);
-    // A runner whose child takes 120 ms to tear down after the abort, inside the 200 ms the server waits.
+    // A runner whose child takes a second to tear down after the abort, as one ending its commands does.
     let tornDown = false;
     const run: SessionRunner = async (raw) => {
       const input = raw as T223RunInput;
       const outcome = await h.run(raw);
       if (input.signal.aborted) {
-        await new Promise((done) => setTimeout(done, 120));
+        await new Promise((done) => setTimeout(done, 1000));
         tornDown = true;
       }
       return outcome;

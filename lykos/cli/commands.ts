@@ -39,7 +39,8 @@ const VALUE_FLAGS_SEARCH = [
   "limit",
 ];
 
-function flagValue(args: string[], name: string): string | undefined {
+function flagValue(all: string[], name: string): string | undefined {
+  const args = all.includes("--") ? all.slice(0, all.indexOf("--")) : all;
   const prefix = `--${name}=`;
   const inline = args.find((a) => a.startsWith(prefix));
   if (inline) return inline.slice(prefix.length);
@@ -729,6 +730,8 @@ export const COMMANDS: readonly Command[] = [
     ],
     run: async (rest, { cwd }) => {
       const { runRun } = await import("./run.js");
+      // After `--` everything is the brief: a word of it that looks like a flag is never one.
+      const flags = rest.includes("--") ? rest.slice(0, rest.indexOf("--")) : rest;
       // G12: no arguments and nothing piped prints the usage.
       if (rest.length === 0 && process.stdin.isTTY === true) {
         stderrWrite(`${(findCommand("run")?.help ?? []).join("\n")}\n`);
@@ -745,7 +748,7 @@ export const COMMANDS: readonly Command[] = [
       let prompt: string | undefined;
       let taskFile: string | undefined;
       let images: ImageAttachment[] = [];
-      if (rest.includes("--interactive")) {
+      if (flags.includes("--interactive")) {
         prompt = firstPositional(rest, RUN_VALUED_FLAGS);
       } else {
         const { existsSync } = await import("node:fs");
@@ -759,7 +762,7 @@ export const COMMANDS: readonly Command[] = [
       }
       if (taskFile !== undefined) {
         prompt = "(task file)";
-      } else if (!rest.includes("--interactive")) {
+      } else if (!flags.includes("--interactive")) {
         const { parseRunBriefArgs, readProcessStdin, resolveRunBrief } = await import("./brief.js");
         const resolved = await resolveRunBrief(parseRunBriefArgs(rest), {
           cwd,
@@ -773,18 +776,18 @@ export const COMMANDS: readonly Command[] = [
         prompt = resolved.brief;
         images = resolved.images;
       }
-      const model = flagValue(rest, "model");
-      const toolsRaw = flagValue(rest, "tools");
-      const budget = flagValue(rest, "budget");
-      if (rest.some((a) => a === "--shape" || a.startsWith("--shape="))) {
+      const model = flagValue(flags, "model");
+      const toolsRaw = flagValue(flags, "tools");
+      const budget = flagValue(flags, "budget");
+      if (flags.some((a) => a === "--shape" || a.startsWith("--shape="))) {
         stderrWrite(
           "lykos run: --shape is retired; there is one engine now. Use --containment off|auto|required to choose where commands run (--containment off is what --shape standalone did).\n",
         );
         return 1;
       }
-      const specialist = flagValue(rest, "specialist");
-      const outputStyle = flagValue(rest, "output-style");
-      const taskRaw = flagValue(rest, "task");
+      const specialist = flagValue(flags, "specialist");
+      const outputStyle = flagValue(flags, "output-style");
+      const taskRaw = flagValue(flags, "task");
       let joined: { taskId: string; projectId: string | null } | undefined;
       if (taskRaw !== undefined) {
         const { resolveTaskForRun } = await import("./task.js");
@@ -795,17 +798,17 @@ export const COMMANDS: readonly Command[] = [
         }
         joined = resolved;
       }
-      const containmentRaw = flagValue(rest, "containment");
+      const containmentRaw = flagValue(flags, "containment");
       if (containmentRaw !== undefined && containmentRaw !== "off" && containmentRaw !== "auto" && containmentRaw !== "required") {
         stderrWrite(`lykos run: --containment must be "off", "auto" or "required", got "${containmentRaw}"\n`);
         return 1;
       }
-      const networkRaw = flagValue(rest, "network");
+      const networkRaw = flagValue(flags, "network");
       if (networkRaw !== undefined && networkRaw !== "open" && networkRaw !== "none") {
         stderrWrite(`lykos run: --network must be "open" or "none", got "${networkRaw}"\n`);
         return 1;
       }
-      const modeRaw = flagValue(rest, "mode");
+      const modeRaw = flagValue(flags, "mode");
       let mode: InteractionMode | undefined;
       if (modeRaw !== undefined) {
         const parsed = parseInteractionMode(modeRaw);
@@ -815,7 +818,7 @@ export const COMMANDS: readonly Command[] = [
         }
         mode = parsed.mode;
       }
-      const maxStepsRaw = flagValue(rest, "max-steps");
+      const maxStepsRaw = flagValue(flags, "max-steps");
       let maxSteps: number | undefined;
       if (maxStepsRaw !== undefined) {
         maxSteps = Number(maxStepsRaw);
@@ -824,9 +827,9 @@ export const COMMANDS: readonly Command[] = [
           return 1;
         }
       }
-      const requestId = flagValue(rest, "request-id");
-      const base = flagValue(rest, "base");
-      const rulingsFrom = flagValue(rest, "rulings-from");
+      const requestId = flagValue(flags, "request-id");
+      const base = flagValue(flags, "base");
+      const rulingsFrom = flagValue(flags, "rulings-from");
       return runRun(cwd, prompt, {
         ...(images.length > 0 ? { images } : {}),
         ...(rulingsFrom !== undefined ? { rulingsFrom: rulingsFrom.split(",").map((s) => s.trim()).filter((s) => s !== "") } : {}),
@@ -835,17 +838,17 @@ export const COMMANDS: readonly Command[] = [
         ...(requestId !== undefined ? { requestId } : {}),
         ...(base !== undefined ? { base } : {}),
         ...(mode !== undefined ? { mode } : {}),
-        ...(rest.includes("--in-place") ? { inPlace: true } : {}),
+        ...(flags.includes("--in-place") ? { inPlace: true } : {}),
         ...(containmentRaw !== undefined ? { containment: containmentRaw } : {}),
         ...(networkRaw !== undefined ? { network: networkRaw } : {}),
         ...(model !== undefined ? { model } : {}),
         ...(toolsRaw !== undefined ? { tools: toolsRaw.split(",").map((t) => t.trim()) } : {}),
         ...(budget !== undefined ? { budgetPerRunUsd: budget } : {}),
-        ...(rest.includes("--yes") ? { autoApprove: true } : {}),
-        ...(rest.includes("--trust-workspace") ? { trustWorkspace: true } : {}),
-        ...(rest.includes("--interactive") ? { interactive: true } : {}),
-        ...(rest.includes("--subagents") ? { subagents: true } : {}),
-        ...(rest.includes("--ask-outcome") ? { askOutcome: true } : {}),
+        ...(flags.includes("--yes") ? { autoApprove: true } : {}),
+        ...(flags.includes("--trust-workspace") ? { trustWorkspace: true } : {}),
+        ...(flags.includes("--interactive") ? { interactive: true } : {}),
+        ...(flags.includes("--subagents") ? { subagents: true } : {}),
+        ...(flags.includes("--ask-outcome") ? { askOutcome: true } : {}),
         ...(joined !== undefined ? { taskId: joined.taskId } : {}),
         ...(joined?.projectId ? { projectId: joined.projectId } : {}),
         ...(specialist !== undefined ? { specialist } : {}),
@@ -1049,9 +1052,9 @@ export const COMMANDS: readonly Command[] = [
       "            socket (Linux) open only to this user; exits after tui.server_idle_seconds with no client and",
       "            nothing running. A client starts it when none runs. See docs/reference/engine-server.md",
     ],
-    run: async (args, ctx) => {
+    run: async (args) => {
       const { runServe } = await import("./serve.js");
-      return runServe(ctx.cwd, args);
+      return runServe(args);
     },
   },
   {
@@ -1100,10 +1103,22 @@ export function commandHelp(name: string): string | undefined {
   return cmd === undefined ? undefined : `${cmd.help.join("\n")}\n`;
 }
 
-/** Whether a command's arguments ask for its help: `-h` or `--help` before any `--`, and not a message's text. */
+/** Every command's flags that take the argument after them, whose value may read like a flag. */
+const VALUED_FLAGS: ReadonlySet<string> = new Set([
+  ...RUN_VALUED_FLAGS,
+  ...VALUE_FLAGS_SEARCH,
+  ...["actor", "add", "by", "call", "calls", "cause", "cmd", "color", "compare", "context", "dataset", "days", "drop", "file", "filter"],
+  ...["forward", "from", "idle", "message", "out", "paths", "python", "reason", "ref", "repo", "reseal", "scope", "session", "source"],
+  ...["src", "timeout", "why"],
+]);
+
+/** Whether a command's arguments ask for its help: `-h` or `--help` before any `--`, and not the value of a flag. */
 export function asksForHelp(rest: readonly string[]): boolean {
   const end = rest.indexOf("--");
-  return rest.slice(0, end === -1 ? undefined : end).some((a, i) => (a === "--help" || a === "-h") && rest[i - 1] !== "-m");
+  return rest.slice(0, end === -1 ? undefined : end).some((a, i) => {
+    const before = rest[i - 1];
+    return (a === "--help" || a === "-h") && before !== "-m" && !(before?.startsWith("--") === true && VALUED_FLAGS.has(before.slice(2)));
+  });
 }
 
 export function findCommand(nameOrAlias: string): Command | undefined {

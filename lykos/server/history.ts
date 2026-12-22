@@ -3,11 +3,10 @@
  * engine server. Every write is the ledger's own: a rename sets the brief, an archive sets `archived_utc` and the
  * session stays in `lykos session --all`, resumable. Nothing here deletes a session or its transcript.
  */
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import { defaultLedgerPath } from "../ledger/ledger.js";
 import { withLedgerReadOnlySync, withLedgerSync } from "../ledger/use.js";
-import { writeFileAtomic } from "../locked-file.js";
 import { hostGit } from "../git/host-git.js";
 import { defaultWorktreesRoot } from "../git/worktree.js";
 import { sessionMarkdown } from "../session/export-markdown.js";
@@ -151,16 +150,24 @@ export function archiveHistorySession(ledgerPath: string, id: string): void {
   if (!withProjectLedger(ledgerPath, (l) => l.archiveSession(id))) throw new Error(`no session ${id}`);
 }
 
+const MAX_EXPORT_NAMES = 1000;
+
 /** OpenCode `session.export`: P22's Markdown, as `lykos export` writes it. Written to `file`, under `cwd`, when one is named. */
 export function exportHistorySession(ledgerPath: string, cwd: string, id: string, file?: string): { markdown: string; path?: string } {
   const markdown = sessionMarkdown(ledgerPath, id);
   if (file === undefined || file === "") return { markdown };
-  const path = resolve(cwd, file);
-  // Exporting a session again replaces its last export. Any other file there is the user's, and stays.
-  const heading = (text: string): string => text.split("\n", 1)[0]!;
-  if (existsSync(path) && heading(readFileSync(path, "utf8")) !== heading(markdown)) {
-    throw new Error(`${path} already exists and is not an export of this session; name another file`);
+  const asked = resolve(cwd, file);
+  const { dir, name, ext } = parse(asked);
+  mkdirSync(dir, { recursive: true });
+  // A file already there is never replaced, an earlier export included: notes may have been added to it. The next free
+  // name is taken instead, and the answer says which.
+  for (let n = 1; ; n += 1) {
+    const path = n === 1 ? asked : join(dir, `${name}-${n}${ext}`);
+    try {
+      writeFileSync(path, markdown, { flag: "wx" });
+      return { markdown, path };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST" || n === MAX_EXPORT_NAMES) throw err;
+    }
   }
-  writeFileAtomic(path, markdown);
-  return { markdown, path };
 }

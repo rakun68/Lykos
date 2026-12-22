@@ -862,6 +862,7 @@ describe("the page's own charset", () => {
     assert.equal(decodePage(Buffer.concat([Buffer.from('<meta charset="windows-1252">'), latin]), "text/html"), '<meta charset="windows-1252">caf\u00e9');
     assert.equal(decodePage(Buffer.from("\ufeffcaf\u00e9", "utf16le"), "text/plain"), "caf\u00e9");
     assert.equal(decodePage(Buffer.from("caf\u00e9"), "text/html"), "caf\u00e9");
+    assert.equal(decodePage(Buffer.from("\ufeffcaf\u00e9"), "text/html; charset=windows-1252"), "caf\u00e9");
     assert.equal(decodePage(Buffer.from("caf\u00e9"), "text/html; charset=nonsense"), "caf\u00e9");
   });
 });
@@ -869,13 +870,16 @@ describe("the page's own charset", () => {
 describe("the connection goes to the address that was judged", () => {
   it("hands the fetcher the judged addresses", async () => {
     const seen: Array<readonly string[] | undefined> = [];
+    let cancelled = false;
     const fetcher: WebFetcher = async (_url, init) => {
       seen.push(init.addresses);
-      return { status: 404, headers: { get: () => null }, body: null };
+      const reader = { read: () => new Promise<never>(() => {}), cancel: async () => void (cancelled = true) };
+      return { status: 404, headers: { get: () => null }, body: { getReader: () => reader } };
     };
     const tool = buildWebFetchTool({ cwd: process.cwd(), gate: new RecordingGate(), fetcher, resolve: async () => ["93.184.216.34"] });
     await call(tool, { url: "https://docs.example/guide" });
     assert.deepEqual(seen, [["93.184.216.34"]]);
+    assert.equal(cancelled, true, "an error page still being sent is not left open");
   });
 
   it("answers every lookup with them, one or all", () => {

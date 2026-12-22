@@ -181,12 +181,12 @@ export function buildTaskVerifier(opts: {
   run?: CommandRunner;
   /** T172: where the command runs when `run` is not given. Absent means this machine. */
   executor?: ProjectExecutor;
-}): (item: TaskItem) => Promise<{ ok: boolean; exitCode: number | null; output: string; problem?: string }> {
+}): TaskItemVerifier {
   const run = opts.run ?? (opts.executor !== undefined ? createCommandRunner(opts.executor) : spawnCommandRunner);
   const timeoutMs = opts.timeoutMs ?? 300_000;
   const maxOutputBytes = opts.maxOutputBytes ?? 2000;
-  return async (item) => {
-    const result = await run(item.verify!, opts.cwd, timeoutMs);
+  return async (item, signal) => {
+    const result = await run(item.verify!, opts.cwd, timeoutMs, signal);
     if (result.problem !== undefined) {
       // A command that could not run is NOT a failed step. Refusing `done`
       // here would trap the model behind a broken command it cannot fix and
@@ -217,14 +217,14 @@ export function approvedTaskVerifier(
   verifier: TaskItemVerifier,
   deps: { cwd: string; gate: ApprovalGate; denials?: DenialLog },
 ): TaskItemVerifier {
-  return async (item) => {
+  return async (item, signal) => {
     try {
       await authorizeCommand(deps.cwd, deps.gate, `check todo step ${item.id}`, item.verify!, deps.denials);
     } catch (err) {
       if (!(err instanceof ApprovalDeniedError) || deps.gate.asksHuman === true) throw err;
       return { ok: false, exitCode: null, problem: "not approved", output: err.message };
     }
-    return verifier(item);
+    return verifier(item, signal);
   };
 }
 

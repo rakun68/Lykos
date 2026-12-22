@@ -15,6 +15,13 @@ import type { EventData } from "./protocol.js";
  * to legacy user_message records that predate BFR-15's stored `id`.
  */
 export function emitBranch(branch: readonly TranscriptRecord[], emit: (data: EventData) => void): void {
+  for (const _ of branchSteps(branch, emit)) {
+    // All at once.
+  }
+}
+
+/** `emitBranch`, stopping after each record. */
+function* branchSteps(branch: readonly TranscriptRecord[], emit: (data: EventData) => void): Generator<void> {
   const latest = new Map<number, number>();
   branch.forEach((r, i) => {
     if (r.kind === "turn_start") latest.set(r.turn, i);
@@ -33,7 +40,10 @@ export function emitBranch(branch: readonly TranscriptRecord[], emit: (data: Eve
     }
   });
   const events = new TranscriptEvents(emit);
-  branch.forEach((r, i) => events.record(r, legacyIds.get(i)));
+  for (const [i, r] of branch.entries()) {
+    events.record(r, legacyIds.get(i));
+    yield;
+  }
   events.endTurn();
   events.endInterrupted(branch);
 }
@@ -46,7 +56,8 @@ export interface HistorySettings {
 }
 
 export interface LoadedHistory {
-  show(emit: (data: EventData) => void): HistorySettings;
+  events: EventData[];
+  settings: HistorySettings;
 }
 
 /**
@@ -60,28 +71,40 @@ export function emitHistory(ledgerPath: string, sessionId: string, emit: (data: 
   } catch {
     return false;
   }
-  return historyOf(records, ledgerPath, sessionId).show(emit);
+  const branch = activeBranch(records);
+  emitBranch(branch, emit);
+  return settingsOf(branch, ledgerPath, sessionId);
 }
 
 /** `emitHistory` for the engine server, which must keep the other tabs' events going while it reads a long one. */
 export async function loadHistory(ledgerPath: string, sessionId: string): Promise<LoadedHistory | undefined> {
+  let records: TranscriptRecord[];
   try {
-    const { events } = await readTranscriptYielding(transcriptFilePath(ledgerPath, sessionId));
-    return historyOf(events as TranscriptRecord[], ledgerPath, sessionId);
+    records = (await readTranscriptYielding(transcriptFilePath(ledgerPath, sessionId))).events as TranscriptRecord[];
   } catch {
     return undefined;
   }
+  const branch = activeBranch(records);
+  const events: EventData[] = [];
+  await inSlices(branchSteps(branch, (data) => events.push(data)));
+  return { events, settings: settingsOf(branch, ledgerPath, sessionId) };
 }
 
-function historyOf(records: readonly TranscriptRecord[], ledgerPath: string, sessionId: string): LoadedHistory {
-  return {
-    show: (emit) => {
-      const branch = activeBranch(records);
-      emitBranch(branch, emit);
-      const model = lastAnsweredModel(branch);
-      return { ...(model !== undefined ? { model } : {}), ...resumedSettings(branch, readSessionMeta(ledgerPath, sessionId)) };
-    },
-  };
+/** Runs the steps a few milliseconds at a time, with everything else that waits in between. */
+export async function inSlices(steps: Iterator<void>): Promise<void> {
+  let until = performance.now() + SLICE_MS;
+  while (steps.next().done !== true) {
+    if (performance.now() < until) continue;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    until = performance.now() + SLICE_MS;
+  }
+}
+
+const SLICE_MS = 8;
+
+function settingsOf(branch: readonly TranscriptRecord[], ledgerPath: string, sessionId: string): HistorySettings {
+  const model = lastAnsweredModel(branch);
+  return { ...(model !== undefined ? { model } : {}), ...resumedSettings(branch, readSessionMeta(ledgerPath, sessionId)) };
 }
 
 export class TranscriptEvents {

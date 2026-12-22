@@ -1746,7 +1746,7 @@ async function handleStatus(
     const elapsed_seconds = Math.round(((s.endTime ?? Date.now()) - s.startTime) / 1000);
     return {
       session_id: id,
-      state: s.state,
+      state: stopping(s) ? "stopping" : s.state,
       elapsed_seconds,
       turns: metrics.turns,
       last_tool: metrics.last_tool,
@@ -1782,6 +1782,9 @@ function handleSteer(workspace: string, args: { session_id: string; message: str
       message: `unknown session id: ${args.session_id}. Pass session_id on lykos_start (or a specialist tool) to resume an earlier session.`,
     });
   }
+  if (stopping(s)) {
+    return toResult({ outcome: "error", message: `session ${args.session_id} is stopping; cannot steer it. Continue it with session_id once it has stopped.` });
+  }
   if (s.state !== "running" && s.state !== "waiting") {
     return toResult({
       outcome: "error",
@@ -1798,6 +1801,11 @@ function handleSteer(workspace: string, args: { session_id: string; message: str
       }, null, 2),
     }],
   };
+}
+
+/** Told to stop, and still ending what it started: its branch is locked until it has. */
+function stopping(s: TrackedSession): boolean {
+  return s.stoppedReason !== undefined && (s.state === "running" || s.state === "waiting");
 }
 
 async function handleStop(workspace: string, args: { session_id: string }, registry: Map<string, TrackedSession>): Promise<ToolResult> {
@@ -1836,9 +1844,10 @@ async function handleStop(workspace: string, args: { session_id: string }, regis
     new Promise<boolean>((r) => setTimeout(() => r(false), 10000)),
   ]);
 
-  if (s.state === "running" || s.state === "waiting") {
+  // Not settled: the session stays live, and reads `stopping`, until its runner ends and says how.
+  if (settled && (s.state === "running" || s.state === "waiting")) {
     s.state = "stopped";
-    if (settled) endOwnership(s, ownedIdOf(s));
+    endOwnership(s, ownedIdOf(s));
     const notifyList = s.listeners;
     s.listeners = [];
     for (const fn of notifyList) {
@@ -2147,6 +2156,12 @@ async function handleScript(
   return toResult(tracked.builtResult ?? { outcome: "error", session_id: targetSessionId, message: "script produced no result" });
 }
 
+/**
+ * How long a closing server waits for its sessions to end: past the time a cancelled child gets (`exitGraceMs`), so
+ * each session's row says how it ended instead of reading as crashed.
+ */
+const SHUTDOWN_WAIT_MS = 10_000;
+
 /** Builds the server without connecting a transport: testable on its own. */
 export function createMcpServer(opts: CreateMcpServerOptions): McpServer & { pool?: WarmPool | undefined } {
   let pool: WarmPool | undefined;
@@ -2200,14 +2215,10 @@ export function createMcpServer(opts: CreateMcpServerOptions): McpServer & { poo
       }
       s.listeners = [];
     }
-    await Promise.all(
-      live.map((s) =>
-        Promise.race([
-          s.runnerPromise,
-          new Promise<void>((r) => setTimeout(r, 200)),
-        ]),
-      ),
-    );
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<void>((r) => (timer = setTimeout(r, SHUTDOWN_WAIT_MS)));
+    await Promise.race([Promise.allSettled(live.map((s) => s.runnerPromise)), late]);
+    clearTimeout(timer);
   };
 
   // One teardown for both ways the server closes. The second caller waits on the first: called again, it found the

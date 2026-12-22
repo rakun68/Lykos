@@ -30,6 +30,10 @@ process.on("message", (msg: ToChild) => {
         send({ kind: "exit", ok: false, message: process.env.LYKOS_TEST_REFUSE_START });
         process.exit(1);
       }
+      if (process.env.LYKOS_TEST_REFUSE_CWD === msg.params.cwd) {
+        send({ kind: "exit", ok: false, message: "no model is configured here" });
+        process.exit(1);
+      }
       // A resume keeps the ledger session; the ledger it writes is said, so a test can see which.
       ledgerSessionId = msg.params.resume ?? "ledger-1";
       jobs = new JobRegistry({ cwd: msg.params.cwd });

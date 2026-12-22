@@ -490,6 +490,8 @@ function readerPaths(head: string, args: readonly string[]): string[] {
 /** `cp`, `mv`, `touch` and `mkdir`: what each reads and what it writes. */
 function fileCommandPaths(head: string, args: readonly string[]): CommandPathAccess[] {
   const operands: string[] = [];
+  /** `touch -r`: the file whose times are copied. */
+  const references: string[] = [];
   let target: string | undefined;
   let ended = false;
   for (let i = 0; i < args.length; i += 1) {
@@ -500,9 +502,13 @@ function fileCommandPaths(head: string, args: readonly string[]): CommandPathAcc
     else if ((head === "cp" || head === "mv") && (/^-[^-]*t$/.test(arg) || arg === "--target-directory")) target = args[(i += 1)];
     else if ((head === "cp" || head === "mv") && /^-t./.test(arg)) target = arg.slice(2);
     else if ((head === "touch" && /^-[dt]$/.test(arg)) || (head === "mkdir" && arg === "-m") || ((head === "cp" || head === "mv") && arg === "-S")) i += 1;
-    else if (head === "touch" && arg === "-r") operands.push(args[(i += 1)] ?? "");
+    else if (head === "touch" && (arg === "-r" || arg === "--reference")) references.push(args[(i += 1)] ?? "");
+    else if (head === "touch" && arg.startsWith("--reference=")) references.push(arg.slice("--reference=".length));
+    else if (head === "touch" && /^-r./.test(arg)) references.push(arg.slice(2));
   }
-  if (head === "touch" || head === "mkdir") return operands.map((path) => ({ path, access: "write" as const }));
+  if (head === "touch" || head === "mkdir") {
+    return [...references.map((path) => ({ path, access: "read" as const })), ...operands.map((path) => ({ path, access: "write" as const }))];
+  }
   const dest = target ?? (operands.length > 1 ? operands.pop() : undefined);
   // `mv` removes its source, so it writes it too.
   const out: CommandPathAccess[] = operands.flatMap((path) =>

@@ -5,7 +5,7 @@
  * left by a holder that died goes stale under `proper-lockfile`'s own timeout.
  */
 import { randomUUID } from "node:crypto";
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { lockSync } from "proper-lockfile";
 
@@ -18,7 +18,11 @@ export function writeFileAtomic(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true });
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temporary, text, { encoding: "utf8", flag: "wx" });
+    // The file keeps the permissions it has: one the user made private (credentials in it) stays private, from the
+    // first byte of the copy that replaces it.
+    const mode = statSync(path, { throwIfNoEntry: false })?.mode;
+    writeFileSync(temporary, text, { encoding: "utf8", flag: "wx", ...(mode !== undefined ? { mode: 0o600 } : {}) });
+    if (mode !== undefined) chmodSync(temporary, mode & 0o777);
     const deadline = Date.now() + RENAME_WAIT_MS;
     for (;;) {
       try {

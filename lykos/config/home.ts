@@ -34,5 +34,7 @@ export function ensureLykosHome(opts: { dir: string }): { dir: string } {
 export function adoptLykosHome(env: NodeJS.ProcessEnv = process.env): string {
   const dir = lykosHomeDir(env);
   env[LYKOS_AGENT_DIR_ENV] = dir;
+  // Absolute for the children, which run in other folders: a relative one would name a different home in each.
+  if ((env[LYKOS_HOME_DIR_ENV] ?? "") !== "") env[LYKOS_HOME_DIR_ENV] = dir;
   return dir;
 }

@@ -742,9 +742,12 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       const exported = await c.request<{ markdown: string }>("session.export", { cwd, ledgerSessionId: "s1" });
       assert.match(exported.markdown, /^# Session s1/);
       const file = { cwd, ledgerSessionId: "s1", file: "s1.md" };
-      await c.request("session.export", file);
-      await c.request("session.export", file);
-      await assert.rejects(c.request("session.export", { ...file, file: "a.txt" }), /already exists and is not an export of this session/);
+      const said = async (params: Record<string, unknown>): Promise<string> => (await c.request<{ path: string }>("session.export", params)).path;
+      assert.equal(await said(file), join(cwd, "s1.md"));
+      writeFileSync(join(cwd, "s1.md"), "# Session s1\nmy notes\n");
+      assert.equal(await said(file), join(cwd, "s1-2.md"), "an export the user wrote in is not replaced");
+      assert.equal(readFileSync(join(cwd, "s1.md"), "utf8"), "# Session s1\nmy notes\n");
+      assert.equal(await said({ ...file, file: "a.txt" }), join(cwd, "a-2.txt"));
       assert.equal(readFileSync(join(cwd, "a.txt"), "utf8"), "a\n");
       await c.request("session.archive", { cwd, ledgerSessionId: "s1" });
       assert.deepEqual((await c.request<History>("sessions.history", { cwd })).rows, []);
@@ -867,6 +870,25 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       const back = await c.request<SessionSummary>("session.move", { session: moved.id, cwd });
       await c.request("session.options", { session: back.id, wake: true });
       assert.equal(await ledgerOf(back.id), ledger);
+      c.close();
+    } finally {
+      await server.stop("test");
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it("a move whose session cannot start there fails, and the session is open again where it was", async () => {
+    const cwd = project();
+    const elsewhere = mkdtempSync(join(tmpdir(), "lykos-move-"));
+    const { server, key } = setup(60, true, undefined, { LYKOS_TEST_REFUSE_CWD: elsewhere });
+    await server.listen();
+    try {
+      const c = await connectEngine(server.address, key);
+      const first = await c.request<SessionSummary>("session.start", { cwd, resume: "s1" });
+      await assert.rejects(c.request("session.move", { session: first.id, cwd: elsewhere }), /could not start in/);
+      const open = await c.request<SessionSummary[]>("sessions.list", {});
+      assert.deepEqual(open.map((s) => [s.cwd, s.ledgerSessionId, s.status]), [[cwd, "s1", "idle"]]);
       c.close();
     } finally {
       await server.stop("test");
