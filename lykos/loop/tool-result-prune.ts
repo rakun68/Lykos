@@ -38,10 +38,11 @@
 // file), and a read the diet collapsed to the unchanged stub (it points back at
 // the earlier read, which must therefore stay whole).
 
+import { posix, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { PRUNE_EXTENSION } from "../extensions/defaults/index.js";
 import { unchangedMarker } from "./prompt-diet.js";
-import { resolveActualToolArgs, resolveActualToolName } from "../tools/tool-call.js";
+import { resolveActualToolArgs, resolveActualToolName } from "../tools/tool-call-name.js";
 
 /** Exact text written over a superseded read. */
 export const SUPERSEDED_NOTICE = "[Superseded by a newer read of this file]";
@@ -109,6 +110,8 @@ export interface PrunePolicy {
   dropUseless: boolean;
   /** A candidate with more than this many tokens after it waits. */
   suffixTokenLimit: number;
+  /** The session's folder: a relative and an absolute path of one file are one file. */
+  cwd?: string;
   /** The last model response strictly older than this means the provider cache has expired. */
   idleFlushMs: number;
 }
@@ -209,13 +212,16 @@ export function idleFlushMs(env: Readonly<Record<string, string | undefined>>, a
 }
 
 /** `read`'s supersede key: the path, plus the range when `offset` or `limit` narrows it. */
-function readKey(args: unknown): { path: string; selector: string | undefined } | undefined {
+function readKey(args: unknown, cwd: string | undefined): { path: string; file: string; selector: string | undefined } | undefined {
   if (args === null || typeof args !== "object") return undefined;
   const a = args as { path?: unknown; offset?: unknown; limit?: unknown };
   if (typeof a.path !== "string" || a.path.length === 0 || a.path.includes("://")) return undefined;
   const path = a.path.replace(/\\/g, "/").replace(/^(\.\/)+/, "");
   const hasSelector = typeof a.offset === "number" || typeof a.limit === "number";
-  return { path, selector: hasSelector ? `${String(a.offset ?? "")}:${String(a.limit ?? "")}` : undefined };
+  const whole = cwd === undefined ? posix.normalize(path) : resolve(cwd, a.path).replace(/\\/g, "/");
+  // Windows names one file in any case.
+  const file = process.platform === "win32" ? whole.toLowerCase() : whole;
+  return { path, file, selector: hasSelector ? `${String(a.offset ?? "")}:${String(a.limit ?? "")}` : undefined };
 }
 
 function isTruncatedRead(details: unknown): boolean {
@@ -271,14 +277,14 @@ export function planPrunes(
     if (!policy.supersedeReads) continue;
     const call = calls.get(m.toolCallId);
     if (call?.name !== "read") continue;
-    const key = readKey(call.args);
+    const key = readKey(call.args, policy.cwd);
     if (key === undefined) continue;
     if (resultText(m) === unchangedMarker(key.path)) continue;
     // A bare read cut at the read tool's limit shows the head of the file only, so it does not stand in for a range.
     const whole = key.selector === undefined && !isTruncatedRead(m.details);
-    const superseded = bareSeen.has(key.path) || seen.has(`${key.path}\0${key.selector ?? ""}`);
-    if (whole) bareSeen.add(key.path);
-    else seen.add(`${key.path}\0${key.selector ?? ""}`);
+    const superseded = bareSeen.has(key.file) || seen.has(`${key.file}\0${key.selector ?? ""}`);
+    if (whole) bareSeen.add(key.file);
+    else seen.add(`${key.file}\0${key.selector ?? ""}`);
     if (superseded) consider(i, "superseded");
   }
   if (candidates.length === 0) return undefined;

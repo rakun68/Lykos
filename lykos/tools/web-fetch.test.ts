@@ -43,10 +43,12 @@ import {
   buildWebFetchTool,
   cacheLookup,
   cacheStore,
+  decodePage,
   extractArticle,
   extractionFailureReason,
   newFetchCache,
   paginate,
+  pinnedLookup,
   readCapped,
   resolveTarget,
   type CachedPage,
@@ -850,5 +852,37 @@ describe("P10.7: web_fetch reaches the same gate as everything else", () => {
     } finally {
       await server.close();
     }
+  });
+});
+
+describe("the page's own charset", () => {
+  it("reads the header, the byte order mark and the meta tag, and falls back to UTF-8", () => {
+    const latin = Buffer.from("caf\u00e9", "latin1");
+    assert.equal(decodePage(latin, "text/html; charset=iso-8859-1"), "caf\u00e9");
+    assert.equal(decodePage(Buffer.concat([Buffer.from('<meta charset="windows-1252">'), latin]), "text/html"), '<meta charset="windows-1252">caf\u00e9');
+    assert.equal(decodePage(Buffer.from("\ufeffcaf\u00e9", "utf16le"), "text/plain"), "caf\u00e9");
+    assert.equal(decodePage(Buffer.from("caf\u00e9"), "text/html"), "caf\u00e9");
+    assert.equal(decodePage(Buffer.from("caf\u00e9"), "text/html; charset=nonsense"), "caf\u00e9");
+  });
+});
+
+describe("the connection goes to the address that was judged", () => {
+  it("hands the fetcher the judged addresses", async () => {
+    const seen: Array<readonly string[] | undefined> = [];
+    const fetcher: WebFetcher = async (_url, init) => {
+      seen.push(init.addresses);
+      return { status: 404, headers: { get: () => null }, body: null };
+    };
+    const tool = buildWebFetchTool({ cwd: process.cwd(), gate: new RecordingGate(), fetcher, resolve: async () => ["93.184.216.34"] });
+    await call(tool, { url: "https://docs.example/guide" });
+    assert.deepEqual(seen, [["93.184.216.34"]]);
+  });
+
+  it("answers every lookup with them, one or all", () => {
+    const lookup = pinnedLookup(["93.184.216.34", "2606:2800::1"]);
+    lookup("anything.example", { all: true }, (_e, found) =>
+      assert.deepEqual(found, [{ address: "93.184.216.34", family: 4 }, { address: "2606:2800::1", family: 6 }]),
+    );
+    lookup("anything.example", {}, (_e, address, family) => assert.deepEqual([address, family], ["93.184.216.34", 4]));
   });
 });

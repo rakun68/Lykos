@@ -416,10 +416,8 @@ function buildEditTools(deps: LoadToolsDeps, jobs: JobRegistry): ToolDefinition[
     reads,
     ...(deps.denials !== undefined ? { denials: deps.denials } : {}),
   });
-  // Substituted in place rather than filtered and appended, so the
-  // registration order a session has always had — write, edit, bash — does
-  // not change as a side effect of which editor is in force.
-  const tools = gated.map((t) => (t.name === EDIT_TOOL_NAME ? edit : t));
+  // The registration order a session has always had: write, edit, bash.
+  const tools = gated.flatMap((t) => (t.name === "write" ? [t, edit] : [t]));
   tools.push(buildReadTool({ cwd: deps.cwd, reads }));
   return tools;
 }

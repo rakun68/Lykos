@@ -4,6 +4,7 @@
 // (`cli/scripted-prune.test.ts`) proves the same through a real session.
 
 import assert from "node:assert/strict";
+import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { unchangedMarker } from "./prompt-diet.js";
 import {
@@ -66,6 +67,13 @@ function run(messages: Msg[], overrides: Partial<PrunePolicy> = {}, already: Pru
 }
 
 describe("supersede reads", () => {
+  it("a relative, an absolute and a dotted path of one file are one file", () => {
+    const cwd = resolve("work");
+    const messages = [...readPair("src/a.ts", words(200)), ...readPair(join(cwd, "src", "a.ts"), words(200)), ...readPair("src/x/../a.ts", words(210))];
+    const plan = planPrunes(messages, new Map(), { ...policy, cwd }, NOW);
+    assert.equal(plan?.record.superseded, 2);
+  });
+
   it("replaces the earlier of two reads of the same file with the superseded notice", () => {
     const first = readPair("src/a.ts", words(200));
     const second = readPair("src/a.ts", words(210));

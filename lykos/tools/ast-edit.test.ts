@@ -30,7 +30,7 @@ import { decideForMode, tierForAction } from "../gate/modes.js";
 import { DEFAULT_RESIDENT_TOOLS } from "./tool-surface.js";
 import { riskForTool, tierForTool } from "./tool-risk.js";
 import { tierForToolCall } from "./tool-call.js";
-import { piWalk } from "./ast.js";
+import { engineWalk } from "./ast.js";
 import {
   AST_EDIT_DESCRIPTION,
   AST_EDIT_NO_CHANGE,
@@ -104,13 +104,31 @@ describe("P10.4 D8: the catalog prices what ast_edit would send", () => {
 });
 
 describe("P10.4 D3: the gate is the apply", () => {
+  it("leaves a file that is not UTF-8 alone, and says why", async () => {
+    const dir = tmp("lykos-astedit-latin1-");
+    try {
+      const file = join(dir, "a.ts");
+      const bytes = Buffer.from("foo(1); // caf\u00e9\n", "latin1");
+      writeFileSync(file, bytes);
+      writeFileSync(join(dir, "b.ts"), "baz(1);\n");
+      const tool = buildAstEditTool({ cwd: dir, gate: new RecordingGate(() => "allow"), walk: engineWalk(dir) });
+      const rewrite = (from: string) => run(tool, { rules: [{ pattern: `${from}($A)`, replacement: "bar($A)" }], paths: ["."] });
+      await assert.rejects(rewrite("foo"), /a\.ts is not UTF-8/);
+      await rewrite("baz");
+      assert.equal(readFileSync(join(dir, "b.ts"), "utf8"), "bar(1);\n", "a file with no match does not stop the others");
+      assert.deepEqual(readFileSync(file), bytes);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("shows the human a unified diff and writes only after they approve", async () => {
     const dir = tmp("lykos-p104-astedit-gate-");
     try {
       const file = join(dir, "a.ts");
       writeFileSync(file, "openLedger(\n  db,\n  opts,\n);\n", "utf8");
       const gate = new RecordingGate(() => "allow");
-      const result = await run(buildAstEditTool({ cwd: dir, gate, walk: piWalk(dir) }), {
+      const result = await run(buildAstEditTool({ cwd: dir, gate, walk: engineWalk(dir) }), {
         rules: [{ pattern: "openLedger($$$ARGS)", replacement: "openLedger(ctx, $$$ARGS)" }],
         paths: ["."],
       });
@@ -149,7 +167,7 @@ describe("P10.4 D3: the gate is the apply", () => {
       const gate = new RecordingGate(() => "deny");
       await assert.rejects(
         () =>
-          run(buildAstEditTool({ cwd: dir, gate, denials, walk: piWalk(dir) }), {
+          run(buildAstEditTool({ cwd: dir, gate, denials, walk: engineWalk(dir) }), {
             rules: [{ pattern: "foo($A)", replacement: "bar($A)" }],
             paths: ["."],
           }),
@@ -175,7 +193,7 @@ describe("P10.4 D3: the gate is the apply", () => {
       const gate = new RecordingGate((_req, i) => (i === 0 ? "allow" : "deny"));
       await assert.rejects(
         () =>
-          run(buildAstEditTool({ cwd: dir, gate, walk: piWalk(dir) }), {
+          run(buildAstEditTool({ cwd: dir, gate, walk: engineWalk(dir) }), {
             rules: [{ pattern: "foo($A)", replacement: "bar($A)" }],
             paths: ["."],
           }),
@@ -274,7 +292,7 @@ describe("P10.4 D6: all-or-nothing across the file set", () => {
       const file = join(dir, "a.ts");
       writeFileSync(file, "const x = 1;\n", "utf8");
       const gate = new RecordingGate(() => "allow");
-      const result = await run(buildAstEditTool({ cwd: dir, gate, walk: piWalk(dir) }), {
+      const result = await run(buildAstEditTool({ cwd: dir, gate, walk: engineWalk(dir) }), {
         rules: [{ pattern: "openLedger($$$A)", replacement: "openLedger(ctx, $$$A)" }],
         paths: ["."],
       });
@@ -293,7 +311,7 @@ describe("P10.4 D6: all-or-nothing across the file set", () => {
       const file = join(dir, "a.ts");
       writeFileSync(file, "foo(1);\n", "utf8");
       const gate = new RecordingGate(() => "allow");
-      const result = await run(buildAstEditTool({ cwd: dir, gate, walk: piWalk(dir) }), {
+      const result = await run(buildAstEditTool({ cwd: dir, gate, walk: engineWalk(dir) }), {
         rules: [{ pattern: "foo($A)", replacement: "foo($A)" }],
         paths: ["."],
       });
@@ -319,7 +337,7 @@ describe("P10.4 D6: all-or-nothing across the file set", () => {
       const gate = new RecordingGate(() => "allow");
       await assert.rejects(
         () =>
-          run(buildAstEditTool({ cwd: dir, gate, walk: piWalk(dir) }), {
+          run(buildAstEditTool({ cwd: dir, gate, walk: engineWalk(dir) }), {
             rules: [{ pattern: "foo($A)", replacement: "bar($A)" }],
             paths: ["."],
           }),
@@ -342,7 +360,7 @@ describe("P10.4 D6: all-or-nothing across the file set", () => {
       // the package's own commitEdits would silently drop one of them.
       await assert.rejects(
         () =>
-          run(buildAstEditTool({ cwd: dir, gate, walk: piWalk(dir) }), {
+          run(buildAstEditTool({ cwd: dir, gate, walk: engineWalk(dir) }), {
             rules: [{ pattern: "foo($A)", replacement: "bar($A)" }],
             paths: ["."],
           }),
@@ -362,7 +380,7 @@ describe("P10.4 D6: all-or-nothing across the file set", () => {
       writeFileSync(a, "foo(1);\n", "utf8");
       writeFileSync(b, "foo(2);\nfoo(3);\n", "utf8");
       const result = await run(
-        buildAstEditTool({ cwd: dir, gate: new AutoApproveGate(), walk: piWalk(dir) }),
+        buildAstEditTool({ cwd: dir, gate: new AutoApproveGate(), walk: engineWalk(dir) }),
         { rules: [{ pattern: "foo($A)", replacement: "bar($A)" }], paths: ["."] },
       );
       assert.equal(readFileSync(a, "utf8"), "bar(1);\n");
@@ -386,7 +404,7 @@ describe("P10.4: a rule is checked before any file is opened", () => {
     const dir = tmp("lykos-p104-astedit-rules-");
     try {
       writeFileSync(join(dir, "a.ts"), "foo(1);\n", "utf8");
-      const tool = buildAstEditTool({ cwd: dir, ...gateAndDir(), walk: piWalk(dir) });
+      const tool = buildAstEditTool({ cwd: dir, ...gateAndDir(), walk: engineWalk(dir) });
       await assert.rejects(() => run(tool, { rules: [], paths: ["."] }), /rules is empty/);
       await assert.rejects(
         () => run(tool, { rules: [{ pattern: "foo($A)", replacement: "bar($A)" }], paths: [] }),
@@ -419,7 +437,7 @@ describe("P10.4: a rule is checked before any file is opened", () => {
     try {
       await assert.rejects(
         () =>
-          run(buildAstEditTool({ cwd: dir, ...gateAndDir(), walk: piWalk(dir) }), {
+          run(buildAstEditTool({ cwd: dir, ...gateAndDir(), walk: engineWalk(dir) }), {
             rules: [{ pattern: "  ", replacement: "x" }],
             paths: [],
           }),
@@ -437,7 +455,7 @@ describe("P10.4: a rewrite is not also a whitespace commit", () => {
     try {
       const file = join(dir, "a.ts");
       writeFileSync(file, "foo(1);\r\nfoo(2);\r\n", "utf8");
-      await run(buildAstEditTool({ cwd: dir, gate: new AutoApproveGate(), walk: piWalk(dir) }), {
+      await run(buildAstEditTool({ cwd: dir, gate: new AutoApproveGate(), walk: engineWalk(dir) }), {
         rules: [{ pattern: "foo($A)", replacement: "bar($A)" }],
         paths: ["."],
       });
@@ -452,7 +470,7 @@ describe("P10.4: a rewrite is not also a whitespace commit", () => {
     try {
       const file = join(dir, "a.ts");
       writeFileSync(file, "const x = 1;\ndebugger;\nconst y = 2;\n", "utf8");
-      await run(buildAstEditTool({ cwd: dir, gate: new AutoApproveGate(), walk: piWalk(dir) }), {
+      await run(buildAstEditTool({ cwd: dir, gate: new AutoApproveGate(), walk: engineWalk(dir) }), {
         rules: [{ pattern: "debugger;", replacement: "" }],
         paths: ["a.ts"],
       });
@@ -468,7 +486,7 @@ describe("P10.4: a rewrite is not also a whitespace commit", () => {
       writeFileSync(join(dir, "a.ts"), "foo(1);\n", "utf8");
       writeFileSync(join(dir, "notes.md"), "foo(1)\n", "utf8");
       const out = textOf(
-        await run(buildAstEditTool({ cwd: dir, gate: new AutoApproveGate(), walk: piWalk(dir) }), {
+        await run(buildAstEditTool({ cwd: dir, gate: new AutoApproveGate(), walk: engineWalk(dir) }), {
           rules: [{ pattern: "foo($A)", replacement: "bar($A)" }],
           paths: ["."],
         }),
