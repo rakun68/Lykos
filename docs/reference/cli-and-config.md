@@ -672,7 +672,7 @@ ui:
 # with no client connected and no session starting, running or waiting. It waits at
 # least 30 s for its first client whatever this says.
 tui:
-  server_idle_seconds: 60
+  server_idle_seconds: 60   # read from the global file only: one server runs every project
   # Rebinds the TUI's actions (ui.md §5, #39): an action id, then a key list ("a,b"), a list of
   # keys, "none" or false. `leader` is the leader key. The last layer to name an action wins.
   keybinds: {}

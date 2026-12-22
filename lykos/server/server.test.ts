@@ -611,6 +611,28 @@ describe("engine server", () => {
     assert.ok(waited >= 900 && waited < 3000, `waited ${waited} ms for an idle time of 1 s`);
   });
 
+  it("stays up for a background job left running, and goes once it ends", async () => {
+    const { server, key } = setup(0);
+    await server.listen();
+    const a = await connectEngine(server.address, key);
+    const s = await a.request<SessionSummary>("session.start", { cwd: process.cwd() });
+    await waitStatus(a, s.id, "idle", true);
+    const started = collect(a, (events) => events.some((e) => e.data.type === "jobs" && e.data.jobs.some((j) => j.status === "running")));
+    await a.request("subscribe", { sessions: [s.id] });
+    await a.request("session.prompt", { session: s.id, text: "job" });
+    const event = (await started).find((e) => e.data.type === "jobs" && e.data.jobs.length > 0)!;
+    const jobId = event.data.type === "jobs" ? event.data.jobs[0]!.id : "";
+    a.close();
+    let exited = false;
+    void server.exited.then(() => (exited = true));
+    await new Promise((r) => setTimeout(r, 1000));
+    assert.equal(exited, false, "the job keeps the server up");
+    const b = await connectEngine(server.address, key);
+    await b.request("session.job.stop", { session: s.id, jobId });
+    b.close();
+    await server.exited;
+  });
+
   it("stops on server.shutdown while a client stays connected", async () => {
     const { server, key } = setup(60);
     await server.listen();
@@ -719,6 +741,11 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       assert.equal((await c.request<History>("sessions.history", { cwd })).rows[0]!.title, "the parser");
       const exported = await c.request<{ markdown: string }>("session.export", { cwd, ledgerSessionId: "s1" });
       assert.match(exported.markdown, /^# Session s1/);
+      const file = { cwd, ledgerSessionId: "s1", file: "s1.md" };
+      await c.request("session.export", file);
+      await c.request("session.export", file);
+      await assert.rejects(c.request("session.export", { ...file, file: "a.txt" }), /already exists and is not an export of this session/);
+      assert.equal(readFileSync(join(cwd, "a.txt"), "utf8"), "a\n");
       await c.request("session.archive", { cwd, ledgerSessionId: "s1" });
       assert.deepEqual((await c.request<History>("sessions.history", { cwd })).rows, []);
       const all = await c.request<History>("sessions.history", { cwd, archived: true });

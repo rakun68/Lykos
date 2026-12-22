@@ -13,7 +13,7 @@ import { ledgerViews, steerElsewhere, stopElsewhere } from "../delegate/mcp-serv
 import { observedOwnerLiveness, type SessionView } from "../delegate/ownership.js";
 import { defaultLedgerPath } from "../ledger/ledger.js";
 import type { TranscriptRecord } from "../session/replay.js";
-import { transcriptFilePath } from "../session/transcript.js";
+import { readTranscriptBytes, transcriptFilePath } from "../session/transcript.js";
 import { TranscriptEvents } from "./transcript-events.js";
 import type { DelegatedInfo, EventData, SessionStatus } from "./protocol.js";
 import type { FromChild, ToChild } from "./session-child.js";
@@ -185,18 +185,28 @@ export class DelegatedWatch {
 
   /** The transcript's lines written since the last read; a line still being written waits for the next. */
   private readTranscript(): void {
-    if (!existsSync(this.path)) return;
+    if (!existsSync(this.path)) {
+      // Archived before the watch opened: the file is compressed and whole.
+      if (this.offset > 0 || !existsSync(`${this.path}.gz`)) return;
+      const bytes = readTranscriptBytes(`${this.path}.gz`);
+      this.offset = bytes.length;
+      return this.take(bytes);
+    }
     const size = statSync(this.path).size;
     if (size <= this.offset) return;
     const fd = openSync(this.path, "r");
     let chunk: Buffer;
     try {
       chunk = Buffer.alloc(size - this.offset);
-      readSync(fd, chunk, 0, chunk.length, this.offset);
+      chunk = chunk.subarray(0, readSync(fd, chunk, 0, chunk.length, this.offset));
     } finally {
       closeSync(fd);
     }
-    this.offset = size;
+    this.offset += chunk.length;
+    this.take(chunk);
+  }
+
+  private take(chunk: Buffer): void {
     const lines = (this.partial + this.decoder.write(chunk)).split("\n");
     this.partial = lines.pop() ?? "";
     for (const line of lines) {

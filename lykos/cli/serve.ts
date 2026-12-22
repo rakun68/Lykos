@@ -3,7 +3,9 @@
  * one of its session children and is never typed by hand.
  */
 import { loadConfig } from "../config/load.js";
+import { DEFAULT_TUI_SERVER_IDLE_SECONDS } from "../config/defaults.js";
 import { stderrWrite } from "../io-mode.js";
+import type { ToChild } from "../server/session-child.js";
 
 export async function runServe(cwd: string, args: string[]): Promise<number> {
   let idleSeconds: number;
@@ -15,7 +17,10 @@ export async function runServe(cwd: string, args: string[]): Promise<number> {
       return 1;
     }
   } else {
-    idleSeconds = loadConfig({ cwd }).resolved.tui.server_idle_seconds;
+    // One server runs every project's sessions, so the project it happens to start in does not set its idle time.
+    const layers = loadConfig({ cwd }).layers;
+    const own = layers.find((l) => l.name === "global")?.value.tui?.server_idle_seconds;
+    idleSeconds = own ?? DEFAULT_TUI_SERVER_IDLE_SECONDS;
   }
   const { EngineServer } = await import("../server/server.js");
   // Tests only: a scripted session child in place of `lykos server-session`, as {command, args}.
@@ -50,7 +55,9 @@ export async function runServerSession(): Promise<number> {
   }
   const { runSessionChild } = await import("../server/session-child.js");
   const sendToServer = process.send.bind(process);
+  let toSession: ((m: ToChild) => void) | undefined;
   process.once("disconnect", () => {
+    toSession?.({ kind: "close" });
     // The server is gone: the session's teardown runs (archive, ledger), with a deadline for one that hangs.
     setTimeout(() => process.exit(1), 30_000).unref();
   });
@@ -62,7 +69,7 @@ export async function runServerSession(): Promise<number> {
     },
     (fn) => {
       process.on("message", fn as (m: unknown) => void);
-      process.once("disconnect", () => fn({ kind: "close" }));
+      toSession = fn;
     },
     // Loaded when a session resumes, not for every session.
     async (...args) => (await import("./resume.js")).runResume(...args),

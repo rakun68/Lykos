@@ -5,16 +5,11 @@
 import type { TranscriptRecord } from "../session/replay.js";
 import { activeBranch, lastAnsweredModel } from "../session/active-branch.js";
 import { INTERRUPTED_OUTCOME, interruptedToolCalls, resumedSettings } from "../session/replay.js";
-import { readSessionMeta, readTranscript, transcriptFilePath } from "../session/transcript.js";
+import { readSessionMeta, readTranscript, readTranscriptYielding, transcriptFilePath } from "../session/transcript.js";
 import { toolSummary } from "../surface/s0.js";
 import { toolEndData } from "./event-ui.js";
 import type { EventData } from "./protocol.js";
 
-/**
- * An archived session's conversation, as its resume would show it (the active branch, without the turns a rewind
- * undid), read from its transcript file. Returns false when there is no transcript to read, else what its resume
- * goes on with: the model the last reply on the branch names, and the specialist and effort.
- */
 /**
  * Emits all events for an already-computed active branch, assigning deterministic `turn:<n>` fallback prompt ids
  * to legacy user_message records that predate BFR-15's stored `id`.
@@ -43,21 +38,50 @@ export function emitBranch(branch: readonly TranscriptRecord[], emit: (data: Eve
   events.endInterrupted(branch);
 }
 
-export function emitHistory(
-  ledgerPath: string,
-  sessionId: string,
-  emit: (data: EventData) => void,
-): false | { model?: string; specialist?: string; effort?: string } {
+/** What a session's resume goes on with: the model the last reply on its branch names, and the specialist and effort. */
+export interface HistorySettings {
+  model?: string;
+  specialist?: string;
+  effort?: string;
+}
+
+export interface LoadedHistory {
+  show(emit: (data: EventData) => void): HistorySettings;
+}
+
+/**
+ * An archived session's conversation, as its resume would show it (the active branch, without the turns a rewind
+ * undid), read from its transcript file. Returns false when there is no transcript to read.
+ */
+export function emitHistory(ledgerPath: string, sessionId: string, emit: (data: EventData) => void): false | HistorySettings {
   let records: TranscriptRecord[];
   try {
     records = readTranscript(transcriptFilePath(ledgerPath, sessionId)).events as TranscriptRecord[];
   } catch {
     return false;
   }
-  const branch = activeBranch(records);
-  emitBranch(branch, emit);
-  const model = lastAnsweredModel(branch);
-  return { ...(model !== undefined ? { model } : {}), ...resumedSettings(branch, readSessionMeta(ledgerPath, sessionId)) };
+  return historyOf(records, ledgerPath, sessionId).show(emit);
+}
+
+/** `emitHistory` for the engine server, which must keep the other tabs' events going while it reads a long one. */
+export async function loadHistory(ledgerPath: string, sessionId: string): Promise<LoadedHistory | undefined> {
+  try {
+    const { events } = await readTranscriptYielding(transcriptFilePath(ledgerPath, sessionId));
+    return historyOf(events as TranscriptRecord[], ledgerPath, sessionId);
+  } catch {
+    return undefined;
+  }
+}
+
+function historyOf(records: readonly TranscriptRecord[], ledgerPath: string, sessionId: string): LoadedHistory {
+  return {
+    show: (emit) => {
+      const branch = activeBranch(records);
+      emitBranch(branch, emit);
+      const model = lastAnsweredModel(branch);
+      return { ...(model !== undefined ? { model } : {}), ...resumedSettings(branch, readSessionMeta(ledgerPath, sessionId)) };
+    },
+  };
 }
 
 export class TranscriptEvents {
@@ -165,6 +189,7 @@ export class TranscriptEvents {
           type: "compaction",
           phase: r.phase,
           ...(r.aborted === true ? { aborted: true } : {}),
+          ...(r.error !== undefined ? { error: r.error } : {}),
           ...(r.summary !== undefined ? { summary: r.summary } : {}),
         });
         return;

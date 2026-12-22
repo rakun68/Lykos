@@ -6,8 +6,8 @@
  * per session and keeps every one, so a client that reconnects asks for what came after the last it saw.
  *
  * It exits after `tui.server_idle_seconds` once no client is connected and no session runs (`0`: at once). A session
- * runs while it is starting, running a turn, or waiting on an answer; an idle session left open is closed at exit,
- * and like every session it stays archived and resumable.
+ * runs while it is starting, running a turn, waiting on an answer, or running a background job; an idle session left
+ * open is closed at exit, and like every session it stays archived and resumable.
  *
  * An MCP or `lykos run` session runs in the process that owns it; `session.watch` shows one as a session here
  * (`watch.ts`, P5 #51).
@@ -42,14 +42,16 @@ import { runPermissionsCommand } from "../gate/permissions-command.js";
 import { workspaceDiff, type DiffMode } from "../git/diff.js";
 import { createNamedWorktree, listNamedWorktrees, removeNamedWorktree } from "../git/worktree.js";
 import { resolveProject } from "../session/identity.js";
-import { type HistoryRow, archiveHistorySession, exportHistorySession, historyRows, historyRowsYielding, ledgerFor, projectRoot, renameHistorySession, resolveResumeId } from "./history.js";
+import { archiveHistorySession, exportHistorySession, historyRowsYielding, ledgerFor, projectRoot, renameHistorySession, resolveResumeId, resumedRow } from "./history.js";
 import { engineAddress, ensureEngineDir, readOrCreateKey, type EngineAddress } from "./address.js";
 import type { ChildStartParams, FromChild, ToChild } from "./session-child.js";
+import type { LoadedHistory } from "./transcript-events.js";
 import type { DelegatedWatch } from "./watch.js";
 import { PROTOCOL_VERSION, type AsideResult, type Event, type KeybindsResult, type PermissionsResult, type ProvidersResult, type ProviderModelsResult, type EventData, type SessionOptions, type Method, type Request, type Response, type SessionStatus, type SessionSummary } from "./protocol.js";
 import { LineReader, send, serverHandshake } from "./wire.js";
 import { EventLog } from "./event-log.js";
 import { headOf } from "../text-cut.js";
+import { onUtf8 } from "../utf8.js";
 import { stderrWrite } from "../io-mode.js";
 
 export interface EngineServerOptions {
@@ -89,6 +91,8 @@ interface LiveSession {
   asides: Map<string, (msg: Extract<FromChild, { kind: "aside" | "options" | "job" | "shell" }>) => void>;
   /** What the child is sent while it starts, until it is ready to take it. */
   held?: ToChild[] | undefined;
+  /** Background jobs it runs now: the server stays up for them. */
+  runningJobs?: number;
 }
 
 /**
@@ -132,6 +136,9 @@ interface Client {
 }
 
 const CHILD_EXIT_GRACE_MS = 10_000;
+/** How long a session has to answer: its lists and jobs come from memory, a side question from a model. */
+const ANSWER_MS = 60_000;
+const ASIDE_MS = 10 * 60_000;
 /** `session.options`' answer for an old session that is open and not running yet. */
 const NOT_RUNNING = "the session is not running yet";
 /** How long a server waits for its first client: the client that started it allows 20 s for it to listen. */
@@ -250,7 +257,7 @@ export class EngineServer {
     try {
       response = { id, result: await this.call(client, req.method as Method, req.params ?? {}) };
     } catch (err) {
-      response = { id, error: { message: err instanceof Error ? err.message : String(err) } };
+      response = { id, error: { message: errorText(err) } };
     }
     send(client.socket, response);
   }
@@ -486,7 +493,7 @@ export class EngineServer {
       }
       case "session.close": {
         const s = this.session(params);
-        this.toChild(s, { kind: "close" });
+        if (s.held !== undefined || s.child.connected) this.toChild(s, { kind: "close" });
         return { ok: true };
       }
       case "session.job.logs":
@@ -557,12 +564,20 @@ export class EngineServer {
         const cwd = needCwd(params, method);
         const id = s.summary.ledgerSessionId;
         if (id === null) throw new Error("the session has not started");
-        if (s.summary.status === "running" || s.summary.status === "waiting") throw new Error(`the session is ${s.summary.status}`);
+        if (s.summary.status !== "idle") throw new Error(`the session is ${s.summary.status}`);
         // The target is checked before the session closes: a typo or an untrusted directory leaves it running.
         if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${cwd} is not a directory`);
         const trustSource = await this.trustOf(cwd, params.trust === true);
+        const { cwd: from, model, origin, title } = s.summary;
         await this.closeChild(s);
-        return this.start({ cwd, resume: id, model: s.summary.model, origin: s.summary.origin }, s.ledgerPath, trustSource);
+        const resume = { resume: id, model, origin };
+        try {
+          return await this.start({ ...resume, cwd }, s.ledgerPath, trustSource, title);
+        } catch (err) {
+          // The session is closed by now: it opens again where it was, so the move that failed costs nothing.
+          await this.start({ ...resume, cwd: from }, s.ledgerPath, await this.trustOf(from, true), title);
+          throw err;
+        }
       }
       case "worktree.list": {
         const cwd = needCwd(params, method);
@@ -621,7 +636,7 @@ export class EngineServer {
         // Every running session of the project takes the change now, not at its next prompt: a tightened setting
         // must not wait behind a turn. A session not yet started reads the file when it boots.
         for (const s of this.sessions.values()) {
-          if (s.child instanceof Shelved || !("pid" in s.child)) continue;
+          if (s.child instanceof Shelved || !("pid" in s.child) || !s.child.connected) continue;
           if (projectIdForCwd(resolvePath(s.summary.cwd), permOpts) !== projectId) continue;
           this.toChild(s, { kind: "permissions", ...(res.mode !== undefined ? { mode: res.mode } : {}) });
         }
@@ -665,7 +680,7 @@ export class EngineServer {
     }
   }
 
-  private async start(params: Record<string, unknown>, ledgerPathOverride?: string, trusted?: ChildStartParams["trustSource"]): Promise<SessionSummary> {
+  private async start(params: Record<string, unknown>, ledgerPathOverride?: string, trusted?: ChildStartParams["trustSource"], knownTitle?: string | null): Promise<SessionSummary> {
     if (this.stopping) throw new Error("the server is stopping");
     if (typeof params.cwd !== "string" || params.cwd === "") throw new Error("session.start needs cwd");
     const cwd = resolvePath(params.cwd);
@@ -679,15 +694,19 @@ export class EngineServer {
       this.resuming.add(resume);
     }
     let trustSource: ChildStartParams["trustSource"];
+    let history: LoadedHistory | undefined;
     try {
       trustSource = trusted ?? (await this.trustOf(cwd, params.trust === true));
+      // Read before the session shows, so its events come in one piece however long the read takes.
+      if (resume !== undefined) history = await (await import("./transcript-events.js")).loadHistory(ledgerPath, resume);
+      if (this.stopping) throw new Error("the server is stopping");
     } catch (err) {
       if (resume !== undefined) this.resuming.delete(resume);
       throw err;
     }
     const id = randomUUID();
     const tag = id.slice(0, 8);
-    const row = resume === undefined ? undefined : resumedRow(cwd, resume);
+    const row = resume === undefined ? undefined : resumedRow(ledgerPath, resume);
     const summary: SessionSummary = {
       id,
       cwd,
@@ -695,7 +714,7 @@ export class EngineServer {
       // A resumed session keeps its history row's title, so its tab is not "New session", and its model, so an opened
       // one names it before it runs.
       model: typeof params.model === "string" ? params.model : (row?.model ?? ""),
-      title: row?.title ?? null,
+      title: knownTitle ?? row?.title ?? null,
       startedAt: new Date().toISOString(),
       origin: typeof params.origin === "string" ? params.origin : "tui",
       // A resume names its ledger session from the start, so a client finds its tab while the session still starts.
@@ -735,6 +754,7 @@ export class EngineServer {
         if (prompts.length > 0) this.emit(live, { type: "prompt.set", text: prompts.join("\n") });
       }
       if (resume !== undefined) this.resuming.delete(resume);
+      live.runningJobs = 0;
       this.sessions.delete(id);
       if (live.summary.status !== "closed") this.setStatus(live, "closed");
       else this.checkIdle();
@@ -758,9 +778,8 @@ export class EngineServer {
       summary.status = "idle";
       this.resuming.delete(resume);
       this.emit(live, { type: "session.status", session: { ...summary } });
-      const { emitHistory } = await import("./transcript-events.js");
-      const shown = emitHistory(ledgerPath, resume, (data) => this.emit(live, data));
-      if (shown !== false) {
+      if (history !== undefined) {
+        const shown = history.show((data) => this.emit(live, data));
         // PR 88 finding 25: the tab names the model its resume goes on with, the last that answered, not the boot model.
         const model = shown.model !== undefined && typeof params.model !== "string" ? shown.model : summary.model;
         // And the specialist and effort, so the footer reads "Build · model · high" before anything is typed.
@@ -797,11 +816,11 @@ export class EngineServer {
       stdio: ["ignore", "pipe", "pipe", "ipc"],
       windowsHide: true,
     });
-    const logLines = (chunk: Buffer): void => {
-      for (const line of chunk.toString("utf8").split(/\r?\n/)) if (line.trim() !== "") this.log(`[${tag}] ${line}`);
+    const logLines = (text: string): void => {
+      for (const line of text.split(/\r?\n/)) if (line.trim() !== "") this.log(`[${tag}] ${line}`);
     };
-    child.stdout?.on("data", logLines);
-    child.stderr?.on("data", logLines);
+    onUtf8(child.stdout, logLines);
+    onUtf8(child.stderr, logLines);
     live.child = child;
     child.on("message", (msg: FromChild) => this.fromChild(live, msg));
     let over = false;
@@ -848,7 +867,7 @@ export class EngineServer {
     const view = delegatedView(root, ledgerId);
     if (view === undefined) throw new Error(`no MCP or lykos run session ${ledgerId} in ${root}`);
     const id = randomUUID();
-    const title = historyRows(root).find((r) => r.id === ledgerId)?.title ?? null;
+    const title = resumedRow(ledgerFor(root), ledgerId)?.title ?? null;
     const summary: SessionSummary = { id, cwd: root, status: "starting", model: "", title, startedAt: view.started_at, origin: view.owner, ledgerSessionId: ledgerId };
     let ended: () => void = () => {};
     const tag = id.slice(0, 8);
@@ -879,20 +898,39 @@ export class EngineServer {
   /** Sends the child a call and waits for the reply with its id; a child that exits first settles it with an error. */
   private async ask(s: LiveSession, msg: (id: string) => ToChild): Promise<Extract<FromChild, { kind: "aside" | "options" | "job" | "shell" }>> {
     const id = `a${++this.asideSeq}`;
+    let timer: NodeJS.Timeout | undefined;
     const reply = await new Promise<Extract<FromChild, { kind: "aside" | "options" | "job" | "shell" }>>((resolve) => {
       // A child already gone never answers, and its exit has already settled the calls it had.
       if (!s.child.connected) return resolve({ kind: "aside", id, error: "the session ended" });
       s.asides.set(id, resolve);
-      this.toChild(s, msg(id));
+      const sent = msg(id);
+      // A `!` command runs as long as it runs: Esc stops it.
+      if (sent.kind !== "shell") {
+        const ms = sent.kind === "aside" ? ASIDE_MS : ANSWER_MS;
+        timer = setTimeout(() => resolve({ kind: "aside", id, error: `the session did not answer within ${ms / 1000}s` }), ms);
+        timer.unref();
+      }
+      try {
+        this.toChild(s, sent);
+      } catch (err) {
+        resolve({ kind: "aside", id, error: errorText(err) });
+      }
     });
+    clearTimeout(timer);
     s.asides.delete(id);
     return reply;
   }
 
   /** Asks a session child to close and waits for it; one that has not exited after the grace period is killed. */
   private async closeChild(s: LiveSession): Promise<void> {
-    this.toChild(s, { kind: "close" });
-    const timer = setTimeout(() => s.child.kill(), CHILD_EXIT_GRACE_MS);
+    if (s.held !== undefined || s.child.connected) this.toChild(s, { kind: "close" });
+    const timer = setTimeout(() => {
+      const { child } = s;
+      if (!("pid" in child)) return void child.kill();
+      // Stuck in its teardown: what it started (shells, language servers) goes with it, or nothing would stop them.
+      this.log(`[${s.summary.id.slice(0, 8)}] did not exit in ${CHILD_EXIT_GRACE_MS / 1000}s; stopping its process tree`);
+      void killTree(child);
+    }, CHILD_EXIT_GRACE_MS);
     await s.exited;
     clearTimeout(timer);
   }
@@ -913,11 +951,17 @@ export class EngineServer {
       s.held.push(msg);
     }
     else if (s.child.connected) s.child.send(msg);
+    // Dropped in silence, a prompt would look sent and an interrupt would look obeyed.
+    else throw new Error("the session's process has ended; open the session again to go on");
   }
 
   private fromChild(s: LiveSession, msg: FromChild): void {
     switch (msg.kind) {
       case "event":
+        if (msg.data.type === "jobs") {
+          s.runningJobs = msg.data.jobs.filter((j) => j.status === "running").length;
+          this.checkIdle();
+        }
         if (msg.data.type === "message.user" && s.summary.title === null) {
           s.summary.title = headOf(msg.data.text.split("\n")[0]!, 80);
           this.emit(s, msg.data);
@@ -943,7 +987,7 @@ export class EngineServer {
         if (s.held !== undefined && msg.status !== "starting") {
           const held = s.held;
           s.held = undefined;
-          for (const m of held) this.toChild(s, m);
+          if (s.child.connected) for (const m of held) this.toChild(s, m);
         }
         return;
       case "aside":
@@ -1064,6 +1108,8 @@ export class EngineServer {
       // A watched session runs in its owner: watching it keeps nothing running here.
       if (s.summary.origin === "mcp" || s.summary.origin === "run") continue;
       if (s.summary.status === "starting" || s.summary.status === "running" || s.summary.status === "waiting") return true;
+      // A job left running (a build, a dev server) is what the user closed the terminal on.
+      if ((s.runningJobs ?? 0) > 0) return true;
     }
     return false;
   }
@@ -1109,13 +1155,31 @@ export class EngineServer {
     return this.stopping;
   }
 }
-/** The history row of the ledger session `id` resumes, or undefined when its history has none or cannot be read. */
-function resumedRow(cwd: string, id: string): HistoryRow | undefined {
-  try {
-    return historyRows(projectRoot(cwd), { archived: true }).find((r) => r.id === id);
-  } catch {
-    return undefined;
-  }
+
+async function killTree(child: ChildProcess): Promise<void> {
+  // The child leads no process group, so on POSIX its own teardown is what stops what it started.
+  if (process.platform !== "win32") return void child.kill("SIGKILL");
+  const { killProcessTree } = await import("../tools/job-runner.js");
+  await killProcessTree(child.pid);
+}
+
+const FILE_ERRORS: Readonly<Record<string, string>> = {
+  ENOENT: "no such file or directory",
+  EACCES: "permission denied",
+  EPERM: "permission denied",
+  ENOTDIR: "not a directory",
+  EISDIR: "is a directory",
+  EEXIST: "already exists",
+  ENOSPC: "the disk is full",
+  EROFS: "the disk is read-only",
+};
+
+/** A request's error as a person reads it: Node's file errors name the call and the code, which say nothing here. */
+export function errorText(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const { code, path } = err as NodeJS.ErrnoException;
+  const said = code !== undefined ? FILE_ERRORS[code] : undefined;
+  return said !== undefined && typeof path === "string" ? `${path}: ${said}` : err.message;
 }
 
 function parsePromptImages(raw: unknown): Array<{ path: string; mimeType: string; data: string }> | undefined {

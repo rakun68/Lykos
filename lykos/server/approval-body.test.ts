@@ -27,6 +27,13 @@ describe("approvalBody", () => {
     assert.match(out.patch ?? "", /^\+return newApi\(jobId, \{\}\);$/m);
   });
 
+  it("a change too large to diff says its size, and never holds the session up", () => {
+    const body = Array.from({ length: 60_000 }, (_, i) => `line ${i * 7919}`).join("\n");
+    const out = approvalBody({ kind: "write", summary: "write", detail: file, body });
+    assert.equal(out.patch, undefined);
+    assert.match(out.body ?? "", /too large to show as a diff: the file would hold 60,000 lines/);
+  });
+
   it("an apply_plan body is sent as text, never diffed against its first file", () => {
     const body = "=== Group: core (src/worker.ts) ===\n-oldApi(jobId)\n+newApi(jobId, {})\n\n=== Script ===\nawait tools.apply_plan({ plan_id })";
     const out = approvalBody({ kind: "edit", summary: "apply_plan plan-1 (1 file, 1 group)", detail: file, body, bodyKind: "text" });

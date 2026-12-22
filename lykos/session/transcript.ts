@@ -31,7 +31,9 @@
 import type { ContainmentRecord } from "../containment/containment.js";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { gunzipSync } from "node:zlib";
+import { gunzip, gunzipSync } from "node:zlib";
+import { readFile } from "node:fs/promises";
+import { promisify } from "node:util";
 import { dirname, join } from "node:path";
 import { sessionsDir } from "../ledger/live.js";
 import { redactValue } from "../ledger/redact.js";
@@ -214,6 +216,8 @@ export interface CompactionEvent {
   tokens_after?: number;
   /** The summary the model was sent in place of what the compaction cut. Absent before it was recorded. */
   summary?: string;
+  /** Why it failed. Absent when it did not, and in transcripts written before it was recorded. */
+  error?: string;
 }
 
 /** T53: an answer the human gave to a question Lykos asked (an approval prompt, the T52.1 outcome question). */
@@ -666,19 +670,41 @@ export interface ReadTranscriptResult {
 /** Parses every complete line; a trailing partial line (process killed mid-write) is reported, not thrown. */
 export function readTranscript(path: string): ReadTranscriptResult {
   const resolved = resolveTranscriptFile(path);
-  const raw = readTranscriptBytes(resolved?.path ?? path).toString("utf8");
-  const lines = raw.split("\n").filter((l) => l.length > 0);
-  const events: (TranscriptEventRecord & TranscriptEventInput)[] = [];
-  let truncated = false;
-  for (let i = 0; i < lines.length; i++) {
-    try {
-      events.push(JSON.parse(lines[i]!) as TranscriptEventRecord & TranscriptEventInput);
-    } catch {
-      if (i === lines.length - 1) truncated = true;
-      else throw new Error(`readTranscript: ${path} has an unparseable line before the last one (${i + 1}/${lines.length})`);
+  const parser = transcriptParser(path, readTranscriptBytes(resolved?.path ?? path));
+  parser.parse(Infinity);
+  return parser.result;
+}
+
+/** `readTranscript` that hands the event loop back every few milliseconds, for a process that serves others. */
+export async function readTranscriptYielding(path: string): Promise<ReadTranscriptResult> {
+  const file = resolveTranscriptFile(path)?.path ?? path;
+  const buf = await readFile(file);
+  const parser = transcriptParser(path, file.endsWith(".gz") ? await promisify(gunzip)(buf) : buf);
+  while (!parser.parse(PARSE_SLICE_MS)) await new Promise<void>((resolve) => setImmediate(resolve));
+  return parser.result;
+}
+
+const PARSE_SLICE_MS = 8;
+
+function transcriptParser(path: string, bytes: Buffer): { parse(ms: number): boolean; result: ReadTranscriptResult } {
+  const lines = bytes.toString("utf8").split("\n").filter((l) => l.length > 0);
+  const result: ReadTranscriptResult = { events: [], truncated: false };
+  let i = 0;
+  /** Parses for about `ms`; true once every line is. */
+  const parse = (ms: number): boolean => {
+    const until = performance.now() + ms;
+    for (; i < lines.length; i += 1) {
+      if (performance.now() > until) return false;
+      try {
+        result.events.push(JSON.parse(lines[i]!) as TranscriptEventRecord & TranscriptEventInput);
+      } catch {
+        if (i === lines.length - 1) result.truncated = true;
+        else throw new Error(`readTranscript: ${path} has an unparseable line before the last one (${i + 1}/${lines.length})`);
+      }
     }
-  }
-  return { events, truncated };
+    return true;
+  };
+  return { parse, result };
 }
 
 /**

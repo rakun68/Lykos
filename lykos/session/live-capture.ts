@@ -399,6 +399,7 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
             ...(ev.reason ? { reason: ev.reason } : {}),
             ...(resolved.aborted ? { aborted: true } : ev.aborted !== undefined ? { aborted: false } : {}),
             ...(resolved.summary !== undefined ? { summary: resolved.summary } : {}),
+            ...(resolved.error !== undefined ? { error: resolved.error } : {}),
           });
           break;
         }

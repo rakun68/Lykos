@@ -97,7 +97,7 @@ export type Method =
   | "provider.login"
   /** What a new session would offer, `{ cwd, model? }`: `{ efforts, specialists }`, for the lists before one runs. */
   | "session.preview"
-  /** `{ login }`: `{ lines, ask?: { prompt, secret }, done?: { ok } }`. A finished sign-in is forgotten once read. */
+  /** `{ login }`: `{ lines, ask?: { prompt, secret }, done?: { ok } }`. A finished sign-in is kept a minute after it is read. */
   | "provider.login.status"
   /** The answer to the question a sign-in waits on, `{ login, answer }`. */
   | "provider.login.answer"

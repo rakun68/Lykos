@@ -82,4 +82,27 @@ describe("EventLog (PR 88 finding 50)", () => {
     const first = log.after(0)[0]!;
     assert.deepEqual(first.data, { type: "message.delta", text: "abc", outputTokens: 42 });
   });
+
+  it("keeps one copy of the history however often the transcript is reset, and a client can still follow", () => {
+    const log = new EventLog("s");
+    const status = { type: "session.status", session: {} } as unknown as Event["data"];
+    log.push(status); // 1
+    log.push({ type: "commands", commands: [] }); // 2
+    for (let i = 0; i < 20; i += 1) {
+      log.push({ type: "transcript.reset" });
+      reply(log);
+      log.push({ type: "transcript.replayed" });
+    }
+    assert.equal(log.size, 2 + 1 + 4 + 1);
+    // As the client's store applies them: each starts right after the last.
+    for (const from of [0, 1, 5, 100, log.lastSeq - 3]) {
+      let last = from;
+      for (const e of log.after(from)) {
+        assert.equal(e.from ?? e.seq, last + 1, `after ${from}, seq ${e.seq}`);
+        last = e.seq;
+      }
+      assert.equal(last, log.lastSeq);
+    }
+    assert.equal(log.after(0)[0]!.data.type, "session.status", "the first event makes the session known");
+  });
 });
