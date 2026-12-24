@@ -12,6 +12,7 @@ import {
   shippedSpecialistsDir,
   specialistToolName,
 } from "../config/specialists.js";
+import { lykosHomeDir } from "../config/home.js";
 import { stderrWrite, stdoutWrite } from "../io-mode.js";
 import { writeFileAtomic } from "../locked-file.js";
 
@@ -55,7 +56,7 @@ export function isMarkedClaudeAgent(filePath: string): boolean {
 export function runExportClaude(cwd: string, opts: ExportClaudeOptions = {}): number {
   const isGlobal = opts.global ?? false;
   const homeDir = opts.homeDir ?? homedir();
-  const globalDir = opts.globalDir ?? join(homeDir, ".lykos");
+  const globalDir = opts.globalDir ?? (opts.homeDir !== undefined ? join(opts.homeDir, ".lykos") : lykosHomeDir());
   const shippedDir = opts.shippedDir ?? shippedSpecialistsDir();
 
   let hadError = false;

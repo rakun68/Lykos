@@ -481,7 +481,7 @@ function hasSealFilesInRepo(workspace: string, branch?: string): boolean {
     } catch {}
   }
   try {
-    const gitSeals = gitExec(["log", "--all", "--name-only", "--format=", "-n", "1", "--", ".lykos/seals/*.json"], workspace);
+    const gitSeals = gitExec(["log", "--all", "--reflog", "--name-only", "--format=", "-n", "1", "--", ".lykos/seals/*.json"], workspace);
     if (gitSeals.trim().length > 0) return true;
   } catch {}
   if (branch) {

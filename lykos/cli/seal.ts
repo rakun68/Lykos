@@ -13,8 +13,7 @@ export async function runSeal(cwd: string, args: string[]): Promise<number> {
     const [subKey] = rest;
     if (subKey === "init") {
       try {
-        const homeDir = process.env.HOME || process.env.USERPROFILE;
-        const res = sealKeyInit(cwd, homeDir);
+        const res = sealKeyInit(cwd);
         stdoutWrite(
           `Initialized seal key ${res.keyId}\nPublic key committed at ${res.pubRelPath}\nPrivate key saved at ${res.privPath}\n`,
         );
@@ -59,11 +58,9 @@ export async function runSeal(cwd: string, args: string[]): Promise<number> {
     }
 
     try {
-      const homeDir = process.env.HOME || process.env.USERPROFILE;
       const res = await sealCreate({
         cwd,
         targetCommit: commit,
-        homeDir,
         branch,
         ...(paths.length > 0 ? { paths } : {}),
         ...(noRed ? { red: false } : {}),

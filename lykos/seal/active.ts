@@ -2,6 +2,7 @@ import { detectDefaultBase, loadConfig } from "../config/load.js";
 import { parseYaml } from "../config/yaml-file.js";
 import { computeKeyId, verifySignature } from "./crypto.js";
 import {
+  getBranchOrNull,
   getFileAtCommit,
   gitExec,
   getMergeBase,
@@ -28,6 +29,8 @@ export interface ActiveSeal {
   modifiedAtHead: boolean;
   rolledBackAtHead?: boolean | undefined;
   deletedInHistory?: boolean | undefined;
+  /** The branch held this seal and was then rewritten without it (`git reset`, a rebase that drops its commit). */
+  rewrittenAway?: boolean | undefined;
   baseChanged?: boolean | undefined;
   untrustedKey?: boolean | undefined;
   invalidSignature?: boolean | undefined;
@@ -286,6 +289,39 @@ export function findSealCommit(
   };
 }
 
+function isSealFile(path: string): boolean {
+  return path.startsWith(".lykos/seals/") && path.endsWith(".json") && !path.startsWith(".lykos/seals/keys/");
+}
+
+/**
+ * Seals a branch held and was then rewritten without, by path, with the commit that last held each. Its reflog still
+ * lists the seal commit, while the history of `head` does not. A branch deleted and made again starts a new reflog.
+ */
+function rewrittenAwaySeals(
+  branch: string,
+  held: ReadonlySet<string>,
+  cwd: string,
+  env?: NodeJS.ProcessEnv,
+): Map<string, string> {
+  const found = new Map<string, string>();
+  let out = "";
+  try {
+    out = gitExec(
+      ["-c", "core.quotepath=false", "log", "-g", "--diff-filter=AM", "--name-only", "--format=COMMIT:%H", `refs/heads/${branch}`, "--", ".lykos/seals/"],
+      cwd,
+      env,
+    );
+  } catch {
+    return found;
+  }
+  let commit = "";
+  for (const line of out.split("\n").map((l) => l.trim())) {
+    if (line.startsWith("COMMIT:")) commit = line.slice("COMMIT:".length);
+    else if (isSealFile(line) && !held.has(line) && !found.has(line)) found.set(line, commit);
+  }
+  return found;
+}
+
 export function activeSeals(opts: ActiveSealsOptions = {}): ActiveSeal[] {
   const cwd = opts.cwd ?? process.cwd();
   const env = opts.env ?? process.env;
@@ -318,22 +354,20 @@ export function activeSeals(opts: ActiveSealsOptions = {}): ActiveSeal[] {
     if (!pathPart) continue;
 
     const normPath = pathPart.replace(/\\/g, "/");
-    if (
-      normPath.startsWith(".lykos/seals/") &&
-      normPath.endsWith(".json") &&
-      !normPath.startsWith(".lykos/seals/keys/")
-    ) {
-      if (!opts.branch || normPath === `.lykos/seals/${opts.branch}.json`) {
-        sealPaths.add(normPath);
-      }
-    }
+    if (isSealFile(normPath)) sealPaths.add(normPath);
   }
 
   const result: ActiveSeal[] = [];
 
-  for (const relPath of sealPaths) {
-    const found = findSealCommit(relPath, cwd, env, head);
+  const checked = opts.commit === undefined ? getBranchOrNull(cwd, env) : resolveRef(`refs/heads/${opts.commit}`, cwd, env) !== null ? opts.commit : null;
+  const rewrittenAway = checked === null ? new Map<string, string>() : rewrittenAwaySeals(checked, sealPaths, cwd, env);
+
+  for (const relPath of [...sealPaths, ...rewrittenAway.keys()]) {
+    if (opts.branch && relPath !== `.lykos/seals/${opts.branch}.json`) continue;
+    const droppedAt = rewrittenAway.get(relPath);
+    const found = findSealCommit(relPath, cwd, env, droppedAt ?? head);
     if (!found) continue;
+    if (droppedAt !== undefined) found.headContent = getFileAtCommit(head, relPath, cwd, env);
 
     const { sealCommit, seal: currentSeal, firstValidSeal, reversedCommits, headContent } = found;
     const missingAtHead = headContent === null;
@@ -384,6 +418,9 @@ export function activeSeals(opts: ActiveSealsOptions = {}): ActiveSeal[] {
     if (firstBaseSha && !baseChanged && isAncestor(sealCommit, firstBaseSha, cwd, env)) {
       continue;
     }
+
+    // Reset to the base: the branch holds no work of its own, so there is nothing its seal would guard.
+    if (droppedAt !== undefined && firstBaseSha && isAncestor(head, firstBaseSha, cwd, env)) continue;
 
     // No base here, or no commit in common with it (a shallow clone): the seal stays, marked, and fails verification.
     let mergeBase: string | undefined;
@@ -437,6 +474,7 @@ export function activeSeals(opts: ActiveSealsOptions = {}): ActiveSeal[] {
       modifiedAtHead,
       rolledBackAtHead: found.rolledBackAtHead || false,
       deletedInHistory,
+      ...(droppedAt !== undefined ? { rewrittenAway: true } : {}),
       baseChanged,
       untrustedKey,
       invalidSignature,

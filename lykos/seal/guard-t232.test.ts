@@ -23,6 +23,7 @@ import { sealKeyInit } from "./keys.js";
 import { createSealOrder } from "./order.js";
 import { resealAt, sealFromSpec } from "./spec.js";
 import { verifySeals } from "./verify.js";
+import { scanWeakening } from "./weakening.js";
 
 let root: string;
 let repo: string;
@@ -664,4 +665,77 @@ describe("T232: the verification order", () => {
     assert.match(outcome.error ?? "", /could not be compared/);
   });
 
+});
+
+describe("a seal a branch was rewritten without", () => {
+  const commitIn = (...paths: string[]) => {
+    git(wt, "add", "-A", "--", ...paths);
+    git(wt, "commit", "-q", "-m", "work");
+  };
+
+  it("still guards the branch, and fails verification", async () => {
+    const seal = activeSeals({ cwd: wt, env: env() })[0]!;
+    git(wt, "reset", "-q", "--hard", "main");
+    assert.deepEqual(activeSeals({ cwd: wt, env: env() }), [], "a branch back at its base has nothing to guard");
+    write(wt, SEALED, CORRECTED);
+    commitIn("test");
+
+    const [left] = activeSeals({ cwd: wt, env: env() });
+    assert.equal(left?.sealCommit, seal.sealCommit);
+    assert.equal(left?.rewrittenAway, true);
+    const head = git(wt, "rev-parse", "HEAD");
+    for (const opts of [{}, { commit: "lykos/s1" }, { commit: head }]) {
+      const verified = await verifySeals({ cwd: wt, env: env(), record: false, ...opts });
+      assert.equal(verified.ok, false, JSON.stringify(opts));
+      assert.match(verified.output, /rewritten without its seal commit/);
+    }
+    assert.deepEqual(restoreSealed(wt, [left!], env()).restored.map((d) => d.path), [SEALED]);
+    assert.equal(read(SEALED), FAILING);
+  });
+
+  it("is not one another branch made from the same base holds", () => {
+    git(wt, "checkout", "-q", "-b", "other", "main");
+    write(wt, "src/b.mjs", "export const b = 1;\n");
+    commitIn("src");
+    assert.deepEqual(activeSeals({ cwd: wt, env: env() }), []);
+  });
+
+  it("is gone from a rebase that keeps its commit", async () => {
+    write(repo, "src/c.mjs", "export const c = 1;\n");
+    git(repo, "add", "src/c.mjs");
+    git(repo, "commit", "-q", "-m", "base moves");
+    git(wt, "rebase", "-q", "main");
+    const seals = activeSeals({ cwd: wt, env: env() });
+    assert.equal(seals.length, 1);
+    assert.equal(seals[0]!.rewrittenAway, undefined);
+  });
+});
+
+describe("a sealed test whose name has brackets", () => {
+  it("is that file, not a pattern", async () => {
+    const name = "test/[id].test.mjs";
+    write(repo, name, FAILING);
+    const wt2 = join(root, "wt2");
+    git(repo, "worktree", "add", "-q", "-b", "lykos/s2", wt2, "main");
+    const sealed = await sealFromSpec({ workspace: repo, worktree: wt2, paths: [name], red: true, homeDir: home, env: env() });
+    assert.equal(sealed.ok, true, sealed.message);
+    write(wt2, name, CORRECTED);
+    write(wt2, "test/i.test.mjs", "// the pattern would match this one\n");
+    const verified = await verifySeals({ cwd: wt2, env: env(), record: false, workingTree: true });
+    assert.equal(verified.ok, false);
+    assert.deepEqual(restoreSealed(wt2, activeSeals({ cwd: wt2, env: env() }), env()).restored.map((d) => d.path), [name]);
+    assert.equal(readFileSync(join(wt2, name), "utf8").replace(/\r\n/g, "\n"), FAILING);
+  });
+});
+
+describe("the weakening scan", () => {
+  it("reads the diff whatever prefixes the person's git shows", () => {
+    write(wt, "src/add.mjs", "export const add = () => process.env.VITEST;\n");
+    const seals = activeSeals({ cwd: wt, env: env() });
+    for (const setting of ["diff.noprefix", "diff.mnemonicPrefix"]) {
+      git(wt, "config", setting, "true");
+      assert.equal(scanWeakening({ cwd: wt, seals, patterns: ["process.env.VITEST"], env: env() }).length, 1, setting);
+      git(wt, "config", "--unset", setting);
+    }
+  });
 });
