@@ -19,6 +19,7 @@ function asker(answers: ApprovalDecision[]): ApprovalGate & { asked: ApprovalReq
 
 const bash = (command: string): ApprovalRequest => ({ kind: "bash", summary: command, detail: command });
 const write: ApprovalRequest = { kind: "write", summary: "write a.txt", detail: "/w/a.txt" };
+const fetchFrom = (site: string, path = "/"): ApprovalRequest => ({ kind: "read", summary: `fetch https://${site}${path}`, detail: `https://${site}${path}`, site });
 const edit: ApprovalRequest = { kind: "edit", summary: "edit a.txt", detail: "/w/a.txt" };
 
 describe("P5 #55 ModeGate", () => {
@@ -130,5 +131,68 @@ describe("P5 #55 ModeGate", () => {
     assert.equal(metrics.totals.requested, 1);
     assert.equal(metrics.totals.denied, 1);
     assert.match(metrics.serializeByMode(), /"manual"/);
+  });
+});
+
+describe("Manual asks once before web_fetch opens a site", () => {
+  it("asks for a new site, and a yes covers its other pages for the session but no other site", async () => {
+    const human = asker(["allow", "allow"]);
+    const gate = new ModeGate(human);
+    gate.setMode("manual");
+    assert.equal(await gate.request(fetchFrom("docs.example", "/a")), "allow");
+    assert.equal(await gate.request(fetchFrom("docs.example", "/b")), "allow");
+    assert.equal(human.asked.length, 1, "one question for the site");
+    assert.equal(await gate.request(fetchFrom("api.docs.example")), "allow");
+    assert.equal(human.asked.length, 2, "a subdomain is another site");
+  });
+
+  it("a no is not remembered: the next fetch asks again", async () => {
+    const human = asker(["deny", "allow"]);
+    const gate = new ModeGate(human);
+    gate.setMode("manual");
+    assert.equal(await gate.request(fetchFrom("docs.example")), "deny");
+    assert.equal(await gate.request(fetchFrom("docs.example")), "allow");
+    assert.equal(human.asked.length, 2);
+  });
+
+  it("'always' remembers the site for the project, and revoking it makes Manual ask again", async () => {
+    const human = asker(["allow-always", "deny"]);
+    const remembered: string[] = [];
+    const gate = new ModeGate(human, {
+      onRemember: (p) => {
+        remembered.push(...p);
+        gate.setAllowlist(new Set(remembered), new Set(remembered));
+      },
+    });
+    gate.setMode("manual");
+    assert.equal(await gate.request(fetchFrom("docs.example")), "allow-always");
+    assert.deepEqual(remembered, ["web_fetch:docs.example"]);
+    assert.equal(await gate.request(fetchFrom("docs.example")), "allow");
+    assert.equal(human.asked.length, 1);
+    gate.setAllowlist(new Set(), new Set());
+    assert.equal(await gate.request(fetchFrom("docs.example")), "deny");
+  });
+
+  it("parallel fetches from one site share one question, and its answer", async () => {
+    for (const answer of ["allow", "deny"] as const) {
+      const human = asker([answer]);
+      const gate = new ModeGate(human);
+      gate.setMode("manual");
+      const got = await Promise.all(["/a", "/b", "/c"].map((p) => gate.request(fetchFrom("docs.example", p))));
+      assert.deepEqual(got, [answer, answer, answer]);
+      assert.equal(human.asked.length, 1);
+    }
+  });
+
+  it("the other modes, and a read that opens no site, do not ask", async () => {
+    const human = asker([]);
+    const gate = new ModeGate(human);
+    for (const mode of ["accept-edits", "auto", "full-access"] as const) {
+      gate.setMode(mode);
+      assert.equal(await gate.request(fetchFrom("docs.example")), "allow", mode);
+    }
+    gate.setMode("manual");
+    assert.equal(await gate.request({ kind: "read", summary: "search the web", detail: "brave: q" }), "allow");
+    assert.equal(human.asked.length, 0);
   });
 });

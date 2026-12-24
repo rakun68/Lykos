@@ -52,6 +52,7 @@ function actionOf(req: ApprovalRequest): GatedAction {
     }
     return { kind: "bash", command: req.detail };
   }
+  if (req.kind === "read") return { kind: "read", site: req.site };
   return { kind: req.kind as Exclude<GatedToolKind, "bash"> };
 }
 
@@ -81,6 +82,8 @@ export class DelegatedGate implements ApprovalGate {
     const decision = decideForMode(this.mode, action, this.allowed, {
       verifyCommand: this.verifyCommand,
     });
+    // A read is allowed in every mode, so what stopped this one is its site.
+    if (req.site !== undefined) return `${this.mode} mode: opening a new site`;
     const tierLabel = RISK_TIER_LABEL[decision.tier] ?? decision.tier;
     return `${this.mode} mode: ${tierLabel}`;
   }
@@ -106,8 +109,7 @@ export class DelegatedGate implements ApprovalGate {
       return "allow";
     }
 
-    const tierLabel = RISK_TIER_LABEL[decision.tier] ?? decision.tier;
-    const rule = `${this.mode} mode: ${tierLabel}`;
+    const rule = this.ruleFor(req);
     this.requestRules.set(req, rule);
     this.denied.push({
       kind: req.kind,

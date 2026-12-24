@@ -678,7 +678,7 @@ export function buildWebFetchTool(opts: WebFetchToolOpts): ToolDefinition {
       }
 
       try {
-        await authorizeNetworkRead(opts.cwd, opts.gate, `fetch ${startUrl}`, startUrl, opts.denials);
+        await authorizeNetworkRead(opts.cwd, opts.gate, `fetch ${startUrl}`, startUrl, opts.denials, first.url.hostname);
       } catch (err) {
         if (err instanceof ApprovalDeniedError) {
           return { content: text(err.message), isError: true, details: { url: startUrl, error: err.message } };

@@ -115,17 +115,21 @@ The approval prompt pauses the session loop when a tool request requires human c
 
 | Mode | Reads | Writes / Edits | Safe Bash (`npm test`) | Destructive Bash (`rm -rf`) |
 |---|---|---|---|---|
-| **Manual** | Silent allow | Prompts (silent once allowed for this session) | Prompts (silent for remembered patterns) | Always prompts (un-allowlistable) |
+| **Manual** | Silent allow, except `web_fetch` on a new site: prompts once per site | Prompts (silent once allowed for this session) | Prompts (silent for remembered patterns) | Always prompts (un-allowlistable) |
 | **Accept Edits** | Silent allow | Silent allow (reads, writes, edits, mkdir, touch, mv, cp) | Prompts (file removals, other commands; silent for remembered patterns) | Always prompts (un-allowlistable) |
 | **Auto** | Silent allow | Silent allow | Silent allow for read-only commands, session verification command (ADR-0057), and remembered patterns; prompts once for ordinary work | Always prompts (un-allowlistable) |
 
 A remembered approval the user explicitly gave is the user's answer, not the mode's, so it applies in every mode that asks (Manual, Accept Edits and Auto). That holds for approvals given under the dialog that names the pattern and the project (`approved` in `~/.lykos/permissions.json`). An older "always" said "this session" but stored the pattern for the project (`allow`): Auto honours those as it always did, and Manual and Accept Edits ask again.
 
 When prompted, answers are:
-- `y` (or `yes`): Allow this single execution.
+- `y` (or `yes`): Allow this single execution. For a `web_fetch` in Manual, allow its site for the rest of this session.
 - `n` (or `no`, or `Esc` in `lykos-tui`): Deny execution, stop the current turn (and a subagent's run too), and return control to the user; the tool result tells the model the user denied it and to wait for instructions. A denial by a rule or mode (not a person) does not stop the turn.
-- `a` (or `always`): Offered only when something can be remembered, and labelled with what it stores. For a non-destructive bash command with allowlist patterns (`npm test`), remembers those patterns for this project in `~/.lykos/permissions.json` across every mode that asks. A package script is remembered by its name (`npm run lint` does not cover `npm run deploy`; an older `npm run` entry covers no script). A command that runs what it is given (`timeout`, `docker run`, `npm exec`, `git config`, a shell or its `.exe`, a loop) has no pattern, and neither has one that writes a file through a redirect. For a write or edit, allows all writes and edits for the rest of this session only (in memory, never persisted). Omitted for destructive commands, opaque commands with no pattern, path-rule asks, and other tool kinds.
+- `a` (or `always`): Offered only when something can be remembered, and labelled with what it stores. For a non-destructive bash command with allowlist patterns (`npm test`), remembers those patterns for this project in `~/.lykos/permissions.json` across every mode that asks. A package script is remembered by its name (`npm run lint` does not cover `npm run deploy`; an older `npm run` entry covers no script). A command that runs what it is given (`timeout`, `docker run`, `npm exec`, `git config`, a shell or its `.exe`, a loop) has no pattern, and neither has one that writes a file through a redirect. For a `web_fetch` in Manual, remembers its site for this project as `web_fetch:<host>`. For a write or edit, allows all writes and edits for the rest of this session only (in memory, never persisted). Omitted for destructive commands, opaque commands with no pattern, path-rule asks, and other tool kinds.
 - `f` (or `folder`): Offered only for real-path requests whose folder will be remembered (omitted for bash, powershell, commits, network reads, eval, extensions, and protected paths). Allows the call and remembers the named folder as an extra directory for this project.
+
+A site is one host name: a subdomain is another site, and a redirect to another host is reported and not followed.
+Parallel fetches from one site share one question. A subagent's fetch asks too, a read-only one's included.
+`web_search` does not ask: it calls the configured search service.
 
 A path rule's ask (a file outside the project, T210) asks in every mode, Auto included, and never
 remembers a command pattern. A protected path (T211) offers only `y`, for this session, and `n`.

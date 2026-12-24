@@ -1,7 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { AutoApproveGate, PostureGate, ReadOnlyGate, type ApprovalRequest } from "./approval.js";
-import { SubagentGate, inheritPermissions } from "./delegated.js";
+import { DelegatedGate, SubagentGate, inheritPermissions, type DeniedAction } from "./delegated.js";
+import { ModeGate } from "./mode-gate.js";
 import { decidePath, type PathContext } from "./path-rules.js";
 
 const CTX: PathContext = { cwd: "/work/proj", home: "/home/u", extraDirs: [], outside: { read: "ask", write: "ask" } };
@@ -43,5 +44,38 @@ describe("inheritPermissions keeps a child's rules in its own source", () => {
       { rules: [{ pattern: "!private/**", access: "read", decision: "deny", source: "global" }] },
     );
     assert.equal(decidePath("/work/proj/private/a.md", "read", inherited.rules, inherited.ctx).decision, "deny");
+  });
+});
+
+describe("a new site under Manual, away from the main session", () => {
+  const open: ApprovalRequest = { kind: "read", summary: "fetch https://docs.example/", detail: "https://docs.example/", site: "docs.example" };
+
+  it("a subagent's fetch reaches the person, a read-only subagent's and a Plan session's too, and one yes covers them all", async () => {
+    let asked = 0;
+    const session = new ModeGate({ asksHuman: true, request: async () => ((asked += 1), "allow") });
+    session.setMode("manual");
+    const parent = new PostureGate(session, { readOnly: true });
+    for (const readOnly of [true, false]) {
+      const sub = new SubagentGate({ name: "explore", parentGate: parent, mode: "manual", rules: [], ctx: CTX, readOnly });
+      assert.equal(await sub.request(open), "allow");
+    }
+    assert.equal(asked, 1);
+  });
+
+  it("a read-only subagent's fetch is refused when the person says no", async () => {
+    const session = new ModeGate({ asksHuman: true, request: async () => "deny" });
+    session.setMode("manual");
+    const sub = new SubagentGate({ name: "explore", parentGate: session, mode: "manual", rules: [], ctx: CTX, readOnly: true });
+    assert.equal(await sub.request(open), "deny");
+  });
+
+  it("a delegated Manual run, with nobody to ask, refuses it and says why; Auto opens it", async () => {
+    const denied: DeniedAction[] = [];
+    const manual = new DelegatedGate({ mode: "manual", allowed: new Set(), denied });
+    assert.equal(await manual.request(open), "deny");
+    assert.match(manual.denialReason(open), /manual mode: opening a new site/);
+    assert.equal(denied[0]?.rule, "manual mode: opening a new site");
+    const auto = new DelegatedGate({ mode: "auto", allowed: new Set(), denied });
+    assert.equal(await auto.request(open), "allow");
   });
 });

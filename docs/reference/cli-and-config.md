@@ -143,7 +143,7 @@ Precedence is `shipped < global < project`. The active output style is named by 
 Permission modes (`manual`, `accept-edits`, `auto`, `full-access`) persist per project in `~/.lykos/permissions.json` (keyed by project ID).
 On first run for a project, the permission mode defaults to **Manual**.
 
-- **Manual**: runs reads without asking; asks before edits, writes, and commands.
+- **Manual**: runs reads without asking; asks before edits, writes, and commands, and once before `web_fetch` opens a new site. In a delegated run, where nobody can answer, that fetch is refused.
 - **Accept Edits**: runs reads, file writes, edits, and file operations (`mkdir`, `touch`, `mv`, `cp`) without asking; asks before removals and commands.
 - **Auto**: runs reads, file writes, edits, read-only commands, the session's own non-destructive verification command (ADR-0057), and remembered patterns without asking; asks once before other ordinary commands to offer remembering the pattern; always asks before destructive commands.
 
@@ -154,7 +154,7 @@ In interactive sessions, the `/permissions` slash command (and `/mode`) manages 
 - `/permissions mode <manual|accept-edits|auto|full-access>`: set and persist the project's permission mode.
 - `/permissions outside <read|write> <ask|allow|deny>`: set and persist rule for access outside project root.
 - `/permissions dir <add|remove> <path>`: add or remove an extra allowed directory for this project.
-- `/permissions revoke <pattern|all>`: revoke remembered command approvals for this project.
+- `/permissions revoke <pattern|all>`: revoke remembered approvals for this project: a command pattern, or a site as `web_fetch:<host>`.
 - `Shift+Tab` is reserved and no longer cycles modes (reserved for specialist cycling in T216).
 
 ---
