@@ -216,7 +216,22 @@ describe("protected paths", () => {
   });
 
   it("is not consulted for a read — this rule is about writing", () => {
-    assert.deepEqual(protectedPathsHook().tools, ["write", "edit", "multi_edit", "apply_patch", "bash"]);
+    assert.deepEqual(protectedPathsHook().tools, ["write", "edit", "ast_edit", "multi_edit", "apply_patch", "bash", "powershell"]);
+  });
+
+  it("sees them in powershell, with either separator, and in a list of paths", () => {
+    const run = (toolName: string, input: Record<string, unknown>) => protectedPathsHook().run({ event: "pre_tool", cwd: "/repo", toolName, input }) as { action: string };
+    assert.equal(run("powershell", { command: "Remove-Item .lykos\\ledger.db" }).action, "deny");
+    assert.equal(run("powershell", { command: "Remove-Item .lykos/ledger.db" }).action, "deny");
+    assert.equal(run("ast_edit", { paths: ["src/a.ts", ".lykos/sessions/x/transcript.jsonl"] }).action, "deny");
+    assert.equal(run("powershell", { command: "Get-ChildItem src" }).action, "continue");
+  });
+
+  it("notes the credential shapes in use today", () => {
+    const x = "a1B2".repeat(12);
+    for (const text of [`sk-proj-${x}`, `github_pat_${x}`, `ASIA${"A1B2".repeat(4)}`, `AIza${x.slice(0, 35)}`, "-----BEGIN ENCRYPTED " + "PRIVATE KEY-----"]) {
+      assert.equal(detectSecrets(text).length, 1, text.slice(0, 12));
+    }
   });
 
   it("sees protected paths in a real bash tool call", async () => {

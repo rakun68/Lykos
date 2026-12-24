@@ -49,11 +49,12 @@ function hasUnsafeFlag(args: readonly string[], flags: UnsafeFlags): boolean {
 }
 
 /** The one `sed` command at `at`, when it can only print, delete, substitute or move text. Sticky, so a scan is linear. */
-const SED_ADDRESS = String.raw`(?:\d+(?:~\d+)?|\$|\+\d+|\/(?:[^\/\\\n]|\\.)*\/[IM]*)`;
+const sedAddress = (n: number): string =>
+  String.raw`(?:\d+(?:~\d+)?|\$|\+\d+|\/(?:[^\/\\\n]|\\.)*\/[IM]*|\\(?<d${n}>[^\w\s\\])(?:(?!\k<d${n}>)[^\\\n]|\\.)*\k<d${n}>[IM]*)`;
 const SED_STEP = new RegExp(
-  String.raw`[\s;{}]+|(?:${SED_ADDRESS}(?:\s*,\s*${SED_ADDRESS})?\s*!?\s*)?(?:` +
+  String.raw`[\s;{}]+|#[^\n]*|(?:${sedAddress(1)}(?:\s*,\s*${sedAddress(2)})?\s*!?\s*)?(?:` +
     String.raw`[pdqQ=nNgGhHxDP](?=[\s;}]|$)|\{|` +
-    String.raw`[sy]([^\w\s\\])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1[gpiIM\d]*(?=[\s;}]|$))`,
+    String.raw`[sy](?<d>[^\w\s\\])(?:(?!\k<d>)[^\\\n]|\\.)*\k<d>(?:(?!\k<d>)[^\\\n]|\\.)*\k<d>[gpiIM\d]*(?=[\s;}]|$))`,
   "y",
 );
 
@@ -80,7 +81,7 @@ function sedIsUnsafe(args: readonly string[]): boolean {
     if (arg.startsWith("--")) {
       const [name = "", value] = arg.split(/=(.*)/s);
       if ("--expression".startsWith(name)) scripts.push(value ?? args[(i += 1)] ?? "");
-      else if (!["--quiet", "--silent", "--regexp-extended", "--null-data", "--separate", "--unbuffered", "--posix", "--sandbox"].includes(name)) return true;
+      else if (!["--quiet", "--silent", "--regexp-extended", "--null-data", "--separate", "--unbuffered", "--posix", "--sandbox", "--debug"].includes(name)) return true;
       continue;
     }
     if (arg.startsWith("-") && arg.length > 1) {
@@ -107,7 +108,25 @@ function awkIsUnsafe(args: readonly string[]): boolean {
   }
   return args
     .map((a) => a.replace(/\\\r?\n/g, ""))
-    .some((a) => /\bprintf?\b[\s\S]*[>|]/.test(a) || /\bsystem\b|\bgetline\b|\bENVIRON\b|@/.test(a));
+    .some((a) => {
+      if (/\bsystem\b|\bgetline\b|\bENVIRON\b/.test(a)) return true;
+      // A regular expression or a comment can hold a quote or a `;`, so then the whole program counts as one statement.
+      if (/[/#]/.test(a)) return /\bprintf?\b[\s\S]*[>|]/.test(a) || a.includes("@");
+      const code = a.replace(/"(?:[^"\\]|\\.)*"/gs, '""');
+      // `>` and `|` send output somewhere only after a `print` in the same statement. Elsewhere `>` compares.
+      return /\bprintf?\b[^;}]*[>|]/.test(code) || code.includes("@");
+    });
+}
+
+/** `jq` reads the environment through `env` and `$ENV`, as code: not as the field `.env`, nor inside a plain string. */
+function jqIsUnsafe(args: readonly string[]): boolean {
+  return args.some((a) => {
+    // A program in a file is not read here.
+    if (/^(?:-[a-zA-Z]*f|--from-file)/.test(a)) return true;
+    // `"\(env)"` is code inside a string.
+    const code = a.includes("\\(") ? a : a.replace(/"(?:[^"\\]|\\.)*"/gs, '""');
+    return /(?<![\w.$])env\b|\$ENV\b/.test(code);
+  });
 }
 
 /** The words that are not options: a lone `-` is one, and so is everything after `--`. */
@@ -116,6 +135,17 @@ function operandsOf(args: readonly string[]): string[] {
   const before = end === -1 ? args : args.slice(0, end);
   return [...before.filter((a) => a === "-" || !a.startsWith("-")), ...(end === -1 ? [] : args.slice(end + 1))];
 }
+
+/** `uniq`'s operands, without the value a separate `-f`, `-s` or `-w` takes. */
+function uniqOperands(args: readonly string[]): string[] {
+  return operandsOf(args.filter((_, i) => i === 0 || !/^(?:-[a-zA-Z]*[fsw]|--skip-fields|--skip-chars|--check-chars)$/.test(args[i - 1]!)));
+}
+
+/** The long options that only list. Git takes any prefix of an option, so a word not here is not a listing. */
+const GIT_LISTING_OPTIONS: ReadonlySet<string> = new Set([
+  ...["--all", "--remotes", "--list", "--verbose", "--show-current", "--merged", "--no-merged", "--contains", "--no-contains", "--sort"],
+  ...["--format", "--points-at", "--column", "--no-column", "--color", "--no-color", "--abbrev", "--no-abbrev", "--ignore-case", "--omit-empty"],
+]);
 
 /** `git -c` and `--config-env` can name a pager or a diff program, so only settings that print differently pass. */
 const SAFE_GIT_CONFIG = /^(?:core\.quotepath|core\.longpaths|user\.(?:name|email)|color\.[\w.]+)=[\w-]*$/i;
@@ -148,7 +178,8 @@ function gitIsUnsafe(args: readonly string[]): boolean {
       return ["expire", "delete", "drop", "write"].includes(operands[0] ?? "");
     case "branch":
     case "tag":
-      return options.some((a) => a.startsWith("-u") || a.startsWith("--set-upstream-to") || a.startsWith("--delete"));
+    case "remote":
+      return options.some((a) => a.startsWith("-u") || (a.startsWith("--") && !GIT_LISTING_OPTIONS.has(a.split("=", 1)[0]!)));
     default:
       return false;
   }
@@ -186,11 +217,16 @@ export function argumentsAreUnsafe(head: string, args: readonly string[]): boole
     case "env":
     case "printenv":
       return true;
+    // Bare, both print every variable (`set | grep KEY`).
+    case "set":
+      return args.length === 0;
+    case "export":
+      return args.length === 0 || args.includes("-p");
     case "jq":
-      return args.some((a) => /\benv\b|\$ENV\b/.test(a));
-    // `uniq in out` writes `out`; an option's separate value counts too, which errs toward asking.
+      return jqIsUnsafe(args);
+    // `uniq in out` writes `out`.
     case "uniq":
-      return operandsOf(args).length > 1;
+      return uniqOperands(args).length > 1;
     case "less":
     case "more":
       if (args.some((a) => a.startsWith("+"))) return true;
