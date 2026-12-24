@@ -30,7 +30,6 @@ models:
   # and both are recorded.
   default: deepseek-flash
   roles:
-    worker:  deepseek-flash
     scout:   deepseek-flash
     watcher: deepseek-flash
 

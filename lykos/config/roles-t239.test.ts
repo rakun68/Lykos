@@ -45,9 +45,17 @@ describe("T239: each role runs as a specialist on its Boxie model", () => {
     });
   }
 
-  it("a specialist with no role of its name keeps the worker model", () => {
-    assert.equal(sessionRoleModel(SHIPPED_DEFAULTS.models.roles, "explore"), SHIPPED_DEFAULTS.models.roles.worker);
-    assert.equal(sessionRoleModel(SHIPPED_DEFAULTS.models.roles, undefined), SHIPPED_DEFAULTS.models.roles.worker);
+  it("a specialist with no role of its name runs on `models.default`, from a file or the environment, unless a worker is set", () => {
+    const bootOf = (yaml: string, env: NodeJS.ProcessEnv = {}, specialist?: string) => {
+      const { resolved } = loadConfig({ ...sandbox(yaml), env });
+      const roleModel = sessionRoleModel(resolved.models.roles, specialist);
+      return resolveBootModel({ defaultModel: resolved.models.default, ...(roleModel !== undefined ? { roleModel } : {}) }).spec;
+    };
+    assert.equal(bootOf("models:\n  default: openai/gpt-5\n"), "openai/gpt-5");
+    assert.equal(bootOf("models:\n  default: openai/gpt-5\n", {}, "explore"), "openai/gpt-5");
+    assert.equal(bootOf("", { LYKOS_MODEL_DEFAULT: "openai/gpt-5" }), "openai/gpt-5");
+    assert.equal(bootOf(""), SHIPPED_DEFAULTS.models.default);
+    assert.equal(bootOf("models:\n  default: openai/gpt-5\n  roles:\n    worker: xai/grok-5\n"), "xai/grok-5");
   });
 
   it("the caller's model still wins over the role's", () => {

@@ -34,7 +34,7 @@ export function roleModel(roles: Readonly<Record<string, string>>, role: string)
 
 /**
  * The model a session's role gives it, below the caller's and the specialist file's own: the role named
- * after its specialist, else `worker`.
+ * after its specialist, else `worker` when a user set one. Undefined leaves the session on `models.default`.
  */
 export function sessionRoleModel(roles: Readonly<Record<string, string>>, specialist: string | undefined): string | undefined {
   return (specialist !== undefined ? roleModel(roles, specialist) : undefined) ?? roleModel(roles, "worker");
