@@ -1143,18 +1143,19 @@ impl App {
         out
     }
 
-    /// The request connection works. It does not end a loss the events thread reported: only a resubscription
-    /// (`reconnected`) does, so a refused or dropped events connection is never shown as ready.
     /// `--prompt`: a first prompt, sent once there is a session to send it to.
     pub fn queue_first(&mut self, text: String) {
         self.enqueue(text, Vec::new());
     }
 
+    /// Another try at a server that could not be reached.
     fn retry_link(&mut self) -> Vec<Action> {
         self.link = Link::Connecting;
         vec![Action::Retry]
     }
 
+    /// The request connection works. It does not end a loss the events thread reported: only a resubscription
+    /// (`reconnected`) does, so a refused or dropped events connection is never shown as ready.
     pub fn connected(&mut self) -> Vec<Action> {
         if !matches!(self.link, Link::Lost(_)) {
             self.link = Link::Ready;
