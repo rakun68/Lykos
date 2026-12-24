@@ -32,6 +32,7 @@ import { commitOf, recordSessionBase, sessionBaseOf } from "./session-base.js";
 import { specCheckOf } from "./spec-check.js";
 import { CAUSES, DECISIONS, decideAt } from "./decisions.js";
 import { defaultLedgerPath, openLedgerSync, withLedgerSync, type Ledger, type SealEventRow } from "../ledger/use.js";
+import { sweepCallJournals } from "../session/call-journal.js";
 import { readTranscript, transcriptFilePath, type TranscriptEventInput, type TranscriptEventRecord } from "../session/transcript.js";
 import { activeSeals, type ActiveSeal } from "../seal/active.js";
 import { sealCreate } from "../seal/create.js";
@@ -273,6 +274,8 @@ interface TrackedSession {
   listeners: Array<() => void>;
   /** T243/T244: polls the ledger for a stop or a steer another process asked for. */
   stopPoll?: NodeJS.Timeout | undefined;
+  /** It runs in this process (`lykos_script`) and writes its own end to the ledger, a stop included. */
+  inProcess?: boolean;
   /** T243: the id its owner row is keyed by, and who owns it. */
   ownedId: string;
   ownerKind: OwnerKind;
@@ -513,6 +516,8 @@ function recordSessionStoppedInLedger(workspace: string, sessionId: string, spec
     try {
       const row = ledger.db.prepare("SELECT id, ended_utc FROM sessions WHERE id = ?").get(sessionId) as { id: string; ended_utc: string | null } | undefined;
       if (row && row.ended_utc == null) {
+        // A stopped process wrote no calls of its own: they are in its journal.
+        sweepCallJournals(ledger, { only: sessionId, workspace });
         ledger.endSession({ id: sessionId, notes: reason });
       }
     } finally {
@@ -1687,11 +1692,9 @@ async function handleStatus(
   if (waitSeconds > 300) waitSeconds = 300;
 
   const isSatisfied = (): boolean => {
-    if (args.any) {
-      return ids.some((id) => tracked.get(id)!.state !== "running");
-    } else {
-      return ids.every((id) => tracked.get(id)!.state !== "running");
-    }
+    // One told to stop is not done until it has ended what it started: `lykos_stop` says to wait for it.
+    const settled = (id: string): boolean => tracked.get(id)!.state !== "running" && !stopping(tracked.get(id)!);
+    return args.any ? ids.some(settled) : ids.every(settled);
   };
 
   if (waitSeconds > 0 && !isSatisfied()) {
@@ -1835,7 +1838,7 @@ async function handleStop(workspace: string, args: { session_id: string }, regis
   }
   s.stoppedReason = "stopped: lykos_stop";
   s.abortController.abort();
-  recordSessionStoppedInLedger(s.workspace, s.sessionId, s.specialist, s.startTime, s.stoppedReason);
+  if (s.inProcess !== true) recordSessionStoppedInLedger(s.workspace, s.sessionId, s.specialist, s.startTime, s.stoppedReason);
 
   // Fail-closed (ADR-0060): the row and its tree lock are let go only once the runner has ended. A runner still
   // tearing down after 10 s keeps them; it lets go when it ends, or its row reads crashed if this process dies.
@@ -1937,6 +1940,8 @@ async function handleScript(
   args: ScriptArgs,
   registry: Map<string, TrackedSession>,
   deps: McpServerDeps,
+  /** The call's: a client that cancels a script it waits on stops it. */
+  callSignal: AbortSignal,
 ): Promise<ToolResult> {
   let trust: { source: TrustSource };
   try {
@@ -2025,8 +2030,24 @@ async function handleScript(
     isBlocking: args.background !== true,
     decideAlone: true,
     unansweredQuestions: [],
+    inProcess: true,
   };
   registry.set(targetSessionId, tracked);
+  const stop = (): void => {
+    if (tracked.stoppedReason !== undefined) return;
+    tracked.stoppedReason = "stopped: lykos_stop";
+    abortController.abort();
+  };
+  if (args.background !== true) callSignal.addEventListener("abort", stop, { once: true });
+  // T243: a stop another process asks for reaches this owner through the ledger.
+  tracked.stopPoll = setInterval(() => {
+    try {
+      if (withLedgerSync(ledgerPath, (ledger) => stopRequested(ledger, targetSessionId))) stop();
+    } catch {
+      // A busy ledger is read again at the next poll.
+    }
+  }, STOP_POLL_MS);
+  tracked.stopPoll.unref();
 
   const runScript = async (): Promise<void> => {
     const providerId = `faux-script-${randomUUID().slice(0, 8)}`;
@@ -2084,6 +2105,7 @@ async function handleScript(
         delegated: true,
         trustSource: trust.source,
         sessionId: targetSessionId,
+        signal: abortController.signal,
         autoApprove: false,
         interactionMode: "manual",
         ledgerPath,
@@ -2104,6 +2126,10 @@ async function handleScript(
           session_id: res.sessionId,
           result: scriptResultText,
         };
+      } else if (abortController.signal.aborted) {
+        finalOwnerState = "stopped";
+        tracked.state = "stopped";
+        tracked.builtResult = { outcome: "stopped", session_id: targetSessionId, reason: tracked.stoppedReason ?? "stopped", result: scriptResultText };
       } else if (res.status === "blocked") {
         finalOwnerState = "stopped";
         tracked.state = "stopped";
@@ -2133,6 +2159,8 @@ async function handleScript(
         result: scriptResultText,
       };
     } finally {
+      clearInterval(tracked.stopPoll);
+      callSignal.removeEventListener("abort", stop);
       tracked.endTime = Date.now();
       try {
         withLedgerSync(ledgerPath, (ledger) => finish(ledger, targetSessionId, finalOwnerState, tracked.builtResult));
@@ -2207,7 +2235,7 @@ export function createMcpServer(opts: CreateMcpServerOptions): McpServer & { poo
       s.stoppedReason = reason;
       s.state = "stopped";
       s.abortController.abort();
-      recordSessionStoppedInLedger(s.workspace, s.sessionId, s.specialist, s.startTime, s.stoppedReason);
+      if (s.inProcess !== true) recordSessionStoppedInLedger(s.workspace, s.sessionId, s.specialist, s.startTime, s.stoppedReason);
       // Fail-closed (ADR-0060): the row and its tree lock stay until the child has torn down; if this server exits
       // first, the row reads crashed and waits for `lykos recover`, which confirms quiescence.
       for (const fn of s.listeners) {
@@ -2276,7 +2304,7 @@ export function createMcpServer(opts: CreateMcpServerOptions): McpServer & { poo
       },
       annotations: WRITER_HINTS,
     },
-    async (args) => handleScript(opts.workspace, args, registry, deps),
+    async (args, extra) => handleScript(opts.workspace, args, registry, deps, extra.signal),
   );
 
   server.registerTool(

@@ -75,10 +75,11 @@ import {
   scanFiles,
   searchSource,
   substitute,
+  toRawEdits,
   type AstWalk,
   type PlannedEdit,
 } from "./ast.js";
-import { notUtf8Message, detectLineEnding } from "./edit-match.js";
+import { notUtf8Message } from "./edit-match.js";
 
 export const AST_EDIT_TOOL_NAME = "ast_edit";
 
@@ -263,9 +264,9 @@ export function buildAstEditTool(opts: AstEditOpts): ToolDefinition {
         }
         const display = displayPath(opts.cwd, absolutePath);
         const { diff, firstChangedLine } = generateDiffString(source, after);
-        // Whatever line ending the file already had is restored, so a rewrite
+        // Every line the rewrite does not touch keeps its own ending, so a rewrite
         // is never also a whitespace commit — the rule `edit.ts` follows.
-        const content = detectLineEnding(raw) === "\r\n" ? after.replace(/\n/g, "\r\n") : after;
+        const content = applyEdits(raw, toRawEdits(raw, plan.edits));
         staged.push({
           absolutePath,
           display,

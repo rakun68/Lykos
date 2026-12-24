@@ -701,8 +701,9 @@ export class JobRegistry {
    * asserting on a process that is still shutting down, and it is one of the
    * two halves of the defect this ticket exists to fix.
    */
-  async stop(id: string, reason?: string): Promise<JobRecord | undefined> {
-    return (await this.stopEntry(id, reason))?.record;
+  async stop(id: string, reason?: string): Promise<(JobRecord & { exited: boolean }) | undefined> {
+    const stopped = await this.stopEntry(id, reason);
+    return stopped === undefined ? undefined : { ...stopped.record, exited: stopped.exited };
   }
 
   /** T256: `stop`, and whether the shell was seen to exit within the grace. */

@@ -148,6 +148,28 @@ export function blockedV4Reason(address: string): string | undefined {
   return undefined;
 }
 
+/** The eight 16-bit groups of an IPv6 address, or undefined when it is not one. */
+function v6Words(address: string): number[] | undefined {
+  // A trailing dotted quad is two groups.
+  const hex = address.replace(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/, (_, a: string, b: string, c: string, d: string) => `${(Number(a) * 256 + Number(b)).toString(16)}:${(Number(c) * 256 + Number(d)).toString(16)}`);
+  const [head, tail] = hex.split("::") as [string, string | undefined];
+  const groups = (part: string | undefined): number[] => (part === undefined || part === "" ? [] : part.split(":").map((g) => Number.parseInt(g, 16)));
+  const front = groups(head);
+  const back = groups(tail);
+  const words = tail === undefined ? front : [...front, ...Array<number>(Math.max(0, 8 - front.length - back.length)).fill(0), ...back];
+  return words.length === 8 && words.every((w) => Number.isInteger(w) && w >= 0 && w <= 0xffff) ? words : undefined;
+}
+
+/** The IPv4 address an IPv6 one carries: mapped or compatible, translated (NAT64, both its prefixes) or 6to4. */
+function carriedV4(words: readonly number[]): string | undefined {
+  const quad = (hi: number, lo: number): string => `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+  const zero = (from: number, to: number): boolean => words.slice(from, to).every((w) => w === 0);
+  if (zero(0, 5) && (words[5] === 0xffff || (words[5] === 0 && words[6] !== 0))) return quad(words[6]!, words[7]!);
+  if (words[0] === 0x64 && words[1] === 0xff9b && (words[2] === 1 || zero(2, 6))) return quad(words[6]!, words[7]!);
+  if (words[0] === 0x2002) return quad(words[1]!, words[2]!);
+  return undefined;
+}
+
 /** The first 16-bit group of an IPv6 address, with `::…` reading as zero. */
 function v6FirstWord(address: string): number | undefined {
   const head = address.split("%")[0]!.split(":")[0]!;
@@ -164,9 +186,11 @@ export function blockedV6Reason(raw: string): string | undefined {
   // An IPv4-mapped or IPv4-compatible address is an IPv4 address wearing a
   // hat: `::ffff:127.0.0.1` reaches the same loopback interface, so it is
   // answered by the IPv4 rules rather than by the first-word rules below.
-  const mapped = /^::(?:ffff:)?(\d+\.\d+\.\d+\.\d+)$/.exec(address);
-  if (mapped) {
-    const inner = blockedV4Reason(mapped[1]!);
+  // The same address reached through a translator (`64:ff9b::7f00:1`) or 6to4 (`2002:7f00:1::`) is no other host.
+  const words = v6Words(address);
+  const mapped = words === undefined ? undefined : carriedV4(words);
+  if (mapped !== undefined) {
+    const inner = blockedV4Reason(mapped);
     return inner === undefined ? undefined : `${raw} maps to an address that is refused: ${inner}`;
   }
   const word = v6FirstWord(address);
@@ -750,7 +774,14 @@ export function buildWebFetchTool(opts: WebFetchToolOpts): ToolDefinition {
         }
 
         const contentType = contentTypeOf(response);
-        const body = await readCapped(response.body, WEB_FETCH_MAX_BYTES);
+        let body: Awaited<ReturnType<typeof readCapped>>;
+        try {
+          body = await readCapped(response.body, WEB_FETCH_MAX_BYTES);
+        } catch (err) {
+          const why = signal?.aborted === true ? "the call was stopped" : controller.signal.aborted ? `the page did not finish within ${WEB_FETCH_TIMEOUT_MS / 1000}s` : (err as Error).message;
+          const reason = `lykos web_fetch: ${current} answered, but its text could not be read to the end (${why}).`;
+          return { content: text(reason), isError: true, details: { url: current, error: reason } };
+        }
         const raw = decodePage(body.bytes, contentType);
 
         let page: CachedPage;

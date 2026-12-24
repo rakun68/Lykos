@@ -83,7 +83,10 @@ import {
 } from "../config/project-extensions.js";
 import { isStoreTrusted, isWorkspaceTrusted } from "../gate/trust.js";
 import { collectPathRules } from "../gate/path-rules.js";
+import { SHIPPED_DEFAULTS } from "../config/defaults.js";
 import type { ResolvedConfig } from "../config/types.js";
+import { recordLiveUsage } from "../ledger/live.js";
+import { liveSpend, liveTotals, type LiveSpend } from "./spend.js";
 import {
   builtinProviderDecls,
   cacheModelsPath,
@@ -108,6 +111,7 @@ import {
   writeBootRow,
   type IngestOpts,
   parseProviderModel,
+  usageCallCostUsd,
   type DelegateSnapshot,
   type DelegateToolCall,
   type DelegateUsageCall,
@@ -174,6 +178,8 @@ export interface RunStandaloneTaskInput {
   /** The project directory this task runs against. */
   workspace: string;
   prompt: string;
+  /** Stops the run: the model call and tool under way end, its jobs too, and its row is written as for any other. */
+  signal?: AbortSignal;
   /** T268: images sent with `prompt` as image parts. A model that takes no image input refuses the session before boot. */
   images?: ImageAttachment[];
   /** `provider/model`, e.g. `deepseek/deepseek-flash`. Default: T20's documented default (parseProviderModel(undefined)). */
@@ -496,7 +502,7 @@ export function checkStandaloneBudget(opts: {
   config: ResolvedConfig;
   modelSpec: string;
   /** What this live session has spent and not yet ingested: counted against the day and the run. */
-  sessionSpentUsd?: number;
+  live?: { sessionId: string; spend: LiveSpend };
 }): BudgetVerdict {
   return guardToolCall({
     toolName: "run",
@@ -505,8 +511,8 @@ export function checkStandaloneBudget(opts: {
     budget: opts.config.budget,
     defaultModel: opts.modelSpec,
     trippedSessions: new Set(),
-    ...(opts.sessionSpentUsd !== undefined && opts.sessionSpentUsd > 0
-      ? { taskSpentUsd: opts.sessionSpentUsd, unrecordedSpentUsd: opts.sessionSpentUsd }
+    ...(opts.live !== undefined
+      ? { taskSpentUsd: opts.live.spend.runUsd, unrecordedSpentUsd: opts.live.spend.todayUsd, liveSessionId: opts.live.sessionId }
       : {}),
   });
 }
@@ -583,6 +589,10 @@ export interface PriorSessionUsage {
 /** Mutated in place by `subscribeStandaloneUsage()`'s event listener; read by both callers at any point, not just at the end. */
 export interface StandaloneSessionState {
   usage: UsageAccumulator;
+  /** When this process began counting. */
+  startedUtc?: string;
+  /** The session's own `providers:`, which say what a call is priced at. */
+  providers?: ProvidersConfig;
   /** Earlier calls of this session already in the ledger (resumed sessions only; never re-ingested). */
   priorUsage?: PriorSessionUsage;
   toolCalls: DelegateToolCall[];
@@ -614,27 +624,14 @@ export interface StandaloneSessionState {
   onSubagentCall?: () => void;
 }
 
-/** LIVE-7: extract a real priced cost in USD, returning undefined when unpriced (missing or $0 on non-zero tokens). */
-function extractPricedCostUsd(u: {
-  input?: number;
-  output?: number;
-  cacheRead?: number;
-  cacheWrite?: number;
-  cost?: { total?: number };
-}): number | undefined {
-  const total = u.cost?.total;
-  if (typeof total !== "number" || !Number.isFinite(total)) return undefined;
-  if (total === 0) {
-    const tokens = (u.input ?? 0) + (u.output ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
-    if (tokens > 0) return undefined;
-  }
-  return total;
-}
-
 /** One completed model call: into the accumulator the session-end ingest reads, and to `onCall`. */
-function pushCall(state: StandaloneSessionState, call: DelegateUsageCall): void {
-  state.usage.calls.push(call);
-  state.onCall?.(call);
+function pushCall(state: StandaloneSessionState, call: DelegateUsageCall): DelegateUsageCall {
+  // No verified price means no figure, never a zero-dollar default (LIVE-7).
+  const costUsd = usageCallCostUsd(call, state.providers ?? SHIPPED_DEFAULTS.providers);
+  const priced = costUsd !== undefined ? { ...call, costUsd } : call;
+  state.usage.calls.push(priced);
+  state.onCall?.(priced);
+  return priced;
 }
 
 /**
@@ -646,7 +643,7 @@ function pushCall(state: StandaloneSessionState, call: DelegateUsageCall): void 
  */
 export function subscribeStandaloneUsage(
   booted: BootedStandaloneSession,
-  hooks?: { onCall?: (call: DelegateUsageCall) => void; onToolStart?: (toolName: string) => void },
+  hooks?: { onCall?: (call: DelegateUsageCall) => void; onToolStart?: (toolName: string) => void; providers?: ProvidersConfig },
 ): { state: StandaloneSessionState; unsubscribe: () => void } {
   const { session, headContract } = booted;
   const state: StandaloneSessionState = {
@@ -662,7 +659,12 @@ export function subscribeStandaloneUsage(
     specialistSwitches: 0,
     specialistSwitchedPending: false,
     retry: newRetryObservation(),
+    startedUtc: new Date().toISOString(),
+    ...(hooks?.providers !== undefined ? { providers: hooks.providers } : {}),
   };
+  if (booted.spawnContext) {
+    booted.spawnContext.liveSpend = () => liveSpend(state);
+  }
   const prevOnChildCall = booted.spawnContext?.onChildCall;
   if (booted.spawnContext) {
     booted.spawnContext.onChildCall = (call) => {
@@ -677,8 +679,8 @@ export function subscribeStandaloneUsage(
     };
   }
   const emitCall = (call: DelegateUsageCall): void => {
-    pushCall(state, call);
-    hooks?.onCall?.(call);
+    const priced = pushCall(state, call);
+    hooks?.onCall?.(priced);
   };
   const openCalls = new Map<string, DelegateToolCall>();
   const latency = new LatencyTracker();
@@ -702,20 +704,18 @@ export function subscribeStandaloneUsage(
     state.usage.cacheWrite += u.cacheWrite ?? 0;
     state.usage.cacheWrite1h += u.cacheWrite1h ?? 0;
     state.usage.reasoning += u.reasoning ?? 0;
+    // The session's current model makes it, which a `/model` may have changed since the boot.
+    const model = session.model;
     emitCall({
       hop: "direct",
       source: "compaction",
+      ...(model !== undefined ? { provider: model.provider, model: model.id } : {}),
       input: u.input ?? 0,
       output: u.output ?? 0,
       cacheRead: u.cacheRead ?? 0,
       cacheWrite: u.cacheWrite ?? 0,
       cacheWrite1h: u.cacheWrite1h ?? 0,
       reasoning: u.reasoning ?? 0,
-      // No price from the provider means no figure: never a zero-dollar default (findings 2.4, LIVE-7).
-      ...(() => {
-        const costUsd = extractPricedCostUsd(u);
-        return costUsd !== undefined ? { costUsd } : {};
-      })(),
       ts: Date.now(),
       ...(latencyMs !== undefined ? { latencyMs } : {}),
     });
@@ -828,11 +828,6 @@ export function subscribeStandaloneUsage(
             cacheWrite: u.cacheWrite ?? 0,
             cacheWrite1h: u.cacheWrite1h ?? 0,
             reasoning: u.reasoning ?? 0,
-            // LIVE-7: leave unpriced calls without a costUsd instead of fabricating $0.0000.
-            ...(() => {
-              const costUsd = extractPricedCostUsd(u);
-              return costUsd !== undefined ? { costUsd } : {};
-            })(),
             ...(msg.timestamp !== undefined ? { ts: msg.timestamp } : {}),
             modelSwitched: state.modelSwitchedPending === true,
             specialistSwitched: state.specialistSwitchedPending === true,
@@ -912,11 +907,6 @@ export function addSideCall(
     cacheWrite: u.cacheWrite ?? 0,
     cacheWrite1h: u.cacheWrite1h ?? 0,
     reasoning: u.reasoning ?? 0,
-    // No price from the provider means no figure: never a zero-dollar default (LIVE-7).
-    ...(() => {
-      const costUsd = extractPricedCostUsd(u);
-      return costUsd !== undefined ? { costUsd } : {};
-    })(),
     ts: Date.now(),
     ...(latencyMs !== undefined ? { latencyMs } : {}),
   });
@@ -1450,7 +1440,11 @@ export async function runStandaloneTask(input: RunStandaloneTaskInput): Promise<
   return { ...result, skippedExtensions: skipped };
 }
 
+/** What a run ended by its caller's signal says. */
+const RUN_STOPPED = "the session was stopped before it finished";
+
 async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink: string[]): Promise<RunStandaloneTaskResult> {
+  if (input.signal?.aborted === true) return { status: "error", message: RUN_STOPPED };
   const cwd = input.workspace;
   // Where the files are. Config, the ledger and the project's identity stay at `cwd`, the project's root.
   const toolCwd = input.workTree?.path ?? cwd;
@@ -1588,6 +1582,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
     await recordStandaloneBudgetTrip(ledgerPath, cwd, guardVerdict);
     return { status: "blocked", reason: guardVerdict.reason };
   }
+  if (guardVerdict.warning !== undefined) stderrWrite(`lykos: warning: ${guardVerdict.warning}\n`);
 
   const generated = generateProviderConfig({
     providers: config.providers,
@@ -1851,14 +1846,12 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
   }
   const stopRotationEvents = forwardRotationsToSink(rotations, booted.extensionHost.sink);
   const { state, unsubscribe } = subscribeStandaloneUsage(booted, {
-    ...(input.onChildCall !== undefined
-      ? {
-          onCall: (call) =>
-            input.onChildCall?.({
-              costUsd: typeof call.costUsd === "number" && Number.isFinite(call.costUsd) ? call.costUsd : null,
-            }),
-        }
-      : {}),
+    providers: config.providers,
+    onCall: (call) => {
+      // Other sessions' caps and footers count this one while it runs.
+      recordLiveUsage(ledgerPath, session.sessionId, liveTotals(state), { todaySpend: { date: new Date().toISOString().slice(0, 10), costUsd: liveSpend(state).todayUsd } });
+      input.onChildCall?.({ costUsd: call.costUsd ?? null });
+    },
     ...(input.onChildToolStart !== undefined ? { onToolStart: input.onChildToolStart } : {}),
   });
   // T53: capture starts BEFORE the prompt is sent, and the prompt itself is
@@ -1966,17 +1959,23 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
   const settle = watchSettled(session);
   /** Where this run's messages start: a fallback must know whether tools already ran. */
   const runStart = session.messages.length;
+  const isStopped = (): boolean => input.signal?.aborted === true;
+  const onStop = (): void => void session.abort();
+  input.signal?.addEventListener("abort", onStop, { once: true });
   try {
+    if (isStopped()) throw new Error(RUN_STOPPED);
     await session.prompt(input.prompt, promptImages !== undefined ? { images: promptImages } : undefined);
     await settle.settled();
     throwOnProviderError(session, booted.harnessObservation.unanswered);
 
     // P24 T319 (D15): a headless run waits for its background jobs, within its existing bounds.
     while (
+      !isStopped() &&
       booted.codemode?.breakerTripMessage() === undefined &&
       (booted.jobs.list().some((j) => j.status === "running") || booted.jobWake.pendingCount > 0)
     ) {
-      const notices = await booted.jobWake.waitNext();
+      const notices = await booted.jobWake.waitNext(input.signal);
+      if (isStopped()) break;
       if (!notices || notices.length === 0) break;
       const noticeText = notices.join("\n\n");
       const wakeBudget = checkStandaloneBudget({
@@ -1984,8 +1983,9 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
         ledgerPath,
         config,
         modelSpec,
-        ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
+        live: { sessionId: session.sessionId, spend: liveSpend(state) },
       });
+      if (!wakeBudget.tripped && wakeBudget.warning !== undefined) stderrWrite(`lykos: warning: ${wakeBudget.warning}\n`);
       if (wakeBudget.tripped) {
         const running = booted.jobs.list().filter((j) => j.status === "running");
         const stoppedIds = running.map((j) => j.id).join(", ");
@@ -2017,7 +2017,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
       exhaustedRetry: endedOnExhaustedRetry(state.retry, runState),
       error: state.retry.lastError ?? sawError,
     });
-    if (decision.action === "switch") {
+    if (decision.action === "switch" && !isStopped()) {
       try {
         stderrWrite(`
 ${decision.note}
@@ -2056,10 +2056,16 @@ ${decision.note}
       }
     }
   } finally {
+    input.signal?.removeEventListener("abort", onStop);
     unsubscribe();
     settle.stop();
     detach();
     stopRotationEvents();
+  }
+  if (isStopped()) {
+    runState = "aborted";
+    sawError = RUN_STOPPED;
+    providerFailed = false;
   }
 
   const activeTools = session.getActiveToolNames();
@@ -2264,7 +2270,7 @@ ${decision.note}
     }
   }
 
-  if (runState === "error") {
+  if (runState !== "done") {
     return {
       status: "error",
       message: sawError ?? "standalone session ended in error",

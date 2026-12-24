@@ -357,6 +357,31 @@ export function applyEdits(source: string, edits: readonly PlannedEdit[]): strin
   return out + source.slice(cursor);
 }
 
+/**
+ * The same edits, planned on `source` (`raw` with its line endings folded to `\n`), as edits of the file's own text: a
+ * line no edit touches keeps its ending, and a new one takes the ending of the line it is on.
+ */
+export function toRawEdits(raw: string, edits: readonly PlannedEdit[]): PlannedEdit[] {
+  const ordered = [...edits].sort((a, b) => a.start - b.start || a.end - b.end);
+  // Where each folded offset an edit names sits in `raw`, found in one pass.
+  const wanted = [...new Set(ordered.flatMap((e) => [e.start, e.end]))].sort((a, b) => a - b);
+  const at = new Map<number, number>();
+  let folded = 0;
+  let own = 0;
+  for (const offset of wanted) {
+    for (; folded < offset; folded += 1) own += raw[own] === "\r" && raw[own + 1] === "\n" ? 2 : 1;
+    at.set(offset, own);
+  }
+  return ordered.map((edit) => {
+    const start = at.get(edit.start)!;
+    const end = at.get(edit.end)!;
+    const next = raw.indexOf("\n", start);
+    const newline = next === -1 ? raw.lastIndexOf("\n") : next;
+    const text = newline > 0 && raw[newline - 1] === "\r" ? edit.text.replace(/\r?\n/g, "\r\n") : edit.text;
+    return { ...edit, start, end, text };
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Scope and the walk (D5)
 // ---------------------------------------------------------------------------

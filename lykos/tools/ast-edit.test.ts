@@ -450,6 +450,21 @@ describe("P10.4: a rule is checked before any file is opened", () => {
 });
 
 describe("P10.4: a rewrite is not also a whitespace commit", () => {
+  it("keeps each line's own ending in a file that mixes them", async () => {
+    const dir = tmp("lykos-p104-astedit-mixed-");
+    try {
+      const file = join(dir, "a.ts");
+      writeFileSync(file, "foo(1);\r\nkeep();\nfoo(2);\nkeep();\r\n", "utf8");
+      await run(buildAstEditTool({ cwd: dir, gate: new AutoApproveGate(), walk: engineWalk(dir) }), {
+        rules: [{ pattern: "foo($A)", replacement: "bar(\n  $A,\n)" }],
+        paths: ["."],
+      });
+      assert.equal(readFileSync(file, "utf8"), "bar(\r\n  1,\r\n);\r\nkeep();\nbar(\n  2,\n);\nkeep();\r\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("restores the CRLF line endings the file already had", async () => {
     const dir = tmp("lykos-p104-astedit-crlf-");
     try {

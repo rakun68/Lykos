@@ -135,6 +135,8 @@ export interface GhCommandResult {
   truncated: boolean;
   /** Why a `failed` spawn failed, in the words the model is shown. */
   reason?: string;
+  /** It was killed at its time limit. */
+  timedOut?: true;
 }
 
 export interface GhRunOptions {
@@ -252,6 +254,7 @@ export const LOCAL_GH_RUNNER: GhRunner = {
         finish({
           status: "failed",
           code: null,
+          timedOut: true,
           stdout,
           stderr,
           truncated,
@@ -411,10 +414,12 @@ export function ghArgsFor(op: GithubOp, params: GithubParams, resolved: GhResolv
       return [
         "search",
         "code",
-        (params.query ?? "").trim(),
         ...(repo !== undefined ? ["--repo", repo.trim()] : []),
         "--limit",
         String(clampLimit(params.limit)),
+        // A query may start with a dash (`-path:docs`): after this it is never a flag.
+        "--",
+        (params.query ?? "").trim(),
       ];
     case "run_watch":
       return ["run", "watch", (resolved.run ?? params.run ?? "").trim(), ...repoFlag(repo), "--exit-status"];
@@ -464,8 +469,8 @@ export const GITHUB_DESCRIPTION =
   "GitHub, through the `gh` command line. Reads: `repo_view` describes a repository; `file_read` returns one " +
   "file's contents from GitHub (use it rather than curl for a file in a GitHub repo); `issue_list` and " +
   "`issue_view` list and open issues; `search_code` searches code on GitHub; `run_watch` follows an Actions run " +
-  "to completion and reports what failed. Writes, which other people can see: `pr_create` opens a pull request, " +
-  "`pr_checkout` checks one out locally, and `pr_push` pushes the current branch to its remote. `repo` is " +
+  "for up to 5 minutes and reports what failed, or that it still runs. Writes, which other people can see: `pr_create` opens a pull request, " +
+  "`pr_checkout` checks one out locally, and `pr_push` pushes the current branch to `origin`. `repo` is " +
   "`owner/name` and defaults to the checkout's own repository; omit it unless you mean a different one. Every " +
   "write asks a human first, naming the repository and the branch. If `gh` is missing or not signed in, this " +
   "says so in a sentence and sends nothing.";
@@ -549,6 +554,16 @@ async function invoke(
   });
   if (result.status === "missing") {
     return { ok: false, out: unavailable(GH_MISSING_NOTICE, op, `${command} is not installed`) };
+  }
+  if (result.timedOut === true && op === "run_watch") {
+    const seen = result.stdout.trim().slice(-4000);
+    return {
+      ok: false,
+      out: {
+        content: text(`The run had not finished after ${GH_COMMAND_TIMEOUT_MS / 60_000} minutes. Call run_watch again to keep watching it.${seen === "" ? "" : `\n\nLast seen:\n${seen}`}`),
+        details: { op, success: true, running: true },
+      },
+    };
   }
   if (result.status === "failed") {
     return {
@@ -655,7 +670,7 @@ function renderIssueView(stdout: string): string {
  * calling out to the network BEFORE the human said yes, which would be a
  * request made in order to describe a request that has not been approved.
  */
-export function writeSummaryFor(op: GithubOp, params: GithubParams, branch: string | undefined): string {
+export function writeSummaryFor(op: GithubOp, params: GithubParams, branch: string | undefined, origin?: string): string {
   const repo = params.repo?.trim() ? params.repo.trim() : "the current checkout's repository";
   switch (op) {
     case "pr_create": {
@@ -669,7 +684,7 @@ export function writeSummaryFor(op: GithubOp, params: GithubParams, branch: stri
     }
     case "pr_push": {
       const target = branch || params.branch?.trim() || "the current branch";
-      return `push ${target} to ${repo}${params.force_with_lease === true ? " with --force-with-lease" : ""} — the commits become visible to everyone who can see that repository`;
+      return `push ${target} to ${origin !== undefined ? `origin (${origin})` : "origin"}${params.force_with_lease === true ? " with --force-with-lease" : ""} — the commits become visible to everyone who can see that repository`;
     }
     default:
       return `run github ${op}`;
@@ -725,7 +740,16 @@ export function buildGithubTool(opts: GithubToolOpts): ToolDefinition {
         }
       }
 
+      // `gh` would read one of these as a flag, and none of them can start with a dash.
+      for (const key of ["repo", "issue", "run", "pr"] as const) {
+        if (raw[key]?.trim().startsWith("-")) return failure(`lykos github: \`${key}\` cannot start with "-" (got ${JSON.stringify(raw[key])}).`, op);
+      }
+      if (op === "pr_push" && (raw.repo?.trim() ?? "") !== "") {
+        return failure("lykos github: pr_push always pushes to this checkout's `origin`, so it takes no `repo`. Leave it out, or push to another remote with git.", op);
+      }
+
       const resolved: { repo?: string; branch?: string; run?: string } = {};
+      let origin: string | undefined;
 
       // ---- the two things that have to be asked before the argv exists ----
       //
@@ -749,6 +773,12 @@ export function buildGithubTool(opts: GithubToolOpts): ToolDefinition {
         );
       }
 
+      if (op === "pr_push") {
+        const url = await invoke(opts, runner, op, "git", ["remote", "get-url", "--push", "origin"], signal);
+        // The address as the person knows it, without a token someone put in it.
+        if (url.ok && url.stdout.trim() !== "") origin = url.stdout.trim().replace(/^(\w+:\/\/)[^@/]*@/, "$1");
+      }
+
       // ---- D3: the gate ----
       try {
         if (isGithubWriteOp(op)) {
@@ -756,7 +786,7 @@ export function buildGithubTool(opts: GithubToolOpts): ToolDefinition {
             opts.cwd,
             opts.gate,
             "write",
-            writeSummaryFor(op, raw, resolved.branch),
+            writeSummaryFor(op, raw, resolved.branch, origin),
             `github ${op}`,
             opts.denials,
           );

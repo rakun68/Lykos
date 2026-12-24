@@ -257,12 +257,12 @@ describe("P10.7 D4: the address policy refuses before the request", () => {
   });
 
   it("refuses the IPv6 equivalents, including an IPv4-mapped loopback", () => {
-    for (const address of ["::1", "::", "fe80::1", "fec0::1%eth0".replace("fec0", "fe80"), "fd00::1", "fc00::abcd", "ff02::1", "::ffff:127.0.0.1", "::127.0.0.1"]) {
+    for (const address of ["::1", "::", "fe80::1", "fec0::1%eth0".replace("fec0", "fe80"), "fd00::1", "fc00::abcd", "ff02::1", "::ffff:127.0.0.1", "::127.0.0.1", "::ffff:7f00:1", "64:ff9b::7f00:1", "64:ff9b::192.168.1.1", "64:ff9b:1::a00:1", "2002:7f00:1::", "2002:c0a8:101::1"]) {
       assert.notEqual(blockedV6Reason(address), undefined, address);
       assert.notEqual(blockedAddressReason(address), undefined, address);
     }
     assert.equal(blockedV6Reason("2606:2800:220:1:248:1893:25c8:1946"), undefined);
-    assert.equal(blockedV6Reason("::ffff:93.184.216.34"), undefined);
+    for (const address of ["::ffff:93.184.216.34", "64:ff9b::5db8:d822", "2002:5db8:d822::1"]) assert.equal(blockedV6Reason(address), undefined, address);
   });
 
   it("refuses a scheme that is not http or https, and says which two are", async () => {

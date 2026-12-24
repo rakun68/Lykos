@@ -149,11 +149,14 @@ function lineClusters(original: string, normalized: string): Cluster[] | undefin
 function toOriginal(original: string, normalized: string, replacements: readonly Replacement[]): Replacement[] {
   const originalLines = getLineSpans(original);
   const normalizedLines = getLineSpans(normalized);
-  if (originalLines.length !== normalizedLines.length) {
-    throw new Error("Cannot place the match because the normalized content has a different line count.");
+  // A last line of spaces alone is gone from the normalized text: nothing matched in it, and it stays.
+  const blankLast = originalLines.length === normalizedLines.length + 1 && (normalized === "" || normalized.endsWith("\n")) ? originalLines.at(-1) : undefined;
+  if (originalLines.length !== normalizedLines.length && blankLast === undefined) {
+    throw new Error("Cannot place the match in the file: copy the text exactly as the file has it.");
   }
   const place = (offset: number, end: boolean): number => {
     if (offset >= normalized.length) {
+      if (blankLast !== undefined) return blankLast.start;
       const last = normalizedLines.at(-1);
       if (last === undefined || normalized.endsWith("\n")) return original.length;
     }

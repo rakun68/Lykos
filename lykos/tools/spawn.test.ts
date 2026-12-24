@@ -23,7 +23,7 @@ import { Ledger } from "../ledger/ledger.js";
 import { openLedger } from "../ledger/use.js";
 import { SHIPPED_DEFAULTS } from "../config/defaults.js";
 import { ingestDelegateSnapshot } from "../ledger/ingest.js";
-import { taskExceedsRunCap } from "../ledger/budget.js";
+import { guardToolCall } from "../ledger/budget.js";
 import { loadSessionSummary, formatSessionSummary } from "../ledger/summary.js";
 import { loadConfig } from "../config/load.js";
 import { createLykosModelRuntime } from "../session/model-runtime.js";
@@ -265,7 +265,7 @@ describe("T39 ledger: Lykos child vs MCP hop-1", () => {
       const summary = loadSessionSummary(ledger, parentId);
       assert.ok(summary);
       assert.ok(
-        Math.abs(summary!.totalCostUsd - (parentCost + childCost)) < 1e-6,
+        Math.abs(summary!.totalCostUsd! - (parentCost + childCost)) < 1e-6,
         `summary ${summary!.totalCostUsd} vs hand ${parentCost + childCost}`,
       );
       assert.equal(summary!.children.length, 1);
@@ -283,7 +283,7 @@ describe("T39 ledger: Lykos child vs MCP hop-1", () => {
     }
   });
 
-  it("T39.4: taskExceedsRunCap trips when children push the tree over the cap", () => {
+  it("T39.4: the run cap trips when children push the tree over the cap", () => {
     const dir = mkdtempSync(join(tmpdir(), "lykos-t39-budget-"));
     const ledgerPath = join(dir, "ledger.db");
     const ledger = Ledger.open(ledgerPath);
@@ -338,17 +338,27 @@ describe("T39 ledger: Lykos child vs MCP hop-1", () => {
 
       const tree = ledger.taskCallTotals(parentId).costUsd!;
       assert.ok(tree > 0);
+      const overCap = (perRunUsd: number): boolean =>
+        guardToolCall({
+          toolName: "spawn",
+          args: { prompt: "p", model: "none/unpriced" },
+          ledgerPath,
+          budget: { ...config.budget, per_run_usd: perRunUsd, per_day_usd: 1000 },
+          defaultModel: "none/unpriced",
+          trippedSessions: new Set(),
+          taskSpentUsd: tree,
+        }).tripped;
       // Cap just under the tree total — must trip.
-      assert.equal(taskExceedsRunCap(ledger, parentId, tree - 1e-9), true);
+      assert.equal(overCap(tree - 1e-9), true);
       // Cap above the tree — must not.
-      assert.equal(taskExceedsRunCap(ledger, parentId, tree + 1), false);
+      assert.equal(overCap(tree + 1), false);
       // A single-node check would miss children: parent alone is under a
       // mid-tree cap that the whole tree already exceeds.
       const parentOnly = ledger.callTotals(parentId).costUsd!;
       if (parentOnly < tree) {
         const mid = (parentOnly + tree) / 2;
         assert.equal(ledger.callTotals(parentId).costUsd! > mid, false);
-        assert.equal(taskExceedsRunCap(ledger, parentId, mid), true);
+        assert.equal(overCap(mid), true);
       }
     } finally {
       ledger.close();

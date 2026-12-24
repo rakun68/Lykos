@@ -244,9 +244,10 @@ describe("P10.6 D1: nine operations, built as argument arrays", () => {
     assert.deepEqual(ghArgsFor("search_code", { query: "openLedger", limit: 200 }), [
       "search",
       "code",
-      "openLedger",
       "--limit",
       "50",
+      "--",
+      "openLedger",
     ]);
     assert.deepEqual(ghArgsFor("run_watch", { run: "12345" }), ["run", "watch", "12345", "--exit-status"]);
     assert.deepEqual(ghArgsFor("pr_checkout", { pr: "7", force: true }), ["pr", "checkout", "7", "--force"]);
@@ -274,7 +275,7 @@ describe("P10.6 D1: nine operations, built as argument arrays", () => {
   it("pr_push is the one operation that is git, not gh", async () => {
     const h = harness((inv) => (inv.args[0] === "rev-parse" ? ok("feature/x\n") : ok("Everything up-to-date")));
     try {
-      const res = await call(h, { op: "pr_push", repo: "acme/widgets" });
+      const res = await call(h, { op: "pr_push" });
       assert.equal(res.isError, false, res.text);
       const push = h.runner.calls.find((c) => c.args[0] === "push");
       assert.ok(push, "nothing was pushed");
@@ -429,12 +430,14 @@ describe("P10.6 D3: pr_* reach the gate as writes, and the summary says what bec
     assert.match(writeSummaryFor("pr_create", { repo: "acme/widgets", base: "main" }, "feature/x"), /acme\/widgets/);
     assert.match(writeSummaryFor("pr_create", { repo: "acme/widgets", base: "main" }, "feature/x"), /feature\/x/);
     assert.match(writeSummaryFor("pr_create", { repo: "acme/widgets", base: "main" }, "feature/x"), /main/);
-    assert.match(writeSummaryFor("pr_push", { repo: "acme/widgets" }, "feature/x"), /feature\/x/);
-    assert.match(writeSummaryFor("pr_push", { repo: "acme/widgets" }, "feature/x"), /visible/);
+    const push = writeSummaryFor("pr_push", {}, "feature/x", "https://github.com/acme/widgets.git");
+    assert.match(push, /feature\/x/);
+    assert.match(push, /origin \(https:\/\/github\.com\/acme\/widgets\.git\)/);
+    assert.match(push, /visible/);
     assert.match(writeSummaryFor("pr_checkout", { repo: "acme/widgets", pr: "7" }, undefined), /7/);
     // With no `repo` given, it says whose repository it is rather than making
     // a network call to find out before the human has said yes.
-    assert.match(writeSummaryFor("pr_push", {}, "feature/x"), /current checkout/);
+    assert.match(writeSummaryFor("pr_create", {}, "feature/x"), /current checkout/);
   });
 
   it("declares exactly three write operations", () => {
@@ -599,6 +602,39 @@ describe("P10.6: what github refuses locally, before spawning anything", () => {
       const res = await call(h, { op: "run_watch", run: "1" });
       assert.equal(res.isError, true);
       assert.match(res.text, /did not finish within 300s/);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it("a run still going at the limit is an answer, not a failure", async () => {
+    const h = harness(() => ({ status: "failed", code: null, timedOut: true, stdout: "build: in progress", stderr: "", truncated: false, reason: "killed" }));
+    try {
+      const res = await call(h, { op: "run_watch", run: "1" });
+      assert.equal(res.isError, false, res.text);
+      assert.match(res.text, /had not finished after 5 minutes.*run_watch again[\s\S]*build: in progress/);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it("refuses a value gh would read as a flag, and a repo for the push that never uses one", async () => {
+    const h = harness(() => ok(""));
+    try {
+      for (const params of [
+        { op: "issue_view", issue: "--web" },
+        { op: "repo_view", repo: "--json=x" },
+        { op: "run_watch", run: "-R" },
+        { op: "pr_checkout", pr: "--force" },
+      ]) {
+        const res = await call(h, params);
+        assert.equal(res.isError, true, JSON.stringify(params));
+        assert.match(res.text, /cannot start with "-"/);
+      }
+      const push = await call(h, { op: "pr_push", repo: "acme/widgets" });
+      assert.equal(push.isError, true);
+      assert.match(push.text, /takes no `repo`/);
+      assert.equal(h.runner.calls.length, 0, "nothing ran");
     } finally {
       h.dispose();
     }
