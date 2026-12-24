@@ -5,7 +5,7 @@
  * left by a holder that died goes stale under `proper-lockfile`'s own timeout.
  */
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, mkdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { lockSync } from "proper-lockfile";
 
@@ -36,6 +36,33 @@ export function writeFileAtomic(path: string, text: string): void {
     }
   } finally {
     rmSync(temporary, { force: true });
+  }
+}
+
+/**
+ * Replaces one of the person's own files whole, so a crash or a full disk part way leaves the old text and not half of
+ * the new. It is written in place, as before, where a rename would change more than the text (a hard link, a device, a
+ * file another user owns) or is refused (a folder that takes no new file, a file another program holds). A link is
+ * followed, and a file that may not be written still fails.
+ */
+export function replaceFile(path: string, text: string): void {
+  const found = statSync(path, { throwIfNoEntry: false });
+  if (found === undefined) {
+    writeFileSync(path, text, "utf8");
+    return;
+  }
+  accessSync(path, constants.W_OK);
+  const foreign = process.getuid !== undefined && found.uid !== process.getuid();
+  if (!found.isFile() || found.nlink > 1 || foreign) {
+    writeFileSync(path, text, "utf8");
+    return;
+  }
+  try {
+    writeFileAtomic(realpathSync(path), text);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY" && code !== "ENAMETOOLONG") throw err;
+    writeFileSync(path, text, "utf8");
   }
 }
 

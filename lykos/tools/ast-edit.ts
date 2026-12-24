@@ -50,8 +50,8 @@
 // after this ticket** because nothing here joined it. `ast-edit.test.ts`
 // asserts both.
 
-import { writeFile } from "node:fs/promises";
 import { Type } from "typebox";
+import { replaceFile } from "../locked-file.js";
 import {
   defineTool,
   generateDiffString,
@@ -326,7 +326,7 @@ export function buildAstEditTool(opts: AstEditOpts): ToolDefinition {
       const lines: string[] = [];
       let total = 0;
       for (const file of staged) {
-        await writeFile(file.absolutePath, file.content, "utf8");
+        replaceFile(file.absolutePath, file.content);
         total += file.replacements;
         lines.push(`${file.replacements} replacement${file.replacements === 1 ? "" : "s"} in ${file.display}`);
       }

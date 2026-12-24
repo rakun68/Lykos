@@ -10,7 +10,7 @@
 // and records every changed path in `details.paths` for `ToolResultEvent.paths`.
 
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { Type } from "typebox";
 import { defineTool, generateDiffString, type ToolDefinition } from "@lykos/coding-agent";
@@ -379,16 +379,19 @@ export function buildEditPlanTools(opts: EditPlanToolsOpts): ToolDefinition[] {
 
       // 3. Atomic all-or-nothing write: write all temp files beside targets, then rename; roll back on any failure.
       plan.used = true;
-      const tempFiles: Array<{ file: PlannedFileRecord; tmpPath: string }> = [];
+      const tempFiles: Array<{ file: PlannedFileRecord; target: string; tmpPath: string }> = [];
       const renamed: PlannedFileRecord[] = [];
       try {
         for (const file of plan.files) {
-          const tmpPath = `${file.absPath}.lykos-plan-${plan.planId}.tmp`;
+          // Beside the file itself, a link followed, with the mode the file has.
+          const target = realpathSync(file.absPath);
+          const tmpPath = `${target}.lykos-plan-${plan.planId}.tmp`;
+          tempFiles.push({ file, target, tmpPath });
           writeFileSync(tmpPath, file.newContent, "utf8");
-          tempFiles.push({ file, tmpPath });
+          chmodSync(tmpPath, statSync(target).mode & 0o777);
         }
-        for (const { file, tmpPath } of tempFiles) {
-          renameSync(tmpPath, file.absPath);
+        for (const { file, target, tmpPath } of tempFiles) {
+          renameSync(tmpPath, target);
           renamed.push(file);
         }
       } catch (err) {
