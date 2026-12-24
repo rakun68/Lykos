@@ -777,7 +777,7 @@ function resolveIdentity(
 /**
  * PR 88 finding 37: a crashed session's journaled calls, as `calls` rows and transcript `usage` lines. The session
  * row is otherwise left as it is: `ended_utc` stays null, so a resume still knows the run did not end cleanly.
- * Writes nothing when the session has no row or has ended, which is when its own ingest already wrote these calls.
+ * Writes nothing when the session has no row, or has ended with calls: its own ingest already wrote these.
  * Returns how many calls were written.
  */
 export function ingestJournalCalls(
@@ -792,7 +792,9 @@ export function ingestJournalCalls(
       .get(sessionId) as
       | { ended_utc: string | null; model: string | null; parent_session_id: string | null; agent_role: string | null }
       | undefined;
-    if (row === undefined || row.ended_utc !== null) return 0;
+    if (row === undefined) return 0;
+    // Ended by something else than its ingest (a stop, an archive), it has none.
+    if (row.ended_utc !== null && ledger.db.prepare(`SELECT 1 FROM calls WHERE session_id = ? LIMIT 1`).get(sessionId) !== undefined) return 0;
     const isLykosChild = row.parent_session_id !== null;
     const agentRole = row.agent_role ?? (isLykosChild ? "subagent" : "worker");
     const writer =
@@ -823,6 +825,27 @@ export function ingestJournalCalls(
   const written = write.immediate();
   if (written > 0) ledger.flushLiveCache(sessionId);
   return written;
+}
+
+/**
+ * What one live call costs, priced as `recordUsageCall` will price its row, so the footer and the caps count what the
+ * ledger will. Undefined when it has no verified price.
+ */
+export function usageCallCostUsd(call: DelegateUsageCall, providers: ProvidersConfig): number | undefined {
+  if (call.provider === undefined || call.model === undefined) return undefined;
+  if (resolveCallAccounting(call.provider, call.model, providers).priceBasis === "unpriced") return undefined;
+  const ttl = cacheTtlSeconds(call.cacheWrite ?? 0, call.cacheWrite1h);
+  try {
+    return priceCall({
+      provider: call.provider,
+      model: call.model,
+      tokens: { input: call.input ?? 0, output: call.output ?? 0, cacheRead: call.cacheRead ?? 0, cacheWrite: call.cacheWrite ?? 0 },
+      ts: callTs(call, new Date()),
+      ...(ttl !== undefined ? { cacheTtlSeconds: ttl } : {}),
+    }).costUsd;
+  } catch {
+    return undefined;
+  }
 }
 
 /** What `recordUsageCall` needs from the ingest around it. */

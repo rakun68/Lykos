@@ -14,6 +14,7 @@ import type { ApprovalRequest } from "../gate/approval.js";
 import type { CompactionRecord } from "../loop/self-compact.js";
 import { resolveCompactionEnd } from "../session/live-capture.js";
 import type { StandaloneSessionState } from "../session/session.js";
+import { ownRunCostUsdForDate, priorUnrecordedTodayCostUsd } from "../session/spend.js";
 import { collect } from "./collect.js";
 import { derive } from "./derive.js";
 import { liveSnapshotTodaySpend, readLiveSnapshot, readTodayWithRunning } from "../ledger/live.js";
@@ -380,58 +381,6 @@ export interface LiveSessionFacts {
  */
 export function contextFraction(percent: number | null): number | null {
   return percent === null ? null : percent / 100;
-}
-
-/** LIVE-4: this session's own direct priced spend so far (excludes subagents, which have their own live.json/ledger rows). */
-export function ownRunCostUsd(state: StandaloneSessionState): number {
-  let sum = 0;
-  for (const c of state.usage.calls) {
-    if (typeof c.costUsd === "number" && Number.isFinite(c.costUsd)) sum += c.costUsd;
-  }
-  return sum;
-}
-
-function callUtcDate(ts: string | number): string | null {
-  if (typeof ts === "number") {
-    return Number.isFinite(ts) ? new Date(ts).toISOString().slice(0, 10) : null;
-  }
-  if (ts.length >= 10 && /^\d{4}-\d{2}-\d{2}/.test(ts)) {
-    const parsed = Date.parse(ts);
-    return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : ts.slice(0, 10);
-  }
-  const parsed = Date.parse(ts);
-  return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : null;
-}
-
-/**
- * R4(b): this process's direct priced spend incurred on `todayDate` (YYYY-MM-DD, UTC).
- * Calls with a timestamp are filtered by their own UTC date so an overnight session counts only today's calls;
- * calls without a timestamp fall back to whether the session started on `todayDate`.
- */
-export function ownRunCostUsdForDate(
-  state: StandaloneSessionState,
-  todayDate: string,
-  startedUtc: string,
-): number {
-  const startedToday = startedUtc.slice(0, 10) === todayDate;
-  let sum = 0;
-  for (const c of state.usage.calls) {
-    if (typeof c.costUsd !== "number" || !Number.isFinite(c.costUsd)) continue;
-    if (c.ts !== undefined) {
-      if (callUtcDate(c.ts) === todayDate) sum += c.costUsd;
-    } else if (startedToday) {
-      sum += c.costUsd;
-    }
-  }
-  return sum;
-}
-
-/** R4(a): prior spend from this session on `todayDate` not yet reflected in `today.json`. */
-export function priorUnrecordedTodayCostUsd(state: StandaloneSessionState, todayDate: string): number {
-  const prior = state.priorUsage;
-  if (prior === undefined || prior.unrecordedTodayDate !== todayDate) return 0;
-  const usd = prior.unrecordedTodayCostUsd;
-  return typeof usd === "number" && Number.isFinite(usd) && usd > 0 ? usd : 0;
 }
 
 export function deriveHud(opts: {

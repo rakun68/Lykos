@@ -55,11 +55,11 @@ export function removeCallJournal(ledgerPath: string, sessionId: string): void {
 /**
  * Ingests every journal left by a session that is not running: one that this process holds, or that another process
  * still claims, is skipped. `own` is the session booting now, whose journal can only be from an earlier run of it.
- * Each swept journal is removed. Returns the swept session ids.
+ * Each swept journal is removed. Returns the swept session ids. `only` sweeps that one session's journal.
  */
 export function sweepCallJournals(
   ledger: Ledger,
-  opts?: { providers?: ProvidersConfig; workspace?: string; own?: string; ownTranscript?: LiveTranscriptRecorder },
+  opts?: { providers?: ProvidersConfig; workspace?: string; own?: string; ownTranscript?: LiveTranscriptRecorder; only?: string },
 ): string[] {
   if (ledger.path === ":memory:") return [];
   let names: string[];
@@ -72,6 +72,7 @@ export function sweepCallJournals(
   for (const name of names) {
     if (!name.endsWith(SUFFIX)) continue;
     const sessionId = name.slice(0, -SUFFIX.length);
+    if (opts?.only !== undefined && sessionId !== opts.only) continue;
     const own = sessionId === opts?.own;
     if (!own && claimedInThisProcess(ledger.path, sessionId)) continue;
     const release = own ? () => {} : claimSession(ledger.path, sessionId);

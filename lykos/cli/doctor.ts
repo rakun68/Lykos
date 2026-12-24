@@ -9,7 +9,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { UPSTREAM_SUBAGENTS_PACKAGE } from "../compat/pi-extensions.js";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sessionsDir } from "../ledger/live.js";
@@ -45,13 +44,6 @@ import { defaultLedgerPath, openLedgerSync, type Ledger } from "../ledger/use.js
 import { auditRegistry, defaultRegistryPath, resolveProject } from "../session/identity.js";
 import { GITIGNORE_LINES } from "../config/scaffold.js";
 import { resolveTranscriptFile, verifyTranscriptHash } from "../session/transcript.js";
-import {
-  catalogMeta,
-  engineDefaultBaseline,
-  enginePlusSubagentsBaseline,
-  SCHEMA_TOKENS_BASIS,
-} from "../ledger/tool-schema.js";
-import { workerPlusHostMeasurement } from "../tools.js";
 import { discoverPostEditCommand } from "../loop/post-edit.js";
 import { discoverGateCommand } from "../gate/verify-gate.js";
 import { listSkillFiles } from "../session/skills.js";
@@ -564,23 +556,6 @@ function checkBudget(perRun: number, perDay: number, onExceed: string): Check {
   return { status: "ok", label: `budget caps active (run $${perRun.toFixed(2)} / day $${perDay.toFixed(2)}, on_exceed=${onExceed})` };
 }
 
-function checkToolSchemaCatalog(): Check {
-  try {
-    const meta = catalogMeta();
-    const without = engineDefaultBaseline();
-    const withExt = enginePlusSubagentsBaseline();
-    const delta = withExt.tokens - without.tokens;
-    return {
-      status: "ok",
-      label:
-        `tool-schema catalog Engine ${meta.engineVersion} / ${UPSTREAM_SUBAGENTS_PACKAGE} ${meta.subagentsVersion}: ` +
-        `${without.tokens} without / ${withExt.tokens} with (+${delta}); T20 hop-0 worker ${without.tokens} / +host ${workerPlusHostMeasurement().tokens} (no SubagentWorkflow); basis ${SCHEMA_TOKENS_BASIS}`,
-    };
-  } catch (err) {
-    return { status: "fail", label: `tool-schema catalog incomplete: ${(err as Error).message}` };
-  }
-}
-
 /**
  * T8.2 acceptance: "lykos doctor repairs the registry." resolveProject()
  * already repairs root_path in place whenever the stored path and the
@@ -992,7 +967,6 @@ export function runDoctor(cwd: string, opts: RunDoctorOptions = {}): number {
     checkRetryPolicy(process.env),
     ...checkProviderMatrix(resolved.providers, process.env),
     checkPrices(),
-    checkToolSchemaCatalog(),
     checkLedgerSchema(ledgerPath),
     checkProjectRegistry(cwd),
     ...checkRegistryAudit(),

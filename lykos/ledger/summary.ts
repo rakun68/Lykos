@@ -15,7 +15,7 @@
 
 import type { Ledger } from "./ledger.js";
 import { formatShare } from "./tool-schema.js";
-import { usd4 as fmtUsd } from "./usd.js";
+import { usd4 as fmtUsd, usdSpend } from "./usd.js";
 
 export interface SessionSummaryRow {
   id: string;
@@ -39,7 +39,10 @@ export interface HopCostRow {
   provider: string;
   model: string;
   n: number;
-  cost_usd: number;
+  /** Of `n`, the calls with no price. */
+  unpriced: number;
+  /** The priced calls' sum; null when none had a price. */
+  cost_usd: number | null;
 }
 
 export interface SessionSummary {
@@ -60,7 +63,10 @@ export interface SessionSummary {
    * exactly the gap docs/03-telemetry.md §1.2's mock does NOT have (its
    * "cost" line already includes both "parent" and "delegates" sub-lines).
    */
-  totalCostUsd: number;
+  totalCostUsd: number | null;
+  /** Calls in the family, and how many of them had no price. */
+  calls: number;
+  unpricedCalls: number;
   /**
    * Summed the same way, across this session and its hop-1 children --
    * `sessions.total_avoided_usd` (which `endSession()` fills from
@@ -85,6 +91,8 @@ export interface SessionSummary {
   children: Array<{
     id: string;
     costUsd: number | null;
+    unpricedCalls: number;
+    calls: number;
     resumable: boolean;
     notResumableReason: string | null;
   }>;
@@ -125,7 +133,7 @@ export function loadSessionSummary(ledger: Ledger, sessionId: string): SessionSu
 
   const hopCosts = ledger.db
     .prepare(
-      `SELECT hop, provider, model, COUNT(*) AS n, ROUND(SUM(cost_usd), 6) AS cost_usd
+      `SELECT hop, provider, model, COUNT(*) AS n, SUM(cost_usd IS NULL) AS unpriced, ROUND(SUM(cost_usd), 6) AS cost_usd
        FROM calls WHERE session_id IN (${placeholders})
        GROUP BY hop, provider, model
        ORDER BY hop ASC, cost_usd DESC`,
@@ -145,6 +153,9 @@ export function loadSessionSummary(ledger: Ledger, sessionId: string): SessionSu
       | { measured_calls: number; avg_schema_tokens: number | null; share_of_prompt: number | null }
       | undefined;
 
+  const calls = hopCosts.reduce((sum, row) => sum + row.n, 0);
+  const unpricedCalls = hopCosts.reduce((sum, row) => sum + row.unpriced, 0);
+
   const childIds = childSessionIds(ledger, sessionId);
   const children = childIds.map((id) => {
     const row = ledger.db
@@ -154,6 +165,8 @@ export function loadSessionSummary(ledger: Ledger, sessionId: string): SessionSu
     return {
       id,
       costUsd: totals.costUsd,
+      unpricedCalls: totals.unpricedCalls,
+      calls: totals.n,
       resumable: row.resumable !== 0,
       notResumableReason: row.not_resumable_reason,
     };
@@ -168,7 +181,9 @@ export function loadSessionSummary(ledger: Ledger, sessionId: string): SessionSu
       cacheWrite: totals.cacheWrite,
     },
     hopCosts,
-    totalCostUsd: hopCosts.reduce((sum, row) => sum + row.cost_usd, 0),
+    totalCostUsd: calls > 0 && unpricedCalls === calls ? null : hopCosts.reduce((sum, row) => sum + (row.cost_usd ?? 0), 0),
+    calls,
+    unpricedCalls,
     avoidedUsd: avoidedRow.sum,
     schemaTax: {
       measuredCalls: tax?.measured_calls ?? 0,
@@ -228,7 +243,7 @@ function hopLabel(hop: number): string {
 }
 
 export function formatSessionSummary(summary: SessionSummary): string {
-  const { session, tokens, hopCosts, totalCostUsd, avoidedUsd, schemaTax, children } = summary;
+  const { session, tokens, hopCosts, avoidedUsd, schemaTax, children } = summary;
   const rule = "─".repeat(63);
   const lines: string[] = [];
 
@@ -260,7 +275,7 @@ export function formatSessionSummary(summary: SessionSummary): string {
   }
   lines.push("");
 
-  lines.push(` cost           ${fmtUsd(totalCostUsd)}`);
+  lines.push(` cost           ${usdSpend({ calls: summary.calls, unpriced: summary.unpricedCalls, spent_usd: summary.totalCostUsd })}`);
   const byHop = new Map<number, HopCostRow[]>();
   for (const row of hopCosts) {
     const list = byHop.get(row.hop) ?? [];
@@ -271,9 +286,13 @@ export function formatSessionSummary(summary: SessionSummary): string {
   hops.forEach((hop, i) => {
     const rows = byHop.get(hop) ?? [];
     const branch = i === hops.length - 1 ? "└" : "├";
-    const hopCost = rows.reduce((sum, r) => sum + r.cost_usd, 0);
+    const hopCost = usdSpend({
+      calls: rows.reduce((sum, r) => sum + r.n, 0),
+      unpriced: rows.reduce((sum, r) => sum + r.unpriced, 0),
+      spent_usd: rows.reduce((sum, r) => sum + (r.cost_usd ?? 0), 0),
+    });
     const models = rows.map((r) => `${r.provider}/${r.model}`).join(", ");
-    lines.push(`                ${branch} ${hopLabel(hop).padEnd(20)} ${fmtUsd(hopCost)}  (${models})`);
+    lines.push(`                ${branch} ${hopLabel(hop).padEnd(20)} ${hopCost}  (${models})`);
   });
   lines.push("");
 
@@ -284,7 +303,7 @@ export function formatSessionSummary(summary: SessionSummary): string {
       const resume = c.resumable ? "resumable" : "not resumable";
       lines.push(
         `                ${branch} ${c.id.slice(0, 8)}  parent=${session.id.slice(0, 8)}  ` +
-          `${fmtUsd(c.costUsd)}  ${resume}` +
+          `${usdSpend({ calls: c.calls, unpriced: c.unpricedCalls, spent_usd: c.costUsd })}  ${resume}` +
           (c.notResumableReason ? `  (${c.notResumableReason.slice(0, 48)})` : ""),
       );
     });

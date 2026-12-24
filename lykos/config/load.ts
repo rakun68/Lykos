@@ -12,6 +12,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { lykosHomeDir } from "./home.js";
 import { SHIPPED_DEFAULTS } from "./defaults.js";
+import { checkConfigLayer } from "./schema.js";
 import { readYamlObjectFile } from "./yaml-file.js";
 import { resolveSpecialistLayer, shippedSpecialistsDir } from "./specialists.js";
 import { gateRerunCommandProblem } from "../gate/rerun-failures.js";
@@ -105,15 +106,21 @@ function loadFileLayer(name: "global" | "project", path: string): ConfigLayer {
   return { name, path, present: true, value: readYamlFile(path) };
 }
 
-function num(value: string | undefined): number | undefined {
+/** The variable as a number. One that is set and is no number is refused: ignored, a cap would be off without a word. */
+function num(env: NodeJS.ProcessEnv, name: string): number | undefined {
+  const value = env[name]?.trim();
   if (value === undefined || value === "") return undefined;
   const n = Number(value);
-  return Number.isNaN(n) ? undefined : n;
+  if (!Number.isFinite(n)) throw new Error(`lykos config: ${name} must be a number; got ${JSON.stringify(env[name])}`);
+  return n;
 }
 
-function bool(value: string | undefined): boolean | undefined {
+function bool(env: NodeJS.ProcessEnv, name: string): boolean | undefined {
+  const value = env[name]?.trim().toLowerCase();
   if (value === undefined || value === "") return undefined;
-  return value === "1" || value.toLowerCase() === "true";
+  if (["1", "true", "on", "yes"].includes(value)) return true;
+  if (["0", "false", "off", "no"].includes(value)) return false;
+  throw new Error(`lykos config: ${name} must be on or off; got ${JSON.stringify(env[name])}`);
 }
 
 /**
@@ -128,15 +135,15 @@ function envLayer(env: NodeJS.ProcessEnv): ConfigLayer {
   if (modelDefault) value.models = { default: modelDefault };
 
   const budget: BudgetConfig = {};
-  const perRun = num(env.LYKOS_BUDGET_PER_RUN_USD);
+  const perRun = num(env, "LYKOS_BUDGET_PER_RUN_USD");
   if (perRun !== undefined) budget.per_run_usd = perRun;
-  const perDay = num(env.LYKOS_BUDGET_PER_DAY_USD);
+  const perDay = num(env, "LYKOS_BUDGET_PER_DAY_USD");
   if (perDay !== undefined) budget.per_day_usd = perDay;
   if (Object.keys(budget).length > 0) value.budget = budget;
 
   const telemetry: TelemetryConfig = {};
   if (env.LYKOS_LEDGER_PATH) telemetry.ledger = env.LYKOS_LEDGER_PATH;
-  const hud = bool(env.LYKOS_HUD);
+  const hud = bool(env, "LYKOS_HUD");
   if (hud !== undefined) telemetry.hud = hud;
   if (Object.keys(telemetry).length > 0) value.telemetry = telemetry;
 
@@ -146,7 +153,7 @@ function envLayer(env: NodeJS.ProcessEnv): ConfigLayer {
   if (Object.keys(ui).length > 0) value.ui = ui;
 
   const compaction: CompactionConfig = {};
-  const threshold = num(env.LYKOS_COMPACTION_THRESHOLD);
+  const threshold = num(env, "LYKOS_COMPACTION_THRESHOLD");
   if (threshold !== undefined) compaction.threshold = threshold;
   if (Object.keys(compaction).length > 0) value.compaction = compaction;
 
@@ -212,29 +219,17 @@ function mergeUi(base: ResolvedUiConfig, override: UiConfig | undefined): Resolv
     theme: override.theme ?? base.theme,
     color: override.color ?? base.color,
     glyphs: override.glyphs ?? base.glyphs,
-    show_avoided: override.show_avoided ?? base.show_avoided,
-    statusline_refresh_hint: override.statusline_refresh_hint ?? base.statusline_refresh_hint,
     hud: {
-      enabled: override.hud?.enabled ?? base.hud.enabled,
       format: override.hud?.format ?? base.hud.format,
-      delegate_line: override.hud?.delegate_line ?? base.hud.delegate_line,
-      max_lines: override.hud?.max_lines ?? base.hud.max_lines,
-      show_avoided: override.hud?.show_avoided ?? base.hud.show_avoided,
     },
     statusline: {
-      enabled: override.statusline?.enabled ?? base.statusline.enabled,
       format: override.statusline?.format ?? base.statusline.format,
       delegate_line: override.statusline?.delegate_line ?? base.statusline.delegate_line,
-      refresh_hint: override.statusline?.refresh_hint ?? base.statusline.refresh_hint,
     },
     watch: {
       panels: override.watch?.panels ?? base.watch.panels,
       refresh_hz: override.watch?.refresh_hz ?? base.watch.refresh_hz,
     },
-    footer: override.footer ?? base.footer,
-    completion_position: override.completion_position ?? base.completion_position,
-    tool_result_preview: override.tool_result_preview ?? base.tool_result_preview,
-    tool_wait_limit_seconds: override.tool_wait_limit_seconds ?? base.tool_wait_limit_seconds,
   };
 }
 
@@ -760,7 +755,7 @@ function validatePathRules(layer: ConfigLayer): void {
   if (!pr) return;
   if (typeof pr !== "object" || Array.isArray(pr)) {
     throw new Error(
-      `lykos config: path_rules must be a mapping of access (read, write) to pattern rules${layer.path ? ` in ${layer.path}` : ""}`,
+      `lykos config: path_rules must be a mapping of access (read, write) to pattern rules, and remove to a list of patterns${layer.path ? ` in ${layer.path}` : ""}`,
     );
   }
   for (const [access, rules] of Object.entries(pr)) {
@@ -774,7 +769,7 @@ function validatePathRules(layer: ConfigLayer): void {
     }
     if (access !== "read" && access !== "write") {
       throw new Error(
-        `lykos config: unknown access ${JSON.stringify(access)} in path_rules (must be "read" or "write")${layer.path ? ` in ${layer.path}` : ""}`,
+        `lykos config: unknown access ${JSON.stringify(access)} in path_rules (must be "read", "write" or "remove")${layer.path ? ` in ${layer.path}` : ""}`,
       );
     }
     if (typeof rules !== "object" || rules === null || Array.isArray(rules)) {
@@ -828,6 +823,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
     validateDelegationConfig(layer);
     validateCodemodeConfig(layer);
     validateJobsConfig(layer);
+    checkConfigLayer(layer);
     resolved = applyLayer(resolved, layer.name === "global" ? globalImageApart(layer.value) : layer.value);
   }
   const globalLayer = layers.find((l) => l.name === "global");

@@ -5,7 +5,6 @@
 // as such).
 
 import { existsSync } from "node:fs";
-import { UPSTREAM_SUBAGENTS_PACKAGE } from "../compat/pi-extensions.js";
 import {
   extensionSetLabel,
   HOP0_SCOPE,
@@ -15,26 +14,12 @@ import {
 import { openLedgerSync, type Ledger } from "../ledger/use.js";
 
 import { formatSessionSummary, loadSessionSummary, outcomeLabel } from "../ledger/summary.js";
-import {
-  catalogMeta,
-  formatShare,
-  engineDefaultBaseline,
-  enginePlusSubagentsBaseline,
-  SCHEMA_TOKENS_BASIS,
-  schemaShareOfPrompt,
-} from "../ledger/tool-schema.js";
-import {
-  omitToolsMeasurement,
-  workerPlusHostMeasurement,
-  workerSurfaceMeasurement,
-} from "../tools.js";
+import { formatShare, SCHEMA_TOKENS_BASIS, schemaShareOfPrompt } from "../ledger/tool-schema.js";
 import { EXPLORE_METRIC_VERSION } from "../loop/exploration.js";
-import { stdoutWrite } from "../io-mode.js";
-// T61: `--by task`'s table. `fmtUsd` is defined locally in this file (below)
-// and deliberately not re-imported.
+import { stderrWrite, stdoutWrite } from "../io-mode.js";
 import { pad, truncate } from "../surface/format.js";
 import { parseSinceDays } from "./since.js";
-import { usd4 as fmtUsd } from "../ledger/usd.js";
+import { SPEND_COLUMNS, usd4 as fmtUsd, usdSpend, type Spend } from "../ledger/usd.js";
 
 export interface CostOptions {
   since?: string;
@@ -50,7 +35,6 @@ interface SessionRow {
   ended_utc: string | null;
   outcome: string | null;
   outcome_source: string | null;
-  total_cost_usd: number | null;
 }
 
 interface OverallRow {
@@ -59,7 +43,6 @@ interface OverallRow {
   fails: number;
   abandoned: number;
   unresolved: number;
-  spent_usd: number | null;
 }
 
 interface SchemaLedgerRow {
@@ -70,37 +53,16 @@ interface SchemaLedgerRow {
   sum_prompt: number | null;
 }
 
-function writeCatalogBaselines(): void {
-  const meta = catalogMeta();
-  const without = engineDefaultBaseline();
-  const withExt = enginePlusSubagentsBaseline();
-  const delta = withExt.tokens - without.tokens;
-  stdoutWrite("\ntool-schema tax (catalog, not billed)\n");
-  stdoutWrite(
-    `  Engine ${meta.engineVersion} / ${UPSTREAM_SUBAGENTS_PACKAGE} ${meta.subagentsVersion}  basis ${SCHEMA_TOKENS_BASIS}\n`,
-  );
-  stdoutWrite(
-    `  without ${UPSTREAM_SUBAGENTS_PACKAGE}  ${without.tokens} tokens  (${without.count} tools)\n`,
-  );
-  stdoutWrite(
-    `  with ${UPSTREAM_SUBAGENTS_PACKAGE}     ${withExt.tokens} tokens  (${withExt.count} tools)\n`,
-  );
-  stdoutWrite(`  delta                 ${delta} tokens\n`);
-  stdoutWrite(
-    "  Agent/SubagentWorkflow descriptions are a lower bound (representative roster; isolation/schedule omitted).\n",
-  );
-  const omit = omitToolsMeasurement();
-  const worker = workerSurfaceMeasurement();
-  const host = workerPlusHostMeasurement();
-  stdoutWrite(
-    `  T20 hop-0 worker      ${worker.tokens} tokens  (${worker.count} tools: read,bash,edit,write)\n`,
-  );
-  stdoutWrite(
-    `  T20 before (omit)     ${omit.tokens} tokens  (${omit.count} tools: read,grep,find,ls)\n`,
-  );
-  stdoutWrite(
-    `  T20 + subagent host   ${host.tokens} tokens  (${host.count} tools, no SubagentWorkflow)\n`,
-  );
+/** What the calls of these sessions cost. Every figure of this command is read from `calls`, so its lines add up. */
+function sessionsSpend(ledger: Ledger, sessionsWhere = "1", params: unknown[] = []): Spend {
+  return ledger.db
+    .prepare(`SELECT ${SPEND_COLUMNS} FROM calls WHERE session_id IN (SELECT id FROM sessions WHERE ${sessionsWhere})`)
+    .get(...params) as Spend;
+}
+
+/** `cost/success`, for a table row. */
+function perSuccessText(spend: Spend, successes: number | null): string {
+  return successes ? usdSpend(spend, successes) : "n/a";
 }
 
 function writeLedgerSchemaTax(ledger: Ledger): void {
@@ -117,6 +79,7 @@ function writeLedgerSchemaTax(ledger: Ledger): void {
     )
     .get() as SchemaLedgerRow;
 
+  stdoutWrite(`\ntool-schema tax (measured per call, basis ${SCHEMA_TOKENS_BASIS}, not billed)\n`);
   const calls = row.calls ?? 0;
   const measured = row.measured ?? 0;
   const unmeasured = calls - measured;
@@ -231,10 +194,8 @@ function writeExtensionSchemaTax(ledger: Ledger, sessionId: string | undefined):
   }
 }
 
-interface PriceBasisRow {
+interface PriceBasisRow extends Spend {
   price_basis: string | null;
-  calls: number;
-  spent_usd: number | null;
 }
 
 /**
@@ -250,7 +211,7 @@ interface PriceBasisRow {
 function writePriceBasisBreakdown(ledger: Ledger, whereSql = "", params: unknown[] = []): void {
   const rows = ledger.db
     .prepare(
-      `SELECT price_basis, COUNT(*) AS calls, SUM(cost_usd) AS spent_usd
+      `SELECT price_basis, ${SPEND_COLUMNS}
        FROM calls ${whereSql}
        GROUP BY price_basis
        ORDER BY spent_usd IS NULL, spent_usd DESC`,
@@ -264,7 +225,7 @@ function writePriceBasisBreakdown(ledger: Ledger, whereSql = "", params: unknown
     const basis = row.price_basis ?? "(pre-T25, unrecorded)";
     if (basis === "unpriced") excluded += row.calls;
     stdoutWrite(
-      `  ${basis.padEnd(22)} ${String(row.calls).padStart(4)} calls   ${fmtUsd(row.spent_usd)}` +
+      `  ${basis.padEnd(22)} ${String(row.calls).padStart(4)} calls   ${usdSpend(row)}` +
         (row.spent_usd === null ? "  (no dollar figure — never invented)" : "") +
         "\n",
     );
@@ -297,7 +258,7 @@ interface WindowRow {
   successes: number;
   fails: number;
   abandoned: number;
-  spent_usd: number | null;
+  spend: Spend;
   escalations: number | null;
   interventions: number | null;
   tool_calls: number | null;
@@ -315,15 +276,16 @@ interface WindowRow {
   edit_retry_count: number | null;
 }
 
+const IN_WINDOW = "started_utc >= ? AND started_utc < ?";
+
 function windowStats(ledger: Ledger, fromIso: string, toIso: string): WindowRow {
-  return ledger.db
+  const row = ledger.db
     .prepare(
       `SELECT
          COUNT(*)                     AS sessions,
          SUM(outcome = 'success')     AS successes,
          SUM(outcome = 'fail')        AS fails,
          SUM(outcome = 'abandoned')   AS abandoned,
-         SUM(total_cost_usd)          AS spent_usd,
          SUM(escalations)             AS escalations,
          SUM(human_interventions)     AS interventions,
          SUM(tool_calls)              AS tool_calls,
@@ -341,12 +303,14 @@ function windowStats(ledger: Ledger, fromIso: string, toIso: string): WindowRow 
          SUM(edit_retry_count)        AS edit_retry_count
        FROM sessions WHERE started_utc >= ? AND started_utc < ?`,
     )
-    .get(fromIso, toIso) as WindowRow;
+    .get(fromIso, toIso) as Omit<WindowRow, "spend">;
+  return { ...row, spend: sessionsSpend(ledger, IN_WINDOW, [fromIso, toIso]) };
 }
 
+/** Null too when a call had no price: a comparison of partial sums would say nothing. */
 function costPerSuccess(row: WindowRow): number | null {
-  if (!row.successes) return null;
-  return (row.spent_usd ?? 0) / row.successes;
+  if (!row.successes || row.spend.unpriced > 0) return null;
+  return (row.spend.spent_usd ?? 0) / row.successes;
 }
 
 /**
@@ -440,7 +404,7 @@ function writeLatencyAndCacheHitRatio(ledger: Ledger, fromIso: string, toIso: st
  */
 function runByTaskReport(ledger: Ledger, by: string): number {
   if (by !== "task") {
-    stdoutWrite(`lykos cost --by: only "task" is supported today, got "${by}"\n`);
+    stderrWrite(`lykos cost --by: only "task" is supported today, got "${by}"\n`);
     return 1;
   }
   const rows = ledger.db
@@ -450,8 +414,7 @@ function runByTaskReport(ledger: Ledger, by: string): number {
               COALESCE(SUM(s.outcome = 'success'), 0) AS successes,
               COALESCE(SUM(s.outcome = 'fail'), 0) AS failures,
               COALESCE(SUM(s.outcome = 'abandoned'), 0) AS abandoned,
-              COALESCE(SUM(s.outcome IS NULL), 0) AS unresolved,
-              SUM(s.total_cost_usd) AS spent_usd
+              COALESCE(SUM(s.outcome IS NULL), 0) AS unresolved
          FROM tasks t
          LEFT JOIN sessions s ON s.task_id = t.id
         GROUP BY t.id
@@ -466,7 +429,6 @@ function runByTaskReport(ledger: Ledger, by: string): number {
     failures: number;
     abandoned: number;
     unresolved: number;
-    spent_usd: number | null;
   }>;
 
   if (rows.length === 0) {
@@ -480,28 +442,28 @@ function runByTaskReport(ledger: Ledger, by: string): number {
   for (const row of rows) {
     stdoutWrite(
       `${pad(row.id.slice(0, 8), 10)} ${pad(row.state ?? "—", 10)} ${pad(String(row.sessions), 9)} ` +
-        `${pad(fmtUsd(row.spent_usd), 10)} ` +
+        `${pad(usdSpend(sessionsSpend(ledger, "task_id = ?", [row.id])), 10)} ` +
         `${pad(`${row.successes}/${row.failures}/${row.abandoned}/${row.unresolved}`, 14)} ${truncate(row.brief, 50)}\n`,
     );
   }
 
   const multi = rows.filter((r) => r.sessions > 1);
-  const spentOnMulti = multi.reduce((acc, r) => acc + (r.spent_usd ?? 0), 0);
+  const spentOnMulti = sessionsSpend(ledger, "task_id IN (SELECT task_id FROM sessions GROUP BY task_id HAVING COUNT(*) > 1)");
   stdoutWrite(
     `\n${rows.length} task(s); ${multi.length} span more than one session` +
-      (multi.length > 0 ? ` (${fmtUsd(spentOnMulti)} of the total)` : "") +
+      (multi.length > 0 ? ` (${usdSpend(spentOnMulti)} of the total)` : "") +
       ".\n",
   );
   // A naive per-SESSION figure counts each attempt as its own task, which is
   // exactly the flattery T61 exists to prevent. Both are printed so the
   // difference is visible rather than argued about.
   const successes = rows.reduce((acc, r) => acc + r.successes, 0);
-  const spent = rows.reduce((acc, r) => acc + (r.spent_usd ?? 0), 0);
+  const spent = sessionsSpend(ledger, "task_id IS NOT NULL");
   const tasksWithSuccess = rows.filter((r) => r.successes > 0).length;
   stdoutWrite(
     successes === 0
       ? "no verified successes yet, so cost per successful task is undefined — the honest answer, not a zero.\n"
-      : `cost per successful TASK ${fmtUsd(spent / tasksWithSuccess)} vs a naive per-SESSION figure of ${fmtUsd(spent / successes)}.\n`,
+      : `cost per successful TASK ${usdSpend(spent, tasksWithSuccess)} vs a naive per-SESSION figure of ${usdSpend(spent, successes)}.\n`,
   );
   return 0;
 }
@@ -510,7 +472,7 @@ function runByTaskReport(ledger: Ledger, by: string): number {
 function runSinceReport(ledger: Ledger, since: string): number {
   const days = parseSinceDays(since);
   if (days === null) {
-    stdoutWrite(`lykos cost --since: expected "<N>d" (e.g. "7d"), got "${since}"\n`);
+    stderrWrite(`lykos cost --since: expected "<N>d" (e.g. "7d"), got "${since}"\n`);
     return 1;
   }
 
@@ -529,9 +491,9 @@ function runSinceReport(ledger: Ledger, since: string): number {
 
   const curPerSuccess = costPerSuccess(current);
   const prevPerSuccess = costPerSuccess(previous);
-  if (curPerSuccess !== null) {
-    let line = ` cost per successful task     ${fmtUsd(curPerSuccess)}`;
-    if (prevPerSuccess !== null && prevPerSuccess > 0) {
+  if (current.successes) {
+    let line = ` cost per successful task     ${usdSpend(current.spend, current.successes)}`;
+    if (curPerSuccess !== null && prevPerSuccess !== null && prevPerSuccess > 0) {
       const pct = ((curPerSuccess - prevPerSuccess) / prevPerSuccess) * 100;
       const arrow = pct <= 0 ? "▼" : "▲";
       line += `     (prev ${days}d: ${fmtUsd(prevPerSuccess)})  ${arrow} ${Math.abs(pct).toFixed(0)}%`;
@@ -606,7 +568,7 @@ function runSinceReport(ledger: Ledger, since: string): number {
     }
   }
 
-  stdoutWrite(` total spent                  ${fmtUsd(current.spent_usd)}\n`);
+  stdoutWrite(` total spent                  ${usdSpend(current.spend)}\n`);
 
   const avoidedRow = ledger.db
     .prepare(
@@ -623,7 +585,7 @@ function runSinceReport(ledger: Ledger, since: string): number {
          WHERE s.started_utc >= ? AND s.started_utc < ? AND c.avoided_usd < 0`,
       )
       .get(cutoff, nowIso) as { n: number; sum: number | null };
-    stdoutWrite(` cost inversions              ${inversions.n}          (${fmtUsd(inversions.sum)})\n`);
+    stdoutWrite(` cost inversions              ${inversions.n}          (${fmtUsd(inversions.sum ?? 0)})\n`);
   } else {
     stdoutWrite(
       " total avoided                not yet computed — no session in this window has a completed call (T6.1)\n",
@@ -658,7 +620,7 @@ function runSinceReport(ledger: Ledger, since: string): number {
   stdoutWrite(` escalations                  ${current.escalations ?? 0}\n`);
   stdoutWrite(` interventions                ${current.interventions ?? 0}\n`);
 
-  writePriceBasisBreakdown(ledger, "WHERE ts_utc >= ? AND ts_utc < ?", [cutoff, nowIso]);
+  writePriceBasisBreakdown(ledger, `WHERE session_id IN (SELECT id FROM sessions WHERE ${IN_WINDOW})`, [cutoff, nowIso]);
 
   return 0;
 }
@@ -684,8 +646,7 @@ function runExtensionsCompareReport(ledger: Ledger): number {
          extension_set                AS extension_set,
          MIN(extensions)               AS extensions_json,
          COUNT(*)                      AS sessions,
-         SUM(outcome = 'success')      AS successes,
-         SUM(total_cost_usd)           AS spent_usd
+         SUM(outcome = 'success')      AS successes
        FROM sessions
        GROUP BY extension_set
        ORDER BY sessions DESC`,
@@ -695,7 +656,6 @@ function runExtensionsCompareReport(ledger: Ledger): number {
     extensions_json: string | null;
     sessions: number;
     successes: number | null;
-    spent_usd: number | null;
   }>;
 
   if (rows.length === 0) {
@@ -706,11 +666,11 @@ function runExtensionsCompareReport(ledger: Ledger): number {
   for (const row of rows) {
     const key = row.extension_set ?? "(unrecorded, pre-T29)";
     const label = row.extension_set === null ? "" : `   ${labelFromStoredExtensions(row.extensions_json)}`;
-    const perSuccess = row.successes ? (row.spent_usd ?? 0) / row.successes : null;
+    const perSuccess = perSuccessText(sessionsSpend(ledger, "extension_set IS ?", [row.extension_set]), row.successes);
     stdoutWrite(
       ` ${key.padEnd(20)} ${String(row.sessions).padStart(3)} sessions   ` +
         `${String(row.successes ?? 0).padStart(3)} success   ` +
-        `cost/success ${perSuccess !== null ? fmtUsd(perSuccess) : "n/a"}${label}\n`,
+        `cost/success ${perSuccess}${label}\n`,
     );
   }
   return 0;
@@ -734,8 +694,7 @@ function runShapeCompareReport(ledger: Ledger): number {
       `SELECT
          execution_shape               AS execution_shape,
          COUNT(*)                      AS sessions,
-         SUM(outcome = 'success')      AS successes,
-         SUM(total_cost_usd)           AS spent_usd
+         SUM(outcome = 'success')      AS successes
        FROM sessions
        GROUP BY execution_shape
        ORDER BY sessions DESC`,
@@ -744,7 +703,6 @@ function runShapeCompareReport(ledger: Ledger): number {
     execution_shape: string | null;
     sessions: number;
     successes: number | null;
-    spent_usd: number | null;
   }>;
 
   if (rows.length === 0) {
@@ -754,11 +712,11 @@ function runShapeCompareReport(ledger: Ledger): number {
 
   for (const row of rows) {
     const key = row.execution_shape ?? "(unrecorded, pre-T31)";
-    const perSuccess = row.successes ? (row.spent_usd ?? 0) / row.successes : null;
+    const perSuccess = perSuccessText(sessionsSpend(ledger, "execution_shape IS ?", [row.execution_shape]), row.successes);
     stdoutWrite(
       ` ${key.padEnd(20)} ${String(row.sessions).padStart(3)} sessions   ` +
         `${String(row.successes ?? 0).padStart(3)} success   ` +
-        `cost/success ${perSuccess !== null ? fmtUsd(perSuccess) : "n/a"}\n`,
+        `cost/success ${perSuccess}\n`,
     );
   }
   return 0;
@@ -771,7 +729,7 @@ function runCompareReport(ledger: Ledger, flag: string): number {
 
   const column = FLAG_COLUMNS[flag];
   if (!column) {
-    stdoutWrite(
+    stderrWrite(
       `lykos cost --compare: unknown flag "${flag}". Valid: retrieval, proactive_compaction, routing, draft_verify, delegation, cache_stable_head, trimmed_tool_surface, prompt_diet, output_diet, extensions, shape.\n`,
     );
     return 1;
@@ -785,15 +743,15 @@ function runCompareReport(ledger: Ledger, flag: string): number {
   for (const on of [1, 0]) {
     const row = ledger.db
       .prepare(
-        `SELECT COUNT(*) AS sessions, SUM(outcome = 'success') AS successes, SUM(total_cost_usd) AS spent_usd
+        `SELECT COUNT(*) AS sessions, SUM(outcome = 'success') AS successes
          FROM sessions WHERE ${column} = ?`,
       )
-      .get(on) as { sessions: number; successes: number | null; spent_usd: number | null };
-    const perSuccess = row.successes ? (row.spent_usd ?? 0) / row.successes : null;
+      .get(on) as { sessions: number; successes: number | null };
+    const perSuccess = perSuccessText(sessionsSpend(ledger, `${column} = ?`, [on]), row.successes);
     stdoutWrite(
       ` ${flag} ${on ? "ON " : "OFF"}   ${String(row.sessions).padStart(3)} sessions   ` +
         `${String(row.successes ?? 0).padStart(3)} success   ` +
-        `cost/success ${perSuccess !== null ? fmtUsd(perSuccess) : "n/a"}\n`,
+        `cost/success ${perSuccess}\n`,
     );
   }
   return 0;
@@ -843,18 +801,18 @@ export function writeScriptStatsByModel(ledger: Ledger, fromIso?: string): void 
 }
 
 export function runStats(ledgerPath: string, opts: { since?: string } = {}): number {
+  const days = opts.since !== undefined ? parseSinceDays(opts.since) : undefined;
+  if (days === null) {
+    stderrWrite(`lykos stats --since: expected "<N>d" (e.g. "7d"), got "${opts.since}"\n`);
+    return 1;
+  }
   if (!existsSync(ledgerPath)) {
     stdoutWrite(`no ledger at ${ledgerPath} yet — nothing has been recorded.\n`);
     return 0;
   }
   const ledger = openLedgerSync(ledgerPath);
   try {
-    const days = opts.since !== undefined ? parseSinceDays(opts.since) : undefined;
-    if (opts.since !== undefined && days === null) {
-      stdoutWrite(`lykos stats: expected "<N>d" (e.g. "7d"), got "${opts.since}"\n`);
-      return 1;
-    }
-    const fromIso = days !== undefined && days !== null ? new Date(Date.now() - days * 86_400_000).toISOString() : undefined;
+    const fromIso = days !== undefined ? new Date(Date.now() - days * 86_400_000).toISOString() : undefined;
     const rows = ledger.db
       .prepare(
         `SELECT
@@ -889,13 +847,15 @@ export function runStats(ledgerPath: string, opts: { since?: string } = {}): num
 }
 
 export function runCost(ledgerPath: string, opts: CostOptions = {}): number {
-  const hasLedger = existsSync(ledgerPath);
-
-  if (!hasLedger) {
+  if (!existsSync(ledgerPath)) {
+    // A mistyped flag is refused with or without a ledger.
+    if (opts.since !== undefined && parseSinceDays(opts.since) === null) {
+      stderrWrite(`lykos cost --since: expected "<N>d" (e.g. "7d"), got "${opts.since}"\n`);
+      return 1;
+    }
     stdoutWrite(
-      `no ledger at ${ledgerPath} yet — run a task through the delegate first.\n`,
+      `no ledger at ${ledgerPath} yet — run a task first.\n`,
     );
-    writeCatalogBaselines();
     return 0;
   }
 
@@ -922,8 +882,7 @@ export function runCost(ledgerPath: string, opts: CostOptions = {}): number {
            SUM(outcome = 'success')         AS successes,
            SUM(outcome = 'fail')            AS fails,
            SUM(outcome = 'abandoned')       AS abandoned,
-           SUM(outcome IS NULL)             AS unresolved,
-           SUM(total_cost_usd)              AS spent_usd
+           SUM(outcome IS NULL)             AS unresolved
          FROM sessions`,
       )
       .get() as OverallRow;
@@ -932,7 +891,6 @@ export function runCost(ledgerPath: string, opts: CostOptions = {}): number {
     stdoutWrite("─".repeat(48) + "\n");
     if (overall.sessions === 0) {
       stdoutWrite("no sessions recorded yet.\n");
-      writeCatalogBaselines();
       writeLedgerSchemaTax(ledger);
       writeExtensionSchemaTax(ledger, currentId?.id);
       return 0;
@@ -942,16 +900,17 @@ export function runCost(ledgerPath: string, opts: CostOptions = {}): number {
         `${overall.fails ?? 0} fail, ${overall.abandoned ?? 0} abandoned, ` +
         `${overall.unresolved ?? 0} unresolved)\n`,
     );
-    stdoutWrite(`spent      ${fmtUsd(overall.spent_usd)}\n`);
+    const spend = sessionsSpend(ledger);
+    stdoutWrite(`spent      ${usdSpend(spend)}\n`);
     if ((overall.successes ?? 0) > 0) {
       stdoutWrite(
-        `per success ${fmtUsd((overall.spent_usd ?? 0) / (overall.successes as number))}\n`,
+        `per success ${usdSpend(spend, overall.successes)}\n`,
       );
     }
 
     const recent = ledger.db
       .prepare(
-        `SELECT id, brief, started_utc, ended_utc, outcome, outcome_source, total_cost_usd
+        `SELECT id, brief, started_utc, ended_utc, outcome, outcome_source
          FROM sessions ORDER BY started_utc DESC LIMIT 10`,
       )
       .all() as SessionRow[];
@@ -961,11 +920,10 @@ export function runCost(ledgerPath: string, opts: CostOptions = {}): number {
       const outcome = outcomeLabel(row.outcome, row.outcome_source, row.ended_utc);
       const brief = row.brief ?? "(no brief)";
       stdoutWrite(
-        `  ${row.started_utc}  ${fmtUsd(row.total_cost_usd)}  ${outcome.padEnd(28)}  ${brief}\n`,
+        `  ${row.started_utc}  ${usdSpend(sessionsSpend(ledger, "id = ?", [row.id]))}  ${outcome.padEnd(28)}  ${brief}\n`,
       );
     }
 
-    writeCatalogBaselines();
     writeLedgerSchemaTax(ledger);
     writeExtensionSchemaTax(ledger, currentId?.id);
     writePriceBasisBreakdown(ledger);

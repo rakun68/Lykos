@@ -25,9 +25,9 @@ function realLedger(): { ledger: Ledger; ledgerPath: string; dir: string } {
 function session(ledger: Ledger, id: string, taskId: string, cost: number, startedUtc: string): void {
   ledger.startSession({ id, brief: id, taskId, projectId: "proj", startedUtc });
   ledger.endSession({ id, endedUtc: startedUtc });
-  // `total_cost_usd` is summed from `calls` at ingest; these tests are about
-  // task identity, not pricing, so the figure is set directly rather than
-  // fabricating priced calls to produce it.
+  // These tests are about task identity, not pricing: the call and the session carry the figure as given.
+  ledger.recordCall({ sessionId: id, hop: 0, agent: "worker", provider: "deepseek", model: "deepseek-v4-flash", tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, ts: new Date(startedUtc) });
+  ledger.db.prepare(`UPDATE calls SET cost_usd = ? WHERE session_id = ?`).run(cost, id);
   ledger.db.prepare(`UPDATE sessions SET total_cost_usd = ? WHERE id = ?`).run(cost, id);
 }
 

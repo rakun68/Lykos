@@ -2,7 +2,9 @@
 // the file layer, because a layer only overrides what it actually sets;
 // `resolveConfig()` (load.ts) is what guarantees the final object is complete.
 
-export type OnExceed = "stop" | "downgrade" | "prompt";
+/** What a reached spend cap does: refuse the call, or say so and let it go on. */
+export const ON_EXCEED_VALUES = ["stop", "warn"] as const;
+export type OnExceed = (typeof ON_EXCEED_VALUES)[number];
 
 export type { ExtensionDecl } from "./extensions.js";
 import type { ExtensionDecl } from "./extensions.js";
@@ -467,18 +469,12 @@ export interface MemoryConfig {
  * watch panels, and user themes; earlier fields (theme/color/glyphs) were T4.5.
  */
 export interface UiHudConfig {
-  enabled?: boolean;
   format?: string;
-  delegate_line?: boolean;
-  max_lines?: number;
-  show_avoided?: boolean;
 }
 
 export interface UiStatuslineConfig {
-  enabled?: boolean;
   format?: string;
   delegate_line?: boolean;
-  refresh_hint?: number;
 }
 
 export interface UiWatchConfig {
@@ -490,64 +486,18 @@ export interface UiConfig {
   theme?: string; // shipped palette name | user theme | path | "auto"
   color?: "auto" | "always" | "never" | "16" | "256" | "truecolor";
   glyphs?: "unicode" | "ascii" | "nerdfont";
-  /** Live avoided invites gaming your own metric (§10) — off by default on S1/S2. */
-  show_avoided?: boolean;
-  /** @deprecated prefer statusline.refresh_hint; kept for existing configs. */
-  statusline_refresh_hint?: number;
   hud?: UiHudConfig;
   statusline?: UiStatuslineConfig;
   watch?: UiWatchConfig;
-  /** T42.4: the full-screen surface's always-on ledger footer. Default on (07-ui-and-hud.md §9 acceptance item 6); off shrinks the viewport rather than leaving a blank row. */
-  footer?: boolean;
-  /**
-   * Where the tab-completion popup sits relative to the composer.
-   *
-   * `above` (the default) puts it between the transcript and the input box,
-   * which is where a shell and an editor put it — the eye
-   * is already on the line being typed. `below` puts it under the composer,
-   * above the ledger footer. Either way it is a layout region whose rows
-   * come out of the viewport, never something composited over the
-   * transcript (2026-09-02 round two, item 4).
-   */
-  completion_position?: "above" | "below";
-  /**
-   * Whether a tool result's raw JSON preview is printed under the tool's
-   * own rendered block. **Default false since 2026-09-02 (round twelve,
-   * item 1):** "I dont think users gonna need that line."
-   *
-   * It was unconditional, and for an `edit` it duplicated — as one
-   * unwrapped wall of escaped JSON carrying both a `diff` and a `patch`
-   * field — exactly the change the diff block directly above it had
-   * already drawn properly. The information stays reachable two ways:
-   * `/verbose` turns it on for the rest of the session, and this key turns
-   * it on permanently.
-   */
-  tool_result_preview?: boolean;
-  /**
-   * How long a single tool call is expected to take, in seconds, before
-   * the waiting line under it starts saying it has gone on too long
-   * (2026-09-02 round twelve, item 2). Default 300 (five minutes).
-   *
-   * A REPORTING limit, not a kill switch. 0 shows elapsed time with no limit
-   * named at all. Read by nothing since P5 #55 removed the old TUI, whose
-   * waiting line used it; lykos-tui does not read it yet.
-   */
-  tool_wait_limit_seconds?: number;
 }
 
 export interface ResolvedUiConfig {
   theme: string;
   color: "auto" | "always" | "never" | "16" | "256" | "truecolor";
   glyphs: "unicode" | "ascii" | "nerdfont";
-  show_avoided: boolean;
-  statusline_refresh_hint: number;
   hud: Required<UiHudConfig>;
   statusline: Required<UiStatuslineConfig>;
   watch: { panels: string[]; refresh_hz: number };
-  footer: boolean;
-  completion_position: "above" | "below";
-  tool_result_preview: boolean;
-  tool_wait_limit_seconds: number;
 }
 
 /** Shape of a config.yaml file on disk — every layer is a partial of this. */

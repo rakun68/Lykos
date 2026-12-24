@@ -85,6 +85,8 @@ export const PLAN_STAY = "no — keep planning";
 
 import { defaultLedgerPath, openLedger, type Ledger } from "../ledger/use.js";
 import { utcDayBounds } from "../ledger/live.js";
+import { spendOf, usdSpend } from "../ledger/usd.js";
+import { liveSpend } from "./spend.js";
 
 // 2026-09-07 (UI feedback item 2): auto-naming reuses the browser's own
 // derivation rather than growing a second one. Two rules that disagree about
@@ -707,10 +709,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
 
   function sessionInfo(): string {
     const g = state.usage;
-    // Same costUsd source deriveHud() sums for the footer's running total
-    // (surface/s0.ts's runFromSessionState) — /session is not a second cost path.
-    const costUsd = g.calls.reduce((s, c) => s + (c.costUsd ?? 0), 0);
-    return `session ${session.sessionId}\nmodel  ${modelSpec}\nturns  ${state.turns}  interventions ${state.humanInterventions}\ntokens ↑ ${g.input}  ⚡ ${g.cacheRead}  ✎ ${g.cacheWrite}  ↓ ${g.output}\ncost   ${fmtUsd(costUsd)}`;
+    return `session ${session.sessionId}\nmodel  ${modelSpec}\nturns  ${state.turns}  interventions ${state.humanInterventions}\ntokens ↑ ${g.input}  ⚡ ${g.cacheRead}  ✎ ${g.cacheWrite}  ↓ ${g.output}\ncost   ${usdSpend(spendOf(g.calls))}`;
   }
 
   /**
@@ -780,16 +779,12 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
    */
   function usageReport(): string {
     const u = state.usage;
-    const costUsd = u.calls.reduce((sum, c) => sum + (c.costUsd ?? 0), 0);
     const billedIn = u.input + u.cacheRead + u.cacheWrite;
     const hit = billedIn > 0 ? u.cacheRead / billedIn : 0;
-    const byModel = new Map<string, { calls: number; costUsd: number }>();
+    const byModel = new Map<string, typeof u.calls>();
     for (const call of u.calls) {
       const key = `${call.provider ?? "unknown"}/${call.model ?? "unknown"}`;
-      const row = byModel.get(key) ?? { calls: 0, costUsd: 0 };
-      row.calls += 1;
-      row.costUsd += call.costUsd ?? 0;
-      byModel.set(key, row);
+      byModel.set(key, [...(byModel.get(key) ?? []), call]);
     }
     const lines = [
       `usage — ${state.turns} turn${state.turns === 1 ? "" : "s"}, ${u.calls.length} call${u.calls.length === 1 ? "" : "s"}`,
@@ -798,9 +793,9 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
       `  cache write   ${u.cacheWrite}`,
       `  output        ${u.output}`,
       `  reasoning     ${u.reasoning}`,
-      `  spent         ${fmtUsd(costUsd)}`,
+      `  spent         ${usdSpend(spendOf(u.calls))}`,
     ];
-    for (const [key, row] of byModel) lines.push(`  ${key}  ${row.calls} call${row.calls === 1 ? "" : "s"}  ${fmtUsd(row.costUsd)}`);
+    for (const [key, calls] of byModel) lines.push(`  ${key}  ${calls.length} call${calls.length === 1 ? "" : "s"}  ${usdSpend(spendOf(calls))}`);
     if (u.calls.length === 0) lines.push("  (no calls yet — nothing has been sent to the model)");
     return lines.join("\n");
   }
@@ -1499,14 +1494,14 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     const text = [shellNotice, notices ? `<system-reminder>\n${notices}\n</system-reminder>` : undefined, rawText].filter((p) => p !== undefined).join("\n\n");
     // The live session's calls are ingested at close, so the ledger's day total does not hold them yet: they are
     // added here, and the estimate prices the model in use now, not the one the session booted with.
-    const sessionSpentUsd = state.usage.calls.reduce((sum, c) => sum + (c.costUsd ?? 0), 0);
     const verdict = checkStandaloneBudget({
       prompt: text,
       ledgerPath,
       config,
       modelSpec: opts.currentModel?.() ?? modelSpec,
-      sessionSpentUsd,
+      live: { sessionId: session.sessionId, spend: liveSpend(state) },
     });
+    if (!verdict.tripped && verdict.warning !== undefined) chromeError(`lykos: warning: ${verdict.warning}`);
     if (verdict.tripped) {
       chromeError(`lykos: blocked — ${verdict.reason}`);
       if (shellNotice !== undefined) opts.shellNotes?.restore(shellNotice);

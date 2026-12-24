@@ -10,14 +10,13 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { loadConfig, projectConfigPath } from "../config/load.js";
 import { setSectionScalarInConfig } from "../config/yaml-file.js";
 import { defaultLedgerPath } from "../ledger/ledger.js";
-import { readTodayRollup } from "../ledger/live.js";
+import { readTodayWithRunning } from "../ledger/live.js";
 import { stdoutWrite } from "../io-mode.js";
-import type { BudgetConfig, OnExceed } from "../config/types.js";
+import { ON_EXCEED_VALUES, type BudgetConfig, type OnExceed } from "../config/types.js";
 
 const BUDGET_KEYS = ["per_run_usd", "per_day_usd", "on_exceed", "max_concurrent_delegates"] as const;
 export type BudgetKey = (typeof BUDGET_KEYS)[number];
 
-const ON_EXCEED_VALUES: OnExceed[] = ["stop", "downgrade", "prompt"];
 
 export function isBudgetKey(key: string): key is BudgetKey {
   return (BUDGET_KEYS as readonly string[]).includes(key);
@@ -31,7 +30,7 @@ export type ParsedBudgetValue =
  * Validates and coerces a raw CLI string into the right type for `key`,
  * refusing anything `guardToolCall` (ledger/budget.ts) would silently
  * misinterpret: a negative cap, a non-integer concurrency limit, or an
- * `on_exceed` value outside the three documented ones. Zero IS valid for
+ * `on_exceed` value outside the two documented ones. Zero IS valid for
  * the two USD caps — that's exactly what T7's own kill-switch acceptance
  * script sets to force an immediate trip, a real, intentional use.
  */
@@ -44,7 +43,7 @@ export function parseBudgetValue(key: BudgetKey, raw: string): ParsedBudgetValue
   }
 
   const n = Number(raw);
-  if (!Number.isFinite(n)) {
+  if (raw.trim() === "" || !Number.isFinite(n)) {
     return { ok: false, error: `"${raw}" is not a number` };
   }
   if (n < 0) {
@@ -77,7 +76,7 @@ export function runBudgetShow(cwd: string): number {
   const budget = resolved.budget;
   const ledgerPath =
     resolved.telemetry.ledger === ".lykos/ledger.db" ? defaultLedgerPath(cwd) : resolved.telemetry.ledger;
-  const rollup = readTodayRollup(ledgerPath);
+  const rollup = readTodayWithRunning(ledgerPath);
 
   stdoutWrite("lykos budget\n");
   stdoutWrite("─".repeat(40) + "\n");

@@ -44,10 +44,10 @@ describe("loadSessionSummary / formatSessionSummary", () => {
     assert.match(text, /output\s+25/);
     assert.match(text, /hop 0 \(direct\)/);
     assert.match(text, /hop 1 \(subagent\)/);
-    // hop 0: cacheRead=900 at off-peak DeepSeek rates (input 0.22, cacheRead
-    // 0.007 per mtok) -> 900/1e6 * (0.22 - 0.007) = $0.0001917; hop 1 has no
+    // hop 0: cacheRead=900 at off-peak DeepSeek rates (input 0.15, cacheRead
+    // 0.003 per mtok) -> 900/1e6 * (0.15 - 0.003) = $0.0001323; hop 1 has no
     // cache activity, so its own avoided figure is exactly zero.
-    assert.match(text, /avoided\s+~\$0\.0002/);
+    assert.match(text, /avoided\s+~\$0\.0001/);
     assert.match(text, /schema tax\s+not measured/);
     db.close();
   });

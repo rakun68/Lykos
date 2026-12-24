@@ -135,19 +135,22 @@ describe("call journal", () => {
     }
   });
 
-  it("a session still claimed is left alone, its own session's journal is not, and an ended row writes nothing", () => {
+  it("a session still claimed is left alone, its own session's journal is not, and an ended row with calls writes nothing more", () => {
     const { root, ledgerPath } = tempLedger();
     try {
       const ledger = openLedgerSync(ledgerPath);
       const running = ledger.startSession({ harnessCommit: "journal" });
       const mine = ledger.startSession({ harnessCommit: "journal" });
       const ended = ledger.startSession({ harnessCommit: "journal" });
-      ledger.endSession({ id: ended });
-      for (const id of [running, mine, ended]) appendCallJournal(ledgerPath, id, call(1));
+      const stopped = ledger.startSession({ harnessCommit: "journal" });
+      appendCallJournal(ledgerPath, ended, call(1));
+      sweepCallJournals(ledger, { only: ended });
+      for (const id of [ended, stopped]) ledger.endSession({ id });
+      for (const id of [running, mine, ended, stopped]) appendCallJournal(ledgerPath, id, call(1));
       const releaseRunning = claimSession(ledgerPath, running)!;
       const releaseMine = claimSession(ledgerPath, mine)!;
       try {
-        assert.deepEqual(sweepCallJournals(ledger, { own: mine }).sort(), [ended, mine].sort());
+        assert.deepEqual(sweepCallJournals(ledger, { own: mine }).sort(), [ended, mine, stopped].sort());
       } finally {
         releaseRunning();
         releaseMine();
@@ -156,7 +159,8 @@ describe("call journal", () => {
       assert.equal(existsSync(callJournalPath(ledgerPath, running)), true, "a running session keeps its journal");
       assert.equal(callRows(ledgerPath, running).length, 0);
       assert.equal(callRows(ledgerPath, mine).length, 1);
-      assert.equal(callRows(ledgerPath, ended).length, 0, "an ended session's own ingest already wrote its calls");
+      assert.equal(callRows(ledgerPath, ended).length, 1, "an ended session's own ingest already wrote its calls");
+      assert.equal(callRows(ledgerPath, stopped).length, 1, "one ended by a stop before its ingest keeps its spend");
       assert.equal(existsSync(callJournalPath(ledgerPath, ended)), false);
     } finally {
       rmSync(root, { recursive: true, force: true });

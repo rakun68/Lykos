@@ -40,7 +40,7 @@ function costAlert(runUsd: number | null, perRunUsd: number, todayUsd: number | 
       id: "H-5",
       severity: "danger",
       message: `budget cap reached (${horizon})`,
-      remedy: "on_exceed mode applies now",
+      remedy: "budget.on_exceed says what happens: stop refuses new runs, warn lets them go on",
     };
   }
   if (pct >= 0.8) {

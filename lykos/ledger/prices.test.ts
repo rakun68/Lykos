@@ -28,8 +28,8 @@ describe("cacheAvoidedUsd", () => {
       tokens: { input: 100, output: 10, cacheRead: 900 },
       ts: OFF_PEAK,
     });
-    // off-peak: input 0.22, cache_read 0.007 per mtok (prices.yaml)
-    const expected = (900 / 1e6) * (0.22 - 0.007);
+    // off-peak: input 0.15, cache_read 0.003 per mtok (prices.yaml)
+    const expected = (900 / 1e6) * (0.15 - 0.003);
     assert.ok(Math.abs(cacheAvoidedUsd(900, 0, rates) - expected) < 1e-12);
   });
 

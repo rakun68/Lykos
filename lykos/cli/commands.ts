@@ -1,4 +1,4 @@
-import { firstPositional, positionals, RUN_BOOLEAN_FLAGS, RUN_VALUED_FLAGS, unknownRunFlag } from "./args.js";
+import { firstPositional, positionals, RUN_BOOLEAN_FLAGS, RUN_VALUED_FLAGS, unknownFlag, unknownRunFlag } from "./args.js";
 import { parseInteractionMode, type InteractionMode } from "../gate/modes.js";
 import { claimProtocolStream, stderrWrite, stdoutWrite } from "../io-mode.js";
 import type { ColorFlag } from "../surface/theme/resolve.js";
@@ -46,6 +46,16 @@ function flagValue(all: string[], name: string): string | undefined {
   if (inline) return inline.slice(prefix.length);
   const idx = args.indexOf(`--${name}`);
   return idx !== -1 ? args[idx + 1] : undefined;
+}
+
+/** A flag that takes a number >= 0. Null, with the reason on stderr, when what was typed is none. */
+function numberFlag(command: string, args: string[], name: string): number | null | undefined {
+  const raw = flagValue(args, name);
+  if (raw === undefined && !args.includes(`--${name}`)) return undefined;
+  const value = Number(raw);
+  if (raw !== undefined && raw.trim() !== "" && Number.isFinite(value) && value >= 0) return value;
+  stderrWrite(`lykos ${command}: --${name} expects a non-negative number, got "${raw ?? ""}"\n`);
+  return null;
 }
 
 async function resolveLedgerPath(cwd: string): Promise<string> {
@@ -502,12 +512,20 @@ export const COMMANDS: readonly Command[] = [
       "            [--model m] [--shape s] [--capture stream|snapshot] [--since Nd] [--until Nd] [--min-cost N]",
     ],
     run: async (rest, { cwd }) => {
-      const { runSearch } = await import("./search.js");
+      const { parseWhen, runSearch } = await import("./search.js");
       const { allProjectSources } = await import("./sessions.js");
       const ledgerPath = await resolveLedgerPath(cwd);
       const query = positionals(rest, VALUE_FLAGS_SEARCH)[0] ?? "";
-      const minCost = flagValue(rest, "min-cost");
-      const limit = flagValue(rest, "limit");
+      const minCost = numberFlag("search", rest, "min-cost");
+      const limit = numberFlag("search", rest, "limit");
+      if (minCost === null || limit === null) return 1;
+      for (const name of ["since", "until"]) {
+        const when = flagValue(rest, name);
+        if (when !== undefined && parseWhen(when, new Date()) === null) {
+          stderrWrite(`lykos search: --${name} expects "<N>d" or a date, got "${when}"\n`);
+          return 1;
+        }
+      }
       const filters = {
         ...(flagValue(rest, "task") !== undefined ? { task: flagValue(rest, "task")! } : {}),
         ...(flagValue(rest, "outcome") !== undefined ? { outcome: flagValue(rest, "outcome")! } : {}),
@@ -519,13 +537,13 @@ export const COMMANDS: readonly Command[] = [
         ...(flagValue(rest, "capture") !== undefined ? { captureMode: flagValue(rest, "capture")! } : {}),
         ...(flagValue(rest, "since") !== undefined ? { since: flagValue(rest, "since")! } : {}),
         ...(flagValue(rest, "until") !== undefined ? { until: flagValue(rest, "until")! } : {}),
-        ...(minCost !== undefined && Number.isFinite(Number(minCost)) ? { minCostUsd: Number(minCost) } : {}),
+        ...(minCost !== undefined ? { minCostUsd: minCost } : {}),
       };
       return runSearch(query, {
         sources: rest.includes("--all") ? allProjectSources() : [{ ledgerPath, workspace: cwd, projectName: null }],
         filters,
         json: rest.includes("--json"),
-        ...(limit !== undefined && Number.isFinite(Number(limit)) ? { limit: Number(limit) } : {}),
+        ...(limit !== undefined ? { limit } : {}),
       });
     },
   },
@@ -537,12 +555,8 @@ export const COMMANDS: readonly Command[] = [
     ],
     run: async (rest, { cwd }) => {
       const { runArchive } = await import("./archive.js");
-      const days = flagValue(rest, "days");
-      const parsed = days !== undefined ? Number(days) : undefined;
-      if (parsed !== undefined && (!Number.isFinite(parsed) || parsed < 0)) {
-        stderrWrite(`lykos archive: --days expects a non-negative number, got "${days}"\n`);
-        return 1;
-      }
+      const parsed = numberFlag("archive", rest, "days");
+      if (parsed === null) return 1;
       return runArchive(await resolveLedgerPath(cwd), {
         ...(parsed !== undefined ? { days: parsed } : {}),
         ...(rest.includes("--dry-run") ? { dryRun: true } : {}),
@@ -643,7 +657,14 @@ export const COMMANDS: readonly Command[] = [
         await import("./memory.js");
       const [sub, ...args] = rest;
       // The words without quotes are one text, and a flag's value is never one of them.
-      const words = positionals(args, ["scope", "file", "src", "paths", "reason", "by", "session", "source", "calls"]);
+      const valued = ["scope", "file", "src", "paths", "reason", "by", "session", "source", "calls"];
+      const unknown = unknownFlag(args, valued, ["all", "purge", "list", "helped", "no-help"]);
+      if (unknown !== undefined) {
+        // Dropped, it would leave a memory that says something else than what was typed.
+        stderrWrite(`lykos memory: unknown flag ${unknown}. If it is part of the text, put \`--\` before the text.\n`);
+        return 1;
+      }
+      const words = positionals(args, valued);
       const text = words.join(" ");
       const scopeRaw = flagValue(args, "scope");
       const fileRaw = flagValue(args, "file");
@@ -692,13 +713,14 @@ export const COMMANDS: readonly Command[] = [
         });
       }
       if (sub === "rediscovered") {
-        const callsRaw = flagValue(args, "calls");
+        const calls = numberFlag("memory rediscovered", args, "calls");
+        if (calls === null) return 1;
         return await runMemoryRediscovered(await resolveLedgerPath(cwd), text, {
           ...(args.includes("--list") ? { list: true } : {}),
           ...(flagValue(args, "session") !== undefined ? { session: flagValue(args, "session")! } : {}),
           ...(flagValue(args, "source") !== undefined ? { source: flagValue(args, "source")! } : {}),
           ...(args.includes("--helped") ? { helped: true } : args.includes("--no-help") ? { helped: false } : {}),
-          ...(callsRaw !== undefined && Number.isFinite(Number(callsRaw)) ? { calls: Number(callsRaw) } : {}),
+          ...(calls !== undefined ? { calls } : {}),
         });
       }
       stderrWrite(
@@ -741,7 +763,7 @@ export const COMMANDS: readonly Command[] = [
       const unknown = unknownRunFlag(rest);
       if (unknown !== undefined) {
         stderrWrite(
-          `lykos run: unknown flag ${unknown} (known: ${[...RUN_VALUED_FLAGS.map((f) => `--${f} <value>`), ...RUN_BOOLEAN_FLAGS.map((f) => `--${f}`)].join(", ")})\n`,
+          `lykos run: unknown flag ${unknown.length > 40 ? `${unknown.slice(0, 40)}...` : unknown}. If it is part of the task, put \`--\` before the task. (known: ${[...RUN_VALUED_FLAGS.map((f) => `--${f} <value>`), ...RUN_BOOLEAN_FLAGS.map((f) => `--${f}`)].join(", ")})\n`,
         );
         return 1;
       }

@@ -195,7 +195,7 @@ describe("P24 T324: budget exhaustion inside script", () => {
         seeded = true;
         const origPrompt = res.session.prompt.bind(res.session);
         res.session.prompt = (async (...args: Parameters<typeof origPrompt>) => {
-          // Record a $0.05 call under this parent session so taskExceedsRunCap trips on $0.01 cap.
+          // Record a $0.05 call under this parent session so the run cap trips on $0.01 cap.
           const ledger = openLedgerSync(ledgerPathRef);
           try {
             ledger.recordCall({
@@ -243,7 +243,7 @@ describe("P24 T324: budget exhaustion inside script", () => {
         ),
         (ctx) => {
           const text = lastToolResult(ctx).text;
-          assert.match(text, /SCRIPT_CONTINUED:.*blocked.*per-run cap/i);
+          assert.match(text, /SCRIPT_CONTINUED:.*blocked.*per-run spend cap/i);
           return reply(say("done"));
         },
       ],

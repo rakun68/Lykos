@@ -141,7 +141,7 @@ describe("loadConfig", () => {
     const cwd = tmp();
     const globalDir = tmp();
     mkdirSync(join(cwd, ".lykos"), { recursive: true });
-    for (const bad of ['"yes"', "1", "null", "[true]"]) {
+    for (const bad of ['"yes"', "1", "[true]"]) {
       writeFileSync(join(cwd, ".lykos", "config.yaml"), `edit:\n  require_read: ${bad}\n`);
       assert.throws(() => loadConfig({ cwd, globalDir, env: {} }), /edit\.require_read must be true or false/, bad);
     }

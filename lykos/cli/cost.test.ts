@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { UPSTREAM_SUBAGENTS_PACKAGE } from "../compat/pi-extensions.js";
+import { setStderrSink } from "../io-mode.js";
 import { describe, it } from "node:test";
 import { Ledger } from "../ledger/ledger.js";
 import { ENGINE_DEFAULT_TOOLS, measureToolset } from "../ledger/tool-schema.js";
@@ -23,6 +23,16 @@ function captureStdout(fn: () => number): { code: number; out: string } {
   }
 }
 
+function captureStderr(fn: () => number): { code: number; err: string } {
+  let err = "";
+  const restore = setStderrSink((text) => void (err += text));
+  try {
+    return { code: fn(), err };
+  } finally {
+    restore();
+  }
+}
+
 describe("runCost", () => {
   it("reports no ledger yet without creating one", () => {
     const dir = mkdtempSync(join(tmpdir(), "lykos-cost-"));
@@ -30,12 +40,9 @@ describe("runCost", () => {
     const { code, out } = captureStdout(() => runCost(ledgerPath));
     assert.equal(code, 0);
     assert.match(out, /no ledger at/);
-    assert.match(out, new RegExp(`without ${UPSTREAM_SUBAGENTS_PACKAGE}`));
-    assert.match(out, new RegExp(`with ${UPSTREAM_SUBAGENTS_PACKAGE}`));
-    assert.match(out, /T20 hop-0 worker/);
-    assert.match(out, /T20 before \(omit\)/);
-    assert.match(out, /T20 \+ subagent host/);
-    assert.match(out, /pi_estimateTokens_chars\/4/);
+    const bad = captureStderr(() => runCost(ledgerPath, { since: "garbage" }));
+    assert.equal(bad.code, 1, "a bad window is refused without a ledger too");
+    assert.match(bad.err, /expected "<N>d"/);
   });
 
   it("summarizes a session that recorded calls", () => {
@@ -177,9 +184,9 @@ describe("runCost", () => {
     assert.match(good.out, /cost inversions\s+0/);
     assert.match(good.out, /cache hit ratio/);
 
-    const bad = captureStdout(() => runCost(ledgerPath, { since: "banana" }));
+    const bad = captureStderr(() => runCost(ledgerPath, { since: "banana" }));
     assert.equal(bad.code, 1);
-    assert.match(bad.out, /expected "<N>d"/);
+    assert.match(bad.err, /expected "<N>d"/);
   });
 
   it("--compare <flag> splits sessions by the mechanism flag, labelled observational", () => {
@@ -202,9 +209,9 @@ describe("runCost", () => {
     assert.match(out, /delegation ON\s+1 sessions\s+1 success/);
     assert.match(out, /delegation OFF\s+1 sessions\s+0 success\s+cost\/success n\/a/);
 
-    const unknown = captureStdout(() => runCost(ledgerPath, { compare: "not-a-flag" }));
+    const unknown = captureStderr(() => runCost(ledgerPath, { compare: "not-a-flag" }));
     assert.equal(unknown.code, 1);
-    assert.match(unknown.out, /unknown flag/);
+    assert.match(unknown.err, /unknown flag/);
   });
 
   it("--compare cache_stable_head splits on the T17 contract flag", () => {
@@ -368,9 +375,9 @@ describe("runCost", () => {
     const dir = mkdtempSync(join(tmpdir(), "lykos-cost-"));
     const ledgerPath = join(dir, "ledger.db");
     Ledger.open(ledgerPath).close();
-    const { code, out } = captureStdout(() => runCost(ledgerPath, { compare: "not-a-flag" }));
+    const { code, err } = captureStderr(() => runCost(ledgerPath, { compare: "not-a-flag" }));
     assert.equal(code, 1);
-    assert.match(out, /extensions, shape\.\n$/);
+    assert.match(err, /extensions, shape\.\n$/);
   });
 
   it("surfaces the current session's extension set and measured schema tax", () => {
