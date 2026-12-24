@@ -59,6 +59,19 @@ describe("observeToolCall", () => {
     assert.equal(observeToolCall(s, failing, "boom").action, "none");
   });
 
+  it("does not count a failure whose result changed, or one with a changed file between", () => {
+    const s = newStagnationState();
+    const test = (result: string) => ({ toolName: "bash", input: { command: "npm test" }, isError: true, result });
+    for (const left of ["5 failing", "4 failing", "3 failing", "2 failing", "1 failing"]) {
+      assert.equal(observeToolCall(s, test(left), left).action, "none", "fewer failures each time is progress");
+    }
+    for (let i = 0; i < 6; i++) {
+      assert.equal(observeToolCall(s, test("TypeError"), "TypeError").action, "none");
+      observeToolCall(s, { toolName: "edit", input: { path: `${i}.ts` }, isError: false, result: "ok", changedFiles: true }, undefined);
+    }
+    assert.equal(s.trips, 0);
+  });
+
   it("does not trip on three different failing targets", () => {
     const s = newStagnationState();
     for (const p of ["a.ts", "b.ts", "c.ts"]) {
