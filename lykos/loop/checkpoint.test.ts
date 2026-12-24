@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   CHECKPOINT_REF,
+  checkpointsForSession,
   createCheckpoint,
   findCheckpointByHash,
   type GitRunner,
@@ -429,5 +430,35 @@ describe("T165: finding a checkpoint by hash", () => {
     const short = findCheckpointByHash(deps, "abc");
     assert.ok("error" in short);
     assert.match(short.error, /at least 4 hex characters/);
+  });
+});
+
+describe("checkpoints of linked worktrees", () => {
+  it("numbers and restores only this worktree's, and names another's by its hash alone", () => {
+    const dir = repo();
+    const other = join(dir, "..", `${dir.split(/[\\/]/).at(-1)}-linked`);
+    try {
+      execFileSync("git", ["worktree", "add", "-q", other, "-b", "side"], { cwd: dir, stdio: "ignore" });
+      createCheckpoint({ cwd: dir, session: () => "s-main" }, "main turn");
+      // The same tree, in the other worktree: a checkpoint of its own.
+      assert.equal(createCheckpoint({ cwd: other, session: () => "s-side" }, "side turn 1").status, "created");
+      assert.equal(createCheckpoint({ cwd: other, session: () => "s-side" }, "side turn 1 again").status, "unchanged");
+      for (let i = 2; i < 8; i++) {
+        writeFileSync(join(other, "a.txt"), `side ${i}\n`);
+        createCheckpoint({ cwd: other, session: () => "s-side" }, `side turn ${i}`);
+      }
+      assert.deepEqual(listCheckpoints({ cwd: dir }, 1).map((e) => e.label), ["main turn"], "found past the other's");
+      assert.equal(listCheckpoints({ cwd: other }).length, 7);
+      writeFileSync(join(dir, "a.txt"), "edited\n");
+      const restored = restoreCheckpoint({ cwd: dir }, 0);
+      assert.equal(restored.status === "restored" && restored.label, "main turn");
+      assert.equal(readFileSync(join(dir, "a.txt"), "utf8"), "original\n");
+      const side = checkpointsForSession({ cwd: dir }, "s-side");
+      assert.deepEqual([side.length, side[0]!.index], [7, -1]);
+      assert.equal(checkpointsForSession({ cwd: other }, "s-side")[0]!.index, 0);
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
