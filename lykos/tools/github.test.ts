@@ -149,11 +149,11 @@ describe("P10.6 D10: the catalog prices what github would send", () => {
   // last two assertions are the point of D10: a tool with eighteen schema
   // properties was added and the resident surface did not move a single
   // token, because it is mounted.
-  it("costs 734 tokens if it ever goes resident, and 0 today", () => {
+  it("costs 741 tokens if it ever goes resident, and 0 today", () => {
     const alone = measureToolset([GITHUB_TOOL_NAME]);
     assert.equal(alone.complete, true);
-    assert.equal(alone.tokens, 734);
-    assert.equal(alone.bytes, 2935);
+    assert.equal(alone.tokens, 741);
+    assert.equal(alone.bytes, 2962);
     // P10.7 (ticket 12): 1423 until this line was last touched, and 2062 now.
     // The resident total MOVED for the first time since P10.4, because
     // `web_search` (314 alone) and `web_fetch` (326 alone) were made RESIDENT
@@ -163,13 +163,13 @@ describe("P10.6 D10: the catalog prices what github would send", () => {
     assert.equal(measureToolset(DEFAULT_RESIDENT_TOOLS).tokens, 2285);
     assert.equal(DEFAULT_RESIDENT_TOOLS.includes(GITHUB_TOOL_NAME), false);
     // The mounted set is what moved: 5322 tokens after P10.6's memory five,
-    // 6430 once `eval` (376) and `github` (734) joined it, 8605 once
+    // 6430 once `eval` (376) and `github` (741) joined it, 8605 once
     // P10.6's ticket 20 mounted the nine session and context tools, and 9027
     // once P10.8 mounted `security_scan`. None of it rides a
     // request — `tool_call` fetches one schema at a time — but an unpriced
     // tool makes the whole toolset NULL rather than a silent undercount.
-    // P24 T323 (edit_plan, apply_plan) + T324 (delegate) moved MOUNTED_TOOLS 9035 -> 9520 tokens.
-    assert.equal(measureToolset(MOUNTED_TOOLS).tokens, 9520);
+    // P24 T323 (edit_plan, apply_plan) + T324 (delegate) moved MOUNTED_TOOLS 9035 -> 9520 tokens, and `github`'s description 9520 -> 9527.
+    assert.equal(measureToolset(MOUNTED_TOOLS).tokens, 9527);
     assert.equal(MOUNTED_TOOLS.includes(GITHUB_TOOL_NAME), true);
   });
 
