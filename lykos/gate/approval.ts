@@ -40,7 +40,7 @@ import {
   type PowerShellOperations,
   type WriteOperations,
 } from "@lykos/coding-agent";
-import { alwaysOption, decideForMode, type AlwaysRemember, type GatedAction, type InteractionMode } from "./modes.js";
+import { alwaysOption, decideForMode, onceLabel, type AlwaysRemember, type GatedAction, type InteractionMode } from "./modes.js";
 import { localExecutor, type ProjectExecutor } from "../tools/executor.js";
 import type { AdoptedJob, JobRegistry } from "../tools/job-runner.js";
 import { decideCommandPaths } from "./bash-paths.js";
@@ -147,6 +147,8 @@ export interface ApprovalRequest {
    * extensions, and protected paths.
    */
   folder?: string | undefined;
+  /** The host a `web_fetch` opens, which Manual asks about once. Absent on every other request. */
+  site?: string | undefined;
 }
 
 /** Protected paths a person allowed for this session, per gate: one gate is one session, so another session never inherits it. Never persisted. */
@@ -479,7 +481,7 @@ export class TerminalApprovalGate implements ApprovalGate {
         this.output.write(
           `\nlykos approval — ${req.kind}: ${req.summary}\n` +
             `  ${req.detail}\n` +
-            `  [y] allow once   [n] deny (default)${alwaysHint}${folderHint}\n`,
+            `  [y] ${onceLabel(req.always).replace(/^A/, "a")}   [n] deny (default)${alwaysHint}${folderHint}\n`,
         );
       }
     }
@@ -863,6 +865,9 @@ export async function authorizeForgeOperation(
  * it runs before this — a refused address never reaches the gate, because
  * asking a human to approve something that is going to be refused anyway
  * teaches them to say yes without reading.
+ *
+ * `site` is the host `web_fetch` opens: Manual asks before a new one. `web_search` passes none, because the
+ * host it calls is the configured search service and not one the model chose.
  */
 export async function authorizeNetworkRead(
   cwd: string,
@@ -870,8 +875,15 @@ export async function authorizeNetworkRead(
   summary: string,
   detail: string,
   denials?: DenialLog,
+  site?: string,
 ): Promise<void> {
-  await authorize(cwd, gate, { kind: "read", summary, detail }, { isPath: false }, denials);
+  await authorize(
+    cwd,
+    gate,
+    { kind: "read", summary, detail, ...(site !== undefined ? { site } : {}) },
+    { isPath: false },
+    denials,
+  );
 }
 
 /**

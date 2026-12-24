@@ -57,6 +57,15 @@ describe("approvalOptions (driven from ModeGate's decision)", () => {
     return approvalOptions(seen);
   }
 
+  it("a new site names the site in both yeses, and says how it is remembered", async () => {
+    const options = await optionsViaModeGate({ kind: "read", summary: "fetch https://docs.example/a", detail: "https://docs.example/a", site: "docs.example" });
+    assert.deepEqual(options, [
+      { value: "y", label: "Allow docs.example for this session" },
+      { value: "a", label: "Yes, and don't ask again for docs.example", note: "Remembered for this project as web_fetch:docs.example." },
+      { value: "n", label: "Deny" },
+    ]);
+  });
+
   it("bash with patterns names the exact patterns and project scope", async () => {
     const opts = await optionsViaModeGate({ kind: "bash", summary: "npm test", detail: "npm test -- --watch" });
     const a = opts.find((o) => o.value === "a");

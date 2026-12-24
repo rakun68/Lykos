@@ -12,7 +12,7 @@ import { createTwoFilesPatch } from "diff";
 import { projectIdForCwd } from "../gate/project-id.js";
 import { TerminalApprovalGate, type ApprovalRequest } from "../gate/approval.js";
 import { holdGitAnswers, resolveProject } from "../session/identity.js";
-import { alwaysOption, type InteractionMode } from "../gate/modes.js";
+import { alwaysOption, onceLabel, type InteractionMode } from "../gate/modes.js";
 import { resolveApprovalGate, type ImageAttachment } from "../session/session.js";
 import type { ForkAt, InteractiveHandle, LaunchResult, LineSource, ResumePlan, ResumeRunner } from "../session/interactive.js";
 import { defaultLedgerPath } from "../ledger/ledger.js";
@@ -170,7 +170,7 @@ export function approvalOptions(
   }
   const always = alwaysOption(req.always);
   return [
-    { value: "y", label: "Allow once" },
+    { value: "y", label: onceLabel(req.always) },
     ...(always !== undefined ? [{ value: "a", label: always.label, note: always.note }] : []),
     ...(req.folder !== undefined
       ? [{ value: "f", label: "Allow this folder", note: `This will allow every ${req.kind} in ${req.folder} for this project.` }]

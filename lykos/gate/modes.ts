@@ -34,7 +34,7 @@ export interface ModeInfo {
 export const MODE_INFO: Record<InteractionMode, ModeInfo> = {
   manual: {
     label: "Manual",
-    description: "asks before anything but a read",
+    description: "asks before anything but a read, and before the agent opens a new site",
   },
   "accept-edits": {
     label: "Accept Edits",
@@ -105,7 +105,8 @@ export type GatedAction =
   // same reason `powershell` carries none — see `tierForAction`, and the
   // comment on `GatedToolKind` in `approval.ts` for why each one is its own
   // arm rather than being folded into `write` or `bash`.
-  | { kind: "read" }
+  // `site` is the host a `web_fetch` opens: Manual asks once for each. Absent on every other network read.
+  | { kind: "read"; site?: string | undefined }
   | { kind: "github" }
   | { kind: "eval" }
   // P10.9 (ticket 21, D4): every tool a Lykos extension registered, under one
@@ -124,8 +125,18 @@ export type ModeVerdict = "allow" | "deny" | "ask";
  * so the prompt label, note, and gate action can never disagree.
  */
 export type AlwaysRemember =
-  | { scope: "project"; patterns: readonly string[] }
+  | { scope: "project"; patterns: readonly string[]; site?: string | undefined }
   | { scope: "session"; kind: "edits" };
+
+/** How an approved site is kept beside the approved commands, and named to `/permissions revoke`. */
+export function sitePattern(site: string): string {
+  return `web_fetch:${site.toLowerCase()}`;
+}
+
+/** What `y` does when it is not "allow once": a site is asked about once, so one yes covers it for the session. */
+export function onceLabel(always: AlwaysRemember | undefined): string {
+  return always?.scope === "project" && always.site !== undefined ? `Allow ${always.site} for this session` : "Allow once";
+}
 
 export interface AlwaysOption {
   label: string;
@@ -137,6 +148,12 @@ export function alwaysOption(always: AlwaysRemember | undefined): AlwaysOption |
   if (always === undefined) return undefined;
   if (always.scope === "project") {
     if (always.patterns.length === 0) return undefined;
+    if (always.site !== undefined) {
+      return {
+        label: `Yes, and don't ask again for ${always.site}`,
+        note: `Remembered for this project as ${always.patterns.join(", ")}.`,
+      };
+    }
     return {
       label: `Yes, and don't ask again for: ${always.patterns.join(", ")}`,
       // The label can be cut on a narrow screen; the note, shown wrapped under the chosen answer, names every pattern.
@@ -229,7 +246,8 @@ const ACCEPT_EDITS_COMMANDS: ReadonlySet<string> = new Set(["mkdir", "touch", "m
  * `opts.approved` is the part approved under a dialog that named the pattern and the project. That
  * is the user's answer, not the mode's, so Manual and Accept Edits consult it too; an older answer
  * given under "this session" is not. `isAllowlisted` still refuses destructive commands and opaque
- * segments. `opts.allowEdits` is the session-only in-memory grant for writes and edits.
+ * segments. `opts.allowEdits` is the session-only in-memory grant for writes and edits, and `opts.sites`
+ * the one for the sites a person said yes to.
  */
 export function decideForMode(
   mode: InteractionMode,
@@ -240,6 +258,7 @@ export function decideForMode(
     verifyCommand?: string | undefined;
     allowEdits?: boolean | undefined;
     approved?: ReadonlySet<string> | undefined;
+    sites?: ReadonlySet<string> | undefined;
   },
 ): ModeDecision {
   // T107.2: the policy branches on the TIER from here down.
@@ -248,13 +267,16 @@ export function decideForMode(
   const risk: Partial<Pick<ModeDecision, "risk">> =
     action.kind === "bash" ? { risk: classifyCommandRisk(action.command) } : {};
   const rawPatterns = action.kind === "bash" ? patternsFor(action.command) : [];
-  // Only offer "always" when something real can be stored: non-destructive bash with patterns, or write/edit.
+  const site = action.kind === "read" ? action.site : undefined;
+  // Only offer "always" when something real can be stored: non-destructive bash with patterns, a site, or write/edit.
   let always: AlwaysRemember | undefined;
   if (tier !== "destructive") {
     if (action.kind === "bash" && rawPatterns.length > 0) {
       always = { scope: "project", patterns: rawPatterns };
     } else if (action.kind === "write" || action.kind === "edit") {
       always = { scope: "session", kind: "edits" };
+    } else if (site !== undefined) {
+      always = { scope: "project", patterns: [sitePattern(site)], site };
     }
   }
   const offerAlways = always !== undefined;
@@ -268,9 +290,17 @@ export function decideForMode(
     ...risk,
   };
 
+  // An address can carry data out, so Manual asks before a site is opened for the first time, as Claude Code does.
+  const newSite =
+    mode === "manual" &&
+    site !== undefined &&
+    opts?.sites?.has(sitePattern(site)) !== true &&
+    opts?.approved?.has(sitePattern(site)) !== true;
+
   // T214 (ADR-0043): read_only is a ceiling no mode lifts. Non-read actions are
-  // denied outright with a reason naming read-only; reads and read-only bash run.
+  // denied outright with a reason naming read-only; reads and read-only bash run, and a new site still asks.
   if (opts?.readOnly) {
+    if (newSite) return ask;
     if (tier === "read") return { verdict: "allow", tier, ...risk };
     return {
       verdict: "deny",
@@ -283,7 +313,8 @@ export function decideForMode(
   switch (mode) {
     case "manual":
       // Manual allows read-tier actions and asks for everything else (ADR-0041),
-      // honouring explicit user-remembered approvals (session edits or project bash patterns).
+      // honouring explicit user-remembered approvals (session edits, sites or project bash patterns).
+      if (newSite) return ask;
       if (tier === "read") return { verdict: "allow", tier, ...risk };
       if (opts?.allowEdits && (action.kind === "write" || action.kind === "edit")) {
         return { verdict: "allow", tier, ...risk };

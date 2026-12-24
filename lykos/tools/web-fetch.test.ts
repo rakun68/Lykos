@@ -831,6 +831,7 @@ describe("P10.7: web_fetch reaches the same gate as everything else", () => {
       assert.equal(allow.gate.seen.length, 1);
       assert.equal(allow.gate.seen[0]!.kind, "read");
       assert.equal(allow.gate.seen[0]!.detail, "https://docs.example/guide");
+      assert.equal(allow.gate.seen[0]!.site, "docs.example", "the gate is told which site, so Manual can ask about it");
 
       const deny = harness({ port: server.port, gate: new RecordingGate("deny") });
       const res = await call(deny.tool, { url: "https://docs.example/guide" });
