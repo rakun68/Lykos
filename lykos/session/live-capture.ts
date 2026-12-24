@@ -39,6 +39,7 @@
 // Redaction: every event goes through `TranscriptWriter.append()`, which
 // runs `redactValue()` before it writes. This module adds no path around it.
 
+import { continueNotice } from "../loop/silent-stop.js";
 import {
   TranscriptWriter,
   transcriptDir,
@@ -368,6 +369,8 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
         }
         case "entry_appended": {
           const entry = (ev as { entry?: { customType?: string; data?: unknown } }).entry;
+          const notice = continueNotice(entry);
+          if (notice !== undefined) this.append({ kind: "error", message: notice });
           if (entry?.customType === SHAKE_ENTRY_TYPE) {
             // T193: a `lykos-shake` record, as the transcript line a replay reads.
             const shake = shakeRecordFromData(entry.data);

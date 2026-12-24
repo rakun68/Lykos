@@ -597,6 +597,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       },
       ui,
       compactionRecords: () => compactionRecordsOf(booted),
+      unanswered: () => booted.harnessObservation.unanswered,
       contextInfo: () => ({
         systemPromptChars: session.systemPrompt.length,
         contextFiles: booted.frozenContextFiles.map((f) => ({ name: basename(f.path), bytes: f.bytes })),

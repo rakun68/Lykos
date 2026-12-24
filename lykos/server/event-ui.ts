@@ -3,6 +3,7 @@
  * turned into a protocol event instead. Engine's events are read the way `surface/s0.ts`'s `attach` reads them, and the
  * status line's numbers come from the same `deriveHud` the old footer uses.
  */
+import { continueNotice } from "../loop/silent-stop.js";
 import type { ApprovalRequest } from "../gate/approval.js";
 import type { InteractiveSession } from "../session/interactive.js";
 import { effortLabel } from "../config/model-efforts.js";
@@ -320,6 +321,11 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
             resetMessageOutput();
             usageEmittedForCall = false;
             break;
+          case "entry_appended": {
+            const notice = continueNotice(ev.entry);
+            if (notice !== undefined) hooks.emit({ type: "system", text: notice });
+            break;
+          }
           case "message_end": {
             const out = ev.message?.usage?.output;
             if (typeof out === "number" && Number.isFinite(out) && out > 0) turnBaseOutput += out;

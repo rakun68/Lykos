@@ -55,6 +55,7 @@ import {
   DEFAULT_REMINDER_INTERVAL,
   type TaskListState,
 } from "../tools.js";
+import { CONTINUE_TYPE, judgeReply, newSilentStopState, type EndedReply } from "./silent-stop.js";
 import {
   newStagnationState,
   observeToolCall,
@@ -97,6 +98,8 @@ export interface HarnessObservation {
   hookDenials: number;
   /** T105: notes hooks appended to what the model reads. */
   hookNotes: number;
+  /** Why the last turn ended with no answer, once asking the model to go on did not help. Cleared by the next prompt. */
+  unanswered?: string | undefined;
 }
 
 export function newHarnessObservation(): HarnessObservation {
@@ -283,6 +286,29 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
           return { message: { customType: CONTEXT_NOTICE_TYPE, content: [{ type: "text" as const, text: note }], display: true } };
         });
       }
+
+      // A reply cut at the output limit, or an empty one, is asked to go on instead of ending the turn in silence.
+      const silent = newSilentStopState();
+      engine.on("agent_start", () => {
+        Object.assign(silent, newSilentStopState());
+        obs.unanswered = undefined;
+      });
+      engine.on("turn_end", (event, ctx) => {
+        for (const r of event.toolResults) silent.lastTool = resolveActualToolName(r.toolName, undefined) ?? r.toolName;
+        const verdict = judgeReply(silent, event.message as EndedReply, obs.contextWindow);
+        if (verdict === undefined || event.outcome !== "completed") return undefined;
+        const drop = verdict.drop ? [{ type: "context_edit" as const, targetId: event.messageEntryId, replacement: null }] : [];
+        // What the person queued meanwhile is the better way to go on.
+        if (event.context.pendingMessages.length > 0 || ctx.signal?.aborted === true) return { entries: drop };
+        if (verdict.action === "give-up") {
+          obs.unanswered = verdict.error;
+          return { entries: drop };
+        }
+        return {
+          entries: [...drop, { type: "custom_message" as const, customType: CONTINUE_TYPE, content: verdict.ask, display: true, details: { notice: verdict.notice } }],
+          continue: true,
+        };
+      });
 
       // T150: the T109 continuation threshold watch that lived here is now the
       // `lykos-continuation` default extension (`extensions/defaults/`).

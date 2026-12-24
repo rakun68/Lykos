@@ -468,6 +468,8 @@ export interface RunInteractiveLoopOpts {
    * `/context` reporting only what the live session knows.
    */
   contextInfo?: () => SessionContextFacts;
+  /** Why the turn that just ended has no answer, when asking the model to go on did not help. */
+  unanswered?: () => string | undefined;
   /**
    * T191: the compactions `lykos-self-compact` has recorded so far, oldest first. `/compact <method>` reads
    * what its own run recorded to say how it went: a shake cancels Engine's compaction by design (Engine has no
@@ -1569,6 +1571,12 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
   /** The last assistant message's provider failure, said once: Engine ends a failed call in `stopReason`, never a throw. */
   let reportedFailure: unknown;
   function reportProviderFailure(): void {
+    const unanswered = opts.unanswered?.();
+    if (unanswered !== undefined) {
+      chromeError(`error: ${unanswered}`);
+      opts.recorder?.error?.(unanswered);
+      return;
+    }
     const messages = session.messages;
     if (messages === undefined) return;
     for (let i = messages.length - 1; i >= 0; i--) {

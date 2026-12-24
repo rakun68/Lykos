@@ -1429,9 +1429,10 @@ export function refuseImages(model: { provider: string; id: string; input: reado
 // The engine does not throw from `prompt()` when the provider fails: the turn ends with an assistant message
 // whose `stopReason` is "error". Unread, a 402 or 404 finished as an "ok" run with an empty answer.
 class ProviderCallError extends Error {}
-function throwOnProviderError(session: AgentSession): void {
+function throwOnProviderError(session: AgentSession, unanswered: string | undefined): void {
   const last = [...session.messages].reverse().find((m) => m.role === "assistant");
   if (last?.role === "assistant" && last.stopReason === "error") throw new ProviderCallError(last.errorMessage ?? "the model call failed");
+  if (unanswered !== undefined) throw new Error(unanswered);
 }
 
 export async function runStandaloneTask(input: RunStandaloneTaskInput): Promise<RunStandaloneTaskResult> {
@@ -1968,7 +1969,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
   try {
     await session.prompt(input.prompt, promptImages !== undefined ? { images: promptImages } : undefined);
     await settle.settled();
-    throwOnProviderError(session);
+    throwOnProviderError(session, booted.harnessObservation.unanswered);
 
     // P24 T319 (D15): a headless run waits for its background jobs, within its existing bounds.
     while (
@@ -1995,7 +1996,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
       recorder?.userMessage(noticeText, undefined, { automatic: true });
       await session.prompt(noticeText);
       await settle.settled();
-      throwOnProviderError(session);
+      throwOnProviderError(session, booted.harnessObservation.unanswered);
     }
   } catch (err) {
     runState = "error";
@@ -2042,7 +2043,7 @@ ${decision.note}
           await session.prompt(input.prompt, promptImages !== undefined ? { images: promptImages } : undefined);
         }
         await settle.settled();
-        throwOnProviderError(session);
+        throwOnProviderError(session, booted.harnessObservation.unanswered);
         runState = "done";
         sawError = undefined;
         providerFailed = false;

@@ -64,6 +64,8 @@ export interface StreamEvent {
   errorMessage?: string;
   success?: boolean;
   finalError?: string;
+  /** The session entry an `entry_appended` event carries. */
+  entry?: unknown;
 }
 
 export interface Subscribable {

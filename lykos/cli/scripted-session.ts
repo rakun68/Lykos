@@ -96,6 +96,7 @@ interface FauxModule {
     models?: Array<{ id: string; contextWindow?: number; maxTokens?: number; reasoning?: boolean; input?: ("text" | "image")[] }>;
   }): FauxHandle;
   fauxText(text: string): FauxContent;
+  fauxThinking(text: string): FauxContent;
   fauxToolCall(name: string, args: Record<string, unknown>, options?: { id?: string }): FauxContent;
   fauxAssistantMessage(content: FauxContent[], options?: { stopReason?: string; errorMessage?: string }): FauxAssistantMessage;
 }
@@ -133,11 +134,14 @@ function loadFaux(): Promise<FauxModule> {
 /** One content block of a scripted model reply. */
 export type ScriptedBlock =
   | { kind: "text"; text: string }
+  | { kind: "thinking"; text: string }
   | { kind: "call"; tool: string; args: Record<string, unknown>; id?: string };
 
 /** One model response: text and/or tool calls. Tool calls make Engine run the tools and ask again; text alone ends the turn. */
 export interface ScriptedReply {
   blocks: ScriptedBlock[];
+  /** How the response ended, when not as its blocks say: `length` is a reply cut at the output limit. */
+  stopReason?: "length";
   /** T152: set, the response is a provider error with this message (`stopReason: "error"`). */
   error?: string;
 }
@@ -158,6 +162,16 @@ export function mounted(tool: string, args: Record<string, unknown>, id?: string
 /** Assistant text. A reply whose blocks are all text ends the turn. */
 export function say(text: string): ScriptedBlock {
   return { kind: "text", text };
+}
+
+/** Assistant thinking, which no reader is shown as an answer. */
+export function think(text: string): ScriptedBlock {
+  return { kind: "thinking", text };
+}
+
+/** A response cut at the output token limit after these blocks. */
+export function cutOff(...blocks: ScriptedBlock[]): ScriptedReply {
+  return { blocks, stopReason: "length" };
 }
 
 /** One model response made of these blocks. */
@@ -217,10 +231,12 @@ function toFaux(faux: FauxModule, r: ScriptedReply): FauxAssistantMessage {
   const content = r.blocks.map((b) =>
     b.kind === "text"
       ? faux.fauxText(b.text)
+      : b.kind === "thinking"
+        ? faux.fauxThinking(b.text)
       : faux.fauxToolCall(b.tool, b.args, b.id !== undefined ? { id: b.id } : {}),
   );
   const hasCall = r.blocks.some((b) => b.kind === "call");
-  return faux.fauxAssistantMessage(content, { stopReason: hasCall ? "toolUse" : "stop" });
+  return faux.fauxAssistantMessage(content, { stopReason: r.stopReason ?? (hasCall ? "toolUse" : "stop") });
 }
 
 // ---------------------------------------------------------------------------
