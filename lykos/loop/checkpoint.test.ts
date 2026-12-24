@@ -273,6 +273,33 @@ describe("restoreCheckpoint", () => {
     }
   });
 
+  it("restores the whole repository when the session runs in a subfolder", () => {
+    const dir = repo();
+    const cwd = join(dir, "app");
+    const transcript = join(cwd, ".lykos", "sessions", "s.jsonl");
+    try {
+      mkdirSync(join(cwd, ".lykos", "sessions"), { recursive: true });
+      mkdirSync(join(dir, "lib"));
+      writeFileSync(join(cwd, "main.ts"), "v1\n");
+      writeFileSync(join(dir, "lib", "é.ts"), "v1\n");
+      writeFileSync(transcript, "turn 1\n");
+      createCheckpoint({ cwd }, "turn 1");
+      writeFileSync(join(cwd, "main.ts"), "v2\n");
+      writeFileSync(join(dir, "lib", "é.ts"), "v2\n");
+      writeFileSync(join(dir, "lib", "ü.ts"), "new\n");
+      writeFileSync(transcript, "turn 1\nturn 2\n");
+
+      const result = restoreCheckpoint({ cwd }, 0);
+      assert.equal(result.status, "restored");
+      assert.equal(readFileSync(join(cwd, "main.ts"), "utf8"), "v1\n");
+      assert.equal(readFileSync(join(dir, "lib", "é.ts"), "utf8"), "v1\n", "a file outside the subfolder is restored too");
+      assert.equal(readFileSync(transcript, "utf8"), "turn 1\nturn 2\n", "the session's own transcript is not");
+      assert.deepEqual((result as { extras: string[] }).extras, ["../lib/ü.ts"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("NEVER deletes a file created since the checkpoint — it reports it", () => {
     const dir = repo();
     try {
