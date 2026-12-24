@@ -225,6 +225,11 @@ describe("renderS0 — conversation blocks", () => {
     assert.equal(d.lines.filter((l) => l.kind === "hunk").length, 1);
     assert.ok(!d.lines.some((l) => l.text.includes("+++")));
   });
+
+  it("parseUnifiedDiff keeps changed lines that start as a header does", () => {
+    const d = parseUnifiedDiff("a.sql", "--- a/a.sql\n+++ b/a.sql\n@@ -1,2 +1,2 @@\n--- old comment\n+++j;\n x\n");
+    assert.deepEqual(d.lines.slice(1), [{ kind: "del", text: "-- old comment" }, { kind: "add", text: "++j;" }, { kind: "ctx", text: "x" }]);
+  });
 });
 
 describe("T37.3 renderer core stays under ~400 lines", () => {
