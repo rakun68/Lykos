@@ -21,6 +21,13 @@ pub struct Stash {
 }
 
 impl Stash {
+    /// What the file holds now: another TUI may have stashed or taken since.
+    pub fn refresh(&mut self) {
+        if self.path.is_some() {
+            *self = Stash::load(self.path.take());
+        }
+    }
+
     pub fn load(path: Option<PathBuf>) -> Stash {
         let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
         let mut entries: Vec<Entry> = text
@@ -34,6 +41,7 @@ impl Stash {
     }
 
     pub fn push(&mut self, text: &str) {
+        self.refresh();
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         self.entries.push(Entry { text: text.to_string(), timestamp });
         if self.entries.len() > MAX {
@@ -44,28 +52,25 @@ impl Stash {
 
     /// The newest entry, taken out.
     pub fn pop(&mut self) -> Option<Entry> {
+        self.refresh();
         let e = self.entries.pop()?;
         self.save();
         Some(e)
     }
 
-    /// Entry `i`, taken out.
+    /// Entry `i` of those shown, taken out. One another TUI took since still comes back here, and nothing else goes.
     pub fn take(&mut self, i: usize) -> Option<Entry> {
-        if i >= self.entries.len() {
-            return None;
-        }
-        let e = self.entries.remove(i);
+        let e = self.entries.get(i)?.clone();
+        self.refresh();
+        self.entries.retain(|o| *o != e);
         self.save();
         Some(e)
     }
 
     fn save(&self) {
         let Some(path) = &self.path else { return };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
         let text: String = self.entries.iter().map(|e| format!("{}\n", json!({ "prompt": { "text": e.text }, "timestamp": e.timestamp }))).collect();
-        let _ = std::fs::write(path, text);
+        crate::history::replace_file(path, &text);
     }
 }
 
@@ -92,6 +97,20 @@ mod tests {
         let again = Stash::load(Some(path));
         assert_eq!(again.entries.len(), MAX - 2, "a bad line is skipped");
         assert_eq!(again.entries[0].text, "p3");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_clients_share_the_stash() {
+        let dir = std::env::temp_dir().join(format!("lykos-stash-two-{}", std::process::id()));
+        let path = Some(dir.join("prompt-stash.jsonl"));
+        let (mut a, mut b) = (Stash::load(path.clone()), Stash::load(path.clone()));
+        a.push("from a");
+        b.push("from b");
+        assert_eq!(Stash::load(path.clone()).entries.len(), 2);
+        assert_eq!(b.take(0).unwrap().text, "from a");
+        assert_eq!(a.pop().unwrap().text, "from b");
+        assert!(Stash::load(path).entries.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

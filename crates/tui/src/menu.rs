@@ -33,11 +33,13 @@ pub enum Local {
     Mcps,
     Permissions,
     Debug,
+    /// Leaves the client; the sessions stay on the server.
+    Exit,
     /// A session action (`keymap::DEFS`), P5 #42.
     Run(&'static str),
 }
 
-pub const LOCAL: [(Local, &str, &str); 33] = [
+pub const LOCAL: [(Local, &str, &str); 35] = [
     (Local::Btw, "/btw", "Ask a side question; the answer stays out of the conversation"),
     (Local::Recap, "/recap", "Recap the task and the next step"),
     (Local::Editor, "/editor", "Open the prompt in your editor"),
@@ -72,6 +74,8 @@ pub const LOCAL: [(Local, &str, &str); 33] = [
     (Local::Run("messages.copy"), "/copy", "Copy last assistant message"),
     (Local::Run("diff.open"), "/diff", "Open diff viewer"),
     (Local::Run("session.todos.toggle"), "/todos", "Show or hide the todo list"),
+    (Local::Exit, "/exit", "Exit the application"),
+    (Local::Exit, "/quit", "Exit the application"),
 ];
 
 /// The session's own commands typed bare open their list; with an argument they go to the session.
@@ -128,12 +132,12 @@ pub struct Menu {
 }
 
 impl Menu {
-    /// The first entry shown: the selection stays in the middle of the window of `LIMIT`, except near either end,
-    /// or smoothly scrolled from where the mouse left it.
-    pub fn first(&self) -> usize {
+    /// The first entry shown in a window of `room`: the selection stays in the middle, except near either end, or
+    /// smoothly scrolled from where the mouse left it.
+    pub fn first(&self, room: usize) -> usize {
         match self.pinned {
-            Some(p) => keep_in_view(p, self.selected, 1, self.entries.len(), LIMIT),
-            None => centered(self.selected, 1, self.entries.len(), LIMIT),
+            Some(p) => keep_in_view(p, self.selected, 1, self.entries.len(), room),
+            None => centered(self.selected, 1, self.entries.len(), room),
         }
     }
 
@@ -182,28 +186,44 @@ pub fn trigger(text: &str, cursor: usize) -> Option<(Trigger, usize, &str)> {
 /// A subsequence match, case-insensitive; higher is better. Consecutive letters and an early start score more,
 /// and a prefix match doubles the score.
 pub fn score(query: &str, candidate: &str) -> Option<u32> {
-    if query.is_empty() {
+    let q: Vec<char> = query.to_lowercase().chars().collect();
+    score_of(&q, candidate)
+}
+
+/// `score` for a query already in lower case.
+fn score_of(q: &[char], candidate: &str) -> Option<u32> {
+    if q.is_empty() {
         return Some(1);
     }
-    let q: Vec<char> = query.to_lowercase().chars().collect();
-    let c: Vec<char> = candidate.to_lowercase().chars().collect();
-    let (mut qi, mut run, mut total, mut first) = (0, 0u32, 0u32, None);
-    for (i, ch) in c.iter().enumerate() {
-        if qi < q.len() && *ch == q[qi] {
-            first.get_or_insert(i);
+    if candidate.is_ascii() {
+        score_chars(q, candidate.bytes().map(|b| b.to_ascii_lowercase() as char))
+    } else {
+        score_chars(q, candidate.to_lowercase().chars())
+    }
+}
+
+fn score_chars(q: &[char], candidate: impl Iterator<Item = char>) -> Option<u32> {
+    let (mut qi, mut run, mut total, mut first, mut len) = (0, 0u32, 0u32, None, 0usize);
+    // The first letters matched one after another from the start: the query is a prefix.
+    let mut prefix = true;
+    for ch in candidate {
+        if qi < q.len() && ch == q[qi] {
+            first.get_or_insert(len);
             run += 1;
             total += 10 + run * 5;
             qi += 1;
         } else {
+            prefix &= qi == q.len();
             run = 0;
         }
+        len += 1;
     }
     if qi < q.len() {
         return None;
     }
     let start_bonus = 50u32.saturating_sub(first.unwrap_or(0) as u32);
-    let base = total + start_bonus + 100u32.saturating_sub(c.len() as u32).min(100) / 10;
-    Some(if c.starts_with(&q) { base * 2 } else { base })
+    let base = total + start_bonus + 100u32.saturating_sub(len as u32).min(100) / 10;
+    Some(if prefix { base * 2 } else { base })
 }
 
 fn rank(query: &str, entries: impl Iterator<Item = Entry>, key: impl Fn(&Entry) -> &str) -> Vec<Entry> {
@@ -230,8 +250,12 @@ pub fn all_commands(session: &[CommandInfo]) -> Vec<Entry> {
     locals.chain(theirs).collect()
 }
 
+/// Scored where they are: a repository has up to 200,000 of them, and only the ones shown are copied.
 pub fn files(query: &str, files: &[String]) -> Vec<Entry> {
-    rank(query, files.iter().map(|f| Entry { label: f.clone(), detail: String::new(), pick: Pick::File(f.clone()), bare: false }), |e| &e.label)
+    let q: Vec<char> = query.to_lowercase().chars().collect();
+    let mut scored: Vec<(u32, &String)> = files.iter().filter_map(|f| score_of(&q, f).map(|s| (s, f))).collect();
+    scored.sort_by_key(|e| std::cmp::Reverse(e.0));
+    scored.into_iter().take(MAX).map(|(_, f)| Entry { label: f.clone(), detail: String::new(), pick: Pick::File(f.clone()), bare: false }).collect()
 }
 
 pub const IMAGE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
@@ -352,13 +376,13 @@ mod tests {
         let all = files("f", &many);
         assert_eq!(all.len(), 30, "every match, so the list scrolls to each");
         let mut m = Menu { trigger: Trigger::At, at: 0, entries: all, selected: 0, pinned: None };
-        assert_eq!((m.first(), m.height()), (0, LIMIT + 1));
+        assert_eq!((m.first(LIMIT), m.height()), (0, LIMIT + 1));
         m.selected = 14;
-        assert_eq!(m.first(), 10, "the selection stays in the middle");
+        assert_eq!(m.first(LIMIT), 10, "the selection stays in the middle");
         m.selected = 2;
-        assert_eq!(m.first(), 0, "near the top the window does not move");
+        assert_eq!(m.first(LIMIT), 0, "near the top the window does not move");
         m.selected = 29;
-        assert_eq!(m.first(), 20, "nor near the bottom");
+        assert_eq!(m.first(LIMIT), 20, "nor near the bottom");
         let got = commands("stash", &[]);
         assert_eq!(got[0].label, "/stash");
         assert!(got.iter().any(|e| e.label == "/stash pop"));

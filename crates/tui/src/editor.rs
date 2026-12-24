@@ -8,6 +8,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use lykos_term::grapheme_width;
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthChar;
 
 /// Chip `i` is the character `CHIP_BASE + i`, in Supplementary Private Use Area-B: no keyboard types it, and icon
@@ -194,6 +196,43 @@ impl Editor {
         }
     }
 
+    /// Where the character a person sees at `at` ends: an emoji and its skin tone, a letter and its accents.
+    fn next(&self, at: usize) -> usize {
+        let b = self.text.as_bytes();
+        match b.get(at) {
+            None => at,
+            // Plain text, the common case, needs no look at what follows.
+            Some(c) if c.is_ascii() && b.get(at + 1).is_none_or(u8::is_ascii) => at + 1,
+            _ => at + self.text[at..].graphemes(true).next().map_or(0, str::len),
+        }
+    }
+
+    /// Where the character a person sees before `at` starts.
+    fn prev(&self, at: usize) -> usize {
+        at - self.text[..at].graphemes(true).next_back().map_or(0, str::len)
+    }
+
+    /// The characters a person sees in a range, each with the offset it starts at.
+    pub fn clusters(&self, start: usize, end: usize) -> impl Iterator<Item = (usize, &str)> {
+        let mut at = start;
+        std::iter::from_fn(move || {
+            (at < end).then(|| {
+                let from = at;
+                at = self.next(from).min(end);
+                (from, &self.text[from..at])
+            })
+        })
+    }
+
+    /// A cluster's display width, as it is drawn.
+    fn width_at(&self, cluster: &str) -> usize {
+        let mut it = cluster.chars();
+        match (it.next(), it.next()) {
+            (Some(c), None) => self.width_of(c),
+            _ => grapheme_width(cluster),
+        }
+    }
+
     /// The selection as a byte range, start before end; none while the anchor is unset or on the cursor.
     pub fn selection(&self) -> Option<(usize, usize)> {
         let a = self.anchor?;
@@ -226,6 +265,87 @@ impl Editor {
         self.cursor = self.text.len();
         self.anchor = None;
         self.goal = None;
+    }
+
+    /// The next free number of an image in the prompt.
+    fn next_image(&self) -> usize {
+        self.images().iter().map(|c| if let Chip::Image { n, .. } = c { *n } else { 0 }).max().unwrap_or(0) + 1
+    }
+
+    /// Keeps a clipboard image and returns the character that stands for it in the text.
+    fn keep_image(&mut self, mime_type: String, data: String, n: usize) -> Option<char> {
+        // The data is base64: 4 characters carry 3 bytes.
+        let bytes = data.len() / 4 * 3;
+        let size = if bytes >= 1024 { format!("{} KB", bytes.div_ceil(1024)) } else { format!("{bytes} B") };
+        let name = format!("clipboard image {n}");
+        let path = format!("{name} ({mime_type}, {size})");
+        self.keep(Chip::Image { path, n, inline: Some(PastedImage { name, mime_type, data }) })
+    }
+
+    fn keep(&mut self, chip: Chip) -> Option<char> {
+        let n = CHIP_BASE + self.chips.len() as u32;
+        let c = char::from_u32(n).filter(|_| n <= CHIP_MAX)?;
+        self.chips.push(chip);
+        Some(c)
+    }
+
+    /// A sent or kept prompt comes back ahead of what is typed now, as one undo step: its clipboard images are chips
+    /// again where its text names them.
+    pub fn put_back(&mut self, text: &str, images: Vec<PastedImage>) {
+        self.record(Kind::Structural);
+        let mut back = text.to_string();
+        let mut free = self.next_image();
+        for image in images {
+            let was = image.name.strip_prefix("clipboard image ").and_then(|n| n.parse::<usize>().ok());
+            let n = was.filter(|n| *n >= free).unwrap_or(free);
+            free = n + 1;
+            let Some(c) = self.keep_image(image.mime_type, image.data, n) else { continue };
+            match was.map(|n| format!("[Image {n}]")).and_then(|l| back.find(&l).map(|at| at..at + l.len())) {
+                Some(label) => back.replace_range(label, c.encode_utf8(&mut [0; 4])),
+                None => {
+                    if !back.is_empty() && !back.ends_with(char::is_whitespace) {
+                        back.push(' ');
+                    }
+                    back.push(c);
+                }
+            }
+        }
+        if !back.is_empty() && !self.text.is_empty() {
+            back.push('\n');
+        }
+        self.text.insert_str(0, &back);
+        self.cursor = self.text.len();
+        self.anchor = None;
+        self.settle();
+    }
+
+    /// Another prompt's text after this one's, its pastes and images with it.
+    pub fn append(&mut self, other: Editor) {
+        if other.is_empty() {
+            return;
+        }
+        self.record(Kind::Structural);
+        if !self.text.is_empty() {
+            self.text.push('\n');
+        }
+        for c in other.text.chars() {
+            let kept = match other.chip(c).cloned() {
+                None => Some(c),
+                Some(Chip::Image { inline: Some(i), .. }) => {
+                    let n = self.next_image();
+                    self.keep_image(i.mime_type, i.data, n)
+                }
+                Some(Chip::Image { path, inline: None, .. }) => {
+                    let n = self.next_image();
+                    self.keep(Chip::Image { path, n, inline: None })
+                }
+                Some(chip) => self.keep(chip),
+            };
+            self.text.extend(kept);
+        }
+        self.cursor = self.text.len();
+        self.anchor = None;
+        self.settle();
     }
 
     /// Replaces a byte range with `with`, as one undo step: a completion.
@@ -333,9 +453,7 @@ impl Editor {
     }
 
     fn add_chip(&mut self, chip: Chip) -> bool {
-        let n = CHIP_BASE + self.chips.len() as u32;
-        let Some(c) = char::from_u32(n).filter(|_| n <= CHIP_MAX) else { return false };
-        self.chips.push(chip);
+        let Some(c) = self.keep(chip) else { return false };
         self.insert_str(&c.to_string());
         true
     }
@@ -373,20 +491,17 @@ impl Editor {
     }
 
     pub fn attach_image(&mut self, path: &str) {
-        let n = self.chips.iter().filter(|c| matches!(c, Chip::Image { .. })).count() + 1;
+        let n = self.next_image();
         if self.add_chip(Chip::Image { path: path.to_string(), n, inline: None }) {
             self.insert_char(' ');
         }
     }
 
     /// Attaches an image pasted from the clipboard as an `[Image N]` chip.
-    pub fn attach_pasted_image(&mut self, mime_type: &str, data: String, bytes: usize) -> usize {
-        let n = self.chips.iter().filter(|c| matches!(c, Chip::Image { .. })).count() + 1;
-        let size = if bytes >= 1024 { format!("{} KB", bytes.div_ceil(1024)) } else { format!("{bytes} B") };
-        let name = format!("clipboard image {n}");
-        let path = format!("{name} ({mime_type}, {size})");
-        let inline = Some(PastedImage { name, mime_type: mime_type.to_string(), data });
-        if self.add_chip(Chip::Image { path, n, inline }) {
+    pub fn attach_pasted_image(&mut self, mime_type: &str, data: String) -> usize {
+        let n = self.next_image();
+        if let Some(c) = self.keep_image(mime_type.to_string(), data, n) {
+            self.insert_str(c.encode_utf8(&mut [0; 4]));
             self.insert_char(' ');
         }
         n
@@ -428,10 +543,8 @@ impl Editor {
         if self.take_selection() {
             return;
         }
-        if let Some(c) = self.text[..self.cursor].chars().next_back() {
-            let start = self.cursor - c.len_utf8();
-            self.delete_range(start, self.cursor);
-        }
+        let start = self.prev(self.cursor);
+        self.delete_range(start, self.cursor);
     }
 
     pub fn delete(&mut self) {
@@ -439,10 +552,8 @@ impl Editor {
         if self.take_selection() {
             return;
         }
-        if let Some(c) = self.text[self.cursor..].chars().next() {
-            let end = self.cursor + c.len_utf8();
-            self.delete_range(self.cursor, end);
-        }
+        let end = self.next(self.cursor);
+        self.delete_range(self.cursor, end);
     }
 
     pub fn delete_word_backward(&mut self) {
@@ -529,7 +640,7 @@ impl Editor {
                 return self.move_to(s, false);
             }
         }
-        let to = self.text[..self.cursor].chars().next_back().map_or(self.cursor, |c| self.cursor - c.len_utf8());
+        let to = self.prev(self.cursor);
         self.move_to(to, extend);
     }
 
@@ -540,7 +651,7 @@ impl Editor {
                 return self.move_to(e, false);
             }
         }
-        let to = self.text[self.cursor..].chars().next().map_or(self.cursor, |c| self.cursor + c.len_utf8());
+        let to = self.next(self.cursor);
         self.move_to(to, extend);
     }
 
@@ -681,16 +792,16 @@ impl Editor {
         let mut col = 0;
         // The byte offset after the row's last space: where a word that overflows moves down from.
         let mut brk: Option<usize> = None;
-        for (i, c) in self.text.char_indices() {
-            if c == '\n' {
+        for (i, c) in self.clusters(0, self.text.len()) {
+            if c == "\n" {
                 rows.push(Row { start, end: i });
                 start = i + 1;
                 col = 0;
                 brk = None;
                 continue;
             }
-            let w = self.width_of(c);
-            let room = if c == ' ' { width + 1 } else { width };
+            let w = self.width_at(c);
+            let room = if c == " " { width + 1 } else { width };
             if col + w > room && col > 0 {
                 match brk.filter(|&b| b > start) {
                     Some(b) => {
@@ -712,7 +823,7 @@ impl Editor {
                 brk = None;
             }
             col += w;
-            if c == ' ' {
+            if c == " " {
                 brk = Some(i + 1);
             }
         }
@@ -720,8 +831,8 @@ impl Editor {
         rows
     }
 
-    fn cols(&self, from: usize, to: usize) -> usize {
-        self.text[from..to].chars().map(|c| self.width_of(c)).sum()
+    pub(crate) fn cols(&self, from: usize, to: usize) -> usize {
+        self.clusters(from, to).map(|(_, c)| self.width_at(c)).sum()
     }
 
     /// The visual (row, column) of a byte offset. An offset on a wrap point belongs to the row it starts.
@@ -734,10 +845,10 @@ impl Editor {
     pub fn offset_at(&self, rows: &[Row], row: usize, col: usize) -> usize {
         let r = rows[row.min(rows.len() - 1)];
         let mut used = 0;
-        for (i, c) in self.text[r.start..r.end].char_indices() {
-            let w = self.width_of(c);
+        for (i, c) in self.clusters(r.start, r.end) {
+            let w = self.width_at(c);
             if used + w > col {
-                return r.start + i;
+                return i;
             }
             used += w;
         }
@@ -783,7 +894,7 @@ impl Editor {
         self.goal = None;
         let r = rows[row];
         let soft = row + 1 < rows.len() && rows[row + 1].start == r.end;
-        let to = if soft { self.text[r.start..r.end].chars().next_back().map_or(r.end, |c| r.end - c.len_utf8()) } else { r.end };
+        let to = if soft { self.prev(r.end).max(r.start) } else { r.end };
         self.move_to(to, extend);
     }
 }
@@ -962,5 +1073,36 @@ mod tests {
         let rows = e.layout(8);
         assert_eq!(e.locate(&rows, 6), (1, 0), "the offset after the space starts the next row");
         assert_eq!(e.locate(&rows, 5), (0, 5));
+    }
+
+    #[test]
+    fn a_character_of_several_code_points_is_one() {
+        for g in ["👍🏽", "e\u{301}", "👩\u{200d}💻"] {
+            let mut e = Editor::default();
+            e.insert_str(&format!("a{g}"));
+            assert_eq!(e.clusters(0, e.text().len()).count(), 2, "{g}");
+            e.left(false);
+            assert_eq!(e.cursor(), 1, "{g}");
+            e.right(false);
+            e.backspace();
+            assert_eq!(e.text(), "a", "{g}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_put_back_has_its_images_where_it_names_them() {
+        let mut e = Editor::default();
+        e.insert_str("see ");
+        e.attach_pasted_image("image/png", "AAAA".into());
+        e.insert_str("and ");
+        e.attach_pasted_image("image/png", "BBBB".into());
+        let (text, images) = (e.expanded(), e.inline_images());
+        let mut back = Editor::default();
+        back.insert_str("typed since");
+        back.put_back(&text, images.clone());
+        assert_eq!(back.expanded(), format!("{text}\ntyped since"));
+        assert_eq!(back.inline_images(), images);
+        back.undo();
+        assert_eq!(back.text(), "typed since", "one undo step");
     }
 }

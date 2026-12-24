@@ -559,6 +559,9 @@ pub struct FileDiff {
     pub deletions: usize,
     #[serde(default)]
     pub patch: String,
+    /// Why there is no patch: an empty file, a new mode, a binary file or one too large.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// `vcs.diff`: the workspace's changes against `base`, the merge base with `branch` or `HEAD`.

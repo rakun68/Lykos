@@ -177,10 +177,29 @@ impl Buffer {
     pub fn set(&mut self, x: u16, y: u16, cell: Cell) {
         if x < self.width && y < self.height {
             let i = self.index(x, y);
-            if !self.clusters.is_empty() && self.cells[i].ch != cell.ch {
-                self.clusters.remove(&i);
+            if self.cells[i].ch != cell.ch {
+                if !self.clusters.is_empty() {
+                    self.clusters.remove(&i);
+                }
+                self.cut(x, x + 1, y);
             }
             self.cells[i] = cell;
+        }
+    }
+
+    /// Columns `from..to` of row `y` are about to be written: a wide character half inside them would leave its other
+    /// half behind, which the terminal draws over what is written or shifts the row by. That half becomes a space.
+    #[inline]
+    fn cut(&mut self, from: u16, to: u16, y: u16) {
+        let (a, b) = (self.index(from, y), self.index(to, y));
+        if from > 0 && from < self.width && self.cells[a].ch == '\0' {
+            self.cells[a - 1].ch = ' ';
+            if !self.clusters.is_empty() {
+                self.clusters.remove(&(a - 1));
+            }
+        }
+        if to < self.width && self.cells[b].ch == '\0' {
+            self.cells[b].ch = ' ';
         }
     }
 
@@ -188,6 +207,9 @@ impl Buffer {
     pub fn fill(&mut self, x: u16, y: u16, w: u16, h: u16, style: Style) {
         let has_clusters = !self.clusters.is_empty();
         for row in y..y.saturating_add(h).min(self.height) {
+            if w > 0 {
+                self.cut(x, x.saturating_add(w).min(self.width), row);
+            }
             for col in x..x.saturating_add(w).min(self.width) {
                 let i = self.index(col, row);
                 if has_clusters {
@@ -207,6 +229,10 @@ impl Buffer {
         }
         let end = x.saturating_add(max).min(self.width);
         let mut col = x;
+        // The first cell's other half, before the cell says no more what it was; the last one's, once it is known.
+        if x < end && !text.is_empty() && self.cells[self.index(x, y)].ch == '\0' {
+            self.cut(x, self.width, y);
+        }
         if text.is_ascii() {
             let has_clusters = !self.clusters.is_empty();
             for b in text.bytes() {
@@ -223,6 +249,7 @@ impl Buffer {
                 self.cells[i] = Cell { ch: b as char, style };
                 col += 1;
             }
+            self.cut_after(x, col, y);
             return col;
         }
         for g in text.graphemes(true) {
@@ -250,7 +277,19 @@ impl Buffer {
             }
             col += w;
         }
+        self.cut_after(x, col, y);
         col
+    }
+
+    /// What was written from `x` ended before column `col`: a second half left there has lost its first.
+    #[inline]
+    fn cut_after(&mut self, x: u16, col: u16, y: u16) {
+        if col > x && col < self.width {
+            let i = self.index(col, y);
+            if self.cells[i].ch == '\0' {
+                self.cells[i].ch = ' ';
+            }
+        }
     }
 
     /// A box border with rounded corners.
@@ -302,5 +341,27 @@ mod tests {
         assert_eq!(screen.cluster(0), None);
         assert_eq!(screen.cluster(16), Some("o\u{308}"));
         assert_eq!(screen.get(1, 1).ch, 'x');
+    }
+
+    #[test]
+    fn covering_half_a_wide_character_blanks_the_other_half() {
+        let row = |b: &Buffer| b.cells.iter().map(|c| c.ch).collect::<String>();
+        let wide = || {
+            let mut b = Buffer::new(6, 1);
+            b.text(0, 0, 6, "漢字漢", Style::default());
+            b
+        };
+        let mut b = wide();
+        b.text(1, 0, 2, "ab", Style::default());
+        assert_eq!(row(&b), " ab 漢\0");
+        let mut b = wide();
+        b.fill(1, 0, 2, 1, Style::default());
+        assert_eq!(row(&b), "    漢\0");
+        let mut b = wide();
+        b.set(2, 0, Cell { ch: '│', style: Style::default() });
+        assert_eq!(row(&b), "漢\0│ 漢\0");
+        let mut b = wide();
+        b.text(1, 0, 4, "é漢", Style::default());
+        assert_eq!(row(&b), " é漢\0漢\0");
     }
 }

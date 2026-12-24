@@ -238,7 +238,7 @@ pub const DEFS: &[Def] = &[
     def("dialog.select.home", "home", "Move to first dialog item", "Dialog"),
     def("dialog.select.end", "end", "Move to last dialog item", "Dialog"),
     def("dialog.select.submit", "return", "Submit selected dialog item", "Dialog"),
-    def("dialog.close", "escape", "Close the dialog", "Dialog"),
+    def("dialog.close", "escape,ctrl+c", "Close the dialog", "Dialog"),
     def("queued_prompt.undo", "ctrl+u", "Undo queued prompt", "Dialog"),
     def("queued_prompt.delete", "ctrl+d,delete", "Delete queued prompt", "Dialog"),
     def("stash.delete", "ctrl+d,delete", "Delete stash entry", "Dialog"),
@@ -515,7 +515,7 @@ mod tests {
     #[test]
     fn keys_parse_as_events_match() {
         let k = Keymap::default();
-        assert_eq!(k.matches(&ev(KeyCode::Char('c'), KeyModifiers::CONTROL), false), ["prompt.copy", "session.interrupt", "prompt.clear", "app.exit"]);
+        assert_eq!(k.matches(&ev(KeyCode::Char('c'), KeyModifiers::CONTROL), false), ["prompt.copy", "session.interrupt", "prompt.clear", "app.exit", "dialog.close"]);
         // A terminal sends ctrl+shift+a as an upper-case letter.
         assert_eq!(k.matches(&ev(KeyCode::Char('A'), KeyModifiers::CONTROL | KeyModifiers::SHIFT), false), ["input.select.line.home"]);
         assert_eq!(k.matches(&ev(KeyCode::Enter, KeyModifiers::NONE), true), ["prompt.queue"]);
@@ -540,7 +540,7 @@ mod tests {
         }));
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(problems.iter().any(|p| p.contains("unknown keybind nope.action")));
-        assert_eq!(k.matches(&ev(KeyCode::Char('c'), KeyModifiers::CONTROL), false), ["prompt.copy", "session.interrupt", "prompt.clear"], "exit unbound");
+        assert_eq!(k.matches(&ev(KeyCode::Char('c'), KeyModifiers::CONTROL), false), ["prompt.copy", "session.interrupt", "prompt.clear", "dialog.close"], "exit unbound");
         assert_eq!(k.keys("app.exit"), "");
         assert_eq!(k.keys("input.undo"), "ctrl+z, alt+u");
         assert_eq!(k.keys("session.aside"), "ctrl+o j");

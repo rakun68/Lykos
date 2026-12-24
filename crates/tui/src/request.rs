@@ -14,19 +14,22 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{Action, App, TYPING_GRACE};
 use crate::diff;
+use crate::editor::Editor;
 use crate::theme::{self, c};
 use crate::wrap::wrap;
 
 /// Where the prompt for request `id` is: the option picked, full screen or not, typing an answer, the body's scroll,
 /// and the prompt's text while an answer is typed in its place.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ui {
     pub id: String,
     pub selected: usize,
     pub expanded: bool,
     pub editing: bool,
     pub scroll: usize,
-    draft: Option<String>,
+    /// The question was scrolled by hand: it stays there until a key moves the selection, which it else follows.
+    pub free: bool,
+    pub(crate) draft: Option<Box<Editor>>,
 }
 
 /// `SessionQuestion`'s height while it is not full screen.
@@ -60,14 +63,11 @@ impl App {
     }
 
     fn answer(&mut self, r: &RequestData, answer: String) -> Vec<Action> {
-        if let Some(draft) = self.req.draft.take() {
-            self.editor.set(&draft);
-        } else if self.req.editing {
-            self.editor.reset();
-        }
+        self.leave_editing();
         self.req = Ui::default();
         let Some(session) = self.session.clone() else { return Vec::new() };
         self.take_request(&session, &r.request_id);
+        self.sync_request();
         vec![Action::Answer { session, request_id: r.request_id.clone(), answer }]
     }
 
@@ -82,13 +82,43 @@ impl App {
         if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) {
             return false;
         }
+        self.type_on(key, now);
+        true
+    }
+
+    /// The same for a dialog that asks (`Dialog::Trust`): Esc alone always closes it.
+    pub(crate) fn dialog_grace(&mut self, key: &KeyEvent, now: Instant) -> bool {
+        let typing = self.grace.is_some_and(|at| now.saturating_duration_since(at) < TYPING_GRACE);
+        if !typing || key.code == KeyCode::Esc || key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) {
+            self.grace = None;
+            return false;
+        }
+        self.type_on(key, now);
+        true
+    }
+
+    /// The sentence goes on in the prompt, under whatever took its place.
+    fn type_on(&mut self, key: &KeyEvent, now: Instant) {
         self.grace = Some(now);
+        let prompt = self.req.draft.as_deref_mut().unwrap_or(&mut self.editor);
         match key.code {
-            KeyCode::Char(ch) => self.editor.insert_char(ch),
-            KeyCode::Backspace => self.editor.backspace(),
+            KeyCode::Char(ch) => prompt.insert_char(ch),
+            KeyCode::Backspace => prompt.backspace(),
             _ => {}
         }
-        true
+    }
+
+    /// The box is the request's when it asks for typing, and the prompt's again once that request is gone. Called
+    /// whenever the shown session or its requests change.
+    pub(crate) fn sync_request(&mut self) {
+        let now = self.request().map(|r| (r.request_id.clone(), !approval(r) && r.options.is_empty()));
+        if now.as_ref().is_none_or(|(id, _)| *id != self.req.id) {
+            self.leave_editing();
+            self.req = self.request_ui();
+        }
+        if now.is_some_and(|(_, typed)| typed) {
+            self.start_editing();
+        }
     }
 
     /// A key while a request waits. `None` passes it on: a key with ctrl or alt (the palette, the tabs), and, while an
@@ -97,23 +127,24 @@ impl App {
         let r = self.request()?.clone();
         self.req = self.request_ui();
         let modified = key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
+        // Mini mode has no full screen: the key would hide the request it still answers.
+        if !self.mini && !self.req.editing && self.keymap.matches(key, false).contains(&"permission.prompt.fullscreen") {
+            self.req.expanded = !self.req.expanded;
+            return Some(Vec::new());
+        }
         if approval(&r) {
-            if self.keymap.matches(key, false).contains(&"permission.prompt.fullscreen") {
-                self.req.expanded = !self.req.expanded;
-                return Some(Vec::new());
-            }
             if modified {
                 return None;
             }
             let n = r.options.len().max(1);
+            if let Some(by) = scroll_by(key.code, 1) {
+                self.scroll_request(by);
+                return Some(Vec::new());
+            }
             let ui = &mut self.req;
             match key.code {
                 KeyCode::Left | KeyCode::Char('h') => ui.selected = (ui.selected + n - 1) % n,
                 KeyCode::Right | KeyCode::Char('l') => ui.selected = (ui.selected + 1) % n,
-                KeyCode::Up => ui.scroll = ui.scroll.saturating_sub(1),
-                KeyCode::Down => ui.scroll += 1,
-                KeyCode::PageUp => ui.scroll = ui.scroll.saturating_sub(10),
-                KeyCode::PageDown => ui.scroll += 10,
                 KeyCode::Enter => {
                     let value = r.options.get(ui.selected).map(|o| o.value.clone()).unwrap_or_else(|| "n".into());
                     return Some(self.answer(&r, value));
@@ -130,6 +161,12 @@ impl App {
         }
         let n = r.options.len();
         let textual = n == 0;
+        if let Some(by) = scroll_by(key.code, 0) {
+            self.scroll_request(by);
+            return Some(Vec::new());
+        }
+        self.scroll_request(0);
+        self.req.free = false;
         if self.req.editing {
             match key.code {
                 KeyCode::Enter if !key.modifiers.contains(KeyModifiers::SHIFT) && !modified => {
@@ -166,6 +203,7 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => self.req.selected = (self.req.selected + 1) % total,
             KeyCode::Enter if self.req.selected < n => return Some(self.answer(&r, (self.req.selected + 1).to_string())),
             KeyCode::Enter => self.start_editing(),
+            KeyCode::Esc if self.req.expanded => self.req.expanded = false,
             KeyCode::Esc => return Some(self.answer(&r, String::new())),
             // `FormPrompt`'s key interceptor: typing on "Type your own answer" starts the answer.
             KeyCode::Char(ch) if self.req.selected == n && !ch.is_control() && ch != ' ' => {
@@ -181,17 +219,45 @@ impl App {
     /// The prompt's text steps aside while an answer is typed in the editor.
     fn start_editing(&mut self) {
         self.req.editing = true;
+        self.req.expanded = false;
         if self.req.draft.is_none() {
-            self.req.draft = Some(self.editor.text().to_string());
-            self.editor.reset();
+            let register = self.editor.register.clone();
+            self.req.draft = Some(Box::new(std::mem::take(&mut self.editor)));
+            self.editor.register = register;
+            self.menu = None;
         }
     }
 
     pub(crate) fn leave_editing(&mut self) {
         self.req.editing = false;
         if let Some(draft) = self.req.draft.take() {
-            self.editor.set(&draft);
+            let register = std::mem::take(&mut self.editor.register);
+            self.editor = *draft;
+            self.editor.register = register;
         }
+    }
+}
+
+/// How far a key scrolls a request's box; the arrows only where they pick nothing (`line` 1).
+fn scroll_by(code: KeyCode, line: isize) -> Option<isize> {
+    match code {
+        KeyCode::Up if line > 0 => Some(-line),
+        KeyCode::Down if line > 0 => Some(line),
+        KeyCode::PageUp => Some(-10),
+        KeyCode::PageDown => Some(10),
+        _ => None,
+    }
+}
+
+impl App {
+    /// Scrolls the request's box from where it was drawn, never past its end.
+    pub(crate) fn scroll_request(&mut self, by: isize) {
+        self.req = self.request_ui();
+        let (at, max) = self.hits.borrow().request_scroll.unwrap_or((self.req.scroll, usize::MAX));
+        self.req.scroll = at.saturating_add_signed(by).min(max);
+        // Two keys can come before the next frame.
+        self.hits.borrow_mut().request_scroll = Some((self.req.scroll, max));
+        self.req.free = true;
     }
 }
 
@@ -199,7 +265,45 @@ impl App {
 enum Line {
     Blank,
     Spans(u16, Vec<(String, Style)>),
-    Diff(diff::Row),
+}
+
+/// The box's rows above its actions: the header, then the body, which scrolls. A diff stands in the body at `diff.0`,
+/// borrowed from its layout: a long one is not copied for each frame.
+struct Content {
+    head: Vec<Line>,
+    body: Vec<Line>,
+    diff: Option<(usize, Rc<diff::Layout>)>,
+    /// The body's first row of each option, and the row after the last.
+    options: Vec<usize>,
+}
+
+impl Content {
+    fn len(&self) -> usize {
+        self.body.len() + self.diff.as_ref().map_or(0, |(_, l)| l.rows.len())
+    }
+}
+
+/// `text` as it is, for an approval: tabs as spaces, and what a terminal hides (escape sequences, zero-width and
+/// direction characters) as its code, so nothing is approved unseen.
+fn visible(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.bytes().all(|b| (0x20..0x7f).contains(&b) || b == b'\n') {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut before = '\0';
+    for ch in text.chars() {
+        match ch {
+            '\n' => out.push(ch),
+            '\t' => out.push_str("    "),
+            // An emoji or a Persian word is joined by these; next to plain letters they only hide.
+            '\u{200c}' | '\u{200d}' if !before.is_ascii() => out.push(ch),
+            '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e01ef}' => out.extend(ch.escape_unicode()),
+            _ if ch.is_control() => out.extend(ch.escape_unicode()),
+            _ => out.push(ch),
+        }
+        before = ch;
+    }
+    out.into()
 }
 
 fn spans(indent: u16, s: &[(&str, Style)]) -> Line {
@@ -235,19 +339,20 @@ fn diff_layout(app: &App, r: &RequestData, width: usize) -> Option<Rc<diff::Layo
     Some(lay)
 }
 
-/// The box's rows above its actions, `width` columns of text wide: the header, then the body.
-fn content(app: &App, r: &RequestData, ui: &Ui, width: usize) -> (Vec<Line>, Vec<Line>, usize) {
+/// The box's rows for `width` columns of text.
+fn content(app: &App, r: &RequestData, ui: &Ui, width: usize) -> Content {
     let raised = |s: Style| s.on(c().surface);
     let text = raised(theme::text());
     let muted = raised(theme::muted());
     let mut head = vec![Line::Blank];
     let mut body = Vec::new();
-    let mut digits = 0;
+    let mut diff = None;
+    let mut options = Vec::new();
     if approval(r) {
         head.push(spans(1, &[("△", raised(Style::fg(c().gold))), (" Permission required", text)]));
         let (title, lines) = presentation(app, r);
         if let Some(t) = title {
-            head.push(spans(3, &[(&t, text)]));
+            head.push(spans(3, &[(&visible(&t), text)]));
         }
         head.push(Line::Blank);
         if let Some(note) = r.options.get(ui.selected).and_then(|o| o.note.as_deref()) {
@@ -255,33 +360,36 @@ fn content(app: &App, r: &RequestData, ui: &Ui, width: usize) -> (Vec<Line>, Vec
         } else {
             let style = if kind(r) == "bash" { text } else { muted };
             for l in lines {
-                body.extend(wrap(&l, width.saturating_sub(1)).into_iter().map(|l| Line::Spans(1, vec![(l, style)])));
+                body.extend(wrap(&visible(&l), width.saturating_sub(1)).into_iter().map(|l| Line::Spans(1, vec![(l, style)])));
             }
             if let Some(lay) = diff_layout(app, r, width) {
-                digits = lay.digits;
-                body.extend(lay.rows.iter().cloned().map(Line::Diff));
+                diff = Some((body.len(), lay));
             }
             for l in r.body.iter().flat_map(|b| b.lines()) {
-                body.extend(wrap(l, width.saturating_sub(1)).into_iter().map(|l| Line::Spans(1, vec![(l, muted)])));
+                body.extend(wrap(&visible(l), width.saturating_sub(1)).into_iter().map(|l| Line::Spans(1, vec![(l, muted)])));
             }
         }
     } else {
         head.push(spans(1, &[("Question", muted)]));
         head.push(Line::Blank);
+        // The question scrolls with its options: a long one must not leave them no room.
         for l in wrap(&r.title, width.saturating_sub(1)) {
-            head.push(Line::Spans(1, vec![(l, text)]));
+            body.push(Line::Spans(1, vec![(l, text)]));
         }
-        head.push(Line::Blank);
+        body.push(Line::Blank);
         let focused = raised(Style::fg(c().accent));
-        for (i, o) in r.options.iter().enumerate() {
-            let on = ui.selected == i;
-            body.push(Line::Spans(1, vec![(format!("{}. ", i + 1), if on { focused } else { muted }), (o.label.clone(), if on { focused } else { text })]));
+        let own = if ui.editing { "" } else { "Type your own answer" };
+        let labels = r.options.iter().map(|o| o.label.as_str()).chain((!r.options.is_empty()).then_some(own));
+        for (i, label) in labels.enumerate() {
+            options.push(body.len());
+            let (number, words) = if ui.selected == i { (focused, focused) } else { (muted, text) };
+            let n = format!("{}. ", i + 1);
+            let indent = n.len() as u16;
+            let mut rows = wrap(label, width.saturating_sub(1 + n.len())).into_iter();
+            body.push(Line::Spans(1, vec![(n, number), (rows.next().unwrap_or_default(), words)]));
+            body.extend(rows.map(|l| Line::Spans(1 + indent, vec![(l, words)])));
         }
-        if !r.options.is_empty() {
-            let on = ui.selected == r.options.len();
-            let label = if ui.editing { String::new() } else { "Type your own answer".to_string() };
-            body.push(Line::Spans(1, vec![(format!("{}. ", r.options.len() + 1), if on { focused } else { muted }), (label, if on { focused } else { text })]));
-        }
+        options.push(body.len());
         if let Some(a) = r.assumption.as_deref().filter(|a| !a.is_empty()) {
             body.push(Line::Blank);
             for l in wrap(&format!("If nobody answers: {a}"), width.saturating_sub(1)) {
@@ -289,7 +397,7 @@ fn content(app: &App, r: &RequestData, ui: &Ui, width: usize) -> (Vec<Line>, Vec
             }
         }
     }
-    (head, body, digits)
+    Content { head, body, diff, options }
 }
 
 /// The rows under the box: the options and the key hints (`SessionQuestion`), or only the hints (`FormPrompt`).
@@ -339,11 +447,11 @@ fn inner_width(width: u16) -> usize {
 pub fn height(app: &App, width: u16, screen_h: u16) -> u16 {
     let Some(r) = app.request() else { return 0 };
     let ui = app.request_ui();
-    let (head, body, _) = content(app, r, &ui, inner_width(width));
+    let content = content(app, r, &ui, inner_width(width));
     let edit = editor_rows(app, &ui, inner_width(width).saturating_sub(4));
     // A typed answer to a question with options takes the place of its "Type your own answer" row.
     let edit = if !r.options.is_empty() && edit > 0 { edit - 1 } else { edit };
-    let rows = head.len() + body.len() + edit + 1 + actions_height(app, r, width) as usize;
+    let rows = content.head.len() + content.len() + edit + 1 + actions_height(app, r, width) as usize;
     (rows as u16).min(MAX_HEIGHT).min(screen_h.saturating_sub(4).max(6)) + 1
 }
 
@@ -353,7 +461,7 @@ fn draw_box(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u16, h: u16) -> 
     let r = app.request()?;
     let ui = app.request_ui();
     let iw = inner_width(width);
-    let (head, body, digits) = content(app, r, &ui, iw);
+    let content = content(app, r, &ui, iw);
     let acts = actions_height(app, r, width);
     let surface = Style::default().on(c().surface);
     let bar = Style::fg(c().accent);
@@ -363,82 +471,101 @@ fn draw_box(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u16, h: u16) -> 
         buf.set(x, y + row, Cell { ch: '┃', style: if (row as usize) < body_h { bar.on(c().surface) } else { bar } });
     }
     let tx = x + 2;
-    let mut at = y;
-    let paint = |buf: &mut Buffer, line: &Line, y: u16| match line {
-        Line::Blank => {}
-        Line::Spans(indent, s) => {
+    let paint = |buf: &mut Buffer, line: &Line, y: u16| {
+        if let Line::Spans(indent, s) = line {
             let mut col = tx + indent;
             for (t, st) in s {
                 col = buf.text(col, y, (tx + iw as u16).saturating_sub(col), t, *st);
             }
         }
-        Line::Diff(d) => diff::paint(buf, tx + 1, y, iw.saturating_sub(1) as u16, digits, d),
     };
-    for line in head.iter().take(body_h) {
-        paint(buf, line, at);
-        at += 1;
+    let head = content.head.len().min(body_h);
+    for (i, line) in content.head.iter().take(head).enumerate() {
+        paint(buf, line, y + i as u16);
     }
     // The body scrolls in what is left, a row of padding under it.
-    let room = (y as usize + body_h).saturating_sub(at as usize + 1);
+    let top = y + head as u16;
+    let room = body_h.saturating_sub(head + 1);
+    // A typed answer, on the editor's rows: in place of the last option's row, or alone for a question without any.
     let edit = editor_rows(app, &ui, iw.saturating_sub(4));
-    let mut cursor = None;
-    if !approval(r) && ui.editing {
-        // A typed answer, under the options (or alone, for a question without any), on the editor's rows.
-        let ex = tx + 1 + if r.options.is_empty() { 0 } else { (r.options.len() + 1).to_string().len() as u16 + 2 };
-        let keep = if r.options.is_empty() { body.len() } else { r.options.len() + 1 };
-        let lines: Vec<&Line> = body.iter().take(keep).collect();
-        for line in lines.iter().take(room) {
-            paint(buf, line, at);
-            at += 1;
+    let own = r.options.len();
+    let edit_at = if own == 0 || approval(r) { content.len() } else { content.options[own] };
+    let replaced = usize::from(own > 0 && edit > 0);
+    let total = content.len() + edit - replaced;
+    let max = total.saturating_sub(room);
+    let mut scroll = ui.scroll.min(max);
+    if !approval(r) && !ui.free {
+        // What the keys act on stays in view.
+        let (from, to) = if edit > 0 { (edit_at, edit_at + edit) } else { (content.options.get(ui.selected).copied().unwrap_or(0), content.options.get(ui.selected + 1).copied().unwrap_or(0)) };
+        scroll = scroll.max(to.saturating_sub(room)).min(from).min(max);
+    }
+    let row_y = |i: usize| (i >= scroll && i < scroll + room).then(|| top + (i - scroll) as u16);
+    let (diff_at, diff_rows) = content.diff.as_ref().map_or((usize::MAX, 0), |(at, l)| (*at, l.rows.len()));
+    for i in scroll..total.min(scroll + room) {
+        let y = top + (i - scroll) as u16;
+        // The editor's rows push the rest down.
+        let i = if edit > 0 && i >= edit_at + replaced {
+            if i < edit_at + edit {
+                continue;
+            }
+            i - edit + replaced
+        } else {
+            i
+        };
+        match &content.diff {
+            Some((_, lay)) if i >= diff_at && i < diff_at + diff_rows => diff::paint(buf, tx + 1, y, iw.saturating_sub(1) as u16, lay.digits, &lay.rows[i - diff_at]),
+            _ => paint(buf, &content.body[if i >= diff_at { i - diff_rows } else { i }], y),
         }
-        let ey = if r.options.is_empty() { at } else { at - 1 };
+        if !ui.editing && !r.options.is_empty() && !approval(r) {
+            if let Some(o) = content.options.windows(2).position(|w| (w[0]..w[1]).contains(&i)) {
+                app.hits.borrow_mut().request_options.push((y, tx, tx + iw as u16, o));
+            }
+        }
+    }
+    let mut cursor = None;
+    if edit > 0 {
+        let ex = tx + 1 + if own == 0 { 0 } else { (own + 1).to_string().len() as u16 + 2 };
         let ew = (tx + iw as u16).saturating_sub(ex) as usize;
         let rows = app.editor.layout(ew.max(1));
         let (crow, ccol) = app.editor.locate(&rows, app.editor.cursor());
         let first = (crow + 1).saturating_sub(edit);
         let style = Style::fg(c().accent).on(c().surface);
         if app.editor.is_empty() {
-            let hint = if r.options.is_empty() { "Type your answer" } else { "Type your own answer" };
-            buf.text(ex, ey, ew as u16, hint, Style::fg(c().muted).on(c().surface));
+            let hint = if own == 0 { "Type your answer" } else { "Type your own answer" };
+            if let Some(y) = row_y(edit_at) {
+                buf.text(ex, y, ew as u16, hint, Style::fg(c().muted).on(c().surface));
+            }
         }
         for (i, row) in rows.iter().skip(first).take(edit).enumerate() {
-            let text = &app.editor.text()[row.start..row.end];
-            let shown = if r.secret { "•".repeat(text.chars().count()) } else { text.to_string() };
-            buf.text(ex, ey + i as u16, ew as u16, &shown, style);
-        }
-        cursor = Some((ex + ccol as u16, ey + (crow - first) as u16));
-        at = ey + edit as u16;
-        for line in body.iter().skip(keep) {
-            if at as usize >= y as usize + body_h - 1 {
-                break;
+            let Some(y) = row_y(edit_at + i) else { continue };
+            if r.secret {
+                // One mark a character, and as wide as the text it stands for, so the cursor is at its place.
+                buf.text(ex, y, ew as u16, &"•".repeat(app.editor.cols(row.start, row.end)), style);
+            } else {
+                crate::view::input_row(&app.editor, buf, ex, y, ew as u16, *row, app.editor.selection(), style);
             }
-            paint(buf, line, at);
-            at += 1;
         }
-    } else {
-        let max = body.len().saturating_sub(room);
-        let scroll = ui.scroll.min(max);
-        // A question's options open its body: each one's row, for the mouse.
-        let options = if approval(r) || r.options.is_empty() { 0 } else { r.options.len() + 1 };
-        for (j, line) in body.iter().enumerate().skip(scroll).take(room) {
-            if j < options {
-                app.hits.borrow_mut().request_options.push((at, tx, tx + iw as u16, j));
-            }
-            paint(buf, line, at);
-            at += 1;
-        }
+        cursor = row_y(edit_at + crow - first).map(|y| (ex + ccol as u16, y));
     }
-    actions(app, r, &ui, buf, x, y + body_h as u16, width);
+    app.hits.borrow_mut().request_scroll = Some((scroll, max));
+    if max > 0 && head > 1 {
+        let count = format!("↑ {scroll}  ↓ {}", max - scroll);
+        buf.text((x + width).saturating_sub(count.width() as u16 + 2), y + 1, count.width() as u16, &count, theme::muted().on(c().surface));
+    }
+    actions(app, r, &ui, max > 0, buf, x, y + body_h as u16, width);
     cursor
 }
 
 /// `SessionQuestion`'s options and hints, or `FormPrompt`'s hints, on the terminal's own background.
-fn actions(app: &App, r: &RequestData, ui: &Ui, buf: &mut Buffer, x: u16, y: u16, width: u16) {
+fn actions(app: &App, r: &RequestData, ui: &Ui, more: bool, buf: &mut Buffer, x: u16, y: u16, width: u16) {
     let key = theme::text();
     let word = theme::muted();
     let hints: Vec<(String, &str)> = if approval(r) {
         let full = app.keymap.first("permission.prompt.fullscreen");
-        let mut h = vec![(full, if ui.expanded { "minimize" } else { "fullscreen" })];
+        let mut h = Vec::new();
+        if !app.mini {
+            h.push((full, if ui.expanded { "minimize" } else { "fullscreen" }));
+        }
         if r.options.len() > 1 {
             h.push(("⇆".into(), "select"));
         }
@@ -448,6 +575,9 @@ fn actions(app: &App, r: &RequestData, ui: &Ui, buf: &mut Buffer, x: u16, y: u16
         let mut h = Vec::new();
         if !ui.editing && !r.options.is_empty() {
             h.push(("↑↓".into(), "select"));
+            if ui.expanded || more && !app.mini {
+                h.push((app.keymap.first("permission.prompt.fullscreen"), if ui.expanded { "minimize" } else { "fullscreen" }));
+            }
         }
         h.push(("enter".into(), "submit"));
         h.push(("esc".into(), if ui.editing && !r.options.is_empty() { "close" } else { "dismiss" }));

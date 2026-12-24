@@ -194,11 +194,16 @@ names the file.
   reads ctrl and shift held as the paste's first character arrives).
 - **Clipboard image paste:** `Ctrl+V` (on Windows also `Alt+V`) reads an image from the system clipboard off the UI
   thread and attaches it as an `[Image N]` chip (falling back to the kill register if no image is on the clipboard).
+  A prompt that comes back from the history or the stash has the images it was typed with, for the last 20 such prompts
+  of this run; one from an earlier run loses its label and a toast says so.
   Inline images are sent to models that accept image input and refused with a clear message before the turn for models
   that do not.
 - **Queue:** `Ctrl+X Enter` queues the prompt; it shows as `queued: ...` and goes when the session is
   idle. A new session's first prompt shows as a message at once while the session starts, as OpenCode's
   does; the footer's spinner says it is starting. `Enter` while a turn runs sends the prompt at once as a steer.
+- **A tab's prompt is its own:** what is typed, a half-typed answer and what is queued stay with their session, through
+  a switch of tabs, a closed tab that is opened again and a move to another folder. A prompt that could not be sent
+  goes back into its own session's box.
 - **History:** the workspace's `.lykos/history.json`, the last 500 prompts, shared by every TUI in it.
 - **Stash:** `~/.lykos/tui/prompt-stash.jsonl` (or `$LYKOS_TUI_DIR`), the last 50. `Ctrl+S` stashes the prompt (`prompt.stash`), as in Claude Code. A key a config layer binds is tried before a default on the same key, so binding `Ctrl+S` to another action takes it from the stash.
 
@@ -218,12 +223,14 @@ back), and on an empty prompt sends `/rewind`, whose picker goes back to an earl
 `Esc again to clear` or `Esc again to rewind`. `?` in an empty prompt opens the keys (`help.show`).
 
 TUI commands: `/btw <question>` (asks aside for the active session: the answer renders as markdown
-in a scrollable dialog without replacing any open dialog — held until it closes — and if another
+in a scrollable dialog without replacing any open dialog — held until it closes, and until the prompt is empty and no
+request waits, so it takes no key meant for them — and if another
 tab is shown, waits on its own tab marked unread until you switch back; `c` copies the raw text,
 `Esc` closes; the transcript is untouched), `/editor`, `/memory` (opens the project's `AGENTS.md` or `CLAUDE.md` in
 `$VISUAL`/`$EDITOR`), `/config` (opens the settings and command palette), `/todos` (shows or hides the todo panel), `/recap` (a recap now), `/images`, `/queue` (`Ctrl+U` takes a queued prompt
 back into the box, `Ctrl+D` deletes it), `/stash`, `/stash list` (`Enter` restores, `Ctrl+D`
-deletes), `/stash pop`.
+deletes), `/stash pop`, `/exit` and `/quit` (leave the client, as `exit`, `quit` and `:q` do; the sessions stay on the
+server, and `/close-session` ends one).
 
 | Key | Action |
 | --- | --- |
@@ -236,7 +243,7 @@ deletes), `/stash pop`.
 | `Left`, `Right`, `Ctrl+B`, `Ctrl+F`; with `Shift` to select | Move a character |
 | `Up`, `Down` | Move a row; at the first row, the start, then the previous prompt (`Down` mirrors) |
 | `Ctrl+Up`, `Ctrl+Down` | Previous, next prompt |
-| `Ctrl+R` | Search the history by what is typed, newest first; again for the next, `Enter` submits, `Esc` keeps |
+| `Ctrl+R` | Search the history by what is typed, newest first; again for the next, typing and `Backspace` narrow and widen it, `Esc` keeps what it found, and any other key does what it does on it |
 | `Home`, `End`, `Ctrl+A`, `Ctrl+E`; `Alt+A`, `Alt+E` | Line start, end; visual row start, end (`Shift` selects) |
 | `Shift+Home`, `Shift+End`, `Super+A`, triple click | Select to the start, to the end, all |
 | `Alt+F`, `Alt+B`, `Ctrl+Right`, `Ctrl+Left` | Word forward, back (`Shift` selects) |
@@ -318,11 +325,15 @@ transcripts, or dialogs so theme switching and `tui.colors` overrides remain con
 everything, three at most, each for 2.5 s, 48 columns wide with longer text wrapped, with a bar in its kind's colour:
 success, warning, error or info. Errors that need reading stay in the footer.
 
+**Links.** A click on a web or mail link opens the browser. One to a file of the workspace (`src/a.rs`, `src/a.rs:12`)
+opens `$VISUAL` or `$EDITOR`; any other target is named in a toast.
+
 **Starting.** Until the engine server has sent its settings, the full screen shows only the logo, a bar and the
 step it is on (`Starting the engine server…`, `Loading settings…`, or the link's error in red), so the footer never
-shows a half-loaded `lykos`. `--mini` skips it.
+shows a half-loaded `lykos`. `--mini` skips it. When the server does not start, `R` tries again.
 
-**Tabs.** A click on a tab in the strip at the top shows that session.
+**Tabs.** A click on a tab in the strip at the top shows that session. When they do not all fit, the strip starts where
+the active one shows, and counts those hidden at either side (`‹2`, `3›`).
 
 **Context window.** `/context` (a local command, so it completes before the session has booted) opens its own
 window: a 10×10 grid of the window's share by part, the model and `used/window`, then each part (system prompt,
@@ -608,13 +619,15 @@ Where the transcript and mini mode differ from OpenCode on purpose:
   and stops the turn (or leaves full screen), `Ctrl+F` shows the
   request full screen. A standing decision (allow always, allow for a folder) replaces the body with
   what it will keep allowing. `y`, `a`, `f` and `n` answer directly. A request that comes while a prompt is being typed takes no key until the
-  typing has paused for 500 ms. An answer that does not reach the gate brings the request back. The answer goes to the
+  typing has paused for 500 ms, and neither does the question whether to trust a folder. Tabs show as spaces, and
+  hidden characters (escapes, zero-width and direction marks) as their codes. An answer that does not reach the gate brings the request back. The answer goes to the
   gate unchanged, so each decision behaves and is recorded as it is in the line TUI.
 - **Question:** `Question`, the title, the options numbered, then `N+1. Type your own answer` and
   `If nobody answers: …`. A number, `↑` `↓` and `Enter`, or typing answers; `Esc` dismisses it with
-  the stated assumption. A question that wants more conversation is answered by typing.
+  the stated assumption. A question that wants more conversation is answered by typing. The box follows the option
+  picked; `PageUp`, `PageDown` and the wheel scroll it, and `Ctrl+F` shows it full screen, except in mini mode.
 - **Diff viewer:** `/diff` (or the palette's `Open diff viewer`) shows the workspace's changes from
-  the engine server's `vcs.diff` (12 lines of context, `.lykos/` left out, untracked files included).
+  the engine server's `vcs.diff` (12 lines of context, `.lykos/` left out, untracked files included). Not in mini mode.
   Docked on the right half from 108 columns, full screen below that or with `f`. Each file is a card
   with its counts; past 88 columns a file list sits beside the cards; past 100 the patch splits.
 

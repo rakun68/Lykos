@@ -85,8 +85,16 @@ fn loading(app: &App, buf: &mut Buffer) {
     let cells: String = (0..12).map(|i| if i < done * 4 { '▰' } else { '▱' }).collect();
     let centre = |s: &str| w.saturating_sub(s.width() as u16) / 2;
     buf.text(centre(&cells), top + 5, w, &cells, Style::fg(c().accent));
-    let step: String = step.chars().take(w as usize).collect();
-    buf.text(centre(&step), top + 7, w, &step, style);
+    let rows = wrap(&step, (w as usize).saturating_sub(4).max(1));
+    for (i, row) in rows.iter().enumerate() {
+        buf.text(centre(row), top + 7 + i as u16, w, row, style);
+    }
+    if matches!(app.link, Link::Failed(_)) {
+        let hint = "Press r to try again. `lykos serve` in another terminal shows why it does not start.";
+        for (i, row) in wrap(hint, (w as usize).saturating_sub(4).max(1)).iter().enumerate() {
+            buf.text(centre(row), top + 8 + (rows.len() + i) as u16, w, row, theme::muted());
+        }
+    }
 }
 
 fn draw_screen(app: &App, buf: &mut Buffer) -> Option<(u16, u16)> {
@@ -302,9 +310,6 @@ fn session_screen(app: &App, session: &Session, buf: &mut Buffer, pad: u16) -> O
                 for col in from..to.min(text_w as usize) {
                     let mut cell = *buf.get(x + col as u16, y);
                     cell.style.attr = cell.style.attr.with(Attr::REVERSE);
-                    if cell.ch == '\0' {
-                        cell.ch = ' ';
-                    }
                     buf.set(x + col as u16, y, cell);
                 }
             }
@@ -398,6 +403,7 @@ pub fn mini_height(app: &App, w: u16, screen_h: u16, live: usize) -> u16 {
 /// background.
 pub fn draw_mini(app: &App, buf: &mut Buffer, live: &[Row], screen_h: u16) -> Option<(u16, u16)> {
     app.frame.set(None);
+    *app.hits.borrow_mut() = crate::mouse::Hits::default();
     if app.dialog.is_some() {
         dialog(app, buf);
         toasts(app, buf);
@@ -435,9 +441,7 @@ fn tab_strip(app: &App, session: &Session, buf: &mut Buffer, x: u16, width: u16)
         buf.text(x, 0, width, &format!(" {} ", titled(session)), theme::subtle().bold());
         return;
     }
-    let mut at = x;
-    let end = x + width;
-    for (i, id) in app.tabs.open.iter().enumerate() {
+    let labels = app.tabs.open.iter().enumerate().map(|(i, id)| {
         let shown = app.session.as_deref() == Some(id.as_str());
         // Waiting on an answer, then working, then something new: the first that holds.
         let there = app.store.sessions.get(id);
@@ -455,14 +459,46 @@ fn tab_strip(app: &App, session: &Session, buf: &mut Buffer, x: u16, width: u16)
             Some(hue) => Style::fg(hue),
             None => theme::subtle(),
         };
-        let lw = label.width() as u16;
-        if at >= end {
-            break;
-        }
-        buf.text(at, 0, end - at, &label, style);
-        app.tab_hits.borrow_mut().push((at, (at + lw).min(end), id.clone()));
-        at += lw;
+        (id, label, style)
+    });
+    let labels: Vec<_> = labels.collect();
+    let widths: Vec<usize> = labels.iter().map(|(_, l, _)| l.width()).collect();
+    let on = app.session.as_ref().and_then(|s| app.tabs.open.iter().position(|t| t == s)).unwrap_or(0);
+    let (from, to) = tabs_shown(&widths, on, width as usize);
+    let end = x + width;
+    let mut at = x;
+    // What does not fit is counted at either side.
+    if from > 0 {
+        at = buf.text(at, 0, width, &format!("‹{from}"), theme::muted());
     }
+    for (id, label, style) in &labels[from..to] {
+        let next = buf.text(at, 0, end - at, label, *style);
+        app.tab_hits.borrow_mut().push((at, next, (*id).clone()));
+        at = next;
+    }
+    if to < labels.len() {
+        buf.text(at, 0, end - at, &format!("{}›", labels.len() - to), theme::muted());
+    }
+}
+
+/// The tabs that fit in `width` columns with the active one, `on`, among them: from the first when they can, and room
+/// for the counts of those hidden at either side.
+fn tabs_shown(widths: &[usize], on: usize, width: usize) -> (usize, usize) {
+    const COUNT: usize = 3;
+    if widths.iter().sum::<usize>() <= width {
+        return (0, widths.len());
+    }
+    let mut from = 0;
+    while from < on && widths[from..=on].iter().sum::<usize>() + COUNT + if from > 0 { COUNT } else { 0 } > width {
+        from += 1;
+    }
+    let mut room = width.saturating_sub(COUNT + if from > 0 { COUNT } else { 0 });
+    let mut to = from;
+    while to < widths.len() && (widths[to] <= room || to <= on) {
+        room = room.saturating_sub(widths[to]);
+        to += 1;
+    }
+    (from, to)
 }
 
 fn transcript_span(text: String, style: Style) -> crate::markdown::Span {
@@ -552,7 +588,7 @@ fn prompt_box(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u16, screen_h:
     }
     let selection = app.editor.selection();
     for (i, row) in rows[first..first + shown].iter().enumerate() {
-        input_row(&app.editor, buf, tx, ty + i as u16, iw as u16, *row, selection);
+        input_row(&app.editor, buf, tx, ty + i as u16, iw as u16, *row, selection, theme::text().on(c().surface));
     }
     app.input_area.set(Some(InputArea { x: tx, y: ty, width: iw as u16, height: shown as u16, first }));
     if !app.editor.is_empty() {
@@ -577,19 +613,18 @@ fn prompt_box(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u16, screen_h:
 }
 
 /// One visual row of the input: a chip draws as its label, the selection on the overlay colour.
-fn input_row(editor: &Editor, buf: &mut Buffer, x: u16, y: u16, max: u16, row: crate::editor::Row, selection: Option<(usize, usize)>) {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn input_row(editor: &Editor, buf: &mut Buffer, x: u16, y: u16, max: u16, row: crate::editor::Row, selection: Option<(usize, usize)>, base: Style) {
     let mut col = x;
     let end = x + max;
-    let mut one = [0u8; 4];
-    for (i, ch) in editor.text()[row.start..row.end].char_indices() {
-        let at = row.start + i;
-        let mut style = theme::text().on(c().surface);
+    for (at, cluster) in editor.clusters(row.start, row.end) {
+        let mut style = base;
         if selection.is_some_and(|(s, e)| at >= s && at < e) {
             style = style.on(c().selection);
         }
-        col = match editor.chip(ch) {
+        col = match cluster.chars().next().and_then(|c| editor.chip(c)) {
             Some(chip) => buf.text(col, y, end.saturating_sub(col), &chip.label(), Style { fg: c().accent, ..style }.bold()),
-            None => buf.text(col, y, end.saturating_sub(col), ch.encode_utf8(&mut one), style),
+            None => buf.text(col, y, end.saturating_sub(col), cluster, style),
         };
     }
 }
@@ -598,13 +633,16 @@ fn input_row(editor: &Editor, buf: &mut Buffer, x: u16, y: u16, max: u16, row: c
 /// longer list scrolls in a window of `menu::LIMIT` with a count row under it.
 fn completion(app: &App, m: &Menu, buf: &mut Buffer, x: u16, prompt_y: u16, width: u16) {
     let n = m.entries.len();
-    let h = m.height() as u16;
-    if prompt_y < h || n == 0 {
+    // A short screen shows fewer entries, never none: the keys act on the menu whether it is seen or not.
+    let room = prompt_y as usize;
+    let fits = if n <= crate::menu::LIMIT.min(room) { n } else { crate::menu::LIMIT.min(room.saturating_sub(1)).max(1) };
+    if n == 0 || room == 0 {
         return;
     }
+    let first = m.first(fits);
+    let shown = &m.entries[first..(first + fits).min(n)];
+    let h = (shown.len() + usize::from(n > shown.len())).min(room) as u16;
     let top = prompt_y - h;
-    let first = m.first();
-    let shown = &m.entries[first..(first + crate::menu::LIMIT).min(n)];
     {
         let mut hits = app.hits.borrow_mut();
         hits.menu = Some((x, top, width, h));
@@ -621,7 +659,7 @@ fn completion(app: &App, m: &Menu, buf: &mut Buffer, x: u16, prompt_y: u16, widt
             buf.text(x + label_w + 3, y, width.saturating_sub(label_w + 4), first_line(&e.detail), Style::fg(if on { c().surface } else { c().muted }).on(bg));
         }
     }
-    if n > shown.len() {
+    if n > shown.len() && h as usize > shown.len() {
         let y = top + shown.len() as u16;
         let below = n - first - shown.len();
         let count = format!("↑ {first}  ↓ {below}");
@@ -680,6 +718,37 @@ fn keys_with_layer(keys: String, source: &str) -> String {
     } else {
         format!("{keys} · {}", layer_name(source))
     }
+}
+
+/// The end of `s` that fits in `width` columns: a field's text where its cursor is.
+fn tail(s: &str, width: usize) -> &str {
+    let mut from = s.len();
+    let mut used = 0;
+    for (i, g) in unicode_segmentation::UnicodeSegmentation::grapheme_indices(s, true).rev() {
+        used += lykos_term::grapheme_width(g);
+        if used > width {
+            break;
+        }
+        from = i;
+    }
+    &s[from..]
+}
+
+/// A dialog's keys on rows `width` wide, split between two of them.
+fn key_rows(keys: &str, width: usize) -> Vec<String> {
+    let mut rows: Vec<String> = vec![String::new()];
+    for key in keys.split(" · ") {
+        let row = rows.last_mut().expect("one row at least");
+        if row.is_empty() {
+            row.push_str(key);
+        } else if row.width() + 3 + key.width() <= width {
+            row.push_str(" · ");
+            row.push_str(key);
+        } else {
+            rows.push(key.to_string());
+        }
+    }
+    rows
 }
 
 /// A centred dialog over everything, as OpenCode's `DialogLayout`: the screen dimmed behind it, a title, a search
@@ -843,7 +912,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
                 }
                 let (dot, dot_style) = if pref.is_some_and(|p| p.shown) { ("● ", Style::fg(c().accent)) } else { ("○ ", theme::subtle()) };
                 let name = match (rename, on) {
-                    (Some(t), true) => format!("{t}▏"),
+                    (Some(t), true) => format!("{}▏", tail(t, room_w.saturating_sub(5))),
                     _ => pref.filter(|p| !p.rename.is_empty()).map_or_else(|| m.name.clone(), |p| p.rename.clone()),
                 };
                 let effort = app.picker_effort(provider, m).map(|e| if on { format!("‹ {e} ›") } else { e }).unwrap_or_default();
@@ -871,6 +940,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
         Dialog::Provider(f) => {
             let key_only = f.provider.is_some();
             let mut lines = Vec::new();
+            let field_w = inner.saturating_sub(12);
             for (i, field) in f.fields().iter().enumerate() {
                 let value = f.shown(*field);
                 let focused = i == f.focus;
@@ -879,7 +949,8 @@ fn dialog(app: &App, buf: &mut Buffer) {
                 } else if value.is_empty() {
                     (field.placeholder(key_only).to_string(), theme::subtle())
                 } else {
-                    (value, theme::text())
+                    // Typed past the width: its end, where the cursor is.
+                    (if focused { tail(&value, field_w).to_string() } else { ellipsis(&value, field_w) }, theme::text())
                 };
                 let caret = if focused && !field.choice() { "▏" } else { "" };
                 let (shown, caret) = if focused && !field.choice() && f.shown(*field).is_empty() { (String::new(), format!("▏{shown}")) } else { (shown, caret.to_string()) };
@@ -890,7 +961,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
                 lines.push(line("Saving…", theme::muted()));
             } else if let Some(e) = &f.error {
                 lines.push(line("", theme::text()));
-                lines.push(line(e.clone(), Style::fg(c().love)));
+                lines.extend(wrap(e, inner.max(1)).into_iter().map(|l| line(l, Style::fg(c().love))));
             }
             let keys = if key_only {
                 format!("{} save · {close}", k("dialog.select.submit"))
@@ -936,7 +1007,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
                 ),
                 List::Efforts => ("Select thinking effort", if app.offered().is_some() { "This model has no effort levels" } else { "Loading…" }, String::new()),
                 List::Agents => ("Select specialist", if app.offered().is_some() { "No specialists" } else { "Loading…" }, String::new()),
-                List::Themes { .. } => ("Themes", "No themes", "←→ variant".into()),
+                List::Themes { .. } => ("Themes", "No themes", " · ←→ variant".into()),
                 List::Providers => ("Connect a provider", if app.providers.is_none() { "Loading providers…" } else { "No providers" }, String::new()),
             };
             // A search that matches nothing says so, whatever the list.
@@ -1079,7 +1150,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
                 lines.push(l);
             };
             if let Some(e) = &app.permissions_error {
-                lines.push(line(&format!("Could not read or save the permissions: {e}"), Style::fg(c().love)));
+                lines.extend(wrap(&format!("Could not read or save the permissions: {e}"), inner.max(1)).into_iter().map(|l| Line { heading: true, ..line(l, Style::fg(c().love)) }));
             }
             match &app.permissions {
                 None if app.permissions_error.is_some() => {}
@@ -1096,7 +1167,9 @@ fn dialog(app: &App, buf: &mut Buffer) {
                         with_prev: false,
                         runs: Vec::new(),
                     };
-                    push_item(&mut lines, setting("Mode", &p.mode, "manual · accept-edits · auto · full-access"));
+                    let full = confirm.as_deref() == Some("full-access");
+                    let mode = setting("Mode", &p.mode, if full { "Enter again for full-access" } else { "manual · accept-edits · auto · full-access" });
+                    push_item(&mut lines, Line { right_style: if full { Style::fg(c().love) } else { mode.right_style }, ..mode });
                     push_item(&mut lines, setting("Outside read", &p.outside_read, "allow · ask · deny"));
                     push_item(&mut lines, setting("Outside write", &p.outside_write, "allow · ask · deny"));
                     lines.push(heading("Extra directories"));
@@ -1132,7 +1205,11 @@ fn dialog(app: &App, buf: &mut Buffer) {
             scrolled = Some(*scroll);
             ("Context Usage".into(), context_lines(app, data.as_ref()), None, format!("↑↓ scroll · {close}"))
         }
-        Dialog::Input { title, text, .. } => (title.clone(), vec![line(format!("{}▏{}", &text.text()[..text.cursor()], &text.text()[text.cursor()..]), theme::text())], None, format!("{} confirm · {close}", k("dialog.select.submit"))),
+        Dialog::Input { title, text, .. } => (title.clone(), vec![{
+            // The part around the cursor, when it is longer than the row.
+            let (before, after) = text.text().split_at(text.cursor());
+            line(format!("{}▏{after}", tail(before, inner.saturating_sub(1))), theme::text())
+        }], None, format!("{} confirm · {close}", k("dialog.select.submit"))),
         Dialog::Aside { title, answer, scroll } => {
             let to_lines = |w: usize| -> Vec<Line> {
                 match answer {
@@ -1164,7 +1241,13 @@ fn dialog(app: &App, buf: &mut Buffer) {
             if let Some((prompt, secret)) = &l.ask {
                 let shown = if *secret { "•".repeat(l.input.chars().count()) } else { l.input.clone() };
                 all.push(line("", theme::text()));
-                all.push(runs(vec![(format!("{prompt}: "), Style::fg(c().accent)), (format!("{shown}▏"), theme::text())]));
+                // A long question on rows of its own, and the end of a long answer, where the cursor is.
+                let mut asked = wrap(&format!("{prompt}: "), inner.max(1));
+                let last = asked.pop().filter(|l| l.width() < inner / 2).or_else(|| Some(String::new())).unwrap_or_default();
+                let last = if last.is_empty() || last.ends_with(' ') { last } else { format!("{last} ") };
+                all.extend(asked.into_iter().map(|l| line(l, Style::fg(c().accent))));
+                let shown = tail(&shown, inner.saturating_sub(last.width() + 1)).to_string();
+                all.push(runs(vec![(last, Style::fg(c().accent)), (format!("{shown}▏"), theme::text())]));
             }
             let end = all.len().saturating_sub(room);
             all.drain(..end);
@@ -1178,7 +1261,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
         // `dialog-shell-output.tsx`: the command as the title, the output's end, `Loading…` until the first read.
         Dialog::Output { command, text, offset, scroll, error, .. } => {
             let mut all: Vec<Line> = match (error, offset) {
-                (Some(e), _) => vec![line(e.clone(), Style::fg(c().love))],
+                (Some(e), _) => wrap(e, inner.max(1)).into_iter().map(|l| line(l, Style::fg(c().love))).collect(),
                 (None, None) => vec![line("Loading…", theme::muted())],
                 (None, Some(_)) if text.is_empty() => vec![line("No output", theme::muted())],
                 (None, Some(_)) => text.trim_end_matches('\n').split('\n').flat_map(|l| wrap(l, inner.max(1))).map(|l| line(l, theme::text())).collect(),
@@ -1215,7 +1298,19 @@ fn dialog(app: &App, buf: &mut Buffer) {
         |s| s.min(lines.len().saturating_sub(room)),
     );
     let body = (lines.len().min(room) as u16).max(1);
-    let dh = body + 4 + search_h;
+    // How many items are above and below the view, where the list scrolls; a heading or a second row is no item.
+    let count = (lines.len() > body as usize && scrolled.is_none()).then(|| {
+        let item = |l: &&Line| !l.heading && !l.with_prev;
+        let above = lines[..skip].iter().filter(item).count();
+        let below = lines[(skip + body as usize).min(lines.len())..].iter().filter(item).count();
+        format!("↑ {above}  ↓ {below}")
+    });
+    let count = count.filter(|t| t.width() as u16 + 8 < dw);
+    let keys_w = dw.saturating_sub(4 + count.as_ref().map_or(0, |t| t.width() as u16 + 2));
+    // The keys on as many rows as they need and the screen has.
+    let mut keys = key_rows(&keys, keys_w as usize);
+    keys.truncate(h.saturating_sub(body + 4 + search_h) as usize + 1);
+    let dh = body + 3 + search_h + keys.len() as u16;
     let (x, y) = ((w - dw) / 2, h.saturating_sub(dh) / 2);
     buf.fill(x, y, dw, dh, Style::default().on(c().surface));
     // What follows two spaces is a hint, not the name.
@@ -1236,9 +1331,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
             buf.set(x + 4, y + 3, caret);
             buf.text(x + 5, y + 3, tw.saturating_sub(1), placeholder, theme::muted().on(c().surface));
         } else {
-            let tail: Vec<char> = query.chars().rev().take(tw.saturating_sub(1) as usize).collect();
-            let shown: String = tail.into_iter().rev().collect();
-            let col = buf.text(x + 4, y + 3, tw, &shown, theme::text().on(c().surface));
+            let col = buf.text(x + 4, y + 3, tw, tail(query, tw.saturating_sub(1) as usize), theme::text().on(c().surface));
             buf.set(col, y + 3, caret);
         }
     }
@@ -1317,20 +1410,13 @@ fn dialog(app: &App, buf: &mut Buffer) {
             buf.set(sx, top + i as u16, Cell { ch: if on { '┃' } else { '│' }, style: Style::fg(if on { c().accent } else { c().overlay }).on(c().surface) });
         }
     }
-    // How many items are above and below the view, where the list scrolls; a heading or a second row is no item.
-    let mut keys_w = dw.saturating_sub(4);
-    if bar && scrolled.is_none() {
-        let item = |l: &Line| !l.heading && !l.with_prev;
-        let above = lines[..skip].iter().filter(|l| item(l)).count();
-        let below = lines[(skip + body as usize).min(lines.len())..].iter().filter(|l| item(l)).count();
-        let count = format!("↑ {above}  ↓ {below}");
+    if let Some(count) = count {
         let cw = count.width() as u16;
-        if cw + 8 < dw {
-            buf.text(x + dw - 2 - cw, y + dh - 1, cw, &count, theme::muted().on(c().surface));
-            keys_w = keys_w.saturating_sub(cw + 2);
-        }
+        buf.text(x + dw - 2 - cw, y + dh - 1, cw, &count, theme::muted().on(c().surface));
     }
-    buf.text(x + 2, y + dh - 1, keys_w, &keys, theme::muted().on(c().surface));
+    for (i, row) in keys.iter().enumerate() {
+        buf.text(x + 2, y + dh - (keys.len() - i) as u16, keys_w, row, theme::muted().on(c().surface));
+    }
 }
 
 /// A select dialog's rows (`dialog-select.tsx`): each category headed (a search shows none), the row in use
@@ -2005,6 +2091,12 @@ mod tests {
         assert!(s.contains("first question") && s.contains("forked question"), "{s}");
     }
 
+    fn shown(app: &App, w: u16, h: u16) -> String {
+        let mut buf = Buffer::new(w, h);
+        draw(app, &mut buf);
+        screen(&buf)
+    }
+
     fn screen(buf: &Buffer) -> String {
         let mut s = String::new();
         for y in 0..buf.height {
@@ -2174,6 +2266,105 @@ mod tests {
         let s = screen(&buf);
         assert_eq!(s.lines().next().map(|l| l.contains("┃")), Some(true), "full screen starts on the top row: {s}");
         assert!(s.contains("ctrl+f minimize"), "{s}");
+    }
+
+    #[test]
+    fn a_long_question_keeps_the_picked_option_in_view() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut app = app_with_session();
+        let options: Vec<(String, String)> = (1..=16).map(|i| (i.to_string(), format!("Option number {i}"))).collect();
+        let options: Vec<(&str, &str, Option<&str>)> = options.iter().map(|(v, l)| (v.as_str(), l.as_str(), None)).collect();
+        with_request(&mut app, "question", &"A long question to read first. ".repeat(40), "", None, &options);
+        let press = |app: &mut App, code| app.on_key(KeyEvent::new(code, KeyModifiers::NONE), std::time::Instant::now(), 10);
+        assert!(shown(&app, 100, 30).contains("1. Option number 1"), "{}", shown(&app, 100, 30));
+        for i in 2..=16 {
+            press(&mut app, KeyCode::Down);
+            assert!(shown(&app, 100, 30).contains(&format!("{i}. Option number {i}")), "option {i}");
+        }
+        press(&mut app, KeyCode::PageUp);
+        press(&mut app, KeyCode::PageUp);
+        press(&mut app, KeyCode::PageUp);
+        press(&mut app, KeyCode::PageUp);
+        press(&mut app, KeyCode::PageUp);
+        assert!(shown(&app, 100, 30).contains("A long question to read first."), "scrolled by hand it stays");
+        assert!(shown(&app, 100, 30).contains("↑ 0"));
+    }
+
+    #[test]
+    fn an_approval_shows_tabs_and_hidden_characters_and_stops_at_its_end() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut app = app_with_session();
+        let command = format!("a\tb\u{200b}c\u{202e}d\n{}", "line\n".repeat(40));
+        with_request(&mut app, "approval", "bash: run a", &command, None, &[("y", "Allow once", None), ("n", "Deny", None)]);
+        let s = shown(&app, 100, 30);
+        assert!(s.contains("a    b\\u{200b}c\\u{202e}d"), "{s}");
+        let press = |app: &mut App, code| {
+            app.on_key(KeyEvent::new(code, KeyModifiers::NONE), std::time::Instant::now(), 10);
+            shown(app, 100, 30)
+        };
+        for _ in 0..20 {
+            press(&mut app, KeyCode::PageDown);
+        }
+        let end = shown(&app, 100, 30);
+        assert_ne!(press(&mut app, KeyCode::Up), end, "one row up moves at once");
+    }
+
+    #[test]
+    fn a_short_screen_still_shows_the_menu() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.on_key(crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Char('/')), std::time::Instant::now(), 10);
+        for h in [14, 18, 24, 40] {
+            assert!(shown(&app, 80, h).contains("/btw"), "{h} rows: {}", shown(&app, 80, h));
+            assert!(shown(&app, 80, h).contains("↓"), "{h} rows");
+        }
+    }
+
+    #[test]
+    fn the_active_tab_is_always_in_the_strip() {
+        assert_eq!(tabs_shown(&[10, 10, 10], 2, 40), (0, 3));
+        assert_eq!(tabs_shown(&[10; 8], 0, 40), (0, 3));
+        let (from, to) = tabs_shown(&[10; 8], 7, 40);
+        assert!(from > 0 && to == 8 && (to - from) * 10 + 6 <= 40, "{from} {to}");
+        let (from, to) = tabs_shown(&[30; 8], 4, 20);
+        assert!((from..to).contains(&4));
+    }
+
+    #[test]
+    fn a_dialog_shows_the_end_of_a_long_field_and_all_its_keys() {
+        assert_eq!(tail("abcdef", 3), "def");
+        assert_eq!(tail("a漢字", 3), "字");
+        assert_eq!(key_rows("enter open · ctrl+d delete · esc close", 25), ["enter open", "ctrl+d delete · esc close"]);
+        let mut app = App::new("/w".into());
+        app.dialog = Some(Dialog::Sessions { query: String::new(), selected: 0, all: false, confirm: None });
+        let s = shown(&app, 60, 24);
+        assert!(s.contains("esc close") || s.contains("escape close"), "{s}");
+        let mut text = crate::editor::Editor::default();
+        text.insert_str(&format!("{}END", "x".repeat(200)));
+        app.dialog = Some(Dialog::Input { title: "Name".into(), text, purpose: crate::app::Purpose::PermissionDir });
+        assert!(shown(&app, 60, 24).contains("END▏"));
+    }
+
+    #[test]
+    fn selecting_or_covering_wide_text_keeps_the_row_in_place() {
+        let mut app = app_with_session();
+        app.on_event(&Event { event: "x".into(), session: "s1".into(), seq: 6, from: None, data: EventData::MessageDelta { text: "日本語のテキスト abc end".into(), output_tokens: None } });
+        let plain = shown(&app, 60, 24);
+        let row = plain.lines().position(|l| l.contains("abc end")).unwrap();
+        let first = app.frame.get().unwrap();
+        let at = first.top + row - first.y as usize;
+        app.selection = Some(crate::app::Selection { anchor: (at, 0), head: (at, 40), dragged: true });
+        assert_eq!(shown(&app, 60, 24).lines().nth(row), plain.lines().nth(row));
+    }
+
+    #[test]
+    fn mini_mode_never_hides_a_request() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut app = app_with_session();
+        app.mini = true;
+        with_request(&mut app, "approval", "bash: run ls", "ls", None, &[("y", "Allow once", None), ("n", "Deny", None)]);
+        app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL), std::time::Instant::now(), 10);
+        assert!(!app.request_ui().expanded);
     }
 
     #[test]
@@ -2701,8 +2892,14 @@ mod tests {
         // Enter on Mode cycles manual -> accept-edits.
         let out = app.on_key(key(KeyCode::Enter), now, 10);
         assert!(matches!(&out[..], [crate::app::Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode accept-edits"));
-        // Left on Mode goes back past manual to full-access, the mode above auto.
-        let out = app.on_key(key(KeyCode::Left), now, 10);
+        // Left on manual stays there; from auto, full-access takes a second Enter.
+        assert!(app.on_key(key(KeyCode::Left), now, 10).is_empty());
+        app.permissions.as_mut().unwrap().mode = "auto".into();
+        assert!(app.on_key(key(KeyCode::Enter), now, 10).is_empty());
+        let mut buf = Buffer::new(80, 24);
+        draw(&app, &mut buf);
+        assert!(screen(&buf).contains("Enter again for full-access"));
+        let out = app.on_key(key(KeyCode::Enter), now, 10);
         assert!(matches!(&out[..], [crate::app::Action::Call { method: "permissions.set", params, .. }] if params["args"] == "mode full-access"));
         // Down to Outside read, Right cycles ask -> deny.
         app.on_key(key(KeyCode::Down), now, 10);

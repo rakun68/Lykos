@@ -162,14 +162,21 @@ impl Term {
         for row in 0..height.min(self.size.1) {
             for col in 0..width.min(self.size.0) {
                 let Some(cell) = screen.cell(row, col) else { continue };
-                let ch = if cell.is_wide_continuation() { '\0' } else { cell.contents().chars().next().unwrap_or(' ') };
+                let text = cell.contents();
+                let ch = if cell.is_wide_continuation() { '\0' } else { text.chars().next().unwrap_or(' ') };
                 let mut attr = Attr::NONE;
                 for (on, a) in [(cell.bold(), Attr::BOLD), (cell.dim(), Attr::DIM), (cell.italic(), Attr::ITALIC), (cell.underline(), Attr::UNDERLINE), (cell.inverse(), Attr::REVERSE)] {
                     if on {
                         attr = attr.with(a);
                     }
                 }
-                buf.set(x + col, y + row, Cell { ch, style: Style { fg: color(cell.fgcolor()), bg: color(cell.bgcolor()), attr } });
+                let style = Style { fg: color(cell.fgcolor()), bg: color(cell.bgcolor()), attr };
+                if text.len() > ch.len_utf8() {
+                    // A letter and its accents, or an emoji of several parts, in one cell.
+                    buf.text(x + col, y + row, width - col, &text, style);
+                } else {
+                    buf.set(x + col, y + row, Cell { ch, style });
+                }
             }
         }
         let (row, col) = screen.cursor_position();

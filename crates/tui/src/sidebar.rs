@@ -170,6 +170,8 @@ fn read(s: &Session) -> Content {
             "del" => (a, r + 1),
             _ => (a, r),
         });
+        // The server sends the first lines only, and counts the rest.
+        let (a, r) = (a + d.more_added, r + d.more_removed);
         match files.iter_mut().find(|f| f.path == path) {
             Some(f) => {
                 f.added += a;

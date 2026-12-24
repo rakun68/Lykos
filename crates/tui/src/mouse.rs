@@ -28,6 +28,8 @@ pub struct Hits {
     pub request: Option<Area>,
     /// Each request option: its row, its columns and its index.
     pub request_options: Vec<(u16, u16, u16, usize)>,
+    /// How far the request's body is scrolled, and how far it can be.
+    pub request_scroll: Option<(usize, usize)>,
 }
 
 fn inside(a: Area, m: &MouseEvent) -> bool {
@@ -86,15 +88,16 @@ impl App {
         if let (Some(area), Some(menu)) = (hits.menu, self.menu.as_mut()) {
             if inside(area, m) {
                 let n = menu.entries.len();
+                let room = hits.menu_rows.len();
                 if let Some(up) = wheel {
-                    let first = menu.first();
+                    let first = menu.first(room);
                     menu.selected = if up { menu.selected.saturating_sub(1) } else { (menu.selected + 1).min(n.saturating_sub(1)) };
                     menu.pinned = Some(if up { first.saturating_sub(1) } else { first.saturating_add(1) });
                     return Some(Vec::new());
                 }
                 if let Some(&(_, i)) = hits.menu_rows.iter().find(|(y, _)| *y == m.row) {
                     if moved || click {
-                        menu.pinned = Some(menu.first());
+                        menu.pinned = Some(menu.first(room));
                         menu.selected = i;
                     }
                     if click {
@@ -106,14 +109,13 @@ impl App {
         }
         if hits.request.is_some_and(|a| inside(a, m)) {
             if let Some(up) = wheel {
-                self.req = self.request_ui();
-                self.req.scroll = if up { self.req.scroll.saturating_sub(1) } else { self.req.scroll + 1 };
+                self.scroll_request(if up { -1 } else { 1 });
                 return Some(Vec::new());
             }
             let hit = hits.request_options.iter().find(|(y, x0, x1, _)| *y == m.row && (*x0..*x1).contains(&m.column)).map(|o| o.3);
             if let Some(i) = hit {
                 if hover || click {
-                    self.req = self.request_ui();
+                    self.scroll_request(0);
                     self.req.selected = i;
                 }
                 if click {
