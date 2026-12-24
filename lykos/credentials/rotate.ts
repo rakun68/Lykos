@@ -307,12 +307,12 @@ async function rotate(
     return;
   }
 
-  const cap = store.reachableCount(provider, now());
+  const cap = store.reachableCount(provider, now(), model.id);
   let row = store.selectForRequest(provider, sessionId, new Set(), now(), model.id);
   if (row === undefined) {
     // The pool exists but nothing in it may serve (ADR-0026): never let Engine
     // fall through to an ambient key.
-    const message = errorMessage(model, describeCooling(provider, store.nextCooldownEnd(provider, now())));
+    const message = errorMessage(model, describeCooling(provider, store.nextCooldownEnd(provider, now(), model.id)));
     out.push({ type: "error", reason: "error", error: message } as AssistantMessageEvent);
     out.end(message);
     return;

@@ -95,10 +95,8 @@ export async function runUsage(ioIn: Partial<UsageIO> = {}): Promise<number> {
 
     const cooldownByCred = new Map<number, Cooldown>();
     for (const cd of cooldowns) {
-      const existing = cooldownByCred.get(cd.credentialId);
-      if (!existing || cd.untilMs > existing.untilMs) {
-        cooldownByCred.set(cd.credentialId, cd);
-      }
+      // The whole account's cooldown is the row's state; one model family's shows only when the account serves the rest.
+      if (cd.scope === "" || !cooldownByCred.has(cd.credentialId)) cooldownByCred.set(cd.credentialId, cd);
     }
 
     const byProvider = new Map<string, typeof rows>();
@@ -125,7 +123,7 @@ export async function runUsage(ioIn: Partial<UsageIO> = {}): Promise<number> {
           disabledCount += 1;
         } else {
           enabledCount += 1;
-          if (cooldownByCred.has(row.id)) {
+          if (cooldownByCred.get(row.id)?.scope === "") {
             coolingCount += 1;
           }
         }
@@ -142,7 +140,7 @@ export async function runUsage(ioIn: Partial<UsageIO> = {}): Promise<number> {
         } else {
           const cd = cooldownByCred.get(row.id);
           if (cd !== undefined) {
-            state = cd.reason ? `cooling (${cd.reason})` : "cooling";
+            state = `${cd.scope === "" ? "" : `${cd.scope} `}cooling${cd.reason ? ` (${cd.reason})` : ""}`;
             reset = new Date(cd.untilMs).toISOString();
           } else {
             state = "ok";

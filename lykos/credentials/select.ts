@@ -9,7 +9,7 @@
 import type { CredentialDb } from "./db.js";
 import { type CredentialRowWithData, type CredentialType, listEnabledWithData } from "./pool.js";
 import { readCachedReport } from "./usage/cache.js";
-import { hasRankingStrategy, planRequirementFor, rankByUsage } from "./usage/rank.js";
+import { hasRankingStrategy, meteredFamily, planRequirementFor, rankByUsage } from "./usage/rank.js";
 import { xxHash32 } from "./xxhash32.js";
 
 /**
@@ -81,12 +81,15 @@ function writeSticky(db: CredentialDb, sessionId: string, provider: string, cred
   ).run(sessionId, provider, credentialId, now);
 }
 
-/** Ids of every credential with a cooldown still in force at `now`, whatever its scope. */
-export function coolingIds(db: CredentialDb, now: number): Set<number> {
-  const rows = db.prepare("SELECT DISTINCT credential_id AS id FROM cooldowns WHERE until_ms > ?").all(now) as Array<{
-    id: number;
-  }>;
-  return new Set(rows.map((r) => r.id));
+/**
+ * Every credential that rests at `now` for a request in `family` (`meteredFamily`), with when it is usable again. A
+ * cooldown of another model family does not count.
+ */
+export function coolingUntil(db: CredentialDb, now: number, family: string | undefined): Map<number, number> {
+  const rows = db
+    .prepare("SELECT credential_id AS id, max(until_ms) AS until FROM cooldowns WHERE until_ms > ? AND scope IN ('', ?) GROUP BY credential_id")
+    .all(now, family ?? "") as Array<{ id: number; until: number }>;
+  return new Map(rows.map((r) => [r.id, r.until]));
 }
 
 /**
@@ -98,7 +101,7 @@ export function coolingIds(db: CredentialDb, now: number): Set<number> {
 export function reachableRows(db: CredentialDb, input: SelectCredentialInput): CredentialRowWithData[] {
   const now = input.now ?? Date.now();
   const enabled = listEnabledWithData(db, input.provider);
-  const cooling = coolingIds(db, now);
+  const cooling = coolingUntil(db, now, meteredFamily(input.provider, input.modelId));
   const usable = enabled.filter((r) => !cooling.has(r.id) && !(input.exclude?.has(r.id) ?? false));
   const oauthUsable = usable.filter((r) => r.type === "oauth");
   const hasOAuth = enabled.some((r) => r.type === "oauth");

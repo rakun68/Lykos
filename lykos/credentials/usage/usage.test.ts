@@ -33,7 +33,8 @@ import {
 } from "./fixtures/claude.js";
 import { codexAccessTokenFixture, codexUsagePayload } from "./fixtures/codex.js";
 import { usageProviderFor } from "./index.js";
-import { usageLimitResetAt } from "./rank.js";
+import { describeSessionPool, formatSessionPool } from "../session-pool.js";
+import { usageLimitResets } from "./rank.js";
 import type { UsageReport } from "./types.js";
 
 const HOUR = 60 * 60 * 1000;
@@ -499,6 +500,34 @@ describe("usage-limit cooldown follows the usage report (D2, D5.2)", () => {
     assert.ok(cooldownUntil(pool.dbPath, pool.a)! <= Date.now() + DEFAULT_COOLDOWN_MS);
   });
 
+  it("a weekly Opus limit rests Opus on the account and leaves its other models usable", async () => {
+    const dbPath = join(tmp(), "credentials.db");
+    const db = openCredentialDb(dbPath, { create: true })!;
+    const id = upsertCredential(db, "anthropic", { type: "oauth", access: "a", refresh: "r", expires: Date.now() + DAY, email: "a@example.com" } as never).row.id;
+    db.close();
+    const reset = Date.now() + 4 * DAY;
+    const windows: UsageReport["windows"] = [
+      { id: "5h", role: "primary", usedFraction: 0.1, exhausted: false },
+      { id: "7d:opus", role: "secondary", tier: "opus", usedFraction: 1, exhausted: true, resetAtMs: reset },
+    ];
+    const store = new LykosCredentialStore({
+      dbPath,
+      usage: { providerFor: () => ({ ...claudeUsageProvider, fetchUsage: async () => ({ fetchedAt: Date.now(), windows }) }) },
+    });
+    store.recordCooldown(id, Date.now() + DEFAULT_COOLDOWN_MS, "usage_limit");
+    const pick = (modelId: string) => store.selectForRequest("anthropic", "s1", new Set(), Date.now(), modelId)?.id;
+    assert.equal(pick("claude-sonnet-5-6"), undefined, "until the report says which window ran out, the account rests");
+    store.extendCooldownFromUsage(id, "anthropic", { modelId: "claude-opus-5-6" });
+    await store.settleUsageFetches();
+    assert.equal(pick("claude-opus-5-6"), undefined);
+    assert.equal(store.reachableCount("anthropic", Date.now(), "claude-opus-5-6"), 0);
+    assert.equal(store.nextCooldownEnd("anthropic", Date.now(), "claude-opus-5-6"), reset);
+    assert.equal(pick("claude-sonnet-5-6"), id);
+    assert.equal(store.nextCooldownEnd("anthropic", Date.now(), "claude-sonnet-5-6"), undefined);
+    const [entry] = describeSessionPool({ dbPath, sessionId: "s1", provider: "anthropic" });
+    assert.match(formatSessionPool("anthropic", [entry!]), /ready, opus cooling until /);
+  });
+
   it("extends to the latest reset among exhausted windows the request uses", () => {
     const now = Date.now();
     const report: UsageReport = {
@@ -509,8 +538,11 @@ describe("usage-limit cooldown follows the usage report (D2, D5.2)", () => {
         { id: "7d:opus", role: "secondary", tier: "opus", usedFraction: 1, exhausted: true, resetAtMs: now + 5 * DAY },
       ],
     };
-    assert.equal(usageLimitResetAt("anthropic", report, now), now + DAY);
-    assert.equal(usageLimitResetAt("anthropic", report, now, "claude-opus-4"), now + 5 * DAY);
+    assert.deepEqual(usageLimitResets("anthropic", report, now), { account: now + DAY });
+    assert.deepEqual(usageLimitResets("anthropic", report, now, "claude-opus-4"), {
+      account: now + DAY,
+      family: { name: "opus", at: now + 5 * DAY },
+    });
   });
 });
 

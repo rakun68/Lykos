@@ -196,24 +196,42 @@ function liveReport(report: UsageReport, nowMs: number): UsageReport {
 }
 
 /**
- * D2: when the report shows the request's windows exhausted, the time every
- * exhausted window has reset (the latest future reset). Undefined when nothing the
- * request uses is exhausted or no exhausted window states a future reset.
+ * The model family a provider meters on its own beside the account's shared windows (Claude's weekly Opus limit, the
+ * Codex Spark meter), named as the usage report's tier. It is also a cooldown's scope. Undefined: only the shared ones.
  */
-export function usageLimitResetAt(
+export function meteredFamily(provider: string, modelId: string | undefined): string | undefined {
+  if (provider === "anthropic") return claudeKind(modelId);
+  if (provider === "openai-codex") return isSparkRequest(modelId) ? "spark" : undefined;
+  return undefined;
+}
+
+export interface UsageLimitResets {
+  /** When every exhausted window of the whole account has reset. */
+  account?: number;
+  /** When every exhausted window of the request's own model family has. */
+  family?: { name: string; at: number };
+}
+
+/**
+ * D2: when the report shows windows the request uses exhausted, the latest future reset of each kind. Empty when
+ * nothing the request uses is exhausted or no exhausted window states a future reset.
+ */
+export function usageLimitResets(
   provider: string,
   report: UsageReport,
   nowMs: number,
   modelId?: string,
-): number | undefined {
+): UsageLimitResets {
   const strategy = STRATEGIES.get(provider);
+  const name = meteredFamily(provider, modelId);
   const scoped = strategy ? strategy.scopeWindows(report, modelId, nowMs) : report.windows;
-  let latest: number | undefined;
+  const resets: UsageLimitResets = {};
   for (const w of scoped) {
     if (!w.exhausted || w.resetAtMs === undefined || w.resetAtMs <= nowMs) continue;
-    if (latest === undefined || w.resetAtMs > latest) latest = w.resetAtMs;
+    if (name !== undefined && w.tier === name) resets.family = { name, at: Math.max(resets.family?.at ?? 0, w.resetAtMs) };
+    else resets.account = Math.max(resets.account ?? 0, w.resetAtMs);
   }
-  return latest;
+  return resets;
 }
 
 // ---------------------------------------------------------------------------
@@ -300,7 +318,8 @@ export function rankByUsage(
   const requirement = planRequirementFor(provider, modelId);
   const ranked: Ranked[] = candidates.map((candidate, orderPos) => {
     const report = candidate.report === undefined ? undefined : liveReport(candidate.report, nowMs);
-    const blockedUntil = report === undefined ? undefined : usageLimitResetAt(provider, report, nowMs, modelId);
+    const resets = report === undefined ? {} : usageLimitResets(provider, report, nowMs, modelId);
+    const blockedUntil = Math.max(resets.account ?? 0, resets.family?.at ?? 0) || undefined;
     const blocked =
       report !== undefined && strategy.scopeWindows(report, modelId, nowMs).some((w) => w.exhausted);
     const windows = report === undefined ? {} : strategy.findWindows(report, modelId, nowMs);
