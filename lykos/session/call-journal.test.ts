@@ -5,7 +5,8 @@ import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import type { DelegateUsageCall } from "../ledger/ingest.js";
+import { SHIPPED_DEFAULTS } from "../config/defaults.js";
+import { usageCallCostUsd, type DelegateUsageCall } from "../ledger/ingest.js";
 import { sessionsDir } from "../ledger/live.js";
 import { openLedgerSync } from "../ledger/use.js";
 import type { ApprovalGate } from "../gate/approval.js";
@@ -130,6 +131,28 @@ describe("call journal", () => {
       const usage = readTranscript(transcriptFilePath(ledgerPath, id)).events.filter((e) => e.kind === "usage");
       assert.equal(usage.length, 2);
       assert.ok(usage.every((e) => typeof (e as { call_id?: unknown }).call_id === "string"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a live call costs what its ledger row will, and one with no verified price costs nothing known in either", () => {
+    const { root, ledgerPath } = tempLedger();
+    try {
+      const ledger = openLedgerSync(ledgerPath);
+      const id = ledger.startSession({ harnessCommit: "journal" });
+      const calls = [
+        { ...call(120_000), cacheRead: 80_000, output: 900 },
+        { ...call(7), provider: "nobody", model: "unknown-model" },
+      ];
+      for (const c of calls) appendCallJournal(ledgerPath, id, c);
+      sweepCallJournals(ledger, { own: id });
+      const rows = ledger.db.prepare(`SELECT cost_usd FROM calls WHERE session_id = ? ORDER BY input_tokens DESC`).all(id) as { cost_usd: number | null }[];
+      const live = calls.map((c) => usageCallCostUsd(c, SHIPPED_DEFAULTS.providers) ?? null);
+      assert.ok(live[0]! > 0);
+      assert.deepEqual(rows.map((r) => r.cost_usd), live);
+      assert.equal(live[1], null);
+      ledger.close();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

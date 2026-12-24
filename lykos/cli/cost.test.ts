@@ -45,6 +45,25 @@ describe("runCost", () => {
     assert.match(bad.err, /expected "<N>d"/);
   });
 
+  it("shows a spend it does not know as $?, and one it knows in part with +?", () => {
+    const ledgerPath = join(mkdtempSync(join(tmpdir(), "lykos-cost-")), "ledger.db");
+    const ledger = Ledger.open(ledgerPath);
+    const record = (brief: string, models: [string, string][]): void => {
+      const sessionId = ledger.startSession({ brief, harnessCommit: "abc123" });
+      for (const [provider, model] of models) {
+        ledger.recordCall({ sessionId, agent: "worker", provider, model, tokens: { input: 1000, output: 10, cacheRead: 0, cacheWrite: 0 }, ts: new Date("2026-08-29T12:00:00Z"), ...(provider === "nobody" ? { priceBasis: "unpriced" as const } : {}) });
+      }
+      ledger.endSession({ id: sessionId, outcome: "success", outcomeSource: "verification_command" });
+    };
+    record("unknown spend", [["nobody", "unknown-model"]]);
+    record("part known", [["nobody", "unknown-model"], ["deepseek", "deepseek-v4-flash"]]);
+    ledger.close();
+    const { out } = captureStdout(() => runCost(ledgerPath));
+    assert.match(out, /\$\?.*unknown spend/);
+    assert.match(out, /\$0\.\d{4}\+\?.*part known/);
+    assert.match(out, /spent\s+\$0\.\d{4}\+\?/);
+  });
+
   it("summarizes a session that recorded calls", () => {
     const dir = mkdtempSync(join(tmpdir(), "lykos-cost-"));
     const ledgerPath = join(dir, "ledger.db");

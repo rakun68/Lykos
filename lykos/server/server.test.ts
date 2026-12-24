@@ -15,6 +15,7 @@ import { EngineServer } from "./server.js";
 import { PROTOCOL_VERSION, type Event, type EventData, type KeybindsResult, type ProvidersResult, type SessionOptions, type SessionSummary } from "./protocol.js";
 import { WorkspaceTrustError } from "../gate/trust.js";
 import { Ledger } from "../ledger/ledger.js";
+import { appendCallJournal } from "../session/call-journal.js";
 import { osProcessAlive } from "../tools/process-probe.js";
 
 const fixture = fileURLToPath(new URL("./scripted-child.fixture.ts", import.meta.url));
@@ -754,6 +755,30 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       const all = await c.request<History>("sessions.history", { cwd, archived: true });
       assert.deepEqual(all.rows.map((r) => [r.id, r.archived]), [["s1", true]]);
       await assert.rejects(c.request("session.rename", { cwd, ledgerSessionId: "nope", title: "x" }), /no session nope/);
+      c.close();
+    } finally {
+      await server.stop("test");
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("archiving a session that crashed writes the calls it made to the ledger first", async () => {
+    const { server, key } = setup();
+    await server.listen();
+    const cwd = project();
+    const ledgerPath = join(cwd, ".lykos", "ledger.db");
+    try {
+      const led = Ledger.open(ledgerPath);
+      led.startSession({ id: "crashed", brief: "went down", startedUtc: "2026-09-02T00:00:00.000Z" });
+      led.close();
+      appendCallJournal(ledgerPath, "crashed", { hop: "direct", source: "assistant_message", provider: "deepseek", model: "deepseek-v4-flash", input: 5000, output: 10, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0, costUsd: 0, ts: Date.parse("2026-09-02T00:01:00Z") });
+      const c = await connectEngine(server.address, key);
+      await c.request("session.archive", { cwd, ledgerSessionId: "crashed" });
+      const after = Ledger.open(ledgerPath);
+      const row = after.db.prepare(`SELECT COUNT(*) AS calls, SUM(cost_usd) AS usd FROM calls WHERE session_id = 'crashed'`).get() as { calls: number; usd: number | null };
+      after.close();
+      assert.equal(row.calls, 1);
+      assert.ok((row.usd ?? 0) > 0);
       c.close();
     } finally {
       await server.stop("test");
