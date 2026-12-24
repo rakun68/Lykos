@@ -68,6 +68,14 @@ function getHeadTestCommand(head: string, cwd: string, env?: NodeJS.ProcessEnv):
   return config.seal.test_command;
 }
 
+function isCheckedOut(commit: string, cwd: string, env?: NodeJS.ProcessEnv): boolean {
+  try {
+    return resolveHead(cwd, env) === commit;
+  } catch {
+    return false;
+  }
+}
+
 export async function verifySeals(opts: VerifySealsOptions = {}): Promise<VerifySealsResult> {
   const cwd = opts.cwd ?? process.cwd();
   const env = opts.env ?? process.env;
@@ -104,7 +112,8 @@ export async function verifySeals(opts: VerifySealsOptions = {}): Promise<Verify
     env,
     ...(opts.base ? { base: opts.base } : {}),
     branch: opts.branch,
-    commit: head,
+    // A branch is named, not only its commit: its reflog says whether it was rewritten without its seal.
+    ...(opts.commit !== undefined && !(opts.commit === head && isCheckedOut(head, cwd, env)) ? { commit: opts.commit } : {}),
   });
 
   if (active.length === 0) {
@@ -144,7 +153,9 @@ export async function verifySeals(opts: VerifySealsOptions = {}): Promise<Verify
       causes.push("seal base changed");
     }
 
-    if (missingAtHead) {
+    if (item.rewrittenAway === true) {
+      causes.push(`the branch was rewritten without its seal commit ${sealCommit.slice(0, 7)}: bring that commit back, seal the branch again, or start over on a new branch`);
+    } else if (missingAtHead) {
       causes.push(`seal file deleted: ${relPath}`);
     } else if (deletedInHistory) {
       causes.push(`seal file deleted in history: ${relPath}`);
@@ -159,7 +170,7 @@ export async function verifySeals(opts: VerifySealsOptions = {}): Promise<Verify
       causes.push(`seal writer commit ${seal.writer_commit.slice(0, 7)} is not an ancestor of ${targetDesc}`);
     }
 
-    if (!isAncestor(sealCommit, head, cwd, env)) {
+    if (item.rewrittenAway !== true && !isAncestor(sealCommit, head, cwd, env)) {
       causes.push(`seal commit ${sealCommit.slice(0, 7)} is not an ancestor of ${targetDesc}`);
     }
 
@@ -170,7 +181,7 @@ export async function verifySeals(opts: VerifySealsOptions = {}): Promise<Verify
     const treeMode = opts.workingTree === true && opts.commit === undefined;
     const drift = treeMode ? sealedDrift(cwd, [item], env) : [];
     const driftPaths = new Set(drift.map((d) => d.path));
-    const explicit = new Set(explicitSealedPaths(item));
+    const explicit = new Set(explicitSealedPaths(item, cwd, env));
     const modified = getModifiedFilesSince(sealCommit, nonSealPaths, cwd, env, head).filter((p) => !treeMode || !explicit.has(p) || driftPaths.has(p));
     if (modified.length > 0) {
       const deleted = modified.filter((p) => getFileAtCommit(head, p, cwd, env) === null);

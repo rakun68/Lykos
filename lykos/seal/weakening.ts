@@ -139,7 +139,7 @@ export function scanWeakening(opts: ScanWeakeningOptions): WeakeningMatch[] {
   for (const s of seals) {
     try {
       const diffOut = gitExec(
-        ["-c", "core.quotepath=false", "diff", "-U0", s.sealCommit],
+        ["-c", "core.quotepath=false", "diff", "-U0", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", s.sealCommit],
         cwd,
         env,
       );

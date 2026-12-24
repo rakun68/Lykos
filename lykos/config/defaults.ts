@@ -382,35 +382,17 @@ export const SHIPPED_DEFAULTS: ResolvedConfig = {
     theme: "sky",
     color: "auto",
     glyphs: "unicode",
-    show_avoided: false,
-    statusline_refresh_hint: 2,
     hud: {
-      enabled: true,
       format: "{status} {tokens} | {context} | {cost}",
-      delegate_line: true,
-      max_lines: 2,
-      show_avoided: false,
     },
     statusline: {
-      enabled: true,
       format: "{model} {context} | {cost} | {rate_limits}",
       delegate_line: true,
-      refresh_hint: 2,
     },
     watch: {
       panels: ["now", "cost", "tokens", "context", "health", "session"],
       refresh_hz: 4,
     },
-    footer: true,
-    completion_position: "above",
-    // Round twelve, item 1: off. Whatever the tool did is already drawn by
-    // the block above it — a diff, a read bar, a bash block.
-    tool_result_preview: false,
-    // Round twelve, item 2: five minutes. Lykos has no way to move a long command
-    // to the background and carry on, so a number that short here would only cry wolf. This is the "longer
-    // than this work usually takes" threshold for the human reading the
-    // screen, not a deadline anything enforces.
-    tool_wait_limit_seconds: 300,
   },
   // T217: output style. Default is "default".
   output_style: "default",

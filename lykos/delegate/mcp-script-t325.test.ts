@@ -2,14 +2,16 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import Database from "better-sqlite3";
 import { runShow } from "../cli/show.js";
 import { resolveProject } from "../session/identity.js";
+import { sessionsDir } from "../ledger/live.js";
 import { defaultLedgerPath } from "../ledger/use.js";
 import { createMcpServer } from "./mcp-server.js";
 
@@ -141,6 +143,77 @@ describe("P24 T325: lykos_script over MCP", () => {
       const resultObj = sessions[0]!.result as Record<string, unknown>;
       assert.equal(resultObj.outcome, "ok", JSON.stringify(resultObj));
       assert.match(String(resultObj.result), /BG_RESULT:true/);
+    } finally {
+      await client.close();
+      await server.close();
+      cleanup();
+    }
+  });
+
+  it("a script the stagnation brake stops is an error that says why, not an empty ok", async () => {
+    const { ws, trustPath, cleanup } = await makeTempRepo({ "a.txt": "a\n" });
+    const server = createMcpServer({ workspace: ws, version: "0.0.1", trustPath });
+    const client = new Client({ name: "t325-stall", version: "0.0.1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      const res = parseToolJson(await client.callTool({ name: "lykos_script", arguments: { code: 'for (;;) await tools.read({ path: "a.txt" });' } }));
+      assert.equal(res.outcome, "error", JSON.stringify(res));
+      assert.match(String(res.message), /returned the same result 6 times in a row/);
+    } finally {
+      await client.close();
+      await server.close();
+      cleanup();
+    }
+  });
+
+  it("lykos_stop ends a background script, and cancelling the call ends a blocking one", async () => {
+    const { ws, trustPath, cleanup } = await makeTempRepo({ "a.txt": "a\n" });
+    const server = createMcpServer({ workspace: ws, version: "0.0.1", trustPath });
+    const client = new Client({ name: "t325-stop", version: "0.0.1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    // It writes nothing and never ends by itself. No call repeats, which the stagnation brake would stop.
+    const code = 'for (let i = 0; ; i++) await tools.grep({ pattern: "x" + i, path: "a.txt" });';
+    /** Waits until a session not in `known` runs its script, and says which. */
+    const scriptRuns = async (known: string[]): Promise<string> => {
+      const dir = sessionsDir(defaultLedgerPath(ws));
+      for (const until = Date.now() + 60_000; Date.now() < until; await new Promise((r) => setTimeout(r, 100))) {
+        const id = (existsSync(dir) ? readdirSync(dir) : []).find((n) => {
+          const transcript = join(dir, n, "transcript.jsonl");
+          return !known.includes(n) && existsSync(transcript) && readFileSync(transcript, "utf8").includes('"name":"grep"');
+        });
+        if (id !== undefined) return id;
+      }
+      throw new Error("no script started");
+    };
+    const states = async (ids: string[], wait: number): Promise<unknown[]> => {
+      const res = parseToolJson(await client.callTool({ name: "lykos_status", arguments: { session_ids: ids, wait_seconds: wait } }));
+      return (res.sessions as Array<Record<string, unknown>>).map((s) => s.state);
+    };
+    try {
+      const { session_id: id } = parseToolJson(await client.callTool({ name: "lykos_script", arguments: { background: true, code } })) as { session_id: string };
+      assert.equal(await scriptRuns([]), id);
+      assert.deepEqual(await states([id], 0), ["running"]);
+      const stopped = parseToolJson(await client.callTool({ name: "lykos_stop", arguments: { session_id: id } }));
+      assert.match(String(stopped.state), /^stop(ped|ping)$/);
+      assert.deepEqual(await states([id], 30), ["stopped"]);
+
+      const cancel = new AbortController();
+      const blocking = client.callTool({ name: "lykos_script", arguments: { code } }, undefined, { signal: cancel.signal });
+      const rejected = assert.rejects(blocking);
+      await scriptRuns([id]);
+      cancel.abort();
+      await rejected;
+      const db = new Database(defaultLedgerPath(ws), { readonly: true });
+      try {
+        const open = (): number => (db.prepare("SELECT count(*) AS n FROM sessions WHERE ended_utc IS NULL").get() as { n: number }).n;
+        const until = Date.now() + 30_000;
+        while (open() > 0 && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
+        assert.equal(open(), 0, "the cancelled script still runs");
+      } finally {
+        db.close();
+      }
     } finally {
       await client.close();
       await server.close();

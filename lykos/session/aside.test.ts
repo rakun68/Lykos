@@ -65,7 +65,7 @@ describe("askAside", () => {
     assert.equal(s.usage.calls.length, 1);
     assert.equal(s.usage.calls[0]!.source, "aside");
     assert.equal(s.usage.calls[0]!.input, 120);
-    assert.equal(s.usage.calls[0]!.costUsd, 0.0001);
+    assert.equal(s.usage.calls[0]!.costUsd, undefined, "the price table has no such model, so the call is unpriced");
     assert.equal(s.usage.input, 120);
   });
 

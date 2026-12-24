@@ -24,24 +24,15 @@ export const RUN_BOOLEAN_FLAGS = ["yes", "trust-workspace", "interactive", "suba
 
 /** The first argument that is a flag `lykos run` does not know, before any `--`. */
 export function unknownRunFlag(args: readonly string[]): string | undefined {
-  const valued = new Set<string>(RUN_VALUED_FLAGS);
-  const booleans = new Set<string>(RUN_BOOLEAN_FLAGS);
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--") return undefined;
-    // `-` alone is stdin. Any other `-x` was meant as a flag: taken as the brief it would start a paid session on it.
-    if (/^-[^-]/.test(arg)) return arg;
-    if (!arg.startsWith("--")) continue;
-    const eq = arg.indexOf("=");
-    const name = arg.slice(2, eq === -1 ? undefined : eq);
-    if (valued.has(name)) {
-      if (eq === -1) i += 1;
-      continue;
-    }
-    if (booleans.has(name) && eq === -1) continue;
-    return arg;
+    // `-` alone is stdin. A `-x` was meant as a flag: taken as the brief it would start a paid session on it. A brief
+    // that starts with a bullet or a negative number (`- fix it`, `-5 is wrong`) is a brief.
+    if (/^-[A-Za-z][\w-]*(=.*)?$/.test(arg)) return arg;
+    if (RUN_VALUED_FLAGS.some((f) => arg === `--${f}`)) i += 1;
   }
-  return undefined;
+  return unknownFlag(args, RUN_VALUED_FLAGS, RUN_BOOLEAN_FLAGS);
 }
 
 /**
@@ -74,6 +65,21 @@ export function firstPositional(args: readonly string[], valued: readonly string
 }
 
 export const SPECIALIST_VALUED_FLAGS = ["context"] as const;
+
+/** The first `--flag` that is none of these, before any `--`. */
+export function unknownFlag(args: readonly string[], valued: readonly string[], booleans: readonly string[]): string | undefined {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--") return undefined;
+    if (!arg.startsWith("--")) continue;
+    const eq = arg.indexOf("=");
+    const name = arg.slice(2, eq === -1 ? undefined : eq);
+    if (valued.includes(name)) {
+      if (eq === -1) i += 1;
+    } else if (eq !== -1 || !booleans.includes(name)) return arg;
+  }
+  return undefined;
+}
 
 /** Arguments that are neither a flag nor a flag's value, in order. Everything after `--` is one. */
 export function positionals(args: readonly string[], valueFlags: readonly string[]): string[] {

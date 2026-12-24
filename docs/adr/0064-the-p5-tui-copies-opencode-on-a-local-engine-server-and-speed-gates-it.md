@@ -18,6 +18,10 @@ server waits an idle time from config, then exits. `0` exits at once.
 **3. Every session is on it (Q6).** Sessions started over MCP and by `lykos run` move onto the server
 in P5, after the TUI works, so the TUI can watch and steer them live.
 
+*As built (P5 #51), this changed:* an MCP or `lykos run` session keeps running in the process that owns it. The
+server reads what that session records, its owner row and live transcript, and turns it into events, so the TUI still
+lists, shows, steers and stops it.
+
 **4. Speed and footprint gate the TUI and the desktop app (Q3).** They are the exception to rule 6:
 a change that makes either slower or heavier on startup, keystroke-to-screen latency, frame time, idle
 CPU, memory or binary size fails, unless the maintainer accepts the trade. The limits come from the first

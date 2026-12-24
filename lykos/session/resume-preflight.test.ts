@@ -216,6 +216,20 @@ describe("T56 resume preflight", () => {
     ledger.close();
   });
 
+  it("names a missing file from the result of a call too large to keep its arguments", () => {
+    const { ledger, ledgerPath, dir } = realLedger();
+    const writer = new TranscriptWriter(ledgerPath, "big");
+    writer.append({ kind: "user_message", text: "write it" });
+    writer.append({ kind: "tool_call", name: "write", state: "running", args: { truncated: true, bytes: 90_000, artifact: "artifacts/x.json" } });
+    writer.append({ kind: "tool_result", name: "write", state: "ok", changes_files: true, path: "src/large.ts" });
+    const fin = writer.finalize();
+    ledger.startSession({ id: "big", captureMode: "stream", model: "deepseek/deepseek-v4-flash" });
+    ledger.endSession({ id: "big", transcriptPath: fin.path, transcriptSha256: fin.sha256, transcriptBytes: fin.bytes });
+    const { checks } = preflightResume({ ledger, sessionId: "big", workspace: dir });
+    assert.ok(checks.some((c) => c.id === "working_tree" && c.verdict === "refuse" && c.message.includes("src/large.ts")), JSON.stringify(checks));
+    ledger.close();
+  });
+
   it("maps a container /work path onto the host workspace before calling the file missing (D8)", () => {
     const { ledger, ledgerPath, dir } = realLedger();
     mkdirSync(join(dir, "src"));

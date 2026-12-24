@@ -18,6 +18,7 @@ import { createWriteStream, existsSync, readFileSync, rmSync, statSync, type Wri
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
+import { lock } from "proper-lockfile";
 import { parse as parseYaml } from "yaml";
 import { tuiColors, tuiKeybinds } from "../config/keybinds.js";
 import { sessionDefaults } from "../session/session-options.js";
@@ -93,6 +94,15 @@ interface LiveSession {
   held?: ToChild[] | undefined;
   /** Background jobs it runs now: the server stays up for them. */
   runningJobs?: number;
+  /**
+   * A `session.move` is under way: its process ends and it stays open, and what it is sent waits in `held` for the
+   * session that continues it, or for itself when the move fails.
+   */
+  moving?: boolean;
+  /** Its process said why it ends, so its exit needs no other word. */
+  toldEnd?: boolean;
+  /** Opens it again after its process ended, as an old session is opened: the next thing it is sent starts it. */
+  reopen?: () => void;
 }
 
 /**
@@ -201,6 +211,16 @@ export class EngineServer {
 
   /** Listens. Fails with EADDRINUSE when another server holds the address. */
   async listen(): Promise<void> {
+    // Two servers starting at once would each find the dead socket, and the second would remove the first one's new one.
+    const release = process.platform === "win32" ? undefined : await lockStart(this.address.path);
+    try {
+      await this.bind();
+    } finally {
+      release?.();
+    }
+  }
+
+  private async bind(): Promise<void> {
     if (process.platform !== "win32" && existsSync(this.address.path)) {
       // A socket file outlives a server that was killed. One that still answers is a live server: leave it.
       if (await answers(this.address.path)) throw Object.assign(new Error(`an engine server already listens on ${this.address.path}`), { code: "EADDRINUSE" });
@@ -547,12 +567,13 @@ export class EngineServer {
         const cwd = needCwd(params, method);
         const id = needString(params, "ledgerSessionId", method);
         const ledgerPath = this.ledgerOf(cwd, id);
+        if ([...this.sessions.values()].some((s) => s.summary.ledgerSessionId === id && s.moving === true)) throw new Error("the session is moving");
         // A live session ends first, as OpenCode's delete of an open session does; its row is then archived.
         for (const s of [...this.sessions.values()]) {
           if (s.summary.ledgerSessionId !== id) continue;
           await this.closeChild(s);
         }
-        archiveHistorySession(ledgerPath, id);
+        await archiveHistorySession(ledgerPath, id);
         return { ok: true };
       }
       case "session.export": {
@@ -566,26 +587,43 @@ export class EngineServer {
         const cwd = needCwd(params, method);
         const id = s.summary.ledgerSessionId;
         if (id === null) throw new Error("the session has not started");
+        if (s.moving === true) throw new Error("the session is already moving");
         if (s.summary.status !== "idle") throw new Error(`the session is ${s.summary.status}`);
+        if (s.reopen === undefined) throw new Error("the session runs in another process; only that one can move it");
         // The target is checked before the session closes: a typo or an untrusted directory leaves it running.
         if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${cwd} is not a directory`);
         const trustSource = await this.trustOf(cwd, params.trust === true);
-        const { cwd: from, model, origin, title } = s.summary;
-        await this.closeChild(s);
-        const resume = { resume: id, model, origin };
+        const { model, origin, title } = s.summary;
+        s.moving = true;
+        const closing = this.closeChild(s);
+        // Sent after the close: what comes from here on waits for the move.
+        s.held = [];
         let moved: LiveSession | undefined;
+        let gone = false;
         try {
-          const summary = await this.start({ ...resume, cwd }, s.ledgerPath, trustSource, title);
+          gone = await closing;
+          if (!gone) throw new Error("its process has not ended");
+          const summary = await this.start({ resume: id, model, origin, cwd }, s.ledgerPath, trustSource, title);
           moved = this.sessions.get(summary.id);
           // An opened session has no process until it is asked for something: whether it can run there is known once it
           // answers.
           const reply = moved === undefined ? { error: "the session ended" } : await this.ask(moved, (id) => ({ kind: "options", id }));
-          if (reply.error !== undefined) throw new Error(`the session could not start in ${cwd}: ${reply.error}`);
+          if (reply.error !== undefined || moved === undefined) throw new Error(`the session could not start in ${cwd}: ${reply.error ?? "it ended"}`);
+          const held = s.held.filter(unasked);
+          s.held = undefined;
+          for (const msg of held) this.toChild(moved, msg);
+          this.sessions.delete(s.summary.id);
+          this.setStatus(s, "closed");
+          this.releaseClosed(s);
           return summary;
         } catch (err) {
           if (moved !== undefined && this.sessions.has(moved.summary.id)) await this.closeChild(moved);
-          // The session is closed by now: it opens again where it was, so the move that failed costs nothing.
-          await this.start({ ...resume, cwd: from }, s.ledgerPath, await this.trustOf(from, true), title);
+          // It goes on where it was, under its own id, with what it was sent meanwhile.
+          const held = (s.held ?? []).filter(unasked);
+          s.held = undefined;
+          s.moving = false;
+          if (gone) s.reopen();
+          for (const msg of held) this.toChild(s, msg);
           throw err;
         }
       }
@@ -699,7 +737,7 @@ export class EngineServer {
     const resolvedResume = rawResume !== undefined ? resolveResumeId(ledgerPath, rawResume) : undefined;
     const resume = resolvedResume !== undefined && params.fork !== true ? resolvedResume : undefined;
     if (resume !== undefined) {
-      const open = [...this.sessions.values()].find((s) => s.summary.ledgerSessionId === resume);
+      const open = [...this.sessions.values()].find((s) => s.summary.ledgerSessionId === resume && s.moving !== true);
       if (open !== undefined || this.resuming.has(resume)) throw new Error(`session ${resume} is already open${open !== undefined ? ` (${open.summary.id})` : ""}`);
       this.resuming.add(resume);
     }
@@ -753,38 +791,52 @@ export class EngineServer {
     const ended = (): void => {
       for (const settle of live.asides.values()) settle({ kind: "aside", id: "", error: "the session ended" });
       live.asides.clear();
+      if (resume !== undefined) this.resuming.delete(resume);
+      live.runningJobs = 0;
+      if (live.moving === true) return exited();
       const held = live.held;
       live.held = undefined;
       // BFR-12: if the session ended before becoming ready while holding prompts (e.g. a refused resume),
       // hand them back to the client before closing so they return to the composer instead of being lost.
       if (held !== undefined && !held.some((m) => m.kind === "close")) {
-        const prompts = held
-          .filter((m): m is Extract<ToChild, { kind: "prompt" }> => m.kind === "prompt" && m.text.trim() !== "")
-          .map((m) => m.text);
-        if (prompts.length > 0) this.emit(live, { type: "prompt.set", text: prompts.join("\n") });
+        const prompts = held.filter((m): m is Extract<ToChild, { kind: "prompt" }> => m.kind === "prompt");
+        const texts = prompts.map((m) => m.text).filter((text) => text.trim() !== "");
+        if (texts.length > 0) this.emit(live, { type: "prompt.set", text: texts.join("\n") });
+        const images = prompts.reduce((n, m) => n + (m.images?.length ?? 0), 0);
+        if (images > 0) this.emit(live, { type: "system", text: `${images === 1 ? "the image" : `the ${images} images`} of the prompt that was not sent must be attached again` });
       }
-      if (resume !== undefined) this.resuming.delete(resume);
-      live.runningJobs = 0;
       this.sessions.delete(id);
       if (live.summary.status !== "closed") this.setStatus(live, "closed");
       else this.checkIdle();
       this.releaseClosed(live);
       exited();
     };
-    if (resume !== undefined) {
-      // OpenCode: an old session opened from the list shows its conversation at once, read from its transcript. Its
-      // process starts when something needs it (a prompt, a command, the lists) and does not show the history again.
+    /** Opened and not running: the first thing it is sent starts its process with `params`. */
+    const shelve = (params: ChildStartParams): void => {
       live.child = new Shelved(
         (msg) => {
           live.held = [msg];
           this.setStatus(live, "starting");
-          this.spawnChild(live, { ...start, history: false }, tag, ended);
+          this.spawnChild(live, params, tag, ended);
         },
         () => {
           this.log(`[${tag}] closed before it ran`);
           ended();
         },
       );
+    };
+    live.reopen = () => {
+      const id = summary.ledgerSessionId;
+      if (id === null) return;
+      live.exited = new Promise((resolve) => (exited = resolve));
+      // Its folder and model as they are now. The mode is the project's stored one, never the one it was started with.
+      shelve({ cwd: summary.cwd, trustSource, ledgerPath, resume: id, ...(summary.model !== "" ? { model: summary.model } : {}), history: false });
+      this.setStatus(live, "idle");
+    };
+    if (resume !== undefined) {
+      // OpenCode: an old session opened from the list shows its conversation at once, read from its transcript. Its
+      // process starts when something needs it (a prompt, a command, the lists) and does not show the history again.
+      shelve({ ...start, history: false });
       summary.status = "idle";
       this.resuming.delete(resume);
       this.emit(live, { type: "session.status", session: { ...summary } });
@@ -842,6 +894,7 @@ export class EngineServer {
     onUtf8(child.stdout, logLines);
     onUtf8(child.stderr, logLines);
     live.child = child;
+    live.toldEnd = false;
     child.on("message", (msg: FromChild) => this.fromChild(live, msg));
     let over = false;
     const end = (): void => {
@@ -849,8 +902,13 @@ export class EngineServer {
       over = true;
       ended();
     };
-    child.once("exit", (code) => {
-      this.log(`[${tag}] exited ${String(code)}`);
+    child.once("exit", (code, signal) => {
+      this.log(`[${tag}] exited ${String(code ?? signal)}`);
+      // Killed, or out of memory: without a word it would look like a session somebody closed.
+      if (!over && live.toldEnd !== true && live.moving !== true && this.stopping === undefined) {
+        const how = signal !== null ? `was killed (${signal})` : `ended unexpectedly (exit code ${String(code)})`;
+        this.emit(live, { type: "system", text: `error: the session's process ${how}; open the session again to go on`, level: "error" });
+      }
       end();
     });
     // A child that could not start (no executable, no such directory) emits `error` and may never emit `exit`: with
@@ -941,27 +999,29 @@ export class EngineServer {
     return reply;
   }
 
-  /** Asks a session child to close and waits for it; one that has not exited after the grace period is killed. */
-  private async closeChild(s: LiveSession): Promise<void> {
+  /** Asks a session child to close and waits for it; one that has not exited after the grace period is killed. False when it is still there. */
+  private async closeChild(s: LiveSession): Promise<boolean> {
     if (s.held !== undefined || s.child.connected) this.toChild(s, { kind: "close" });
     const timer = setTimeout(() => {
       const { child } = s;
       if (!("pid" in child)) return void child.kill();
+      s.toldEnd = true;
       // Stuck in its teardown: what it started (shells, language servers) goes with it, or nothing would stop them.
       this.log(`[${s.summary.id.slice(0, 8)}] did not exit in ${CHILD_EXIT_GRACE_MS / 1000}s; stopping its process tree`);
       // Whatever came of the tree, the child itself is killed: nothing waits on it for good.
       void killTree(child).catch(() => undefined).finally(() => child.kill("SIGKILL"));
     }, CHILD_EXIT_GRACE_MS);
     let given: NodeJS.Timeout | undefined;
-    const late = new Promise<void>((resolve) => {
+    const late = new Promise<boolean>((resolve) => {
       given = setTimeout(() => {
         this.log(`[${s.summary.id.slice(0, 8)}] still has not exited; going on without it`);
-        resolve();
+        resolve(false);
       }, CHILD_EXIT_GRACE_MS + KILL_WAIT_MS);
     });
-    await Promise.race([s.exited, late]);
+    const gone = await Promise.race([s.exited.then(() => true), late]);
     clearTimeout(timer);
     clearTimeout(given);
+    return gone;
   }
 
   private toChild(s: LiveSession, msg: ToChild): void {
@@ -985,6 +1045,8 @@ export class EngineServer {
   }
 
   private fromChild(s: LiveSession, msg: FromChild): void {
+    // The process of a session that moves is closing: that is not news of the session.
+    if (s.moving === true && (msg.kind === "status" || msg.kind === "event" || msg.kind === "exit")) return;
     switch (msg.kind) {
       case "event":
         if (msg.data.type === "jobs") {
@@ -1026,6 +1088,7 @@ export class EngineServer {
         s.asides.get(msg.id)?.(msg);
         return;
       case "exit":
+        s.toldEnd = true;
         if (!msg.ok) this.emit(s, { type: "system", text: `the session could not start: ${msg.message ?? "unknown error"}`, level: "error" });
         // The child's exit handler releases ownership and then the session can be reopened.
         return;
@@ -1183,6 +1246,15 @@ export class EngineServer {
     })();
     return this.stopping;
   }
+}
+
+/** Nobody waits for its answer: who asked something while the session's process ended was told that it had. */
+const unasked = (msg: ToChild): boolean => msg.kind !== "aside" && msg.kind !== "options" && msg.kind !== "job" && msg.kind !== "shell";
+
+/** One server at a time looks at the socket file and takes it. A lock left by a server that died goes stale. */
+async function lockStart(path: string): Promise<() => void> {
+  const release = await lock(path, { realpath: false, retries: { retries: 50, minTimeout: 100, maxTimeout: 200 } });
+  return () => void release().catch(() => undefined);
 }
 
 async function killTree(child: ChildProcess): Promise<void> {

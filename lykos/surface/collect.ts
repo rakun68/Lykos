@@ -2,7 +2,7 @@
 // only — Claude Code's stdin JSON) into a Snapshot. No ratios, no gauges, no
 // opinions — that is derive()'s job (docs/07-ui-and-hud.md §1.2).
 
-import { readLiveSnapshot, readTodayRollup } from "../ledger/live.js";
+import { readLiveSnapshot, readTodayWithRunning } from "../ledger/live.js";
 import { contextTokens } from "../ledger/context-tokens.js";
 import type { ResolvedConfig } from "../config/types.js";
 import type { ChildSessionView, ParentContextSnapshot, RateLimitSnapshot, RunSnapshot, Snapshot, TodaySnapshot } from "./types.js";
@@ -86,7 +86,7 @@ export function collect(opts: CollectOptions): Snapshot {
     opts.todayOverride !== undefined
       ? opts.todayOverride
       : (() => {
-          const todayCache = readTodayRollup(opts.ledgerPath);
+          const todayCache = readTodayWithRunning(opts.ledgerPath, { now });
           return todayCache
             ? {
                 date: todayCache.date,

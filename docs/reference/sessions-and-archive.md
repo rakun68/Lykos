@@ -260,6 +260,12 @@ is resumable like any other.
 Lykos runs in-process on Node using its `@lykos/coding-agent` SDK directly via
 `createAgentSession()`.
 
+### 3.0 A reply with no answer
+
+A reply cut off at the model's output limit, or one that ends after thinking with no text and no tool call, does not
+end the turn as done. The session asks the model to go on: up to 3 times in a row for a cut reply, once per prompt for
+an empty one. What is left after that ends the turn in error, with the reason and the setting that changes it.
+
 ### 3.1 Zero Runtime Patches to Engine
 The standalone engine runs without monkey-patching Engine or runtime internals:
 - **Streaming & Events:** Subscribes to `AgentSessionEvent` for real-time tokens and tool events.

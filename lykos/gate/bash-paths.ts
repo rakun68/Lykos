@@ -1,5 +1,6 @@
 // T212 (issue #68, ADR-0042) — path rules reach file commands in bash and powershell.
 
+import { readdirSync } from "node:fs";
 import { basename } from "node:path";
 import { EXPLORER_COMMANDS, parseGitCommand, splitShellSegments, tokenizeSegment } from "../loop/exploration.js";
 import { decidePath, type PathAccess, type PathContext, type PathRule } from "./path-rules.js";
@@ -437,6 +438,8 @@ interface ScannedAccess extends CommandPathAccess {
   unsure?: boolean;
   /** A folder `cd` goes to, which the command does not name as a file. */
   folder?: boolean;
+  /** Read by PowerShell, whose `*` matches names that start with a dot. */
+  dotfiles?: boolean;
 }
 
 /** More folders than this in one line, and where its paths lie is not worked out. */
@@ -519,6 +522,85 @@ function expandBraces(word: string): string[] {
   return m === null ? [word] : m[2]!.split(",").flatMap((part) => expandBraces(`${m[1]}${part}${m[3]}`));
 }
 
+/** The words `${name:-word}` can stand for, when it holds one: `cat ${x:-.env}` reads `.env`. */
+function parameterWords(word: string): string[] {
+  const m = /^(.*)\$\{\w+:?[-=+]([^{}]*)\}(.*)$/s.exec(word);
+  return m === null ? [word] : [word, ...parameterWords(`${m[1]}${m[2]}${m[3]}`)];
+}
+
+/** The words the shell may hand a command that reads files: braces and default values written out. */
+function readWords(words: readonly string[]): string[] {
+  return words.flatMap(expandBraces).flatMap(parameterWords);
+}
+
+/** Folders read for one glob, and names looked at, before its matches count as unknown. */
+const MAX_GLOB_FOLDERS = 200;
+const MAX_GLOB_NAMES = 20_000;
+
+/** One part of a glob as a pattern over file names; undefined for a form it does not read (`[!a]` it does). */
+function globPart(part: string, dotfiles: boolean): RegExp | undefined {
+  let source = dotfiles || part.startsWith(".") ? "" : "(?!\\.)";
+  for (let i = 0; i < part.length; i += 1) {
+    const ch = part[i]!;
+    if (ch === "*") source += ".*";
+    else if (ch === "?") source += ".";
+    else if (ch === "[") {
+      const end = part.indexOf("]", i + 2);
+      if (end === -1) source += "\\[";
+      else {
+        const body = part.slice(i + 1, end);
+        // `[[:alpha:]]` and escapes are not read.
+        if (/[[\\]/.test(body)) return undefined;
+        source += `[${body.replace(/^[!^]/, "^")}]`;
+        i = end;
+      }
+    } else source += ch.replace(/[\\^$.|+(){}\]]/g, "\\$&");
+  }
+  try {
+    return new RegExp(`^${source}$`, process.platform === "win32" ? "is" : "s");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The files a glob names now, or undefined when that cannot be said. `cat .en*` reads `.env`, which no rule sees in
+ * the word as written.
+ */
+function globMatches(path: string, cwd: string, dotfiles: boolean): string[] | undefined {
+  const full = path.replace(/\\/g, "/");
+  const parts = (/^(?:\/|[A-Za-z]:\/)/.test(full) ? full : `${cwd.replace(/[\\/]+$/, "").replace(/\\/g, "/")}/${full}`).split("/");
+  const first = parts.findIndex((p) => /[*?[]/.test(p));
+  if (first === -1) return [];
+  let found = [parts.slice(0, first).join("/")];
+  let folders = 0;
+  let names = 0;
+  for (const part of parts.slice(first)) {
+    if (part === "") continue;
+    if (!/[*?[]/.test(part)) {
+      found = found.map((f) => `${f}/${part}`);
+      continue;
+    }
+    const pattern = globPart(part, dotfiles);
+    if (pattern === undefined) return undefined;
+    const next: string[] = [];
+    for (const folder of found) {
+      if ((folders += 1) > MAX_GLOB_FOLDERS) return undefined;
+      let entries: string[];
+      try {
+        entries = readdirSync(folder === "" || /^[A-Za-z]:$/.test(folder) ? `${folder}/` : folder);
+      } catch {
+        continue;
+      }
+      if ((names += entries.length) > MAX_GLOB_NAMES) return undefined;
+      // `.` and `..` match `.*` too, and name no file a reader prints.
+      for (const name of entries) if (pattern.test(name)) next.push(`${folder}/${name}`);
+    }
+    found = next;
+  }
+  return found;
+}
+
 /** Commands whose first operand is a pattern or a program, not a file, unless an option already gave it. */
 const PATTERN_FIRST: ReadonlyMap<string, RegExp> = new Map([
   ...["grep", "egrep", "fgrep", "rg", "ripgrep", "ag"].map((c) => [c, /^(?:-[^-]*[ef]|--regexp|--file)/] as const),
@@ -583,7 +665,7 @@ const PLAIN_LONG_OPTIONS: ReadonlySet<string> = new Set([
 
 /** `cp`, `mv`, `touch` and `mkdir`: what each reads and what it writes. */
 function fileCommandPaths(head: string, words: readonly string[]): ScannedAccess[] {
-  const args = words.flatMap(expandBraces);
+  const args = readWords(words);
   const copies = head === "cp" || head === "mv";
   let unknown = false;
   const operands: string[] = [];
@@ -629,13 +711,91 @@ function fileCommandPaths(head: string, words: readonly string[]): ScannedAccess
   return out;
 }
 
+/** `( cat .env )`, `if cat .env`, `$x = Get-Content .env`: the words from the command on. */
+function afterSyntax(tokens: string[]): string[] {
+  let words = tokens;
+  for (;;) {
+    const head = words[0];
+    if (head === undefined) return words;
+    if (/^[({!]+$/.test(head) || /^(?:if|then|elif|else|while|until|do)$/.test(head)) words = unwrapCommandTokens(words.slice(1));
+    else if (/^[({]+[^({]/.test(head)) words = unwrapCommandTokens([head.replace(/^[({]+/, ""), ...words.slice(1)]);
+    else if (/^(?:\[[\w.[\]]+\])?\$[\w:]+$/.test(head) && /^\+?=$/.test(words[1] ?? "")) words = words.slice(2);
+    else if (/^(?:\[[\w.[\]]+\])?\$[\w:]+=./.test(head)) words = [head.slice(head.indexOf("=") + 1), ...words.slice(1)];
+    else return words;
+  }
+}
+
+/** What a PowerShell cmdlet does with its first two operands, by its names and aliases. */
+type Cmdlet = { first: PathAccess | "text"; second?: PathAccess; values: readonly string[] };
+const READS: Cmdlet = { first: "read", values: ["totalcount", "head", "first", "tail", "last", "encoding", "delimiter", "filter", "include", "exclude", "readcount", "stream"] };
+const WRITES: Cmdlet = { first: "write", values: ["encoding", "width", "value", "filter", "inputobject", "itemtype", "type", "stream"] };
+const CMDLETS: ReadonlyMap<string, Cmdlet> = new Map<string, Cmdlet>([
+  ...["get-content", "gc", "type", "import-csv", "ipcsv", "import-clixml", "get-item", "gi", "format-hex", "fhx"].map((n) => [n, READS] as const),
+  ...["select-string", "sls"].map((n) => [n, { first: "text", second: "read", values: ["pattern", "encoding", "include", "exclude", "context"] } as const] as const),
+  ...["set-content", "sc", "add-content", "ac", "out-file", "clear-content", "clc", "new-item", "ni", "remove-item", "ri", "del", "erase", "rd", "rmdir"].map(
+    (n) => [n, WRITES] as const,
+  ),
+  ...["copy-item", "copy", "cpi"].map((n) => [n, { first: "read", second: "write", values: ["filter", "include", "exclude"] } as const] as const),
+  // The new name, given by place or by `-NewName`, is a file written.
+  ...["rename-item", "ren", "rni"].map((n) => [n, { first: "write", second: "write", values: [] } as const] as const),
+  ...["move-item", "move", "mi"].map((n) => [n, { first: "write", second: "write", values: ["filter", "include", "exclude"] } as const] as const),
+]);
+
+/**
+ * The paths of a PowerShell cmdlet (Ruling 1). An operand named by a parameter (`-Path x`, `-Path:x`) takes that
+ * parameter's place; later positional operands are data (`Set-Content a.txt text`).
+ */
+function cmdletPaths(cmdlet: Cmdlet, args: readonly string[]): ScannedAccess[] {
+  const out: ScannedAccess[] = [];
+  const add = (value: string, access: PathAccess): void => {
+    for (const p of value.split(",")) {
+      const path = p.trim().replace(/^[("']+|[)"']+$/g, "");
+      if (path.length > 0) out.push({ path, access, dotfiles: true });
+    }
+  };
+  // Parameters may be shortened, so a name is matched by its start.
+  const is = (name: string, ...full: readonly string[]): boolean => name.length > 0 && full.some((f) => f.startsWith(name));
+  const slots: ("first" | "second")[] = cmdlet.second === undefined ? ["first"] : ["first", "second"];
+  const take = (slot: "first" | "second"): void => {
+    const at = slots.indexOf(slot);
+    if (at !== -1) slots.splice(at, 1);
+  };
+  const pathAccess = cmdlet.first === "text" ? "read" : cmdlet.first;
+  for (let i = 0; i < args.length; i += 1) {
+    const tok = args[i]!;
+    const named = /^-([A-Za-z]+)(?::(.*))?$/s.exec(tok);
+    if (named === null) {
+      const slot = slots.shift();
+      const access = slot === undefined ? undefined : cmdlet[slot];
+      if (access !== undefined && access !== "text") add(tok, access);
+      continue;
+    }
+    const name = named[1]!.toLowerCase();
+    const value = (): string => named[2] || (args[(i += 1)] ?? "");
+    if (is(name, "path", "literalpath", "filepath", "pspath")) {
+      take(cmdlet.first === "text" ? "second" : "first");
+      add(value(), pathAccess);
+    } else if (cmdlet.second === "write" && is(name, "destination", "newname")) {
+      take("second");
+      add(value(), "write");
+    } else if (cmdlet === WRITES && is(name, "name")) add(value(), "write");
+    else if (is(name, ...cmdlet.values)) {
+      if (name === "pattern") take("first");
+      value();
+    }
+  }
+  return out;
+}
+
 function scanSegment(seg: string, literal: boolean, accesses: ScannedAccess[]): void {
   {
     const { cleanedSegment, redirects } = extractRedirectsAndCleanSegment(seg, literal);
     accesses.push(...redirects);
 
     const rawTokens = literal ? tokenizeLiteral(cleanedSegment) : tokenizeSegment(cleanedSegment);
-    const tokens = unwrapCommandTokens(rawTokens);
+    const unwrapped = afterSyntax(unwrapCommandTokens(rawTokens));
+    // `head`, `tail` and `sed` read what these words can become, as `cat` does.
+    const tokens = /^(?:head|tail|sed)$/.test(basename(unwrapped[0] ?? "")) ? readWords(unwrapped) : unwrapped;
     if (tokens.length === 0) return;
 
     const head = basename(tokens[0]!).toLowerCase().replace(/\.exe$/, "");
@@ -646,8 +806,7 @@ function scanSegment(seg: string, literal: boolean, accesses: ScannedAccess[]): 
       if (c !== -1 && tokens[c + 1] !== undefined) accesses.push(...scanCommand(tokens[c + 1]!));
     } else if (head === "cat") {
       let endOfOptions = false;
-      for (let idx = 1; idx < tokens.length; idx++) {
-        const tok = tokens[idx]!;
+      for (const tok of readWords(tokens.slice(1))) {
         if (!endOfOptions) {
           if (tok === "--") {
             endOfOptions = true;
@@ -826,100 +985,12 @@ function scanSegment(seg: string, literal: boolean, accesses: ScannedAccess[]): 
           accesses.push({ path: tok, access: "write" });
         }
       }
-    } else if (head === "get-content" || head === "gc" || head === "type") {
-      // PowerShell read cmdlets/aliases (Ruling 1)
-      let idx = 1;
-      while (idx < tokens.length) {
-        const tok = tokens[idx]!;
-        if (tok.startsWith("-")) {
-          const lower = tok.toLowerCase();
-          if (lower === "-path" || lower === "-literalpath") {
-            idx += 1;
-            if (idx < tokens.length) {
-              const val = tokens[idx]!;
-              for (const p of val.split(",")) {
-                const trimmed = p.trim();
-                if (trimmed.length > 0) accesses.push({ path: trimmed, access: "read" });
-              }
-            }
-            idx += 1;
-            continue;
-          }
-          if (
-            lower === "-totalcount" ||
-            lower === "-head" ||
-            lower === "-tail" ||
-            lower === "-encoding" ||
-            lower === "-delimiter" ||
-            lower === "-filter"
-          ) {
-            idx += 2;
-            continue;
-          }
-          idx += 1;
-          continue;
-        }
-        for (const p of tok.split(",")) {
-          const trimmed = p.trim();
-          if (trimmed.length > 0) accesses.push({ path: trimmed, access: "read" });
-        }
-        idx += 1;
-      }
-    } else if (
-      head === "set-content" ||
-      head === "sc" ||
-      head === "add-content" ||
-      head === "ac" ||
-      head === "out-file"
-    ) {
-      // PowerShell write cmdlets/aliases (Ruling 1). Only the path is a path: the first positional
-      // operand, unless -Path/-LiteralPath/-FilePath names it. Later positionals are the data
-      // (Set-Content -Value) or an encoding, and -Value's own operand is skipped.
-      let idx = 1;
-      let pathGiven = false;
-      let positional = 0;
-      while (idx < tokens.length) {
-        const tok = tokens[idx]!;
-        if (tok.startsWith("-")) {
-          const lower = tok.toLowerCase();
-          if (lower === "-path" || lower === "-literalpath" || lower === "-filepath") {
-            pathGiven = true;
-            idx += 1;
-            if (idx < tokens.length) {
-              const val = tokens[idx]!;
-              for (const p of val.split(",")) {
-                const trimmed = p.trim();
-                if (trimmed.length > 0) accesses.push({ path: trimmed, access: "write" });
-              }
-            }
-            idx += 1;
-            continue;
-          }
-          if (
-            lower === "-encoding" ||
-            lower === "-width" ||
-            lower === "-value" ||
-            lower === "-filter"
-          ) {
-            idx += 2;
-            continue;
-          }
-          idx += 1;
-          continue;
-        }
-        positional += 1;
-        if (positional === 1 && !pathGiven) {
-          for (const p of tok.split(",")) {
-            const trimmed = p.trim();
-            if (trimmed.length > 0) accesses.push({ path: trimmed, access: "write" });
-          }
-        }
-        idx += 1;
-      }
+    } else if (CMDLETS.has(head)) {
+      accesses.push(...cmdletPaths(CMDLETS.get(head)!, tokens.slice(1)));
     } else if (head === "cp" || head === "mv" || head === "touch" || head === "mkdir") {
       accesses.push(...fileCommandPaths(head, tokens.slice(1)).filter((a) => a.path.length > 0));
     } else if (head === "git" || EXPLORER_COMMANDS.has(head)) {
-      accesses.push(...readerPaths(head, tokens.slice(1)).filter((p) => p !== "-" && p !== ".").map((path) => ({ path, access: "read" as const })));
+      accesses.push(...readerPaths(head, readWords(tokens.slice(1))).filter((p) => p !== "-" && p !== ".").map((path) => ({ path, access: "read" as const })));
     }
   }
 }
@@ -966,8 +1037,16 @@ export function decideCommandPaths(
   let bestReason: string | undefined;
   let isProtected = false;
 
-  for (const { path, access, unsure } of accesses) {
+  const judged = accesses.flatMap(({ path, access, unsure, dotfiles, folder }) => {
     const target = fromMsysPath(expandHome(path, ctx.home), ctx.cwd);
+    // Only a read is worked out this way: a write to a glob asks whatever it matches.
+    if (access !== "read" || unsure === true || folder === true || !/[*?[]/.test(target) || /[$`]/.test(target)) return [{ target, access, unsure }];
+    const files = globMatches(target, ctx.cwd, dotfiles === true);
+    if (files === undefined) return [{ target, access, unsure: true }];
+    return [{ target, access, unsure }, ...files.map((file) => ({ target: file, access, unsure }))];
+  });
+
+  for (const { target, access, unsure } of judged) {
     const named = decidePath(target, access, rules, ctx);
     const verdict = unsure && named.decision === "allow" ? { decision: "ask" as const, rule: UNSURE_RULE, reason: undefined, protected: undefined } : named;
 

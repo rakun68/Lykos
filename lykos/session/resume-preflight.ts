@@ -346,6 +346,12 @@ export function preflightResume(input: PreflightInput): ResumePreflight {
             `the first ${row.transcript_bytes} bytes match the recorded hash; what follows is a resumed run that ` +
             "ended without finalizing (a crash), so that part is unverified",
         });
+      } else if (read.unreadable > 0) {
+        checks.push({
+          id: "transcript_integrity",
+          verdict: "warn",
+          message: `${read.unreadable} line${read.unreadable === 1 ? "" : "s"} of the transcript could not be read (a write cut short) and will not be replayed`,
+        });
       } else if (read.truncated) {
         checks.push({
           id: "transcript_integrity",
@@ -592,6 +598,14 @@ function missingEditedFiles(
 ): string[] {
   const seen = new Set<string>();
   for (const record of records) {
+    // A result that changed files names them, also when the call was too large to keep its arguments.
+    if (record.kind === "tool_result") {
+      const name = record.name.toLowerCase();
+      if (record.changes_files === true && (name === "write" || name === "edit")) {
+        for (const path of record.paths ?? (record.path !== undefined ? [record.path] : [])) seen.add(path);
+      }
+      continue;
+    }
     if (record.kind !== "tool_call") continue;
     const name = record.name.toLowerCase();
     if (name !== "write" && name !== "edit") continue;

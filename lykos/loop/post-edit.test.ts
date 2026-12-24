@@ -327,3 +327,20 @@ describe("spawnCommandRunner", () => {
     }
   });
 });
+
+describe("a check the person stopped", () => {
+  it("ends with Esc, reports nothing, and stays on for the next edit", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-postedit-stop-"));
+    writeFileSync(join(dir, "wait.js"), "setTimeout(() => {}, 60000);\n", "utf8");
+    const state = newPostEditState();
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 300);
+    const started = Date.now();
+    const note = await runPostEditCheck(policy({ command: `node ${JSON.stringify(join(dir, "wait.js"))}`, cwd: dir, timeoutMs: 60_000 }), state, spawnCommandRunner, undefined, stop.signal);
+    assert.equal(note, undefined);
+    assert.ok(Date.now() - started < 30_000, "it did not wait for the check");
+    const next = await runPostEditCheck(policy(), state, runner([{ exitCode: 1, output: "error TS1" }]));
+    assert.match(next ?? "", /error TS1/, "the next edit is still checked");
+    rmSync(dir, { recursive: true, force: true });
+  });
+});

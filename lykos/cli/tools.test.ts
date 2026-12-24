@@ -11,6 +11,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { setStderrSink } from "../io-mode.js";
 import { Ledger } from "../ledger/ledger.js";
 import { ENGINE_DEFAULT_TOOLS } from "../ledger/tool-schema.js";
 import type { ToolRegistryEntry } from "../tools/tool-surface.js";
@@ -38,6 +39,16 @@ function captureStdout(fn: () => number): { code: number; out: string } {
     return { code, out };
   } finally {
     process.stdout.write = original;
+  }
+}
+
+function captureStderr(fn: () => number): { code: number; err: string } {
+  let err = "";
+  const restore = setStderrSink((text) => void (err += text));
+  try {
+    return { code: fn(), err };
+  } finally {
+    restore();
   }
 }
 
@@ -442,9 +453,9 @@ describe("lykos tools — the three sections", () => {
     assert.equal(ok.code, 0);
     assert.match(ok.out, /use — dispatches in the last 7 day\(s\)/);
 
-    const bad = captureStdout(() => runTools(path, { since: "last week" }));
+    const bad = captureStderr(() => runTools(path, { since: "last week" }));
     assert.equal(bad.code, 1);
-    assert.match(bad.out, /expected "<N>d"/);
+    assert.match(bad.err, /expected "<N>d"/);
   });
 
   it("reports an off-registry tool the ledger saw rather than dropping it", () => {

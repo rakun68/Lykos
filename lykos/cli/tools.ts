@@ -61,7 +61,7 @@ import {
 } from "../tools/tool-surface.js";
 import { resolveStandaloneTools } from "../tools/session-tools.js";
 import type { RiskTier } from "../tools/tool-risk.js";
-import { stdoutWrite } from "../io-mode.js";
+import { stderrWrite, stdoutWrite } from "../io-mode.js";
 import { pad } from "../surface/format.js";
 import { parseSinceDays } from "./since.js";
 
@@ -517,7 +517,7 @@ function writeSuggestionSection(
 export function runTools(ledgerPath: string, opts: ToolsOptions = {}): number {
   const days = opts.since === undefined ? DEFAULT_WINDOW_DAYS : parseSinceDays(opts.since);
   if (days === null) {
-    stdoutWrite(`lykos tools --since: expected "<N>d" (e.g. "7d"), got "${opts.since}"\n`);
+    stderrWrite(`lykos tools --since: expected "<N>d" (e.g. "7d"), got "${opts.since}"\n`);
     return 1;
   }
 

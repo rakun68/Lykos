@@ -133,6 +133,18 @@ pub struct StreamingRender {
     /// Mini mode (TUI-23): the row, in `settled` then `open`, from which rows may still become or grow a table. It
     /// is always an open row, so a render of the text after a settled prefix finds the same one.
     pub hold: Option<usize>,
+    /// The code block the settled prefix ends in the middle of: the text after it is rendered with this.
+    pub fence: Option<OpenFence>,
+}
+
+/// A code block whose lines come one by one: its fence, its language and what its next line carries over.
+#[derive(Clone, Debug)]
+pub struct OpenFence {
+    fence: String,
+    lang: String,
+    lead: usize,
+    state: CodeState,
+    empty: bool,
 }
 
 struct LineSlice<'a> {
@@ -161,15 +173,16 @@ fn split_lines(text: &str) -> Vec<LineSlice<'_>> {
 
 /// `text`'s rows at `width` columns.
 pub fn render(text: &str, width: usize) -> Vec<Vec<Span>> {
-    let mut r = render_inner(text, width);
+    let mut r = render_inner(text, width, None);
     r.settled.extend(r.open);
     r.settled
 }
 
 /// Renders `text` at `width` columns, splitting closed prefix blocks from the still-open tail so a streaming
-/// reply can cache the settled prefix and re-parse only the open tail on later deltas.
-pub fn render_streaming(text: &str, width: usize) -> StreamingRender {
-    render_inner(text, width)
+/// reply can cache the settled prefix and re-parse only the open tail on later deltas. `fence` is the code block the
+/// text before this slice ended in, if any.
+pub fn render_streaming(text: &str, width: usize, fence: Option<OpenFence>) -> StreamingRender {
+    render_inner(text, width, fence)
 }
 
 /// Whether a reply's raw text ends in a blank line, so no table it ends in can grow: two newlines after its text.
@@ -189,10 +202,10 @@ pub fn streaming_table_hold(raw: &str, width: usize) -> Option<usize> {
     if ends_in_blank_line(raw) {
         return None;
     }
-    render_inner(trimmed, width).hold
+    render_inner(trimmed, width, None).hold
 }
 
-fn render_inner(text: &str, width: usize) -> StreamingRender {
+fn render_inner(text: &str, width: usize, mut resume: Option<OpenFence>) -> StreamingRender {
     #[cfg(test)]
     PARSED_BYTES.with(|c| c.set(c.get() + text.len()));
     let width = width.max(8);
@@ -207,76 +220,108 @@ fn render_inner(text: &str, width: usize) -> StreamingRender {
     // Last two non-empty plain lines: (line_index, start_row, has_pipe, rule_prefix).
     let mut prev_line: Option<(usize, usize, bool, bool)> = None;
     let mut last_line: Option<(usize, usize, bool, bool)> = None;
+    let mut settled_fence: Option<OpenFence> = None;
+    let pal = code_palette(&l);
     let mut i = 0;
     while i < n {
         let line: &str = &lines[i].raw;
         let t = line.trim_start();
         let lead = line.len() - t.len();
-        // A fenced code block, to its closing fence or the end (a block still streaming).
-        if let Some((fence, lang)) = fence_open(t) {
+        // A fenced code block, to its closing fence or the end (a block still streaming). Each whole line settles: the
+        // next one only needs what it carries over.
+        let opened = resume.is_none().then(|| fence_open(t)).flatten();
+        if resume.is_some() || opened.is_some() {
             active_table_row = None;
             prev_line = None;
             last_line = None;
-            let mut body: Vec<&str> = Vec::new();
-            let mut closed_at: Option<usize> = None;
-            i += 1;
-            while i < n {
-                let u = lines[i].raw.trim();
-                if u.starts_with(&fence) && u.chars().all(|ch| fence.starts_with(ch)) {
-                    closed_at = Some(i);
+            let mut f = match (resume.take(), opened) {
+                (Some(f), _) => f,
+                (None, Some((fence, lang))) => {
+                    let f = OpenFence { fence, lang, lead, state: CodeState::default(), empty: true };
+                    still_settling &= lines[i].has_nl;
+                    code_label(&f.lang, width, &l, if still_settling { &mut settled } else { &mut open });
+                    if still_settling {
+                        settled_bytes = lines[i].end_after_nl;
+                    }
                     i += 1;
-                    break;
+                    f
                 }
-                body.push(strip_lead(&lines[i].raw, lead));
+                (None, None) => unreachable!("one of them opened it"),
+            };
+            let fam = family(&f.lang);
+            let mut closed = false;
+            while i < n && !closed {
+                let u = lines[i].raw.trim();
+                closed = u.starts_with(&f.fence) && u.chars().all(|ch| f.fence.starts_with(ch));
+                if still_settling && !lines[i].has_nl {
+                    settled_fence = Some(f.clone());
+                    still_settling = false;
+                }
+                let out = if still_settling { &mut settled } else { &mut open };
+                if !closed {
+                    code_line(strip_lead(&lines[i].raw, f.lead), fam, &mut f.state, &pal, width, &l, out);
+                } else if f.empty {
+                    out.push(vec![Span::new(" ".repeat(width), Style::default().on(l.code_bg))]);
+                }
+                f.empty = false;
+                if still_settling {
+                    settled_bytes = lines[i].end_after_nl;
+                }
                 i += 1;
             }
-            let block_settled = still_settling && closed_at.is_some_and(|k| lines[k].has_nl);
-            if block_settled {
-                settled_bytes = lines[closed_at.unwrap()].end_after_nl;
-                code_block(&body, &lang, width, &l, &mut settled);
-            } else {
-                still_settling = false;
-                code_block(&body, &lang, width, &l, &mut open);
+            if !closed && f.empty {
+                let out = if still_settling { &mut settled } else { &mut open };
+                out.push(vec![Span::new(" ".repeat(width), Style::default().on(l.code_bg))]);
+            }
+            if !closed && still_settling {
+                settled_fence = Some(f);
             }
             continue;
         }
         // Display math: `$$ … $$` or `\[ … \]`, on one line or several.
         if let Some(close) = if t.starts_with("$$") { Some("$$") } else if t.starts_with("\\[") { Some("\\]") } else { None } {
-            active_table_row = None;
-            prev_line = None;
-            last_line = None;
             let after = &t[2..];
-            let mut body = String::new();
-            let mut closed_at: Option<usize> = None;
-            if let Some(end) = after.find(close) {
-                body.push_str(&after[..end]);
-                closed_at = Some(i);
-                i += 1;
-            } else {
-                body.push_str(after);
-                i += 1;
-                while i < n {
-                    if let Some(end) = lines[i].raw.find(close) {
+            // It ends before a blank line, or it is no formula: `$$ is the PID` opens nothing.
+            let mut end = after.find(close).map(|p| (i, p));
+            let mut j = i + 1;
+            while end.is_none() && j < n && !(lines[j].has_nl && lines[j].raw.trim().is_empty()) {
+                end = lines[j].raw.find(close).map(|p| (j, p));
+                j += 1;
+            }
+            match end {
+                // Words after it on the same line: the line is text with a formula in it.
+                Some((at, p)) if at == i && close == "$$" && (after[..p].trim().is_empty() || !after[p + 2..].trim().is_empty()) => {}
+                Some((at, p)) => {
+                    active_table_row = None;
+                    prev_line = None;
+                    last_line = None;
+                    let mut body = if at == i { after[..p].to_string() } else { after.to_string() };
+                    for line in &lines[(i + 1).min(at + 1)..at.max(i + 1).min(n)] {
                         body.push('\n');
-                        body.push_str(&lines[i].raw[..end]);
-                        closed_at = Some(i);
-                        i += 1;
-                        break;
+                        body.push_str(&line.raw);
                     }
-                    body.push('\n');
-                    body.push_str(&lines[i].raw);
-                    i += 1;
+                    let last = if at == i { after } else { &lines[at].raw };
+                    if at > i {
+                        body.push('\n');
+                        body.push_str(&last[..p]);
+                    }
+                    let rest = last[p + 2..].trim();
+                    still_settling &= lines[at].has_nl;
+                    let out = if still_settling { &mut settled } else { &mut open };
+                    math_block(&body, width, &l, out);
+                    if !rest.is_empty() {
+                        block_line(rest, width, &l, out);
+                    }
+                    if still_settling {
+                        settled_bytes = lines[at].end_after_nl;
+                    }
+                    i = at + 1;
+                    continue;
                 }
+                // The text ends before a blank line: the rest of a formula may still come.
+                None if j >= n => still_settling = false,
+                None => {}
             }
-            let block_settled = still_settling && closed_at.is_some_and(|k| lines[k].has_nl);
-            if block_settled {
-                settled_bytes = lines[closed_at.unwrap()].end_after_nl;
-                math_block(&body, width, &l, &mut settled);
-            } else {
-                still_settling = false;
-                math_block(&body, width, &l, &mut open);
-            }
-            continue;
         }
         // A table: a row of cells, then a row of dashes.
         if t.contains('|') && lines.get(i + 1).is_some_and(|next| is_table_rule(&next.raw)) {
@@ -356,7 +401,7 @@ fn render_inner(text: &str, width: usize) -> StreamingRender {
     } else {
         None
     };
-    StreamingRender { settled_bytes, settled, open, hold }
+    StreamingRender { settled_bytes, settled, open, hold, fence: settled_fence }
 }
 
 /// One line that is not part of a code block, a formula or a table.
@@ -619,8 +664,19 @@ fn closing(s: &str, from: usize, delim: &str) -> Option<usize> {
     None
 }
 
+/// How deep markup inside markup is drawn, in text and in formulas. What is nested further shows as it was written:
+/// each level is a call inside a call, and a page of `[[[[` must not end the client.
+const MAX_NESTING: usize = 50;
+
 /// `s` as spans, its markdown, HTML, links and math drawn.
 pub fn inline(s: &str, style: Style, out: &mut Vec<Span>) {
+    inline_at(s, style, out, 0);
+}
+
+fn inline_at(s: &str, style: Style, out: &mut Vec<Span>, depth: usize) {
+    if depth > MAX_NESTING {
+        return push(out, s, style);
+    }
     let l = look();
     let mut i = 0;
     while i < s.len() {
@@ -676,7 +732,7 @@ pub fn inline(s: &str, style: Style, out: &mut Vec<Span>) {
                     let mut end = None;
                     while let Some(p) = body[at..].find(delim) {
                         let p = at + p;
-                        let ok = p > 0 && prev_char(body, p).is_some_and(|b| !b.is_whitespace() && b != '\\') && (double || !body[p + 1..].starts_with(|c: char| c.is_ascii_digit()));
+                        let ok = p > 0 && prev_char(body, p).is_some_and(|b| !b.is_whitespace() && b != '\\') && (double || !body[p + 1..].starts_with(|c: char| c.is_ascii_alphanumeric()));
                         if ok {
                             end = Some(p);
                             break;
@@ -709,7 +765,7 @@ pub fn inline(s: &str, style: Style, out: &mut Vec<Span>) {
                         _ if attr.has(Attr::BOLD) => Style { attr: l.bold.attr.with(attr).with(style.attr), ..if style == l.text { l.bold } else { Style { fg: style.fg, ..l.bold } } },
                         _ => with(style, attr),
                     };
-                    inline(inner, st, out);
+                    inline_at(inner, st, out, depth + 1);
                     i += p + n;
                     done = true;
                     break;
@@ -728,7 +784,7 @@ pub fn inline(s: &str, style: Style, out: &mut Vec<Span>) {
             '[' => {
                 if let Some((label, url, len)) = link_at(rest) {
                     let from = out.len();
-                    inline(label, Style { attr: l.link.attr.with(style.attr), ..l.link }, out);
+                    inline_at(label, Style { attr: l.link.attr.with(style.attr), ..l.link }, out, depth + 1);
                     for sp in &mut out[from..] {
                         sp.link = Some(url.to_string());
                     }
@@ -749,7 +805,7 @@ pub fn inline(s: &str, style: Style, out: &mut Vec<Span>) {
                         i += end + 1;
                         continue;
                     }
-                    if let Some(len) = html_inline(rest, end, style, &l, out) {
+                    if let Some(len) = html_inline(rest, end, style, &l, out, depth) {
                         i += len;
                         continue;
                     }
@@ -851,7 +907,7 @@ fn attr_value<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// An inline HTML element at the start of `rest` (its open tag ends at `end`): how long it is, once drawn.
-fn html_inline(rest: &str, end: usize, style: Style, l: &Look, out: &mut Vec<Span>) -> Option<usize> {
+fn html_inline(rest: &str, end: usize, style: Style, l: &Look, out: &mut Vec<Span>, depth: usize) -> Option<usize> {
     let inside = &rest[1..end];
     let closing_tag = inside.starts_with('/');
     let name: String = inside.trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
@@ -900,7 +956,7 @@ fn html_inline(rest: &str, end: usize, style: Style, l: &Look, out: &mut Vec<Spa
         "sup" => push(out, &script(&latex(inner), true), style),
         "sub" => push(out, &script(&latex(inner), false), style),
         "code" | "kbd" | "samp" | "tt" => out.push(Span::new(decode(inner), st)),
-        _ => inline(inner, st, out),
+        _ => inline_at(inner, st, out, depth + 1),
     }
     if name == "a" {
         if let Some(href) = attr_value(inside, "href") {
@@ -1071,6 +1127,13 @@ fn simple(s: &str) -> bool {
 
 /// LaTeX as text: what has a character is drawn as it, the rest loses its markup.
 pub fn latex(tex: &str) -> String {
+    latex_at(tex, 0)
+}
+
+fn latex_at(tex: &str, depth: usize) -> String {
+    if depth > MAX_NESTING {
+        return tex.to_string();
+    }
     let mut out = String::new();
     let mut i = 0;
     while i < tex.len() {
@@ -1097,7 +1160,7 @@ pub fn latex(tex: &str) -> String {
                         i += la;
                         let (b, lb) = group(&tex[i..]);
                         i += lb;
-                        let (a, b) = (latex(a), latex(b));
+                        let (a, b) = (latex_at(a, depth + 1), latex_at(b, depth + 1));
                         let wrap = |x: &str| if simple(x) { x.to_string() } else { format!("({x})") };
                         if name == "binom" {
                             out.push_str(&format!("C({a}, {b})"));
@@ -1109,13 +1172,13 @@ pub fn latex(tex: &str) -> String {
                         let mut root = String::new();
                         if tex[i..].starts_with('[') {
                             if let Some(e) = tex[i..].find(']') {
-                                root = script(&latex(&tex[i + 1..i + e]), true);
+                                root = script(&latex_at(&tex[i + 1..i + e], depth + 1), true);
                                 i += e + 1;
                             }
                         }
                         let (a, la) = group(&tex[i..]);
                         i += la;
-                        let a = latex(a);
+                        let a = latex_at(a, depth + 1);
                         out.push_str(&root);
                         out.push('√');
                         out.push_str(&if simple(&a) { a } else { format!("({a})") });
@@ -1123,7 +1186,7 @@ pub fn latex(tex: &str) -> String {
                     "text" | "textrm" | "textbf" | "textit" | "mathrm" | "mathbf" | "mathit" | "mathsf" | "mathtt" | "operatorname" | "boldsymbol" | "bm" | "mbox" | "hat" | "bar" | "vec" | "tilde" | "dot" | "ddot" | "overline" | "underline" | "mathcal" | "mathfrak" | "widehat" | "widetilde" => {
                         let (a, la) = group(&tex[i..]);
                         i += la;
-                        let inner = if name.starts_with("text") || name == "mbox" || name == "operatorname" { a.to_string() } else { latex(a) };
+                        let inner = if name.starts_with("text") || name == "mbox" || name == "operatorname" { a.to_string() } else { latex_at(a, depth + 1) };
                         out.push_str(&inner);
                         let mark = match name {
                             "hat" | "widehat" => "\u{302}",
@@ -1167,7 +1230,7 @@ pub fn latex(tex: &str) -> String {
                 i += 1;
                 let (a, la) = group(&tex[i..]);
                 i += la;
-                out.push_str(&script(&latex(a), ch == '^'));
+                out.push_str(&script(&latex_at(a, depth + 1), ch == '^'));
             }
             '{' | '}' => i += 1,
             '&' => {
@@ -1422,7 +1485,7 @@ const KEYWORDS: &[&str] = &[
 ];
 
 /// What a code block's line carries from the last: an open comment, a tag or the braces it is in.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 struct CodeState {
     comment: bool,
     tag: bool,
@@ -1457,42 +1520,38 @@ fn code_palette(l: &Look) -> Palette {
     }
 }
 
-fn code_block(body: &[&str], lang: &str, width: usize, l: &Look, out: &mut Vec<Vec<Span>>) {
-    let fam = family(lang);
-    let pal = code_palette(l);
-    let mut state = CodeState::default();
-    let pad = Style::default().on(l.code_bg);
+/// The row that names a code block's language.
+fn code_label(lang: &str, width: usize, l: &Look, out: &mut Vec<Vec<Span>>) {
     if !lang.is_empty() {
         let label = format!(" {lang}");
         let w = display_width(&label);
-        let mut row = vec![Span::new(label, Style { fg: c().muted, bg: l.code_bg, attr: Attr::ITALIC }), Span::new(" ".repeat(width.saturating_sub(w)), pad)];
+        let mut row = vec![Span::new(label, Style { fg: c().muted, bg: l.code_bg, attr: Attr::ITALIC }), Span::new(" ".repeat(width.saturating_sub(w)), Style::default().on(l.code_bg))];
         mark(&mut row, copy::LABEL);
         out.push(row);
     }
-    for line in body {
-        let mut spans = highlight(line, fam, &mut state, &pal);
-        // A diff's added and removed lines are tinted their whole width, as the diff viewer draws them.
-        let pad = match (fam, diff_kind(line)) {
-            (Family::Diff, Some(kind)) => {
-                let bg = crate::diff::background(kind).0.bg;
-                spans.iter_mut().for_each(|s| s.style.bg = bg);
-                Style::default().on(bg)
-            }
-            _ => pad,
-        };
-        for mut row in wrap_spans(&spans, width.saturating_sub(2)) {
-            let bits = take_marks(&mut row);
-            let w: usize = row.iter().map(|s| display_width(&s.text)).sum();
-            let mut r = vec![Span::new(" ", pad)];
-            r.extend(row);
-            r.push(Span::new(" ".repeat(width.saturating_sub(w + 1)), pad));
-            mark(&mut r, bits);
-            mark(&mut r, copy::CODE);
-            out.push(r);
+}
+
+/// One line of a code block; `state` is what it takes from the line before and leaves for the next.
+fn code_line(line: &str, fam: Family, state: &mut CodeState, pal: &Palette, width: usize, l: &Look, out: &mut Vec<Vec<Span>>) {
+    let mut spans = highlight(line, fam, state, pal);
+    // A diff's added and removed lines are tinted their whole width, as the diff viewer draws them.
+    let pad = match (fam, diff_kind(line)) {
+        (Family::Diff, Some(kind)) => {
+            let bg = crate::diff::background(kind).0.bg;
+            spans.iter_mut().for_each(|s| s.style.bg = bg);
+            Style::default().on(bg)
         }
-    }
-    if body.is_empty() {
-        out.push(vec![Span::new(" ".repeat(width), pad)]);
+        _ => Style::default().on(l.code_bg),
+    };
+    for mut row in wrap_spans(&spans, width.saturating_sub(2)) {
+        let bits = take_marks(&mut row);
+        let w: usize = row.iter().map(|s| display_width(&s.text)).sum();
+        let mut r = vec![Span::new(" ", pad)];
+        r.extend(row);
+        r.push(Span::new(" ".repeat(width.saturating_sub(w + 1)), pad));
+        mark(&mut r, bits);
+        mark(&mut r, copy::CODE);
+        out.push(r);
     }
 }
 
@@ -2031,5 +2090,56 @@ mod tests {
             let rows = render(text, 40);
             assert!(!rows.is_empty(), "rendered {text:?}");
         }
+    }
+
+    #[test]
+    fn nesting_past_the_limit_is_drawn_as_written() {
+        let links = format!("{}x{}", "[".repeat(5000), "](u)".repeat(5000));
+        assert!(!render(&links, 80).is_empty());
+        for (open, close) in [("*a _b ", "_*"), ("<b>", "</b>")] {
+            render(&format!("{}x{}", open.repeat(2000), close.repeat(2000)), 80);
+        }
+        let roots = format!("${}x{}$", "\\sqrt{".repeat(5000), "}".repeat(5000));
+        assert!(!render(&roots, 80).is_empty());
+    }
+
+    #[test]
+    fn math_marks_that_open_no_formula_stay_text() {
+        let text = |s: &str| render(s, 80).iter().map(|r| r.iter().map(|s| s.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n");
+        assert!(text("$$E=mc^2$$ where E is the energy.").contains("where E is the energy."));
+        let pid = text("$$ is the PID of the shell.\n\n# Next\n\n$$ again");
+        assert!(pid.contains("$$ is the PID of the shell.") && pid.contains("Next") && !pid.contains("# Next"), "{pid}");
+        assert_eq!(text("Set $HOME/$USER first").trim(), "Set $HOME/$USER first");
+        assert!(!text("$$\na^2\n$$").contains('$'));
+        assert!(text("so $x^2$ is").contains("x²"));
+    }
+
+    #[test]
+    fn a_streamed_reply_draws_as_the_whole_one_does_and_reads_a_long_code_block_once() {
+        let doc = "Intro\n\n```rust\n/* a\nb */ fn x() {}\n\n  let y = 1;\n```\nafter\n\n```\n```\n\n$$\na^2\n$$\n\n  ```diff\n  +a\n  -b\n  ```\nend | x\n--|--\n1 | 2\n\n$$ pid\n\n~~~py\nopen";
+        for to in (0..=doc.len()).filter(|i| doc.is_char_boundary(*i)) {
+            let (mut rows, mut from, mut fence) = (Vec::new(), 0, None);
+            for at in (0..=to).step_by(3).chain([to]) {
+                let r = render_streaming(&doc[from..at], 60, fence.take());
+                from += r.settled_bytes;
+                fence = r.fence;
+                rows.extend(r.settled);
+                if at == to {
+                    rows.extend(r.open);
+                    rows.iter_mut().for_each(|r| {
+                        take_marks(r);
+                    });
+                    break;
+                }
+            }
+            let plain = |rows: &[Vec<Span>]| rows.iter().map(|r| r.iter().map(|s| (s.text.clone(), s.style)).collect::<Vec<_>>()).collect::<Vec<_>>();
+            assert_eq!(plain(&rows), plain(&render(&doc[..to], 60)), "{:?}", &doc[..to]);
+        }
+        let mut code = String::from("```rust\n");
+        code.push_str(&"let x = 1;\n".repeat(500));
+        code.push('x');
+        let r = render_streaming(&code, 60, None);
+        assert_eq!(r.settled_bytes, code.len() - 1, "every whole line settles");
+        assert_eq!(r.open.len(), 1);
     }
 }

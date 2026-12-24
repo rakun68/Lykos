@@ -128,7 +128,7 @@ export function renameHistorySession(ledgerPath: string, id: string, title: stri
  */
 export function resolveResumeId(ledgerPath: string, idOrPrefix: string): string {
   if (!existsSync(ledgerPath)) return idOrPrefix;
-  return withLedgerSync(ledgerPath, (l) => {
+  return withLedgerReadOnlySync(ledgerPath, (l) => {
     const exact = l.db.prepare(`SELECT id FROM sessions WHERE id = ?`).get(idOrPrefix) as { id: string } | undefined;
     if (exact !== undefined) return exact.id;
     const escaped = idOrPrefix.replace(/[\\%_]/g, "\\$&");
@@ -146,8 +146,15 @@ export function resolveResumeId(ledgerPath: string, idOrPrefix: string): string 
 }
 
 /** OpenCode `session.delete`, as an archive: the row and transcript stay; the TUI's list leaves it out. */
-export function archiveHistorySession(ledgerPath: string, id: string): void {
-  if (!withProjectLedger(ledgerPath, (l) => l.archiveSession(id))) throw new Error(`no session ${id}`);
+export async function archiveHistorySession(ledgerPath: string, id: string): Promise<void> {
+  // Loaded here: it brings the engine's tools with it, which the server's start does without.
+  const { sweepCallJournals } = await import("../session/call-journal.js");
+  const archived = withProjectLedger(ledgerPath, (l) => {
+    // Archiving ends the row, and the calls of a crashed session are written only to a row that has not ended.
+    sweepCallJournals(l, { only: id });
+    return l.archiveSession(id);
+  });
+  if (!archived) throw new Error(`no session ${id}`);
 }
 
 const MAX_EXPORT_NAMES = 1000;

@@ -21,7 +21,7 @@ import type { RiskTier } from "../tools.js";
 import {
   LiveWriteThrottle,
   readLiveSnapshot,
-  utcDayBounds,
+  localDayBounds,
   writeLiveSnapshot,
   writeTodayRollup,
   type LiveSnapshot,
@@ -774,19 +774,25 @@ function applySchemaOnce(db: Database.Database): void {
   migrateFindings(db);
   migrateCycles(db);
   migrateBenchResults(db);
-  // T119: this view's grouping changed from session-only to session+model.
-  // CREATE VIEW IF NOT EXISTS cannot replace the old definition on a ledger
-  // that predates model switching, so refresh this derived view after all
-  // additive columns exist and before the static view section is applied.
-  db.exec(`DROP VIEW IF EXISTS v_cache_health`);
-  // T63 follow-up: the exploration classifier is versioned, so refresh these
-  // views too. Otherwise an existing ledger keeps the old v2 filter forever
-  // because CREATE VIEW IF NOT EXISTS leaves its definition untouched.
-  db.exec(`DROP VIEW IF EXISTS v_exploration`);
-  db.exec(`DROP VIEW IF EXISTS v_exploration_summary`);
-  // PR 88 finding 62: the schema share's prompt now counts cache writes.
-  db.exec(`DROP VIEW IF EXISTS v_schema_tax`);
-  db.exec(sql.slice(idx));
+  refreshViews(db, sql.slice(idx));
+}
+
+/**
+ * Creates the views, and replaces one whose text changed since this ledger got it (`CREATE VIEW IF NOT EXISTS` would
+ * keep the old one). In one transaction, and only when something changed: another process reading the ledger never
+ * finds a view gone.
+ */
+function refreshViews(db: Database.Database, viewsSql: string): void {
+  const code = viewsSql.replace(/--.*$/gm, "");
+  const stored = new Map((db.prepare(`SELECT name, sql FROM sqlite_master WHERE type = 'view'`).all() as { name: string; sql: string }[]).map((v) => [v.name, v.sql]));
+  const same = (a: string, b: string): boolean => a.replace(/--.*$/gm, "").replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
+  const changed = [...code.matchAll(/CREATE VIEW IF NOT EXISTS (\w+)([^;]*);/g)]
+    .map((m) => ({ name: m[1]!, body: m[2]! }))
+    .filter((v) => !same(stored.get(v.name)?.replace(/^CREATE VIEW (IF NOT EXISTS )?\w+/i, "") ?? "", v.body));
+  if (changed.length === 0) return;
+  db.transaction(() => {
+    for (const v of changed) db.exec(`DROP VIEW IF EXISTS ${v.name}; CREATE VIEW ${v.name}${v.body}`);
+  }).immediate();
 }
 
 /**
@@ -3086,7 +3092,7 @@ export class Ledger {
 
       const nowDate = new Date();
       const now = nowDate.toISOString();
-      const { date: todayDate, startUtc: todayStartUtc, endUtc: tomorrowStartUtc } = utcDayBounds(nowDate);
+      const { date: todayDate, startUtc: todayStartUtc, endUtc: tomorrowStartUtc } = localDayBounds(nowDate);
       let todaySpend: { date: string; costUsd: number } | undefined;
       if (session.ended_utc === null) {
         if (session.started_utc < todayStartUtc) {
@@ -3160,7 +3166,7 @@ export class Ledger {
            FROM sessions WHERE started_utc >= ? AND started_utc < ?`,
         )
         .get(todayStartUtc, tomorrowStartUtc) as { sessions: number; successes: number | null; spent_usd: number };
-      // R4(b): finalized sessions that started before today still contribute calls made today (UTC).
+      // R4(b): finalized sessions that started before today still contribute calls made today.
       const carriedOver = this.db
         .prepare(
           `SELECT

@@ -37,7 +37,7 @@ models:
 budget:
   per_run_usd: 0.50
   per_day_usd: 2.00
-  on_exceed: stop            # stop | downgrade | prompt
+  on_exceed: stop            # stop: refuse the call | warn: say so and go on
   max_concurrent_delegates: 3
 
 telemetry:
@@ -287,8 +287,6 @@ ui:
   theme: sky                 # shipped palette | user theme in .lykos/themes/ | auto
   color: auto                # auto | always | never | 16 | 256 | truecolor
   glyphs: unicode            # unicode | ascii | nerdfont
-  show_avoided: false        # live avoided invites gaming your own metric
-  statusline_refresh_hint: 2 # seconds, written into .claude/settings.json
   hud:
     format: "{status} {tokens} | {context} | {cost}"
   statusline:
@@ -296,7 +294,6 @@ ui:
   watch:
     panels: [now, cost, tokens, context, health, session]
     refresh_hz: 4
-  footer: true               # the full-screen surface's always-on ledger row
 `;
 
 const SCOUT_AGENT_MD = `---

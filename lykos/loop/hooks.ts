@@ -65,6 +65,8 @@ export interface HookContext {
   isError?: boolean;
   /** `turn_start` only. */
   turnIndex?: number;
+  /** The turn's: Esc stops a hook command. */
+  signal?: AbortSignal;
 }
 
 export type HookOutcome =
@@ -246,6 +248,11 @@ export function protectedPathReason(path: string | undefined): string | undefine
 }
 
 function protectedShellPathReason(command: string): string | undefined {
+  // A backslash is a separator in PowerShell and in a Windows path, and an escape in bash: both readings count.
+  if (command.includes("\\")) {
+    const why = protectedShellPathReason(command.replaceAll("\\", "/"));
+    if (why !== undefined) return why;
+  }
   for (const segment of splitShellSegments(command)) {
     for (const token of tokenizeSegment(segment)) {
       const candidates = [token, token.replace(/^\d*>{1,2}/, ""), token.slice(token.lastIndexOf("=") + 1)];
@@ -259,7 +266,7 @@ function protectedShellPathReason(command: string): string | undefined {
 }
 
 /** The tools whose arguments name a file this rule should look at. */
-const PATH_TOOLS = ["write", "edit", "multi_edit", "apply_patch", "bash"] as const;
+const PATH_TOOLS = ["write", "edit", "ast_edit", "multi_edit", "apply_patch", "bash", "powershell"] as const;
 
 export function protectedPathsHook(): Hook {
   return {
@@ -268,8 +275,9 @@ export function protectedPathsHook(): Hook {
     tools: PATH_TOOLS,
     run: (ctx) => {
       const input = ctx.input ?? {};
-      const isShell = ctx.toolName === "bash";
-      const path = firstString(input, ["path", "file_path", "filePath"]);
+      const isShell = ctx.toolName === "bash" || ctx.toolName === "powershell";
+      const listed = Array.isArray(input.paths) ? input.paths.filter((p): p is string => typeof p === "string") : [];
+      const path = listed.find((p) => protectedPathReason(p) !== undefined) ?? firstString(input, ["path", "file_path", "filePath"]);
       const command = isShell ? firstString(input, ["command"]) : undefined;
       const why = isShell
         ? command === undefined
@@ -298,11 +306,12 @@ export function protectedPathsHook(): Hook {
  * honest strength of the evidence.
  */
 export const SECRET_PATTERNS: readonly { name: string; pattern: RegExp }[] = [
-  { name: "AWS access key id", pattern: /\bAKIA[0-9A-Z]{16}\b/ },
-  { name: "private key block", pattern: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/ },
-  { name: "OpenAI-style key", pattern: /\bsk-[A-Za-z0-9]{32,}\b/ },
+  { name: "AWS access key id", pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
+  { name: "private key block", pattern: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----/ },
+  { name: "OpenAI-style key", pattern: /\bsk-(?:[A-Za-z0-9]{32,}\b|(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,})/ },
   { name: "Anthropic-style key", pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/ },
-  { name: "GitHub token", pattern: /\bgh[pousr]_[A-Za-z0-9]{20,}\b/ },
+  { name: "GitHub token", pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/ },
+  { name: "Google API key", pattern: /\bAIza[0-9A-Za-z_-]{35}/ },
 ];
 
 export function detectSecrets(text: string | undefined): string[] {
@@ -419,6 +428,7 @@ export type HookCommandRunner = (
   cwd: string,
   timeoutMs: number,
   env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
 ) => HookCommandRun | Promise<HookCommandRun>;
 
 /**
@@ -432,7 +442,7 @@ export type HookCommandRunner = (
  * kill must not become a deny of the tool call the hook was watching.
  */
 export function createHookCommandRunner(executor: ProjectExecutor): HookCommandRunner {
-  return (command, cwd, timeoutMs, env) => runHookCommand(executor, command, cwd, timeoutMs, env);
+  return (command, cwd, timeoutMs, env, signal) => runHookCommand(executor, command, cwd, timeoutMs, env, signal);
 }
 
 /** The runner for this machine, which is what a session without a container has. */
@@ -444,13 +454,16 @@ const runHookCommand = (
   cwd: string,
   timeoutMs: number,
   env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
 ): Promise<HookCommandRun> =>
   new Promise<HookCommandRun>((resolvePromise) => {
+    if (signal?.aborted === true) return resolvePromise({ exitCode: null, output: "", problem: "cancelled" });
     let settled = false;
     const finish = (run: HookCommandRun): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       resolvePromise(run);
     };
     const child = executor.spawn(command, [], {
@@ -466,23 +479,21 @@ const runHookCommand = (
     };
     onUtf8(child.stdout, append);
     onUtf8(child.stderr, append);
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      void killExecChild(child, "SIGTERM").then(() => {
-        finish({
-          exitCode: null,
-          output: output.trim(),
-          problem: `killed by SIGTERM (timeout after ${timeoutMs}ms)`,
-        });
-      });
-    }, timeoutMs);
+    let killed = false;
+    const kill = (problem: string): void => {
+      if (killed) return;
+      killed = true;
+      void killExecChild(child, "SIGTERM").then(() => finish({ exitCode: null, output: output.trim(), problem }));
+    };
+    const timer = setTimeout(() => kill(`killed by SIGTERM (timeout after ${timeoutMs}ms)`), timeoutMs);
+    const onAbort = (): void => kill("cancelled");
+    signal?.addEventListener("abort", onAbort, { once: true });
     child.on("error", (err) => {
-      if (timedOut) return;
+      if (killed) return;
       finish({ exitCode: null, output: output.trim(), problem: err.message });
     });
     child.on("close", (code) => {
-      if (timedOut) return;
+      if (killed) return;
       finish({ exitCode: code, output: output.trim() });
     });
   });
@@ -540,7 +551,11 @@ export function resolveHookDecls(
           LYKOS_HOOK_EVENT: ctx.event,
           LYKOS_HOOK_TOOL: ctx.toolName ?? "",
           LYKOS_HOOK_PATH: firstString(ctx.input ?? {}, ["path", "file_path", "filePath"]) ?? "",
-        });
+        }, ctx.signal);
+        // Stopped by the person, so the call it was asked about does not run either.
+        if (ctx.signal?.aborted === true && result.exitCode === null) {
+          return ctx.event === "pre_tool" ? { action: "deny", reason: "cancelled" } : { action: "continue" };
+        }
         if (result.problem !== undefined) {
           // A hook that cannot run says nothing about the call. Denying here
           // would let a typo in config.yaml stop the agent from working.

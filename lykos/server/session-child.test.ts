@@ -2,7 +2,7 @@
 // model server, its events over the protocol, an approval asked and answered over it, and its ledger row.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -639,11 +639,12 @@ describe("a real session on the engine server", () => {
       const live = await until((e) => mine(e) && e.data.type === "session.status" && typeof e.data.session.ledgerSessionId === "string", "the ledger id");
       assert.ok(live.data.type === "session.status");
       const ledgerId = live.data.session.ledgerSessionId!;
-      // The copy cannot read a transcript with an unreadable line before its last.
+      // The copy cannot read a transcript that is not a file.
       const ledger = await openLedger(defaultLedgerPath(w.workspace));
       const transcript = transcriptFilePath(ledger.path, ledgerId);
       ledger.close();
-      appendFileSync(transcript, "{not json\n{}\n");
+      rmSync(transcript);
+      mkdirSync(transcript);
       await c.request("session.prompt", { session: s.id, text: "/fork" });
       await until((e) => mine(e) && e.data.type === "session.status" && e.data.session.status === "closed", "closed");
       assert.ok(!events.some((e) => mine(e) && e.data.type === "transcript.reset"), "the tab keeps what it showed");

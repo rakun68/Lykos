@@ -47,7 +47,8 @@
 // runner and the verification runner: both spawn through a shell and kill the
 // direct child, which on Windows is the command
 // interpreter, leaving the type-checker or the test runner alive. Both now
-// call `killProcessTree` here. One kill, one implementation — a second one
+// call `killProcessTree` here. One kill, one implementation in Lykos (the engine's
+// own shell tool has its own, which changes only with the engine) — a second one
 // would be a second thing to get wrong, and the wrong one would be the one
 // nobody reads.
 
@@ -701,8 +702,9 @@ export class JobRegistry {
    * asserting on a process that is still shutting down, and it is one of the
    * two halves of the defect this ticket exists to fix.
    */
-  async stop(id: string, reason?: string): Promise<JobRecord | undefined> {
-    return (await this.stopEntry(id, reason))?.record;
+  async stop(id: string, reason?: string): Promise<(JobRecord & { exited: boolean }) | undefined> {
+    const stopped = await this.stopEntry(id, reason);
+    return stopped === undefined ? undefined : { ...stopped.record, exited: stopped.exited };
   }
 
   /** T256: `stop`, and whether the shell was seen to exit within the grace. */

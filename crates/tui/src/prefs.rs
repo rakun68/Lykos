@@ -36,6 +36,8 @@ impl ModelPref {
 #[derive(Debug)]
 pub struct Prefs {
     path: Option<PathBuf>,
+    /// What this TUI last read or wrote: a save writes only what differs from it.
+    saved: Value,
     pub theme: Option<String>,
     /// `provider/id`, newest first.
     pub recent: Vec<String>,
@@ -65,6 +67,7 @@ impl Default for Prefs {
     fn default() -> Prefs {
         Prefs {
             path: None,
+            saved: Value::Null,
             theme: None,
             recent: Vec::new(),
             favorite: Vec::new(),
@@ -94,8 +97,9 @@ impl Prefs {
         let mut recent = names(&v["recent"]);
         recent.truncate(RECENT);
         let d = Prefs::default();
-        Prefs {
+        let mut prefs = Prefs {
             path,
+            saved: Value::Null,
             theme: v["theme"].as_str().map(str::to_string),
             recent,
             favorite: names(&v["favorite"]),
@@ -130,7 +134,9 @@ impl Prefs {
             terminal_title: v["terminalTitle"].as_bool().unwrap_or(d.terminal_title),
             notifications: v["notifications"].as_bool().unwrap_or(d.notifications),
             recap: v["recap"].as_bool().unwrap_or(d.recap),
-        }
+        };
+        prefs.saved = prefs.value();
+        prefs
     }
 
     /// `recentModels`: to the front, once, and at most ten.
@@ -191,12 +197,17 @@ impl Prefs {
         self.save();
     }
 
-    pub fn save(&self) {
+    /// Writes what changed here into what the file holds now: two TUIs keep each other's pins, favorites and theme.
+    pub fn save(&mut self) {
         let Some(path) = &self.path else { return };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let v = json!({
+        let ours = self.value();
+        let now = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object);
+        crate::history::replace_file(path, &format!("{}\n", merged(now, &self.saved, &ours)));
+        self.saved = ours;
+    }
+
+    fn value(&self) -> Value {
+        json!({
             "theme": self.theme,
             "recent": self.recent,
             "favorite": self.favorite,
@@ -214,9 +225,36 @@ impl Prefs {
             "terminalTitle": self.terminal_title,
             "notifications": self.notifications,
             "recap": self.recap,
-        });
-        let _ = std::fs::write(path, format!("{v}\n"));
+        })
     }
+}
+
+/// `now` with what changed from `before` to `ours` in it. A list changes entry by entry.
+fn merged(now: Option<Value>, before: &Value, ours: &Value) -> Value {
+    let Some(mut now) = now else { return ours.clone() };
+    for (key, mine) in ours.as_object().into_iter().flatten() {
+        if before[key] == *mine && !now[key].is_null() {
+            continue;
+        }
+        now[key] = match (now[key].as_array(), before[key].as_array(), mine.as_array()) {
+            (Some(theirs), Some(before), Some(mine)) => Value::Array(merged_list(theirs, before, mine)),
+            _ => mine.clone(),
+        };
+    }
+    now
+}
+
+fn merged_list(theirs: &[Value], before: &[Value], mine: &[Value]) -> Vec<Value> {
+    // A model's entry is the one with its key; the other lists hold names.
+    let id = |v: &Value| if v.is_object() { v["key"].clone() } else { v.clone() };
+    let find = |list: &[Value], v: &Value| list.iter().find(|o| id(o) == id(v)).cloned();
+    let kept = mine.iter().filter_map(|v| match (find(before, v), find(theirs, v)) {
+        // Not touched here: as the other left it, gone if the other removed it.
+        (Some(old), other) if old == *v => other,
+        _ => Some(v.clone()),
+    });
+    let added = theirs.iter().filter(|v| find(before, v).is_none() && find(mine, v).is_none()).cloned();
+    kept.chain(added).collect()
 }
 
 #[cfg(test)]
@@ -254,6 +292,27 @@ mod tests {
         assert_eq!(again.theme.as_deref(), Some("rose-pine"));
         assert_eq!(again.shown().map(|(k, m)| (k.as_str(), m.name(), m.effort.as_deref())).collect::<Vec<_>>(), [("p/m1", "One", Some("high"))]);
         assert_eq!(again.model("p/m2").map(|m| (m.shown, m.name())), Some((false, "Model Two")), "touched, hidden, kept");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn two_clients_keep_each_others_changes() {
+        let dir = std::env::temp_dir().join(format!("lykos-prefs-two-{}", std::process::id()));
+        let path = Some(dir.join("state.json"));
+        let mut first = Prefs::load(path.clone());
+        first.toggle_pin("old");
+        let mut second = Prefs::load(path.clone());
+        first.toggle_pin("a");
+        second.set_theme("nord");
+        second.toggle_pin("b");
+        first.toggle_pin("old");
+        first.toggle_favorite("p/x");
+        let now = Prefs::load(path);
+        assert_eq!(now.theme.as_deref(), Some("nord"));
+        assert_eq!(now.favorite, ["p/x"]);
+        let mut pins = now.pinned.clone();
+        pins.sort();
+        assert_eq!(pins, ["a", "b"], "both pins, and the one taken off is gone");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

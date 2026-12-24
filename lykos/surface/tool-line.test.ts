@@ -20,21 +20,25 @@ describe("a tool call's line", () => {
     assert.equal(toolSummary("todo", { items: [] }), "todo");
   });
 
-  it("notes a shell's exit and drops the line that said so", () => {
-    assert.deepEqual(toolNote("bash", {}, null, "boom\n\nCommand exited with code 101"), { note: "exit 101", output: "boom" });
-    assert.deepEqual(toolNote("bash", {}, null, "boom\nexit code 2"), { note: "exit 2", output: "boom" });
-    assert.equal(toolNote("bash", {}, null, "x\n\nCommand timed out after 30 seconds").note, "timed out after 30s");
-    assert.deepEqual(toolNote("bash", {}, null, "fine"), { output: "fine" });
+  it("notes a failed shell's exit and drops the line that said so", () => {
+    assert.deepEqual(toolNote("bash", {}, null, "boom\n\nCommand exited with code 101", true), { note: "exit 101", output: "boom" });
+    assert.deepEqual(toolNote("bash", {}, null, "boom\nexit code 2", true), { note: "exit 2", output: "boom" });
+    assert.equal(toolNote("bash", {}, null, "x\n\nCommand timed out after 30 seconds", true).note, "timed out after 30s");
+    assert.deepEqual(toolNote("bash", {}, null, "fine", false), { output: "fine" });
+  });
+
+  it("leaves such a line alone when the command printed it itself", () => {
+    assert.deepEqual(toolNote("bash", {}, null, "3 failed\nexit code 1", false), { output: "3 failed\nexit code 1" });
   });
 
   it("counts only a search it can count whole", () => {
-    assert.equal(toolNote("grep", {}, text(""), "a.ts:1: x\na.ts:9: y").note, "2 matches");
-    assert.equal(toolNote("grep", {}, text(""), "a.ts:1: x").note, "1 match");
-    assert.equal(toolNote("grep", {}, text("", { matchLimitReached: 1 }), "a.ts:1: x\n\n[1 matches limit reached]").note, "1+ matches");
-    assert.equal(toolNote("grep", { context: 2 }, text(""), "a.ts:1: x\na.ts-2- y").note, undefined);
-    assert.equal(toolNote("grep", {}, text(""), "No matches found").note, "no matches");
-    assert.equal(toolNote("glob", {}, text(""), "a.ts\nb.ts").note, "2 files");
-    assert.equal(toolNote("grep", {}, text(""), "outside the project: refused").note, undefined);
+    assert.equal(toolNote("grep", {}, text(""), "a.ts:1: x\na.ts:9: y", false).note, "2 matches");
+    assert.equal(toolNote("grep", {}, text(""), "a.ts:1: x", false).note, "1 match");
+    assert.equal(toolNote("grep", {}, text("", { matchLimitReached: 1 }), "a.ts:1: x\n\n[1 matches limit reached]", false).note, "1+ matches");
+    assert.equal(toolNote("grep", { context: 2 }, text(""), "a.ts:1: x\na.ts-2- y", false).note, undefined);
+    assert.equal(toolNote("grep", {}, text(""), "No matches found", false).note, "no matches");
+    assert.equal(toolNote("glob", {}, text(""), "a.ts\nb.ts", false).note, "2 files");
+    assert.equal(toolNote("grep", {}, text(""), "outside the project: refused", false).note, undefined);
   });
 
   it("reaches the event, and a cut diff says how much it left out", () => {

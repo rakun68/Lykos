@@ -330,10 +330,14 @@ export async function runPostEditCheck(
    * honest payload can be assembled without recomputing one.
    */
   events: LykosEventSink = NULL_EVENT_SINK,
+  /** The turn's: Esc stops the check. */
+  signal?: AbortSignal,
 ): Promise<string | undefined> {
   if (!policy.enabled || state.disabled || policy.command === undefined) return undefined;
 
-  const result = await run(policy.command, policy.cwd, policy.timeoutMs);
+  const result = await run(policy.command, policy.cwd, policy.timeoutMs, signal);
+  // Stopped by the person: no verdict, and no reason to turn the check off.
+  if (signal?.aborted === true && result.exitCode === null) return undefined;
   state.runs += 1;
   state.totalMs += result.ms;
   const command = policy.command;

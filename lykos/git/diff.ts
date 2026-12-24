@@ -18,6 +18,8 @@ export interface FileChange {
   deletions: number;
   /** The unified patch, empty for a binary file or one too large to show. */
   patch: string;
+  /** Why there is no patch: an empty file, a new mode, a binary file or one too large. */
+  note?: string;
 }
 
 export interface WorkspaceDiff {
@@ -81,19 +83,42 @@ function counts(patch: string): { additions: number; deletions: number } {
   return { additions, deletions };
 }
 
+/** A path as git's headers write it: in quotes when it holds a quote, a backslash or a control character, and with a tab
+ *  after it when it holds a space. */
+function headerPath(raw: string): string {
+  const path = raw.replace(/\t$/, "");
+  if (!path.startsWith('"') || !path.endsWith('"')) return path;
+  const named: Record<string, string> = { t: "\t", n: "\n", r: "\r", a: "\x07", b: "\b", f: "\f", v: "\v" };
+  return path.slice(1, -1).replace(/\\([0-7]{3}|.)/g, (_, e: string) => (e.length === 3 ? String.fromCharCode(parseInt(e, 8)) : named[e] ?? e));
+}
+
+/** Why a changed file has no hunk to show, from its header. */
+function noPatchNote(header: string): string {
+  if (/^Binary files /m.test(header)) return "Binary file";
+  const from = /^old mode (\d+)$/m.exec(header)?.[1];
+  const to = /^new mode (\d+)$/m.exec(header)?.[1];
+  if (from !== undefined && to !== undefined) return `Mode changed from ${from} to ${to}`;
+  return "Empty file";
+}
+
 /** Splits `git diff` output into one change per file. */
 export function splitPatch(text: string): FileChange[] {
   const out: FileChange[] = [];
   const chunks = text.split(/^(?=diff --git )/m).filter((c) => c.startsWith("diff --git "));
   for (const chunk of chunks) {
-    const head = chunk.split("\n", 1)[0] ?? "";
-    const added = /^new file mode/m.test(chunk);
-    const deleted = /^deleted file mode/m.test(chunk);
-    const plus = /^\+\+\+ b\/(.*)$/m.exec(chunk)?.[1];
-    const minus = /^--- a\/(.*)$/m.exec(chunk)?.[1];
-    const file = plus ?? minus ?? head.replace(/^diff --git a\/(.*) b\/.*$/, "$1");
-    const binary = /^Binary files /m.test(chunk);
-    out.push({ file, status: added ? "added" : deleted ? "deleted" : "modified", ...counts(chunk), patch: binary ? "" : chunk.replace(/\n$/, "") });
+    const hunk = chunk.search(/^@@/m);
+    const header = hunk < 0 ? chunk : chunk.slice(0, hunk);
+    const head = (header.split("\n", 1)[0] ?? "").slice("diff --git ".length);
+    const added = /^new file mode/m.test(header);
+    const deleted = /^deleted file mode/m.test(header);
+    const named = (mark: string): string | undefined => {
+      const raw = header.split("\n").find((l) => l.startsWith(`${mark} `) && l !== `${mark} /dev/null`);
+      return raw === undefined ? undefined : headerPath(raw.slice(mark.length + 1)).slice(2);
+    };
+    // With no `+++` line (an empty or a binary file, a mode) both names are the same: half of the first line.
+    const file = named("+++") ?? named("---") ?? headerPath(head.slice(0, (head.length - 1) / 2)).slice(2);
+    const patch = hunk < 0 ? "" : chunk.replace(/\n$/, "");
+    out.push({ file, status: added ? "added" : deleted ? "deleted" : "modified", ...counts(chunk), patch, ...(patch === "" ? { note: noPatchNote(header) } : {}) });
   }
   return out;
 }
@@ -104,14 +129,19 @@ function untracked(cwd: string): FileChange[] {
   return names.map((file) => {
     const path = join(root, file);
     let text = "";
+    let note = "Empty file";
     try {
       if (statSync(path).size <= MAX_UNTRACKED_BYTES) text = readFileSync(path, "utf8");
+      else note = "Too large to show";
     } catch {
-      // Gone since git listed it.
+      note = "Could not be read";
     }
-    if (text.includes("\0")) text = "";
+    if (text.includes("\0")) {
+      text = "";
+      note = "Binary file";
+    }
     const patch = text === "" ? "" : createTwoFilesPatch(`a/${file}`, `b/${file}`, "", text, undefined, undefined, { context: CONTEXT });
-    return { file, status: "added" as const, ...counts(patch), patch: patch.replace(/\n$/, "") };
+    return { file, status: "added" as const, ...counts(patch), patch: patch.replace(/\n$/, ""), ...(patch === "" ? { note } : {}) };
   });
 }
 
@@ -119,7 +149,7 @@ function untracked(cwd: string): FileChange[] {
 export function workspaceDiff(cwd: string, mode: DiffMode): WorkspaceDiff {
   const probe = git(["rev-parse", "--show-toplevel"], cwd);
   if (!probe.ok) throw new Error(probe.stderr || "not a git repository");
-  const diffArgs = ["diff", "--no-ext-diff", "--no-renames", "--no-color", `-U${CONTEXT}`];
+  const diffArgs = ["-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-renames", "--no-color", `-U${CONTEXT}`];
   const tracked = (ref: string, target?: string): FileChange[] => {
     const r = git([...diffArgs, ref, ...(target !== undefined ? [target] : []), "--", ...PATHSPEC], cwd);
     if (!r.ok) throw new Error(r.stderr || "git diff failed");

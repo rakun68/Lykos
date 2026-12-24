@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { isBudgetKey, parseBudgetValue, runBudgetSet, runBudgetShow, setBudgetValueInConfig } from "./budget.js";
-import { writeTodayRollup } from "../ledger/live.js";
+import { localDay, writeTodayRollup } from "../ledger/live.js";
 
 const CONFIG_YAML = `version: 1
 
 budget:
   per_run_usd: 0.50
   per_day_usd: 2.00
-  on_exceed: stop            # stop | downgrade | prompt
+  on_exceed: stop            # stop | warn
   max_concurrent_delegates: 3
 `;
 
@@ -60,8 +60,7 @@ describe("parseBudgetValue", () => {
   });
 
   it("refuses a non-numeric value for a USD field", () => {
-    const result = parseBudgetValue("per_run_usd", "banana");
-    assert.equal(result.ok, false);
+    for (const raw of ["banana", "", " ", "$5"]) assert.equal(parseBudgetValue("per_run_usd", raw).ok, false, raw);
   });
 
   it("requires max_concurrent_delegates to be a positive integer", () => {
@@ -70,9 +69,10 @@ describe("parseBudgetValue", () => {
     assert.equal(parseBudgetValue("max_concurrent_delegates", "2.5").ok, false);
   });
 
-  it("only accepts the three documented on_exceed values", () => {
+  it("only accepts the two documented on_exceed values", () => {
     assert.deepEqual(parseBudgetValue("on_exceed", "stop"), { ok: true, value: "stop" });
-    assert.equal(parseBudgetValue("on_exceed", "ignore").ok, false);
+    assert.deepEqual(parseBudgetValue("on_exceed", "warn"), { ok: true, value: "warn" });
+    for (const other of ["ignore", "downgrade", "prompt"]) assert.equal(parseBudgetValue("on_exceed", other).ok, false);
   });
 });
 
@@ -92,9 +92,9 @@ describe("setBudgetValueInConfig", () => {
   });
 
   it("preserves a trailing comment's exact text when replacing the value", () => {
-    const updated = setBudgetValueInConfig(CONFIG_YAML, "on_exceed", "prompt");
+    const updated = setBudgetValueInConfig(CONFIG_YAML, "on_exceed", "warn");
     const line = updated.split("\n").find((l) => l.includes("on_exceed"));
-    assert.equal(line, "  on_exceed: prompt            # stop | downgrade | prompt");
+    assert.equal(line, "  on_exceed: warn            # stop | warn");
   });
 
   it("inserts the key if the budget: block exists but doesn't have it yet", () => {
@@ -124,7 +124,7 @@ describe("runBudgetShow", () => {
     const ledgerPath = join(dir, ".lykos", "ledger.db");
     writeTodayRollup(ledgerPath, {
       schemaVersion: 1,
-      date: "2026-08-29",
+      date: localDay(),
       spentUsd: 0.5,
       sessions: 2,
       successes: 1,
@@ -140,7 +140,7 @@ describe("runBudgetShow", () => {
     const ledgerPath = join(dir, ".lykos", "ledger.db");
     writeTodayRollup(ledgerPath, {
       schemaVersion: 1,
-      date: "2026-08-29",
+      date: localDay(),
       spentUsd: 5,
       sessions: 4,
       successes: 4,
@@ -161,7 +161,7 @@ describe("runBudgetSet", () => {
     const raw = readFileSync(join(dir, ".lykos", "config.yaml"), "utf8");
     assert.match(raw, /per_day_usd:\s*1\.5/);
     assert.match(raw, /per_run_usd:\s*0\.5/); // untouched
-    assert.match(raw, /stop \| downgrade \| prompt/); // comment survives
+    assert.match(raw, /stop \| warn/); // comment survives
 
     const shown = capture("stdout", () => runBudgetShow(dir));
     assert.match(shown.text, /per_day_usd\s+\$1\.50/);

@@ -1,7 +1,7 @@
 // P24 T324 (#83, D10): `delegate` mounted tool for Code Mode scripts and `tool_call`.
 //
 // Runs one specialist child through the shared `runChildSession` path (bounded by the per-project
-// FIFO semaphore, cross-process ledger `admit`, and `taskExceedsRunCap` budget check), asks for a final
+// FIFO semaphore, cross-process ledger `admit`, and the run cap), asks for a final
 // JSON array of one decision per case, parses it, and validates every decision against `schema` via
 // TypeBox `Compile`. Any count mismatch or schema failure rejects with all errors and applies nothing.
 
@@ -63,7 +63,7 @@ export function buildDelegateCasesTool(opts: DelegateCasesToolOpts): ToolDefinit
     description: DELEGATE_DESCRIPTION,
     parameters: DELEGATE_PARAMETERS,
     outputSchema: DELEGATE_OUTPUT_SCHEMA,
-    async execute(_toolCallId, params) {
+    async execute(_toolCallId, params, signal) {
       if (!opts.spawn || !opts.spawn.allowSpawn) {
         return {
           content: textContent("delegate: refused — this session cannot spawn child sessions."),
@@ -96,6 +96,7 @@ export function buildDelegateCasesTool(opts: DelegateCasesToolOpts): ToolDefinit
         prompt: brief,
         description: `delegate:${params.specialist}`,
         role: params.specialist,
+        ...(signal !== undefined ? { signal } : {}),
       });
 
       if (outcome.status !== "finished") {

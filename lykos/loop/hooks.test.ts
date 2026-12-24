@@ -216,7 +216,22 @@ describe("protected paths", () => {
   });
 
   it("is not consulted for a read — this rule is about writing", () => {
-    assert.deepEqual(protectedPathsHook().tools, ["write", "edit", "multi_edit", "apply_patch", "bash"]);
+    assert.deepEqual(protectedPathsHook().tools, ["write", "edit", "ast_edit", "multi_edit", "apply_patch", "bash", "powershell"]);
+  });
+
+  it("sees them in powershell, with either separator, and in a list of paths", () => {
+    const run = (toolName: string, input: Record<string, unknown>) => protectedPathsHook().run({ event: "pre_tool", cwd: "/repo", toolName, input }) as { action: string };
+    assert.equal(run("powershell", { command: "Remove-Item .lykos\\ledger.db" }).action, "deny");
+    assert.equal(run("powershell", { command: "Remove-Item .lykos/ledger.db" }).action, "deny");
+    assert.equal(run("ast_edit", { paths: ["src/a.ts", ".lykos/sessions/x/transcript.jsonl"] }).action, "deny");
+    assert.equal(run("powershell", { command: "Get-ChildItem src" }).action, "continue");
+  });
+
+  it("notes the credential shapes in use today", () => {
+    const x = "a1B2".repeat(12);
+    for (const text of [`sk-proj-${x}`, `github_pat_${x}`, `ASIA${"A1B2".repeat(4)}`, `AIza${x.slice(0, 35)}`, "-----BEGIN ENCRYPTED " + "PRIVATE KEY-----"]) {
+      assert.equal(detectSecrets(text).length, 1, text.slice(0, 12));
+    }
   });
 
   it("sees protected paths in a real bash tool call", async () => {
@@ -500,6 +515,25 @@ describe("spawnHookCommand (D21)", () => {
       assert.equal(await waitForOsProcess(grandPid, false), false, "the hook timeout left its grandchild running");
     } finally {
       await killProcessTree(grandPid);
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+});
+
+describe("a hook command the person stopped", () => {
+  it("ends with Esc, and the call it was asked about does not run", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-hook-stop-"));
+    writeFileSync(join(dir, "wait.js"), "setTimeout(() => {}, 60000);\n", "utf8");
+    try {
+      const registry = new HookRegistry();
+      for (const hook of resolveHookDecls([{ event: "pre_tool", command: `node ${JSON.stringify(join(dir, "wait.js"))}`, timeout_seconds: 60 }]).hooks) registry.register(hook);
+      const stop = new AbortController();
+      setTimeout(() => stop.abort(), 300);
+      const started = Date.now();
+      const run = await registry.run("pre_tool", { cwd: dir, toolName: "bash", input: {}, signal: stop.signal });
+      assert.equal(run.denied?.reason, "cancelled");
+      assert.ok(Date.now() - started < 30_000, "it did not wait for the hook");
+    } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     }
   });

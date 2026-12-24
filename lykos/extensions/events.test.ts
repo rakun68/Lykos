@@ -166,10 +166,12 @@ describe("P10.9 D2 checkpoint_written fires from loop/checkpoint.ts", () => {
     const result = createCheckpoint(
       {
         cwd: "/repo",
-        git: (args, cwd, env) =>
-          args[0] === "rev-parse" && args[1] === "parent1^{tree}"
-            ? { ok: true, stdout: "sametree", stderr: "" }
-            : git(args, cwd, env),
+        git: (args, cwd, env) => {
+          if (args[0] === "rev-parse" && args[1] === "parent1^{tree}") return { ok: true, stdout: "sametree", stderr: "" };
+          // The parent's own record: a checkpoint of this same working tree.
+          if (args[0] === "log") return { ok: true, stdout: "parent1\x1f\x1fbefore turn 3\n\nLykos-Worktree: main\n\x1e", stderr: "" };
+          return git(args, cwd, env);
+        },
         events: host.sink,
       },
       "before turn 4",

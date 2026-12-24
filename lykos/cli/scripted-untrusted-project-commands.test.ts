@@ -11,12 +11,12 @@ import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { standInRuntime } from "./scripted-container.js";
-import { call, lastToolResult, mounted, reply, runScriptedSession, say, SCRIPTED_MODEL, scriptedPiHost, type ScriptedSession } from "./scripted-session.js";
+import { call, lastToolResult, mounted, reply, runScriptedSession, say, SCRIPTED_MODEL, scriptedEngineHost, type ScriptedSession } from "./scripted-session.js";
 
 /** A command that leaves `LOCAL-<name>` behind if it runs for real on this machine. */
 const canary = (name: string): string => `node -e "require('fs').writeFileSync('LOCAL-${name}','x')"`;
 
-const userConfig = (): string => join(scriptedPiHost(), "config.yaml");
+const userConfig = (): string => join(scriptedEngineHost(), "config.yaml");
 afterEach(() => rmSync(userConfig(), { force: true }));
 
 const FILES = { "package.json": "{}\n", "src/util.ts": "export const two = 2;\n", "src/x.canary": "x\n", "src/y.ucanary": "y\n" };

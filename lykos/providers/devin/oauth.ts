@@ -23,6 +23,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { OAuthCredentials, OAuthLoginCallbacks } from "../google-cca/types.js";
+import { listen } from "../builtin-logins/code-flow.js";
 import { callbackPage, generatePkce } from "../oauth-common.js";
 export { generatePkce } from "../oauth-common.js";
 
@@ -103,22 +104,6 @@ interface CallbackServer {
   /** Resolves with the authorization code, or rejects. */
   code: Promise<string>;
   close(): Promise<void>;
-}
-
-async function listen(server: Server, host: string, port: number): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const onError = (err: Error): void => {
-      server.removeListener("listening", onListening);
-      reject(err);
-    };
-    const onListening = (): void => {
-      server.removeListener("error", onError);
-      resolve();
-    };
-    server.once("error", onError);
-    server.once("listening", onListening);
-    server.listen(port, host);
-  });
 }
 
 async function startCallbackServer(deps: DevinOAuthDeps, expectedState: string, signal: AbortSignal | undefined): Promise<CallbackServer> {

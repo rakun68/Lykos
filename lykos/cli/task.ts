@@ -34,7 +34,8 @@ import { existsSync } from "node:fs";
 import { openLedgerSync, type Ledger } from "../ledger/use.js";
 
 import { stdoutWrite } from "../io-mode.js";
-import { fmtUsd, pad, truncate } from "../surface/format.js";
+import { usdSpend } from "../ledger/usd.js";
+import { pad, truncate } from "../surface/format.js";
 
 export interface TaskRow {
   id: string;
@@ -46,6 +47,9 @@ export interface TaskRow {
   failures: number;
   abandoned: number;
   spentUsd: number | null;
+  /** Calls of this task, and how many of them had no price. */
+  calls: number;
+  unpricedCalls: number;
   lastStartedUtc: string | null;
 }
 
@@ -58,7 +62,9 @@ const TASK_SELECT = `
          COALESCE(SUM(s.outcome = 'success'), 0)   AS successes,
          COALESCE(SUM(s.outcome = 'fail'), 0)      AS failures,
          COALESCE(SUM(s.outcome = 'abandoned'), 0) AS abandoned,
-         SUM(s.total_cost_usd)            AS spent_usd,
+         (SELECT SUM(c.cost_usd) FROM calls c JOIN sessions cs ON cs.id = c.session_id WHERE cs.task_id = t.id) AS spent_usd,
+         (SELECT COUNT(*) FROM calls c JOIN sessions cs ON cs.id = c.session_id WHERE cs.task_id = t.id) AS calls,
+         (SELECT COALESCE(SUM(c.cost_usd IS NULL), 0) FROM calls c JOIN sessions cs ON cs.id = c.session_id WHERE cs.task_id = t.id) AS unpriced,
          MAX(s.started_utc)               AS last_started_utc
     FROM tasks t
     LEFT JOIN sessions s ON s.task_id = t.id
@@ -76,6 +82,8 @@ export function listTasks(ledger: Ledger, limit?: number): TaskRow[] {
     failures: number;
     abandoned: number;
     spent_usd: number | null;
+    calls: number;
+    unpriced: number;
     last_started_utc: string | null;
   }>;
   const mapped = rows.map((r) => ({
@@ -88,6 +96,8 @@ export function listTasks(ledger: Ledger, limit?: number): TaskRow[] {
     failures: r.failures,
     abandoned: r.abandoned,
     spentUsd: r.spent_usd,
+    calls: r.calls,
+    unpricedCalls: r.unpriced,
     lastStartedUtc: r.last_started_utc,
   }));
   return limit !== undefined ? mapped.slice(0, limit) : mapped;
@@ -131,6 +141,11 @@ function openLedger(ledgerPath: string): Ledger | null {
 
 export function runTaskList(ledgerPath: string, opts: TaskCliOpts = {}): number {
   const write = opts.write ?? stdoutWrite;
+  // As `lykos session --json`: no ledger is an empty list, which a script can read.
+  if (opts.json && !existsSync(ledgerPath)) {
+    write("[]\n");
+    return 0;
+  }
   const ledger = openLedger(ledgerPath);
   if (!ledger) return 1;
   try {
@@ -149,7 +164,7 @@ export function runTaskList(ledgerPath: string, opts: TaskCliOpts = {}): number 
         row.successes > 0 ? `${row.successes} ok` : row.failures > 0 ? `${row.failures} fail` : row.abandoned > 0 ? `${row.abandoned} aband` : "—";
       write(
         `${pad(row.id.slice(0, 8), 10)} ${pad(row.state ?? "—", 10)} ${pad(String(row.sessions), 9)} ` +
-          `${pad(fmtUsd(row.spentUsd), 10)} ${pad(outcomes, 8)} ${truncate(row.brief, 60)}\n`,
+          `${pad(usdSpend({ calls: row.calls, unpriced: row.unpricedCalls, spent_usd: row.spentUsd }), 10)} ${pad(outcomes, 8)} ${truncate(row.brief, 60)}\n`,
       );
     }
     // The whole point of the listing: a task that quietly acquired six

@@ -691,7 +691,8 @@ async function runNodeTestMode(
   writeFileSync(reporterPath, REPORTER_CJS, "utf8");
 
   try {
-    const quotedFiles = opts.files.map((f) => `"${f}"`).join(" ");
+    // `node --test` reads its arguments as globs: a file named `[id].test.ts` is written so that it matches itself.
+    const quotedFiles = opts.files.map((f) => `"${f.replaceAll("[", "[[]")}"`).join(" ");
     const injected = `--test-reporter="./${reporterRel}" --test-reporter-destination=stdout ${quotedFiles}`;
     const cmd = opts.template.replace("{files}", injected);
 

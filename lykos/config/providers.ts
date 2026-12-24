@@ -156,6 +156,12 @@ function reasoningOf(m: ProviderModelDecl, declared: boolean): Pick<EngineModelJ
   return { reasoning: true, thinkingLevelMap: thinkingLevelMapOf(efforts) };
 }
 
+/**
+ * What a reply may use when the person's model entry does not say. The engine's own 16,384 is spent by a model that
+ * thinks for long before it writes anything. A cap on the request, not a claim about the model.
+ */
+export const UNDECLARED_MAX_TOKENS = 32_000;
+
 function toEngineProvider(decl: ProviderDecl, declared: boolean): EngineProviderJson | null {
   const out: EngineProviderJson = {};
   if (decl.source !== undefined) out.apiKey = decl.source;
@@ -172,6 +178,7 @@ function toEngineProvider(decl: ProviderDecl, declared: boolean): EngineProvider
       Object.assign(model, reasoningOf(m, declared));
       if (m.contextWindow !== undefined) model.contextWindow = m.contextWindow;
       if (m.maxTokens !== undefined) model.maxTokens = m.maxTokens;
+      else if (declared) model.maxTokens = UNDECLARED_MAX_TOKENS;
       return model;
     });
   }

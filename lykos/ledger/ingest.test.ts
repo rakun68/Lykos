@@ -942,11 +942,11 @@ describe("T6.2: delegation avoided cost", () => {
     assert.equal(row.handoff_loss, 0);
     assert.match(row.avoided_basis, /T6\.2/);
 
-    // child's real cost: 1000/1e6*0.22 (fresh, off-peak) + 99000/1e6*0.007 (cached) = 0.000913
-    // avoided = (100000 - 50 - 100)/1e6 * 0.22 (parent's own off-peak input rate) - 0.000913
-    const expected = (99_850 / 1e6) * 0.22 - 0.000913;
+    // child's real cost: 1000/1e6*0.15 (fresh, off-peak) + 99000/1e6*0.003 (cached) = 0.000447
+    // avoided = (100000 - 50 - 100)/1e6 * 0.15 (parent's own off-peak input rate) - 0.000447
+    const expected = (99_850 / 1e6) * 0.15 - 0.000447;
     assert.ok(Math.abs(row.avoided_usd - expected) < 1e-9, `expected ~${expected}, got ${row.avoided_usd}`);
-    assert.ok(row.avoided_usd > 0.02, "a heavily-cached subagent should show a clearly positive avoided figure");
+    assert.ok(row.avoided_usd > 0.014, "a heavily-cached subagent should show a clearly positive avoided figure");
     db.close();
   });
 
@@ -1122,10 +1122,10 @@ describe("T6.2: delegation avoided cost", () => {
     assert.equal(summary.tokens.input, parentTotals.input + childTotals.input);
     assert.equal(summary.tokens.cacheRead, parentTotals.cacheRead + childTotals.cacheRead);
     assert.ok(
-      Math.abs(summary.totalCostUsd - ((parentTotals.costUsd ?? 0) + (childTotals.costUsd ?? 0))) < 1e-9,
+      Math.abs(summary.totalCostUsd! - ((parentTotals.costUsd ?? 0) + (childTotals.costUsd ?? 0))) < 1e-9,
       "the displayed cost must be the family total, not the parent session's own total_cost_usd column",
     );
-    assert.ok(summary.avoidedUsd !== null && summary.avoidedUsd > 0.04);
+    assert.ok(summary.avoidedUsd !== null && summary.avoidedUsd > 0.028);
 
     const text = formatSessionSummary(summary);
     assert.match(text, /hop 0 \(direct\)/);
@@ -1521,7 +1521,7 @@ describe("T5.1: session summary is written beside the transcript and printed to 
     assert.match(text, /lykos {2}session [0-9a-f]{8}/);
     // T6.1: real cache-avoided figure now, not "not yet computed" -- nestedSnap
     // carries real cache-read tokens on its hop-0 calls.
-    assert.match(text, /avoided\s+~\$0\.0011/);
+    assert.match(text, /avoided\s+~\$0\.0008/);
     ledger.close();
   });
 

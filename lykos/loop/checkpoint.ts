@@ -52,7 +52,7 @@
 
 import { randomUUID } from "node:crypto";
 import { renameSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { GITIGNORE_LINES } from "../config/scaffold.js";
 import type { LykosEventSink } from "../extensions/api.js";
 import { spawnGit, type GitRun, type GitRunner } from "../git/host-git.js";
@@ -157,6 +157,14 @@ export interface CheckpointMeta {
 
 const SESSION_TRAILER = "Lykos-Session";
 const TURN_TRAILER = "Lykos-Turn";
+/** The linked worktrees of a repository share its refs, so a checkpoint says which one its tree is of. */
+const WORKTREE_TRAILER = "Lykos-Worktree";
+
+/** The working tree a git directory belongs to: git's own name for a linked one (`.git/worktrees/<name>`), else `main`. */
+function worktreeName(dir: string): string {
+  const own = basename(dirname(dir)) === "worktrees" ? basename(dir) : "main";
+  return encodeURIComponent(own);
+}
 
 /** Is this a git repository at all? Everything here is a no-op if not. */
 export function isGitRepo(deps: CheckpointDeps): boolean {
@@ -225,7 +233,7 @@ export function createCheckpoint(deps: CheckpointDeps, label: string, meta: Chec
   // Another session in this repository can move the ref between the read and the write. The write names the value it
   // read, so the loser starts again from the new tip instead of dropping the other's checkpoint.
   for (let attempt = 1; ; attempt += 1) {
-    const result = commitCheckpoint(deps, git, tree, label, meta);
+    const result = commitCheckpoint(deps, git, tree, label, meta, worktreeName(dir));
     if (result !== "moved") return result;
     if (attempt === REF_ATTEMPTS) return { status: "skipped", reason: "another session kept moving the checkpoint ref" };
   }
@@ -239,23 +247,27 @@ function commitCheckpoint(
   tree: string,
   label: string,
   meta: CheckpointMeta,
+  worktree: string,
 ): CheckpointResult | "moved" {
   const parent = git(["rev-parse", "--verify", "--quiet", CHECKPOINT_REF], deps.cwd);
   const old = parent.ok ? parent.stdout : "";
   if (meta.tree === undefined && parent.ok && parent.stdout.length > 0) {
     const parentTree = git(["rev-parse", `${old}^{tree}`], deps.cwd);
-    if (parentTree.ok && parentTree.stdout === tree) return { status: "unchanged", tree, commit: parent.stdout };
+    // The same tree in another worktree is still that worktree's checkpoint: this one gets its own.
+    if (parentTree.ok && parentTree.stdout === tree && ofWorktree(git(["log", "--max-count=1", LOG_FORMAT, old], deps.cwd).stdout, worktree).length > 0) {
+      return { status: "unchanged", tree, commit: old };
+    }
   }
 
   // T146: the session and turn ride in the commit message as trailers — the
-  // checkpoint's own record. A checkpoint with neither is written exactly as
-  // before, so `lykos rewind --now` and pre-T146 checkpoints look alike.
+  // checkpoint's own record.
   const session = deps.session?.();
   const trailers = [
     ...(session !== undefined ? [`${SESSION_TRAILER}: ${session}`] : []),
     ...(meta.turn !== undefined ? [`${TURN_TRAILER}: ${meta.turn}`] : []),
+    `${WORKTREE_TRAILER}: ${worktree}`,
   ];
-  const message = trailers.length > 0 ? `${label}\n\n${trailers.join("\n")}` : label;
+  const message = `${label}\n\n${trailers.join("\n")}`;
   const args = ["commit-tree", tree, "-m", message];
   if (parent.ok && parent.stdout.length > 0) args.push("-p", parent.stdout);
   // An identity is supplied rather than borrowed: a checkpoint is not the
@@ -289,7 +301,7 @@ export interface CheckpointEntry {
   label: string;
   /** ISO 8601, from the commit's own author date. */
   at: string;
-  /** 0 is the most recent. What `lykos rewind <n>` takes; it shifts as checkpoints are written, the hash does not. */
+  /** 0 is this worktree's most recent. What `lykos rewind <n>` takes; it shifts as checkpoints are written, the hash does not. -1: another worktree's, which only its hash names. */
   index: number;
   /** T146: the session that wrote it. Absent on a manual checkpoint and on every checkpoint written before T146. */
   session?: string;
@@ -303,6 +315,26 @@ const FS = "\x1f";
 const LOG_FORMAT = `--format=%H${FS}%aI${FS}%B${RS}`;
 const SESSION_LINE = new RegExp(`^${SESSION_TRAILER}: *(\\S+) *$`, "m");
 const TURN_LINE = new RegExp(`^${TURN_TRAILER}: *(\\d+) *$`, "m");
+const WORKTREE_LINE = new RegExp(`^${WORKTREE_TRAILER}: *(\\S+) *$`, "m");
+
+/** The records of a log that are of this worktree. One that names none (an older checkpoint) could be of any, so it stays. */
+function ofWorktree(stdout: string, worktree: string): string[] {
+  return stdout.split(RS).filter((record) => record.trim().length > 0 && (WORKTREE_LINE.exec(record)?.[1] ?? worktree) === worktree);
+}
+
+/** This worktree's newest `limit` checkpoints: the ref is read on until that many are found or it ends. */
+function readEntries(deps: CheckpointDeps, limit: number): CheckpointEntry[] {
+  const git = deps.git ?? spawnGit;
+  const dir = gitDir(deps);
+  if (dir === undefined) return [];
+  for (let count = limit; ; count *= 4) {
+    const log = git(["log", ...(Number.isFinite(count) ? [`--max-count=${count}`] : []), LOG_FORMAT, CHECKPOINT_REF], deps.cwd);
+    if (!log.ok || log.stdout.length === 0) return [];
+    const mine = ofWorktree(log.stdout, worktreeName(dir));
+    const read = log.stdout.split(RS).filter((record) => record.trim().length > 0).length;
+    if (mine.length >= limit || read < count) return parseEntries(mine.slice(0, limit).join(RS));
+  }
+}
 
 /** Parses `LOG_FORMAT` output. A message with no trailers — every pre-T146 checkpoint — parses to label only. */
 function parseEntries(stdout: string): CheckpointEntry[] {
@@ -326,11 +358,9 @@ function parseEntries(stdout: string): CheckpointEntry[] {
     });
 }
 
+/** This worktree's checkpoints, newest first: another worktree's hold another tree, so no number names one of them. */
 export function listCheckpoints(deps: CheckpointDeps, limit = 50): CheckpointEntry[] {
-  const git = deps.git ?? spawnGit;
-  const log = git(["log", `--max-count=${limit}`, LOG_FORMAT, CHECKPOINT_REF], deps.cwd);
-  if (!log.ok || log.stdout.length === 0) return [];
-  return parseEntries(log.stdout);
+  return readEntries(deps, limit);
 }
 
 /**
@@ -343,7 +373,10 @@ export function checkpointsForSession(deps: CheckpointDeps, sessionId: string): 
   const git = deps.git ?? spawnGit;
   const log = git(["log", LOG_FORMAT, CHECKPOINT_REF], deps.cwd);
   if (!log.ok || log.stdout.length === 0) return [];
-  return parseEntries(log.stdout).filter((e) => e.session === sessionId);
+  const numbers = new Map(readEntries(deps, Infinity).map((e) => [e.commit, e.index]));
+  return parseEntries(log.stdout)
+    .filter((e) => e.session === sessionId)
+    .map((e) => ({ ...e, index: numbers.get(e.commit) ?? -1 }));
 }
 
 /** T165: the shortest hash prefix `lykos rewind` accepts — git's own minimum abbreviation. */

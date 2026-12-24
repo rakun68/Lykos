@@ -16,7 +16,7 @@ async function bootWith(
 ): Promise<{ tools: string[]; booted: Awaited<ReturnType<typeof boot>> }> {
   const cwd = overrides.cwd ?? mkdtempSync(join(tmpdir(), "lykos-boot-t213-"));
   const prevAgentDir = process.env.LYKOS_CODING_AGENT_DIR;
-  const prevPiHost = process.env.LYKOS_HOME_DIR;
+  const prevEngineHost = process.env.LYKOS_HOME_DIR;
   process.env.LYKOS_CODING_AGENT_DIR = join(cwd, "engine-agent");
   process.env.LYKOS_HOME_DIR = join(cwd, "engine-agent");
   let capturedTools: string[] = [];
@@ -54,8 +54,8 @@ async function bootWith(
   } finally {
     if (prevAgentDir === undefined) delete process.env.LYKOS_CODING_AGENT_DIR;
     else process.env.LYKOS_CODING_AGENT_DIR = prevAgentDir;
-    if (prevPiHost === undefined) delete process.env.LYKOS_HOME_DIR;
-    else process.env.LYKOS_HOME_DIR = prevPiHost;
+    if (prevEngineHost === undefined) delete process.env.LYKOS_HOME_DIR;
+    else process.env.LYKOS_HOME_DIR = prevEngineHost;
     rmSync(cwd, { recursive: true, force: true });
   }
 }

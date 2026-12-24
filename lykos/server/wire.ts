@@ -14,7 +14,9 @@ const MAX_LINE = 64 * 1024 * 1024;
 
 /** Reads one JSON value per line from a socket. */
 export class LineReader {
-  private buffer = "";
+  /** What came after the last newline, in the pieces it came in: joined once, at its newline. */
+  private pieces: string[] = [];
+  private length = 0;
   private readonly waiting: Array<(line: unknown) => void> = [];
   private readonly lines: unknown[] = [];
   private ended = false;
@@ -23,21 +25,14 @@ export class LineReader {
   constructor(socket: Socket) {
     socket.setEncoding("utf8");
     socket.on("data", (chunk: string) => {
-      this.buffer += chunk;
-      if (this.buffer.length > MAX_LINE) {
-        // Said before the close, so the client can tell the user more than that the server went away.
-        socket.end(`${JSON.stringify({ id: -1, error: { message: `a request is limited to ${MAX_LINE / 1024 / 1024} MB; send smaller images` } })}\n`);
-        this.buffer = "";
-        // The rest of the line is read and dropped: a client still writing it would otherwise never read the answer.
-        socket.removeAllListeners("data");
-        socket.resume();
-        setTimeout(() => socket.destroy(), 5000).unref();
-        return;
-      }
+      let from = 0;
       let nl: number;
-      while ((nl = this.buffer.indexOf("\n")) >= 0) {
-        const raw = this.buffer.slice(0, nl);
-        this.buffer = this.buffer.slice(nl + 1);
+      while ((nl = chunk.indexOf("\n", from)) >= 0) {
+        this.pieces.push(chunk.slice(from, nl));
+        from = nl + 1;
+        const raw = this.pieces.join("");
+        this.pieces = [];
+        this.length = 0;
         if (raw.trim() === "") continue;
         let value: unknown;
         try {
@@ -47,6 +42,17 @@ export class LineReader {
           return;
         }
         this.push(value);
+      }
+      this.pieces.push(chunk.slice(from));
+      this.length += chunk.length - from;
+      if (this.length > MAX_LINE) {
+        // Said before the close, so the client can tell the user more than that the server went away.
+        socket.end(`${JSON.stringify({ id: -1, error: { message: `a request is limited to ${MAX_LINE / 1024 / 1024} MB; send smaller images` } })}\n`);
+        this.pieces = [];
+        // The rest of the line is read and dropped: a client still writing it would otherwise never read the answer.
+        socket.removeAllListeners("data");
+        socket.resume();
+        setTimeout(() => socket.destroy(), 5000).unref();
       }
     });
     socket.on("close", () => {

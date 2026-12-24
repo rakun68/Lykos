@@ -63,9 +63,13 @@ async function main(argv: string[]): Promise<number> {
   // P5 #52: bare `lykos` is the Rust TUI, whose server prepares Engine's directory.
   // `lykos --model x "fix the login bug"`: a model and a first prompt, as in Claude Code and Codex.
   const opening = tuiOpening(argv);
+  if (opening !== undefined && "error" in opening) {
+    stderrWrite(`lykos: ${opening.error}\n`);
+    return 1;
+  }
   if (opening !== undefined) {
     const { runTui } = await import("./cli/tui.js");
-    return runTui(cwd, { args: opening });
+    return runTui(cwd, { args: opening.args });
   }
 
   // Loaded here, not at the top: bare `lykos` starts the TUI without the command table (P5 #52).

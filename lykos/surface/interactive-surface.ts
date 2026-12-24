@@ -335,7 +335,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
   for (const line of registerEngineCommands(booted)) stderrWrite(`lykos: ${line}\n`);
 
   const { session } = booted;
-  const { state, unsubscribe } = subscribeStandaloneUsage(booted);
+  const { state, unsubscribe } = subscribeStandaloneUsage(booted, { providers: config.providers });
   // T53: capture opens with the session, not with ingest — a session killed
   // mid-turn still leaves a readable, self-describing directory behind.
   const { recorder, detach } = startLiveCapture({
@@ -597,6 +597,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       },
       ui,
       compactionRecords: () => compactionRecordsOf(booted),
+      unanswered: () => booted.harnessObservation.unanswered,
       contextInfo: () => ({
         systemPromptChars: session.systemPrompt.length,
         contextFiles: booted.frozenContextFiles.map((f) => ({ name: basename(f.path), bytes: f.bytes })),

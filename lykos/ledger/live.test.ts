@@ -13,7 +13,8 @@ import {
   recordLiveUsage,
   removeLiveSnapshot,
   runningSessionsDir,
-  utcDayBounds,
+  localDay,
+  localDayBounds,
   writeLiveSnapshot,
   type LiveSnapshot,
 } from "./live.js";
@@ -241,8 +242,8 @@ describe("running session index (R3)", () => {
 describe("R4: overnight sessions and crashed-session resume", () => {
   it("counts todaySpend for an open session started yesterday and does not guess when todaySpend is absent", () => {
     const path = tempLedgerPath();
-    const now = new Date("2026-12-14T08:00:00.000Z");
-    const yesterdayIso = "2026-12-13T23:30:00.000Z";
+    const now = new Date(2026, 11, 14, 8);
+    const yesterdayIso = new Date(2026, 11, 13, 23, 30).toISOString();
 
     // Open session started yesterday WITH todaySpend for 2026-12-14
     writeLiveSnapshot(path, {
@@ -325,7 +326,7 @@ describe("R4: overnight sessions and crashed-session resume", () => {
     ledger.flushLiveCache(sessionId);
     const liveBeforeEnd = readLiveSnapshot(path, sessionId);
     assert.ok(liveBeforeEnd?.todaySpend);
-    assert.equal(liveBeforeEnd.todaySpend.date, now.toISOString().slice(0, 10));
+    assert.equal(liveBeforeEnd.todaySpend.date, localDay(now));
     assert.ok(Math.abs(liveBeforeEnd.todaySpend.costUsd - todayOnlyCost) < 1e-9);
 
     // After endSession, today.json carries only todayOnlyCost (not yesterdayCost)
@@ -381,11 +382,13 @@ describe("R4: overnight sessions and crashed-session resume", () => {
   });
 
   it("uses indexed range queries on calls(ts_utc), calls(session_id, ts_utc), and sessions(started_utc) without scanning calls", () => {
-    assert.deepEqual(utcDayBounds(new Date("2026-12-31T23:59:59.999Z")), {
+    // The person's own day, whatever the machine's zone: midnight to midnight there.
+    assert.deepEqual(localDayBounds(new Date(2026, 11, 31, 23, 59, 59)), {
       date: "2026-12-31",
-      startUtc: "2026-12-31T00:00:00.000Z",
-      endUtc: "2027-01-01T00:00:00.000Z",
+      startUtc: new Date(2026, 11, 31).toISOString(),
+      endUtc: new Date(2027, 0, 1).toISOString(),
     });
+    assert.equal(localDay(new Date(2026, 11, 31, 0, 0, 1)), "2026-12-31");
 
     const path = tempLedgerPath();
     const initial = Ledger.open(path);
@@ -394,7 +397,7 @@ describe("R4: overnight sessions and crashed-session resume", () => {
     initial.close();
 
     const ledger = Ledger.open(path);
-    const { startUtc, endUtc } = utcDayBounds(new Date());
+    const { startUtc, endUtc } = localDayBounds(new Date());
 
     const carriedPlan = ledger.db
       .prepare(
@@ -449,7 +452,7 @@ describe("R4: overnight sessions and crashed-session resume", () => {
     const path = tempLedgerPath();
     const ledger = Ledger.open(path);
     const now = new Date();
-    const todayDate = now.toISOString().slice(0, 10);
+    const todayDate = localDay(now);
     const sessionId = ledger.startSession({ brief: "crashes", harnessCommit: "abc", startedUtc: now.toISOString() });
     // The run publishes its spend to live.json, then dies before its call journal reaches `calls`.
     recordLiveUsage(
@@ -469,7 +472,7 @@ describe("R4: overnight sessions and crashed-session resume", () => {
     const path = tempLedgerPath();
     const ledger = Ledger.open(path);
     const now = new Date();
-    const todayDate = now.toISOString().slice(0, 10);
+    const todayDate = localDay(now);
 
     const sessionId = ledger.startSession({ brief: "resumable", harnessCommit: "abc", startedUtc: now.toISOString() });
     ledger.recordCall({

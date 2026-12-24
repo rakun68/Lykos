@@ -288,6 +288,10 @@ describe("an edit changes only what it matched", () => {
     assert.equal(edited("\u1100\u1161 keep “old” too\n", [{ oldText: '"old"', newText: "new" }]), "\u1100\u1161 keep new too\n");
     assert.equal(edited("\uff76\uff9e keep “old” too\n", [{ oldText: '"old"', newText: "new" }]), "\uff76\uff9e keep new too\n");
   });
+  it("places a match in a file whose last line is only spaces", () => {
+    assert.equal(edited("say “hi”\nend\n   ", [{ oldText: 'say "hi"', newText: "bye" }]), "bye\nend\n   ");
+    assert.equal(edited("a\nsay “hi”\n  ", [{ oldText: 'say "hi"\n', newText: "bye\n" }]), "a\nbye\n  ");
+  });
   it("keeps every other line's ending, and a lone carriage return", () => {
     assert.equal(edited("a\r\nb\nc\rd\r\ne\n", [{ oldText: "b", newText: "B\nB2" }]), "a\r\nB\nB2\nc\rd\r\ne\n");
     assert.equal(edited("a\nb\r\nc\n", [{ oldText: "b", newText: "B\nB2" }]), "a\nB\r\nB2\r\nc\n");

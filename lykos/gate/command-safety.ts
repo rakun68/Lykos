@@ -434,6 +434,35 @@ function isOpaqueCommand(head: string): boolean {
   return OPAQUE_COMMANDS.has(head.toLowerCase().replace(/[\d.]+$/, ""));
 }
 
+/** Shell syntax and commands that stand in front of the command they run, for the destructive tier only. */
+const BEFORE_A_COMMAND: readonly RegExp[] = [
+  // The splitter already cuts at `)`, which ends a function's head and a `case` pattern.
+  /^[\s({!]+(?=\S)/,
+  /^(?:if|then|elif|else|while|until|do|busybox|toybox|setsid|builtin|coproc|sudo|doas)\s+/,
+  /^(?:timeout|gtimeout)\s+(?:-[ks]\s+\S+\s+|--(?:signal|kill-after)\s+\S+\s+|-\S+\s+)*[\d.]+[smhd]?\s+/,
+  /^(?:ionice|taskset|flock)\s+(?:-\S+\s+(?:\d+\s+)?)*(?:(?:0x)?\d+\s+)?/,
+];
+
+/** `segment` without the first thing that only stands in front of a command, or undefined when there is none. */
+function insideOf(segment: string): string | undefined {
+  for (const before of BEFORE_A_COMMAND) {
+    const rest = segment.replace(before, "");
+    if (rest !== segment && rest.length > 0) return rest;
+  }
+  return undefined;
+}
+
+/** True when an argument is `flag` or a prefix of it that git takes for it (`--forc`), with or without a value. */
+function hasGitFlag(args: readonly string[], ...flags: readonly string[]): boolean {
+  return args.some((a) => {
+    const name = a.split("=", 1)[0]!;
+    return name.length > 3 && name.startsWith("--") && flags.some((f) => f.startsWith(name));
+  });
+}
+
+/** A path that is the whole tree: `git checkout -- .` and `git restore .` drop every change not committed. */
+const WHOLE_TREE: ReadonlySet<string> = new Set([".", "./", "..", "*", ":/", ":/*"]);
+
 /** Commands whose mere presence is destructive, whatever the arguments. */
 const ALWAYS_DESTRUCTIVE: ReadonlySet<string> = new Set([
   "sudo",
@@ -458,8 +487,10 @@ const ALWAYS_DESTRUCTIVE: ReadonlySet<string> = new Set([
 function isDestructiveSegment(segment: string): boolean {
   const payload = shellPayload(segment);
   if (payload !== undefined && payload.text.length > 0 && classifyCommandRisk(payload.text) === "destructive") return true;
+  const inside = insideOf(segment);
+  if (inside !== undefined && isDestructiveSegment(inside)) return true;
   const tokens = significantTokens(segment);
-  const head = tokens[0];
+  const head = tokens[0]?.replace(/\.exe$/i, "");
   if (head === undefined) return false;
   const args = tokens.slice(1);
 
@@ -481,11 +512,26 @@ function isDestructiveSegment(segment: string): boolean {
   // Anything that rewrites or discards work already committed.
   if (head === "git") {
     const { subcommand: sub, rest } = parseGitCommand(args);
-    if (sub === "push" && (hasLongFlag(rest, ["--force", "--force-with-lease", "--delete"]) || hasShortFlag(rest, ["f", "d"]))) return true;
-    if (sub === "reset" && hasLongFlag(rest, ["--hard"])) return true;
-    if (sub === "clean" && (hasShortFlag(rest, ["f"]) || hasLongFlag(rest, ["--force"]))) return true;
-    if (sub === "checkout" && (hasShortFlag(rest, ["f"]) || hasLongFlag(rest, ["--force"]))) return true;
-    if (sub === "branch" && hasShortFlag(rest, ["D"])) return true;
+    if (sub === "push") {
+      if (hasGitFlag(rest, "--force", "--force-with-lease", "--delete", "--mirror", "--prune") || hasShortFlag(rest, ["f", "d"])) return true;
+      // `+main` forces, and `:main` deletes.
+      if (rest.some((a) => /^[+:]./.test(a))) return true;
+    }
+    if (sub === "reset" && hasGitFlag(rest, "--hard")) return true;
+    if (sub === "clean" && (hasShortFlag(rest, ["f"]) || hasGitFlag(rest, "--force"))) return true;
+    if (sub === "checkout" && (hasShortFlag(rest, ["f"]) || hasGitFlag(rest, "--force") || rest.some((a) => WHOLE_TREE.has(a)))) return true;
+    if (sub === "switch" && (hasShortFlag(rest, ["f"]) || hasGitFlag(rest, "--force", "--discard-changes"))) return true;
+    if (sub === "restore" && rest.some((a) => WHOLE_TREE.has(a))) {
+      // `--staged` alone only takes files out of the index.
+      if (!(hasGitFlag(rest, "--staged") || hasShortFlag(rest, ["S"])) || hasGitFlag(rest, "--worktree") || hasShortFlag(rest, ["W"])) return true;
+    }
+    if (sub === "stash" && (rest[0] === "clear" || rest[0] === "drop")) return true;
+    if (sub === "reflog" && (rest[0] === "expire" || rest[0] === "delete")) return true;
+    if (sub === "update-ref" && (hasShortFlag(rest, ["d"]) || hasGitFlag(rest, "--delete", "--stdin"))) return true;
+    if (sub === "branch") {
+      const deletes = hasShortFlag(rest, ["d"]) || hasGitFlag(rest, "--delete");
+      if (hasShortFlag(rest, ["D"]) || (deletes && (hasShortFlag(rest, ["f"]) || hasGitFlag(rest, "--force")))) return true;
+    }
     if (sub === "filter-branch" || sub === "filter-repo") return true;
   }
 
@@ -511,6 +557,8 @@ function isUnsafeRead(segment: string): boolean {
   if (setsUnsafeVariable(raw)) return true;
   // `<(…)` and `>(…)` run a command; the splitter leaves it inside an argument.
   if (/[<>]\(/.test(segment.replace(/\\.|'[^']*'|"(?:[^"\\]|\\.)*"/gs, ""))) return true;
+  // `ls; echo $API_KEY` prints a secret as `env` does.
+  if (/\$\{?#?\w*(?:KEY|TOKEN|SECRET|PASSW|CREDENTIAL)/i.test(segment.replace(/\\.|'[^']*'/gs, ""))) return true;
   const tokens = significantTokens(segment);
   const head = tokens[0];
   if (head === undefined) return false;

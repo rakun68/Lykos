@@ -353,6 +353,10 @@ export function buildHubTool(opts: HubToolOpts): ToolDefinition {
 
       const stopped = await opts.jobs.stop(id);
       if (stopped === undefined) return unknownJob(opts.jobs, id);
+      if (!stopped.exited) {
+        const reason = `${stopped.id}${stopped.pid !== undefined ? ` (pid ${stopped.pid})` : ""} was told to stop and has not exited: it, or something it started, may still run. Its output is still at ${stopped.logPath}.`;
+        return { content: text(reason), isError: true, details: { op, job: stopped, error: reason } };
+      }
       const note =
         stopped.status === "stopped"
           ? `Stopped ${stopped.id} and everything it started. Its output is still at ${stopped.logPath}.`

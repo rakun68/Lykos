@@ -242,13 +242,20 @@ impl App {
         self.current().map_or_else(|| self.cwd.clone(), |s| s.summary.cwd.clone())
     }
 
-    fn diff_call(&self, source: Source) -> Action {
-        Action::Call { method: "vcs.diff", params: json!({ "cwd": self.diff_cwd(), "mode": source.mode() }), then: Then::Diff }
+    /// Asks for a source's changes. The viewer takes only the answer to its last call: one to an earlier source must
+    /// not show under this one's name.
+    fn diff_call(&mut self, source: Source) -> Action {
+        self.diff_asked = self.diff_asked.wrapping_add(1);
+        Action::Call { method: "vcs.diff", params: json!({ "cwd": self.diff_cwd(), "mode": source.mode() }), then: Then::Diff(self.diff_asked) }
     }
 
     /// `diff.open`: opens the viewer, or closes it when open.
     pub fn open_diff(&mut self) -> Vec<Action> {
         if self.diff.take().is_some() {
+            return Vec::new();
+        }
+        if self.mini {
+            self.toast(crate::app::ToastKind::Info, "The diff viewer needs the full screen: start without --mini".into());
             return Vec::new();
         }
         let source = Source::Branch;
@@ -257,7 +264,10 @@ impl App {
     }
 
     /// `vcs.diff`'s answer.
-    pub fn on_diff(&mut self, result: Result<serde_json::Value, String>) {
+    pub fn on_diff(&mut self, asked: u32, result: Result<serde_json::Value, String>) {
+        if asked != self.diff_asked {
+            return;
+        }
         let paths = turn_paths(self);
         let Some(v) = self.diff.as_mut() else { return };
         let mut data = result.and_then(|v| serde_json::from_value::<WorkspaceDiff>(v).map_err(|e| e.to_string()));
@@ -489,9 +499,10 @@ pub fn draw(app: &App, buf: &mut Buffer) {
     }
     let current = v.current(&laid);
     if tree {
-        // The file list: each file's path, ✓ once reviewed, and its counts; the current one raised.
-        for (i, f) in files.iter().enumerate().take(body_h) {
-            let y = top + i as u16;
+        // The file list: each file's path, ✓ once reviewed, and its counts; the current one raised, and in view.
+        let first = crate::menu::centered(current.unwrap_or(0), 1, files.len(), body_h);
+        for (i, f) in files.iter().enumerate().skip(first).take(body_h) {
+            let y = top + (i - first) as u16;
             let here = current == Some(i);
             let style = if here { Style::default().on(c().overlay) } else { Style::default() };
             buf.fill(x, y, tree_w, 1, style);
@@ -534,9 +545,9 @@ fn paint_row(v: &Viewer, files: &[FileDiff], laid: &Laid, buf: &mut Buffer, x: u
             buf.text(cx + 1, y, 12, &format!("-{}", f.deletions), Style::fg(if reviewed { c().muted } else { c().love }).on(card.bg));
         }
         Row::Body(i, r) => diff::paint(buf, x, y, pane, laid.digits[*i], r),
-        Row::Empty(_) => {
+        Row::Empty(i) => {
             buf.fill(x, y, pane, 1, Style::default().on(c().surface));
-            buf.text(x + 2, y, pane, "Binary file or too large to show", theme::muted().on(c().surface));
+            buf.text(x + 2, y, pane.saturating_sub(2), files[*i].note.as_deref().unwrap_or("Binary file or too large to show"), theme::muted().on(c().surface));
         }
     }
 }
@@ -596,8 +607,8 @@ mod tests {
         let mut app = App::new("/w".into());
         app.connected();
         let out = app.open_diff();
-        assert_eq!(out, vec![Action::Call { method: "vcs.diff", params: json!({ "cwd": "/w", "mode": "branch" }), then: Then::Diff }]);
-        app.on_reply(Then::Diff, Ok(json!({ "base": "abc", "branch": "main", "files": files })));
+        assert_eq!(out, vec![Action::Call { method: "vcs.diff", params: json!({ "cwd": "/w", "mode": "branch" }), then: Then::Diff(1) }]);
+        app.on_reply(Then::Diff(app.diff_asked), Ok(json!({ "base": "abc", "branch": "main", "files": files })));
         app
     }
 
@@ -687,9 +698,9 @@ mod tests {
         press(&mut app, KeyCode::Char('b'));
         assert_eq!(screen(&app, 160, 30).matches("a.rs").count(), 1, "the file list hidden");
         let out = press(&mut app, KeyCode::Char('d'));
-        assert_eq!(out, vec![Action::Call { method: "vcs.diff", params: json!({ "cwd": "/w", "mode": "committed" }), then: Then::Diff }]);
+        assert_eq!(out, vec![Action::Call { method: "vcs.diff", params: json!({ "cwd": "/w", "mode": "committed" }), then: Then::Diff(2) }]);
         assert!(screen(&app, 160, 30).contains("Loading diff…"));
-        app.on_reply(Then::Diff, Ok(json!({ "files": [] })));
+        app.on_reply(Then::Diff(app.diff_asked), Ok(json!({ "files": [] })));
         assert!(screen(&app, 160, 30).contains("No changes to show"));
         press(&mut app, KeyCode::Char('?'));
         assert!(screen(&app, 160, 30).contains("Diff viewer shortcuts"));
@@ -714,7 +725,7 @@ mod tests {
             press(&mut app, KeyCode::Char('d'));
         }
         assert_eq!(app.diff.as_ref().unwrap().source, Source::Turn);
-        app.on_reply(Then::Diff, Ok(json!({ "base": "HEAD", "files": [file("src/a.rs", 1), file("src/b.rs", 1)] })));
+        app.on_reply(Then::Diff(app.diff_asked), Ok(json!({ "base": "HEAD", "files": [file("src/a.rs", 1), file("src/b.rs", 1)] })));
         assert_eq!(app.diff.as_ref().unwrap().files().iter().map(|f| f.file.as_str()).collect::<Vec<_>>(), ["src/b.rs"]);
     }
 

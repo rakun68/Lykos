@@ -178,7 +178,7 @@ function rowOf(ws: string, id: string): Row | undefined {
 }
 
 /** A stand-in runner whose sessions run until the test finishes them, are stopped, or the server goes. */
-function heldRunner(ws: string): { run: SessionRunner; lives: Live[]; releaseAll(): void } {
+function heldRunner(ws: string, stopMs = 0): { run: SessionRunner; lives: Live[]; releaseAll(): void } {
   const lives: Live[] = [];
   let n = 0;
   const run: SessionRunner = (raw) => {
@@ -209,7 +209,9 @@ function heldRunner(ws: string): { run: SessionRunner; lives: Live[]; releaseAll
         live.aborted = true;
         live.finished = true;
         // What session-process.ts returns for a cancelled call: the child was killed and ended nothing.
-        resolve({ outcome: "error", message: "the call was cancelled; the session process was stopped", sessionId: id });
+        const cancelled: SessionOutcome = { outcome: "error", message: "the call was cancelled; the session process was stopped", sessionId: id };
+        if (stopMs > 0) setTimeout(() => resolve(cancelled), stopMs);
+        else resolve(cancelled);
       };
       if (input.signal.aborted) onAbort();
       else input.signal.addEventListener("abort", onAbort, { once: true });
@@ -454,6 +456,19 @@ describe("T223 ACCEPTANCE: lykos_steer", () => {
 });
 
 describe("T223 ACCEPTANCE: lykos_stop", () => {
+  it("a wait on a session that is still stopping lasts until it has stopped", async () => {
+    const ws = plainRepo();
+    const h = heldRunner(ws, 1500);
+    await withServer(ws, h.run, async ({ client }) => {
+      const id = await started(client);
+      const stop = tool(client, "lykos_stop", { session_id: id });
+      await waitFor("the runner's signal is aborted", () => h.lives[0]?.aborted === true, 3000);
+      assert.equal((await status(client, { session_id: id })).sessions[0]?.state, "stopping");
+      assert.equal((await status(client, { session_id: id, wait_seconds: 30 })).sessions[0]?.state, "stopped");
+      await stop;
+    });
+  });
+
   it("stops a running session through its signal, records it stopped and resumable, and session_id continues it", async () => {
     const ws = plainRepo();
     const h = heldRunner(ws);

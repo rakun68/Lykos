@@ -178,15 +178,15 @@ describe("P10.8 D10: the catalog prices what security_scan sends", () => {
 
     const mounted = measureToolset(MOUNTED_TOOLS);
     assert.equal(mounted.complete, true);
-    // P24 T323 (edit_plan, apply_plan) + T324 (delegate) moved MOUNTED_TOOLS 26 -> 29, 9035 -> 9520 tokens, 36226 -> 38166 bytes.
+    // P24 T323 (edit_plan, apply_plan) + T324 (delegate) moved MOUNTED_TOOLS 26 -> 29, 9035 -> 9520 tokens, 36226 -> 38166 bytes, and `github`'s description to 9527 and 38193.
     assert.equal(MOUNTED_TOOLS.length, 29);
-    assert.equal(mounted.tokens, 9520);
-    assert.equal(mounted.bytes, 38166);
+    assert.equal(mounted.tokens, 9527);
+    assert.equal(mounted.bytes, 38193);
     // What the mounted set cost before this ticket, measured the same way, so
     // the move is a subtraction anyone can repeat rather than a recollection.
     assert.equal(
       measureToolset(MOUNTED_TOOLS.filter((n) => n !== SECURITY_SCAN_TOOL_NAME)).tokens,
-      9098,
+      9105,
     );
 
     // The resident surface did not move at all: nothing about this ticket

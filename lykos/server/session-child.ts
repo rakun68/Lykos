@@ -222,6 +222,7 @@ export async function answerJobCall(jobs: JobRegistry | undefined, msg: Extract<
   if (jobs.get(id) === undefined) throw new Error(`no job ${id}`);
   if (msg.op === "stop") {
     const record = await jobs.stop(id, "stopped by the user");
+    if (record?.exited === false) throw new Error(`job ${id} was told to stop and has not exited${record.pid !== undefined ? ` (pid ${record.pid})` : ""}`);
     return { status: record?.status };
   }
   const offset = msg.offset;

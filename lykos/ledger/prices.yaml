@@ -13,8 +13,8 @@
 #
 # All figures are USD per 1,000,000 tokens.
 
-version: 2026-11-26
-source_checked: 2026-11-26
+version: 2026-12-24
+source_checked: 2026-12-24   # DeepSeek; Anthropic last checked 2026-11-26
 # Re-verified 2026-08-28 (T2.1) against claude.com/pricing#api (Anthropic) and
 # api-docs.deepseek.com/quick_start/pricing (DeepSeek): every figure below
 # still matches. Note for the next re-check: Claude Sonnet 5's $2/$10 pricing,
@@ -84,6 +84,8 @@ providers:
     #
     # 2. PEAK / OFF-PEAK PRICING — a 2× swing. Off-peak is half of peak.
     #    Peak windows: 01:00–04:00 and 06:00–10:00 UTC, Monday–Friday.
+    #    Known gap: Chinese public holidays are off-peak at DeepSeek and are not in this table, so a call in
+    #    these hours on such a day is recorded at the peak price, twice what it cost.
     #    The ledger MUST record which rate applied to each call; otherwise the
     #    same work appears to cost double on alternate days and every trend
     #    reading is corrupted. See docs/03-telemetry.md.
@@ -100,9 +102,10 @@ providers:
         ranges: ["01:00-04:00", "06:00-10:00"]
 
     models:
-      # DeepSeek-V4.1-Flash-1017 (checked 2026-11-26 on the same page). The page says the legacy names
+      # DeepSeek-V4.1-Flash (checked 2026-12-24 on the same page). The page says the legacy names
       # deepseek-v4-flash and deepseek-v4-flash-vision-exp are still accepted, served by this model and billed
-      # at its price. Their entries below keep the 2026-08-28 prices for rows already recorded.
+      # at its price, so their entries below carry it too. A recorded row keeps the cost and the price version
+      # it was written with.
       deepseek-flash:
         peak:
           input_per_mtok:         0.3    # cache miss
@@ -117,13 +120,13 @@ providers:
 
       deepseek-v4-flash:
         peak:
-          input_per_mtok:         0.44   # cache miss
-          cache_read_per_mtok:    0.014  # cache hit
-          output_per_mtok:        1.32
+          input_per_mtok:         0.3    # cache miss
+          cache_read_per_mtok:    0.006  # cache hit
+          output_per_mtok:        1.2
         off_peak:
-          input_per_mtok:         0.22
-          cache_read_per_mtok:    0.007
-          output_per_mtok:        0.66
+          input_per_mtok:         0.15
+          cache_read_per_mtok:    0.003
+          output_per_mtok:        0.6
         cache_write_per_mtok:     0.0    # no write premium
         context_tokens:          1000000
 
@@ -141,13 +144,13 @@ providers:
 
       deepseek-v4-flash-vision-exp:
         peak:
-          input_per_mtok:         0.44
-          cache_read_per_mtok:    0.014
-          output_per_mtok:        1.32
+          input_per_mtok:         0.3    # cache miss
+          cache_read_per_mtok:    0.006  # cache hit
+          output_per_mtok:        1.2
         off_peak:
-          input_per_mtok:         0.22
-          cache_read_per_mtok:    0.007
-          output_per_mtok:        0.66
+          input_per_mtok:         0.15
+          cache_read_per_mtok:    0.003
+          output_per_mtok:        0.6
         cache_write_per_mtok:     0.0
         context_tokens:          1000000
 

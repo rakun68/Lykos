@@ -3,9 +3,9 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { guardToolCall, isGatedTool, recordBudgetTrip, sessionExceedsRunCap, taskExceedsRunCap } from "./budget.js";
+import { guardToolCall, isGatedTool, recordBudgetTrip, sessionExceedsRunCap } from "./budget.js";
 import { Ledger } from "./ledger.js";
-import { writeTodayRollup } from "./live.js";
+import { localDay, writeLiveSnapshot, writeTodayRollup } from "./live.js";
 import type { BudgetConfig } from "../config/types.js";
 
 function tempLedgerPath(): string {
@@ -37,7 +37,7 @@ describe("guardToolCall", () => {
     const path = tempLedgerPath();
     writeTodayRollup(path, {
       schemaVersion: 1,
-      date: "2026-08-29",
+      date: localDay(),
       spentUsd: 999,
       sessions: 5,
       successes: 5,
@@ -58,7 +58,7 @@ describe("guardToolCall", () => {
     const path = tempLedgerPath();
     writeTodayRollup(path, {
       schemaVersion: 1,
-      date: "2026-08-29",
+      date: localDay(),
       spentUsd: 2.0,
       sessions: 3,
       successes: 2,
@@ -80,7 +80,7 @@ describe("guardToolCall", () => {
     const path = tempLedgerPath();
     writeTodayRollup(path, {
       schemaVersion: 1,
-      date: "2026-08-29",
+      date: localDay(),
       spentUsd: 0.1,
       sessions: 1,
       successes: 1,
@@ -155,11 +155,11 @@ describe("guardToolCall", () => {
 
   it("trips the per-run cap on preflight estimate for a pathologically large prompt", () => {
     const path = tempLedgerPath();
-    // ~4 chars/token estimator: 12,000,000 chars ≈ 3M tokens. Even at
-    // deepseek-v4-flash's cheapest window (off-peak, $0.22/mtok) that prices
-    // at ~$0.66 — over the $0.50 cap regardless of which peak/off-peak
+    // ~4 chars/token estimator: 16,000,000 chars ≈ 4M tokens. Even at
+    // deepseek-v4-flash's cheapest window (off-peak, $0.15/mtok) that prices
+    // at ~$0.60 — over the $0.50 cap regardless of which peak/off-peak
     // window the test happens to run in, so this can't flake on time of day.
-    const hugePrompt = "x".repeat(12_000_000);
+    const hugePrompt = "x".repeat(16_000_000);
     const verdict = guardToolCall({
       toolName: "run",
       args: { prompt: hugePrompt },
@@ -202,12 +202,12 @@ describe("guardToolCall", () => {
     const path = tempLedgerPath();
     const verdict = guardToolCall({
       toolName: "spawn",
-      args: { prompt: "short", model: "deepseek/deepseek-v4-flash" },
+      args: { prompt: "x".repeat(4_000), model: "deepseek/deepseek-v4-flash" },
       ledgerPath: path,
       budget: { ...BUDGET, per_run_usd: 0.01 },
       defaultModel: "deepseek/deepseek-v4-flash",
       trippedSessions: new Set(),
-      taskSpentUsd: 0.01,
+      taskSpentUsd: 0.0099,
     });
     assert.equal(verdict.tripped, true);
     if (verdict.tripped) {
@@ -217,8 +217,48 @@ describe("guardToolCall", () => {
   });
 });
 
-describe("taskExceedsRunCap", () => {
-  it("sums parent and children, not the parent node alone", () => {
+describe("budget.on_exceed: warn", () => {
+  const over = { toolName: "run", args: { prompt: "short" }, defaultModel: "deepseek-v4-flash", trippedSessions: new Set<string>(), taskSpentUsd: 9 };
+
+  it("lets the call go on with a warning that says what was exceeded; stop refuses it", () => {
+    const ledgerPath = tempLedgerPath();
+    const warned = guardToolCall({ ...over, ledgerPath, budget: { ...BUDGET, on_exceed: "warn" } });
+    assert.equal(warned.tripped, false);
+    assert.match((!warned.tripped && warned.warning) || "", /per-run spend cap reached/);
+    assert.equal(guardToolCall({ ...over, ledgerPath, budget: BUDGET }).tripped, true);
+  });
+
+  it("still refuses more delegates at once than the machine is allowed", () => {
+    const tasks = Array.from({ length: 5 }, (_, i) => ({ prompt: `task ${i}` }));
+    const verdict = guardToolCall({ ...over, toolName: "spawn_batch", args: { tasks }, taskSpentUsd: 0, ledgerPath: tempLedgerPath(), budget: { ...BUDGET, on_exceed: "warn" } });
+    assert.equal(verdict.tripped, true);
+  });
+
+  it("a run already at its cap is refused on a model with no price too", () => {
+    const verdict = guardToolCall({ ...over, args: { prompt: "short", model: "nobody/not-a-real-model" }, ledgerPath: tempLedgerPath(), budget: BUDGET });
+    assert.equal(verdict.tripped, true);
+  });
+});
+
+describe("the day cap", () => {
+  it("counts what other sessions running now have spent, and never this one twice", () => {
+    const ledgerPath = tempLedgerPath();
+    const now = new Date().toISOString();
+    for (const sessionId of ["other", "mine"]) {
+      writeLiveSnapshot(ledgerPath, {
+        schemaVersion: 1, sessionId, taskId: null, brief: null, startedUtc: now, heartbeatUtc: now, endedUtc: null, outcome: null, outcomeSource: null, lastCall: null,
+        totals: { costUsd: 1.5, input: 1, output: 1, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 1 },
+      });
+    }
+    const input = { toolName: "run", args: { prompt: "short" }, ledgerPath, budget: { ...BUDGET, per_run_usd: 100 }, defaultModel: "deepseek-v4-flash", trippedSessions: new Set<string>() };
+    assert.equal(guardToolCall({ ...input, liveSessionId: "mine", unrecordedSpentUsd: 0.1 }).tripped, false, "1.5 + 0.1 of 2");
+    const verdict = guardToolCall({ ...input, liveSessionId: "mine", unrecordedSpentUsd: 0.6 });
+    assert.equal(verdict.tripped && verdict.capKind, "day", "1.5 + 0.6 of 2");
+  });
+});
+
+describe("the task tree's spend", () => {
+  it("is parent and children, not the parent node alone", () => {
     const ledger = Ledger.open(":memory:");
     const parent = ledger.startSession({ brief: "p", harnessCommit: "x" });
     const child = ledger.startSession({
@@ -247,7 +287,6 @@ describe("taskExceedsRunCap", () => {
     const tree = ledger.taskCallTotals(parent).costUsd!;
     assert.ok(tree > parentOnly);
     const mid = parentOnly + (tree - parentOnly) / 2;
-    assert.equal(taskExceedsRunCap(ledger, parent, mid), true);
     assert.equal(sessionExceedsRunCap(ledger, parent, mid), false);
     ledger.close();
   });

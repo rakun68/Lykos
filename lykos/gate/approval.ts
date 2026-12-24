@@ -30,7 +30,8 @@
 // ungated, same as the container path's hop-0 surface).
 
 import { existsSync, statSync, constants as fsConstants } from "node:fs";
-import { access as accessFs, mkdir as mkdirFs, readFile as readFileFs, writeFile as writeFileFs } from "node:fs/promises";
+import { access as accessFs, mkdir as mkdirFs, readFile as readFileFs } from "node:fs/promises";
+import { replaceFile } from "../locked-file.js";
 import { homedir } from "node:os";
 import { dirname, posix, resolve } from "node:path";
 import {
@@ -681,7 +682,7 @@ export function buildWriteOperations(cwd: string, gate: ApprovalGate, denials?: 
         denials,
       );
       await mkdirFs(dirname(absolutePath), { recursive: true });
-      await writeFileFs(absolutePath, content, "utf8");
+      replaceFile(absolutePath, content);
     },
     async mkdir(dir) {
       // Engine's write tool calls mkdir(dirname) before every writeFile. An existing directory is not
@@ -975,7 +976,7 @@ export function buildEditOperations(cwd: string, gate: ApprovalGate, denials?: D
         { isPath: true },
         denials,
       );
-      await writeFileFs(absolutePath, content, "utf8");
+      replaceFile(absolutePath, content);
     },
     access: (absolutePath) => accessFs(absolutePath, fsConstants.R_OK | fsConstants.W_OK),
   };

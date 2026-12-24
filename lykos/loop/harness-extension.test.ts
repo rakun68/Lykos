@@ -21,7 +21,12 @@ function drive(maxBytes: number) {
     },
   });
   assert.ok(handler, "the extension must register a tool_result handler");
-  return { observation, name: ext.name, fire: handler! };
+  return { observation, name: ext.name, fire: withContext(handler!) };
+}
+
+/** A handler called as the engine calls it: with the event and a context, here one of a turn nobody stopped. */
+function withContext(handler: (event: unknown, ctx: unknown) => unknown): (event: unknown) => unknown {
+  return (event) => handler(event, { signal: undefined });
 }
 
 /**
@@ -392,7 +397,7 @@ describe("T99 the post-edit check in the tail", () => {
         if (e === "tool_result") handler = h;
       },
     });
-    return { state, fire: handler!, ran: () => calls };
+    return { state, fire: withContext(handler!), ran: () => calls };
   }
 
   const edit = { toolName: "edit", input: { path: "a.ts" }, content: "ok" };
@@ -497,10 +502,10 @@ describe("T104 the turn-start checkpoint", () => {
     assert.ok(commit, "a commit-tree call must have been made");
     // T146: the turn is the session-wide count, carried as a trailer too —
     // Engine's own `turnIndex` restarts at every prompt, so it is not used.
-    assert.ok(commit!.includes("before turn 0\n\nLykos-Turn: 0"), `message was ${JSON.stringify(commit)}`);
+    assert.ok(commit!.some((a) => a.startsWith("before turn 0\n\nLykos-Turn: 0\n")), `message was ${JSON.stringify(commit)}`);
     handlers["turn_start"]!({ turnIndex: 0 });
     const second = calls.filter((a) => a[0] === "commit-tree")[1];
-    assert.ok(second?.includes("before turn 1\n\nLykos-Turn: 1"), `message was ${JSON.stringify(second)}`);
+    assert.ok(second?.some((a) => a.startsWith("before turn 1\n\nLykos-Turn: 1\n")), `message was ${JSON.stringify(second)}`);
   });
 
   it("never touches the branch, HEAD, or the user's index", () => {
@@ -544,7 +549,7 @@ describe("T105 the hook surface inside the harness extension", () => {
     const handlers: Record<string, (e: unknown) => unknown> = {};
     ext.factory({
       on: (e: string, h: (x: unknown) => unknown) => {
-        handlers[e] = h;
+        handlers[e] = withContext(h);
       },
     });
     return { observation, handlers };

@@ -30,7 +30,12 @@ export function parseYaml(raw: string): unknown {
  */
 export function readYamlObjectFile(path: string): Record<string, unknown> {
   const raw = readFileSync(path, "utf8");
-  const parsed = lazyParseYaml(raw);
+  let parsed: unknown;
+  try {
+    parsed = lazyParseYaml(raw);
+  } catch (err) {
+    throw new Error(`lykos: ${path} is not valid YAML: ${err instanceof Error ? err.message : String(err)}`);
+  }
   if (parsed === null || parsed === undefined) return {};
   if (typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error(`lykos: ${path} did not parse to an object`);

@@ -2,7 +2,7 @@
 //! a JSON array of strings, oldest first, capped at 500, rewritten whole on every append. A missing or corrupt
 //! file is empty history. Moving through it follows OpenCode's `prompt/history.tsx` at `4332e24`: the draft is kept
 //! while browsing and comes back past the newest entry, and an edited entry stops the browse.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const CAP: usize = 500;
 
@@ -13,6 +13,20 @@ pub struct History {
     /// 0 is the draft; -1 the newest entry, and so on.
     index: isize,
     draft: Option<String>,
+    /// What the box held once the entry was put in it: another text there means it was edited.
+    shown: String,
+}
+
+/// Writes `text` beside `path` and moves it over it: a crash or a full disk mid-write must not lose what was there.
+/// A failure keeps the old file.
+pub fn replace_file(path: &Path, text: &str) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    if std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, path)).is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
 }
 
 impl History {
@@ -25,7 +39,7 @@ impl History {
             .map(|v| v.into_iter().filter_map(|e| e.as_str().map(str::to_string)).collect::<Vec<_>>())
             .unwrap_or_default();
         let skip = entries.len().saturating_sub(CAP);
-        History { path, entries: entries[skip..].to_vec(), index: 0, draft: None }
+        History { path, entries: entries[skip..].to_vec(), index: 0, draft: None, shown: String::new() }
     }
 
     /// Moving through the entries (not on the draft).
@@ -53,27 +67,25 @@ impl History {
             self.entries.drain(..self.entries.len() - CAP);
         }
         if let Some(path) = &self.path {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
             if let Ok(text) = serde_json::to_string(&self.entries) {
-                // Written beside it and moved over it: a crash or a full disk mid-write must not lose the history.
-                let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-                if std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, path)).is_err() {
-                    let _ = std::fs::remove_file(&temp);
-                }
+                replace_file(path, &text);
             }
         }
     }
 
-    /// One step older (-1) or newer (1), given the text in the box now. `None` when there is nowhere to go, or the
-    /// shown entry was edited.
-    pub fn step(&mut self, direction: isize, current: &str) -> Option<String> {
+    /// The box now holds the entry the last step gave, as `text`.
+    pub fn shown(&mut self, text: &str) {
+        self.shown = text.to_string();
+    }
+
+    /// One step older (-1) or newer (1), given the text in the box now: the text, and whether it is an entry (true) or
+    /// the draft. `None` when there is nowhere to go, or the shown entry was edited.
+    pub fn step(&mut self, direction: isize, current: &str) -> Option<(String, bool)> {
         let next = self.index + direction;
         if next < -(self.entries.len() as isize) || next > 0 {
             return None;
         }
-        if self.index < 0 && !current.is_empty() && self.at(self.index) != Some(current) {
+        if self.index < 0 && !current.is_empty() && self.shown != current {
             return None;
         }
         if self.index == 0 {
@@ -81,9 +93,9 @@ impl History {
         }
         self.index = next;
         if next == 0 {
-            return Some(self.draft.take().unwrap_or_default());
+            return Some((self.draft.take().unwrap_or_default(), false));
         }
-        self.at(next).map(str::to_string)
+        self.at(next).map(|t| (t.to_string(), true))
     }
 
     fn at(&self, index: isize) -> Option<&str> {
@@ -108,11 +120,14 @@ mod tests {
         h.append("two");
         h.append("two");
         assert_eq!(h.entries, ["one", "two"], "a repeat is not recorded");
-        assert_eq!(h.step(-1, "draft").as_deref(), Some("two"));
-        assert_eq!(h.step(-1, "two").as_deref(), Some("one"));
+        assert_eq!(h.step(-1, "draft"), Some(("two".into(), true)));
+        h.shown("two");
+        assert_eq!(h.step(-1, "two"), Some(("one".into(), true)));
+        h.shown("one");
         assert_eq!(h.step(-1, "one"), None, "the oldest");
-        assert_eq!(h.step(1, "one").as_deref(), Some("two"));
-        assert_eq!(h.step(1, "two").as_deref(), Some("draft"));
+        assert_eq!(h.step(1, "one"), Some(("two".into(), true)));
+        h.shown("two");
+        assert_eq!(h.step(1, "two"), Some(("draft".into(), false)));
         assert_eq!(h.step(1, "draft"), None);
     }
 

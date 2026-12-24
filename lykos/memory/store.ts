@@ -32,8 +32,10 @@ function entryId(text: string, addedUtc: string): string {
 }
 
 /**
- * Appends one entry, creating the file (with a minimal header) if it doesn't
- * exist yet — global scope has no `lykos init` to scaffold it.
+ * Adds one entry above those already there, creating the file (with a minimal header) if it doesn't
+ * exist yet — global scope has no `lykos init` to scaffold it. File order is the order entries are
+ * injected in until the token cap is full (`session/memory-head.ts`): added at the end, a new entry in a
+ * full file would never reach a session.
  */
 export function appendMemoryEntry(
   path: string,
@@ -59,8 +61,15 @@ export function appendMemoryEntry(
       return;
     }
     const raw = readFileSync(path, "utf8");
-    const sep = raw.endsWith("\n") ? "" : "\n";
-    writeFileAtomic(path, `${raw}${sep}${line}\n`);
+    const first = parseMemoryEntries(raw)[0];
+    if (first === undefined) {
+      const sep = raw.endsWith("\n") ? "" : "\n";
+      writeFileAtomic(path, `${raw}${sep}${line}\n`);
+      return;
+    }
+    const lines = raw.split("\n");
+    lines.splice(first.lineIndex, 0, lines[first.lineIndex]!.endsWith("\r") ? `${line}\r` : line);
+    writeFileAtomic(path, lines.join("\n"));
   });
   return { id, text, lineIndex: -1, meta };
 }

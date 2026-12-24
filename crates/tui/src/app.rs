@@ -65,6 +65,8 @@ pub enum Action {
     NewTerminal,
     /// `terminal.suspend`: the TUI stops until the shell brings it back (not on Windows).
     Suspend,
+    /// Connects again, after the engine server could not be reached.
+    Retry,
     Quit,
 }
 
@@ -75,8 +77,10 @@ pub enum Then {
     History,
     /// `sessions.history`, to go to the parent or a child of the session shown.
     Navigate(Nav),
-    /// `session.start` or `session.move`: the session to show. A move names the tab it replaces.
+    /// `session.start`: the session to show, and the tab of a lost one it resumes.
     Started { replaces: Option<String> },
+    /// `session.move` of this session: the one that goes on in its place.
+    Moved(String),
     /// A write whose answer is shown as it is.
     Notice(&'static str),
     /// An archive or rename from the session list: the list again.
@@ -87,8 +91,8 @@ pub enum Then {
     Worktrees,
     /// A worktree created or removed: the list again.
     WorktreesChanged,
-    /// `vcs.diff`, for the diff viewer.
-    Diff,
+    /// `vcs.diff`, for the diff viewer: which call it answers, counted.
+    Diff(u32),
     /// A call whose answer shows nothing; a failure is the notice.
     Quiet,
     /// `session.job.logs`, for the output view of this job (P5 #48).
@@ -303,6 +307,8 @@ pub fn tokens(v: f64) -> String {
 /// The old TUI's ctrl+r (`lykos/tui/screen/raw-line-source.ts`): entries starting with what was typed, newest first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Search {
+    /// What was typed: what the matches start with.
+    pub query: String,
     pub matches: Vec<String>,
     pub index: usize,
 }
@@ -333,6 +339,24 @@ impl Selection {
             (self.head, self.anchor)
         }
     }
+}
+
+/// `text` without the `[Image 1]` labels of clipboard images.
+fn without_image_labels(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("[Image ") {
+        let (before, from) = rest.split_at(at);
+        out.push_str(before);
+        let digits = from[7..].bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && from[7 + digits..].starts_with(']') {
+            rest = from[8 + digits..].strip_prefix(' ').unwrap_or(&from[8 + digits..]);
+        } else {
+            out.push_str(&from[..7]);
+            rest = &from[7..];
+        }
+    }
+    out + rest
 }
 
 /// OpenCode's `terminal.copy` default: a selection is copied as the mouse lets go, except on Windows, where a right
@@ -373,6 +397,25 @@ struct ParkedQueue {
     images: Vec<Vec<PastedImage>>,
 }
 
+/// A tab not shown: the prompt being typed in it, or the answer with the prompt under it, and its place in the
+/// transcript.
+#[derive(Default)]
+struct Parked {
+    editor: Editor,
+    req: crate::request::Ui,
+    scroll: usize,
+}
+
+impl Parked {
+    /// The prompt's own box, whatever is typed in its place now.
+    fn prompt(&mut self) -> &mut Editor {
+        self.req.draft.as_deref_mut().unwrap_or(&mut self.editor)
+    }
+}
+
+/// Prompts with images whose images are kept, at most.
+const KEPT_IMAGES: usize = 20;
+
 pub struct App {
     pub cwd: String,
     pub store: Store,
@@ -398,13 +441,16 @@ pub struct App {
     pub queue_owner: Option<String>,
     /// The queues of the sessions not shown, each with its owner: one session's prompts never join another's.
     parked_queues: Vec<ParkedQueue>,
-    /// Undone prompts a background tab sent back (P5 #42): they reach the box when that tab is shown.
-    drafts: BTreeMap<String, String>,
+    /// The clipboard images of prompts sent, cleared or stashed in this run, by the prompt's text, newest last: the
+    /// history and the stash keep text only.
+    kept_images: VecDeque<(String, Vec<PastedImage>)>,
+    /// The session last asked for from the list, to open once its folder is trusted.
+    opening_session: Option<(String, Option<String>)>,
     /// The session and draft a clipboard read was asked for: an image that comes back after the draft was sent or
     /// the tab changed is not attached to whatever prompt is there now.
     paste_for: Option<(Option<String>, u64)>,
-    /// The prompt being typed and the scroll of each tab left, for when it is shown again.
-    parked: BTreeMap<String, (Editor, usize)>,
+    /// What each tab left keeps until it is shown again.
+    parked: BTreeMap<String, Parked>,
     /// Answers sent and not yet confirmed, by request id: one that fails to arrive puts its request back.
     answered: BTreeMap<(String, String), lykos_client::RequestData>,
     /// When a key was last typed, and since when a request that came in the middle of typing takes none (`TYPING_GRACE`).
@@ -481,6 +527,8 @@ pub struct App {
     pub selection: Option<Selection>,
     /// The link under the mouse, drawn highlighted.
     pub hover: Option<String>,
+    /// The calls `vcs.diff` had.
+    pub diff_asked: u32,
     /// `--mini`: the transcript goes into the terminal's scrollback (`mini.rs`).
     pub mini: bool,
     /// `-s`: the ledger session to resume once connected.
@@ -661,7 +709,8 @@ impl App {
             queue_images: Vec::new(),
             queue_owner: None,
             parked_queues: Vec::new(),
-            drafts: BTreeMap::new(),
+            kept_images: VecDeque::new(),
+            opening_session: None,
             paste_for: None,
             draft_gen: 0,
             existing: BTreeSet::new(),
@@ -708,6 +757,7 @@ impl App {
             nav: None,
             selection: None,
             hover: None,
+            diff_asked: 0,
             mini: false,
             resume: None,
             composer: None,
@@ -973,7 +1023,7 @@ impl App {
                     // A click on a link opens it.
                     let url = self.laid.borrow().as_ref().and_then(|l| l.row(sel.anchor.0)).and_then(|r| r.link_at(sel.anchor.1)).map(str::to_string);
                     if let Some(url) = url {
-                        return Some(vec![Action::OpenUrl(url)]);
+                        return Some(self.open_link(url));
                     }
                     let head = self.laid.borrow().as_ref().and_then(|l| l.head_at(sel.anchor.0));
                     if let (Some(id), Some(sid)) = (head, self.session.clone()) {
@@ -1021,6 +1071,8 @@ impl App {
     pub fn animating(&self) -> bool {
         self.running() || self.status() == Some(SessionStatus::Starting) || matches!(self.dialog, Some(Dialog::Login(_))) || self.armed.is_some() || self.leader.is_some() || self.exit_armed.is_some() || !self.toasts.is_empty() || self.asides > 0 || self.shell_running.is_some() || self.link == Link::Connecting || matches!(self.dialog, Some(Dialog::Output { .. }))
             || self.current().is_some_and(|s| !s.foreground.is_empty() || s.retry.is_some())
+            // A held answer opens once the pause after the last key is over.
+            || (self.dialog.is_none() && self.editor.is_empty() && self.request().is_none() && self.session.as_deref().is_some_and(|s| self.has_pending_aside(s)))
     }
 
     /// How often an animating screen draws: its timers alone need once a second when animations are off.
@@ -1085,18 +1137,25 @@ impl App {
         if self.leader.is_some_and(|at| now.duration_since(at) >= LEADER_WINDOW) {
             self.leader = None;
         }
+        self.flush_pending_aside();
         let mut out = self.poll_output(now);
         out.extend(self.poll_login(now));
         out
     }
 
-    /// The request connection works. It does not end a loss the events thread reported: only a resubscription
-    /// (`reconnected`) does, so a refused or dropped events connection is never shown as ready.
     /// `--prompt`: a first prompt, sent once there is a session to send it to.
     pub fn queue_first(&mut self, text: String) {
         self.enqueue(text, Vec::new());
     }
 
+    /// Another try at a server that could not be reached.
+    fn retry_link(&mut self) -> Vec<Action> {
+        self.link = Link::Connecting;
+        vec![Action::Retry]
+    }
+
+    /// The request connection works. It does not end a loss the events thread reported: only a resubscription
+    /// (`reconnected`) does, so a refused or dropped events connection is never shown as ready.
     pub fn connected(&mut self) -> Vec<Action> {
         if !matches!(self.link, Link::Lost(_)) {
             self.link = Link::Ready;
@@ -1203,36 +1262,76 @@ impl App {
         self.show_started(id, false)
     }
 
+    /// A session moved to another folder goes on under a new id: its queue and its prompt go with it.
+    fn moved(&mut self, old: &str, id: String) -> Vec<Action> {
+        self.tabs.close(old);
+        if let Some(parked) = self.parked.remove(old) {
+            self.parked.insert(id.clone(), parked);
+        }
+        for owner in std::iter::once(&mut self.queue_owner).chain(self.parked_queues.iter_mut().map(|q| &mut q.owner)) {
+            if owner.as_deref() == Some(old) {
+                *owner = Some(id.clone());
+            }
+        }
+        self.existing.insert(id.clone());
+        self.show_session(id)
+    }
+
     fn show_started(&mut self, id: String, fresh: bool) -> Vec<Action> {
         self.starting = false;
+        // What waited for a session to start is this one's. A session that only moved takes none of it.
+        for owner in std::iter::once(&mut self.queue_owner).chain(self.parked_queues.iter_mut().map(|q| &mut q.owner)) {
+            owner.get_or_insert_with(|| id.clone());
+        }
+        let mut first = Vec::new();
+        // The effort the model list set for the model this session started on goes first.
+        if fresh {
+            first.extend(self.next_specialist.take().map(|name| format!("/specialist {name}")));
+            first.extend(self.next_effort.take().map(|e| format!("/effort {e}")));
+        }
+        if !first.is_empty() {
+            self.queue_for(Some(id.clone()));
+            for text in first.into_iter().rev() {
+                self.queue_insert_front(text, Vec::new());
+            }
+        }
+        self.show_session(id)
+    }
+
+    fn show_session(&mut self, id: String) -> Vec<Action> {
         // The tab left keeps its own text and place. A tab this one replaces (a move, a resume) hands them over.
         let keep = self.session.as_ref().is_some_and(|left| *left != id && self.tabs.open.contains(left));
         self.tabs.open(&id);
-        // What waited for a session to start is this one's.
-        if self.queue_owner.is_none() && !self.queue.is_empty() {
-            self.queue_owner = Some(id.clone());
-        }
-        for parked in &mut self.parked_queues {
-            parked.owner.get_or_insert_with(|| id.clone());
-        }
         self.queue_for(Some(id.clone()));
         if keep {
             self.swap_editor(&id);
         }
         self.session = Some(id);
         self.scroll = 0;
-        // The effort the model list set for the model this session started on goes first.
-        if fresh {
-            if let Some(e) = self.next_effort.take() {
-                self.queue_insert_front(format!("/effort {e}"), Vec::new());
-            }
-            if let Some(name) = self.next_specialist.take() {
-                self.queue_insert_front(format!("/specialist {name}"), Vec::new());
-            }
-        }
+        self.sync_request();
         let mut out = self.flush();
         out.extend(self.mode_refresh());
         out
+    }
+
+    /// Keeps the shown session's prompt with it, before another screen shows.
+    fn park(&mut self) {
+        self.settle();
+        let Some(left) = self.session.clone() else { return };
+        let register = self.editor.register.clone();
+        let parked = Parked { editor: std::mem::take(&mut self.editor), req: std::mem::take(&mut self.req), scroll: self.scroll };
+        self.parked.insert(left, parked);
+        self.editor.register = register;
+        self.scroll = 0;
+    }
+
+    /// The prompt box of `session`, whichever tab shows; the one on screen when it has none of its own. An answer
+    /// being typed in the box's place is never it.
+    fn prompt_of(&mut self, session: Option<&str>) -> &mut Editor {
+        if let Some(id) = session.filter(|id| self.session.as_deref() != Some(id) && self.tabs.open.iter().any(|t| t == id)) {
+            return self.parked.entry(id.to_string()).or_default().prompt();
+        }
+        self.req.draft.as_deref_mut().unwrap_or(&mut self.editor)
     }
 
     /// No session is shown: what a new one starts with is what the lists and the footer name.
@@ -1244,32 +1343,23 @@ impl App {
     /// The prompt box of the session about to show, and its place in the transcript; those of the one left are kept
     /// with it. `session` still names the one left.
     fn swap_editor(&mut self, id: &str) {
-        self.settle();
-        if self.req.editing {
-            self.leave_editing();
+        self.park();
+        let mut own = self.parked.remove(id).unwrap_or_default();
+        // From the home screen the text typed there comes along, after the tab's own.
+        let typed = std::mem::take(&mut self.editor);
+        let register = typed.register.clone();
+        if own.prompt().is_empty() {
+            *own.prompt() = typed;
+        } else {
+            own.prompt().append(typed);
         }
-        let register = self.editor.register.clone();
-        let (editor, scroll) = self.parked.remove(id).unwrap_or_default();
-        let typed = std::mem::replace(&mut self.editor, editor);
-        match self.session.clone() {
-            Some(left) => {
-                self.parked.insert(left, (typed, self.scroll));
-            }
-            // From the home screen the text typed there comes along, after the tab's own.
-            None => {
-                if self.editor.is_empty() {
-                    self.editor = typed;
-                } else if !typed.is_empty() {
-                    let own = self.editor.expanded();
-                    self.editor.set(&format!("{own}\n{}", typed.expanded()));
-                }
-            }
-        }
+        self.editor = own.editor;
+        self.req = own.req;
         self.editor.register = register;
         self.menu = None;
         self.search = None;
         self.selection = None;
-        self.scroll = scroll;
+        self.scroll = own.scroll;
     }
 
     /// Shows another open session: its tab, its transcript from the newest row, and its lists.
@@ -1279,14 +1369,11 @@ impl App {
         }
         self.tabs.open(&id);
         self.queue_for(Some(id.clone()));
-        let held = self.drafts.remove(&id);
         self.swap_editor(&id);
         self.session = Some(id);
         self.options = None;
         self.armed = None;
-        if let Some(text) = held {
-            self.put_back(&text);
-        }
+        self.sync_request();
         self.flush_pending_aside();
         let mut out: Vec<Action> = self.live().map(|session| vec![Action::Options { session, wake: false }]).unwrap_or_default();
         // A tab on another project shows that project's mode.
@@ -1317,12 +1404,6 @@ impl App {
     pub fn mode_now(&self) -> Option<&str> {
         let here = self.current().map_or(self.cwd.as_str(), |s| s.summary.cwd.as_str());
         self.mode.as_ref().filter(|(dir, _)| same_dir(dir, here)).map(|(_, m)| m.as_str())
-    }
-
-    /// An undone prompt comes back ahead of anything typed since.
-    fn put_back(&mut self, text: &str) {
-        let now = self.editor.text().to_string();
-        self.editor.set(&if now.is_empty() { text.to_string() } else { format!("{text}\n{now}") });
     }
 
     fn show(&mut self, id: Option<String>) -> Vec<Action> {
@@ -1397,18 +1478,35 @@ impl App {
         if self.cancelling_compaction.as_deref() == Some(session) {
             self.cancelling_compaction = None;
         }
-        self.failed(message, None);
+        self.failed(message);
     }
 
     /// The session under way could not start: what waited for it comes back to the prompt.
     pub fn start_failed(&mut self, message: String) {
         self.starting = false;
-        // Those of a session that runs stay with it.
+        self.queue_back(None, None);
+        self.opening_session = None;
+        self.failed(message);
+    }
+
+    /// The prompts queued for `owner` (None: for a session to start) go back into the box of `to`, joined. False when
+    /// there were none. What is queued for the others stays queued.
+    fn queue_back(&mut self, owner: Option<String>, to: Option<&str>) -> bool {
         let shown = self.queue_owner.clone();
-        self.queue_for(None);
-        let waiting = (!self.queue.is_empty()).then(|| self.queue_take_all());
+        self.queue_for(owner);
+        let had = !self.queue.is_empty();
+        if had {
+            let (text, images) = self.queue_take_all();
+            self.prompt_of(to).put_back(&text, images);
+        }
         self.queue_for(shown);
-        self.failed(message, waiting);
+        had
+    }
+
+    /// A prompt that did not go through: back in its session's box, ahead of anything typed since.
+    pub fn prompt_failed(&mut self, session: &str, message: String, text: &str, images: Vec<PastedImage>) {
+        self.prompt_of(Some(session)).put_back(text, images);
+        self.failed(message);
     }
 
     /// An answer that never reached the session: its request shows again.
@@ -1418,7 +1516,8 @@ impl App {
                 s.requests.insert(0, request);
             }
         }
-        self.failed(message, None);
+        self.sync_request();
+        self.failed(message);
     }
 
     /// The request answered goes at once; it comes back if the answer cannot be sent.
@@ -1430,18 +1529,21 @@ impl App {
         }
     }
 
-    pub fn failed(&mut self, message: String, prompt: Option<(String, Vec<PastedImage>)>) {
-        // Nothing took the prompt: put it back, as the user typed it, ahead of anything typed since.
-        if let Some((text, images)) = prompt {
-            let now = self.editor.text().to_string();
-            self.editor.set(&if now.is_empty() { text } else { format!("{text}\n{now}") });
-            self.reattach(images);
-        }
+    pub fn failed(&mut self, message: String) {
+        // The question says it all: the server's own words name an option only a program has.
         if message.contains("untrusted workspace") {
-            self.dialog = Some(Dialog::Trust { cwd: self.cwd.clone() });
+            self.ask_trust(self.cwd.clone());
+            return;
         }
         self.toast(ToastKind::Error, message.clone());
         self.notice = Some(message);
+    }
+
+    /// Asks whether to trust a folder. Keys of the sentence being typed when it opens do not answer it.
+    fn ask_trust(&mut self, cwd: String) {
+        self.dialog = Some(Dialog::Trust { cwd });
+        self.grace = self.typed_at.filter(|t| self.now.saturating_duration_since(*t) < TYPING_GRACE);
+        self.notice = Some("This folder is not trusted yet".into());
     }
 
     pub fn on_event(&mut self, event: &Event) -> Vec<Action> {
@@ -1469,7 +1571,6 @@ impl App {
             .collect();
         for id in gone {
             self.store.sessions.remove(&id);
-            self.drafts.remove(&id);
             self.pending_asides.remove(&id);
             self.parked.remove(&id);
             self.opened.remove(&id);
@@ -1606,6 +1707,9 @@ impl App {
         let blocks = |app: &Self| if mine { app.current().map_or(0, |s| s.items.len()) } else { 0 };
         let before = blocks(self);
         let applied = self.store.apply(event);
+        if mine {
+            self.sync_request();
+        }
         if applied {
             self.update_turn_live(&event.session, &event.data, now);
         }
@@ -1665,15 +1769,20 @@ impl App {
             if never_ran && session.status == SessionStatus::Closed {
                 let why = self.start_error.take().unwrap_or_else(|| "The session could not start".into());
                 self.toast(ToastKind::Error, why);
-                // BFR-12: a refused resume that returned a held prompt while another tab was active must not drop it.
-                if let Some(text) = self.drafts.remove(&event.session) {
-                    self.put_back(&text);
+                // What was typed for it goes back into the box: its own when it shows, and with its tab gone the one on
+                // screen (BFR-12), never lost with it.
+                if let (false, Some(mut parked)) = (mine, self.parked.remove(&event.session)) {
+                    let own = std::mem::take(parked.prompt());
+                    self.prompt_of(None).append(own);
                 }
                 let next = self.tabs.close(&event.session);
                 self.tabs.forget_closed(&event.session);
-                if self.session.as_ref() == Some(&event.session) {
+                self.queue_back(Some(event.session.clone()), None);
+                if mine {
+                    let typed = !self.editor.is_empty();
                     self.leave();
-                    return self.show(next);
+                    // Text for a session that never was is no other tab's: it stays on the home screen, to send again.
+                    return if typed { self.mode_refresh() } else { self.show(next) };
                 }
                 return Vec::new();
             }
@@ -1685,8 +1794,7 @@ impl App {
         }
         if let EventData::PromptSet { text } = &event.data {
             if Some(&event.session) != self.session.as_ref() && !text.is_empty() {
-                let held = self.drafts.entry(event.session.clone()).or_default();
-                *held = if held.is_empty() { text.clone() } else { format!("{text}\n{held}") };
+                self.parked.entry(event.session.clone()).or_default().prompt().put_back(text, Vec::new());
                 return Vec::new();
             }
         }
@@ -1726,7 +1834,7 @@ impl App {
                 if text.is_empty() {
                     return Vec::new();
                 }
-                self.put_back(text);
+                self.prompt_of(None).put_back(text, Vec::new());
                 return self.refresh_menu();
             }
             if let EventData::SessionStatus { session } = &event.data {
@@ -1735,6 +1843,10 @@ impl App {
                 }
             }
             let mut out = self.flush();
+            // `/context` opened during a turn: the session is idle now, so it is asked.
+            if matches!(self.dialog, Some(Dialog::Context { data: None, .. })) && matches!(event.data, EventData::SessionStatus { .. }) && self.status() == Some(SessionStatus::Idle) && out.is_empty() {
+                out.extend(self.open_context());
+            }
             if matches!(event.data, EventData::Commands { .. }) {
                 if self.menu.as_ref().is_some_and(|m| m.trigger == Trigger::Slash) {
                     out.extend(self.refresh_menu());
@@ -1789,9 +1901,14 @@ impl App {
         self.popup(&session, format!("/btw {}", first_line(&question)), answer);
     }
 
-    /// Opens the next held `/btw` answer for the active session, if no dialog is open.
+    /// A prompt is being typed or a request waits: a popup now would take the keys meant for it.
+    fn busy_box(&self) -> bool {
+        !self.editor.is_empty() || self.request().is_some() || self.typed_at.is_some_and(|t| self.now.saturating_duration_since(t) < TYPING_GRACE)
+    }
+
+    /// Opens the next held `/btw` answer for the active session, if no dialog is open and nothing is being typed.
     pub(crate) fn flush_pending_aside(&mut self) {
-        if self.dialog.is_some() {
+        if self.dialog.is_some() || self.busy_box() {
             return;
         }
         let Some(session) = self.session.as_deref() else { return };
@@ -1817,11 +1934,11 @@ impl App {
     /// Opens a popup, or holds it until the dialog open now closes and its session is the one shown.
     fn popup(&mut self, session: &str, title: String, answer: Result<String, String>) {
         let shown = self.session.as_deref() == Some(session);
-        if shown && self.dialog.is_none() {
+        if shown && self.dialog.is_none() && !self.busy_box() {
             self.dialog = Some(Dialog::Aside { title, answer, scroll: 0 });
             return;
         }
-        let ready = format!("{} answer ready", title.split_whitespace().next().unwrap_or("The"));
+        let ready = format!("{} answer ready{}", title.split_whitespace().next().unwrap_or("The"), if self.dialog.is_none() { ": it opens when the prompt is empty" } else { "" });
         self.pending_asides.entry(session.to_string()).or_default().push_back(PendingAside { title, answer });
         if shown {
             self.toast(ToastKind::Info, ready);
@@ -2303,6 +2420,7 @@ impl App {
         }
         self.starting = true;
         self.opening = true;
+        self.opening_session = Some((id.to_string(), cwd.clone()));
         let cwd = cwd.unwrap_or_else(|| self.cwd.clone());
         if self.past.as_ref().is_some_and(|p| p.delegated.contains_key(id)) {
             return vec![Action::Call { method: "session.watch", params: json!({ "cwd": cwd, "id": id }), then: Then::Started { replaces: None } }];
@@ -2324,8 +2442,8 @@ impl App {
         let v = match result {
             Ok(v) => v,
             Err(e) => {
-                if then == Then::Diff {
-                    self.on_diff(Err(e));
+                if let Then::Diff(asked) = then {
+                    self.on_diff(asked, Err(e));
                     return Vec::new();
                 }
                 if let Then::JobLog(id) = &then {
@@ -2344,6 +2462,13 @@ impl App {
                 }
                 if matches!(then, Then::Started { .. }) {
                     self.starting = false;
+                    // A prompt given with the session (`--session x --prompt y`) is not one for a new session.
+                    self.queue_back(None, None);
+                    if e.contains("untrusted workspace") {
+                        let cwd = self.opening_session.as_ref().and_then(|(_, cwd)| cwd.clone()).unwrap_or_else(|| self.cwd.clone());
+                        self.ask_trust(cwd);
+                        return Vec::new();
+                    }
                 }
                 self.settle_failed(&then, &e);
                 // A server older than this TUI does not know what was added since.
@@ -2394,7 +2519,9 @@ impl App {
                 self.past = serde_json::from_value(v).ok();
                 return self.navigate(nav);
             }
+            Then::Moved(old) => return self.moved(&old, v["id"].as_str().unwrap_or_default().to_string()),
             Then::Started { replaces } => {
+                self.opening_session = None;
                 if let Some(old) = replaces {
                     self.lost_sessions.remove(&old);
                     self.tabs.close(&old);
@@ -2463,7 +2590,7 @@ impl App {
                 }
             },
             Then::WorktreesChanged => return vec![self.worktrees_call()],
-            Then::Diff => self.on_diff(Ok(v)),
+            Then::Diff(asked) => self.on_diff(asked, Ok(v)),
             Then::Quiet => {}
             Then::JobLog(id) => self.on_job_log(&id, Ok(v)),
             Then::Mode(dir) => {
@@ -2499,6 +2626,9 @@ impl App {
             Then::Trusted => {
                 self.notice = None;
                 self.toast(ToastKind::Success, "Workspace trusted".into());
+                if let Some((id, cwd)) = self.opening_session.take() {
+                    return self.open_session(&id, cwd);
+                }
                 if self.session.is_none() && !self.editor.is_empty() {
                     return self.submit();
                 }
@@ -2614,8 +2744,8 @@ impl App {
         let out = match id {
             // OpenCode opens the home screen; the next prompt starts the session.
             "session.new" => {
+                self.park();
                 self.leave();
-                self.scroll = 0;
                 self.mode_refresh()
             }
             "session.list" => self.open_sessions(false),
@@ -2635,8 +2765,9 @@ impl App {
             "session.tab.close" => {
                 let Some(id) = current else { return Some(Vec::new()) };
                 let next = self.tabs.close(&id);
+                // Its draft stays with it, for when the tab is opened again.
+                self.park();
                 self.leave();
-                self.parked.remove(&id);
                 self.prune();
                 let mut out = self.show(next);
                 // The last tab closed shows the launch directory's mode.
@@ -2837,7 +2968,7 @@ impl App {
             if r.current {
                 return Vec::new();
             }
-            return vec![Action::Call { method: "session.move", params: json!({ "session": session, "cwd": r.value }), then: Then::Started { replaces: Some(session) } }];
+            return vec![Action::Call { method: "session.move", params: json!({ "session": session, "cwd": r.value }), then: Then::Moved(session) }];
         }
         if has("dialog.move_session.new") {
             self.dialog = Some(Dialog::Input { title: "New worktree".into(), text: Editor::default(), purpose: Purpose::Worktree });
@@ -2897,7 +3028,7 @@ impl App {
                     vec![Action::Call { method: "worktree.create", params: json!({ "cwd": self.cwd, "name": value }), then: Then::WorktreesChanged }]
                 }
                 Purpose::Cd => match self.live() {
-                    Some(session) => vec![Action::Call { method: "session.move", params: json!({ "session": session, "cwd": value }), then: Then::Started { replaces: Some(session) } }],
+                    Some(session) => vec![Action::Call { method: "session.move", params: json!({ "session": session, "cwd": value }), then: Then::Moved(session) }],
                     None => self.need_session(),
                 },
                 Purpose::Export { id, cwd } => vec![Action::Call { method: "session.export", params: json!({ "cwd": cwd, "ledgerSessionId": id, "file": value }), then: Then::Exported }],
@@ -3113,12 +3244,17 @@ impl App {
     /// Sends each session's first queued prompt once there is a connection and the session is idle, starting one for
     /// prompts that have none.
     fn flush(&mut self) -> Vec<Action> {
+        // Something waits to be sent and the server never answered: Enter tries it again.
+        if matches!(self.link, Link::Failed(_)) && !(self.queue.is_empty() && self.parked_queues.is_empty()) {
+            return self.retry_link();
+        }
         let mut out = self.flush_queue();
         let ready: Vec<Option<String>> = self
             .parked_queues
             .iter()
             .map(|q| q.owner.clone())
-            .filter(|o| o.as_ref().and_then(|id| self.store.sessions.get(id)).is_some_and(|s| matches!(s.summary.status, SessionStatus::Idle | SessionStatus::Closed)))
+            // One with no owner waits for a session to start: typed on the home screen, left since.
+            .filter(|o| o.as_ref().map_or(!self.starting, |id| self.store.sessions.get(id).is_some_and(|s| matches!(s.summary.status, SessionStatus::Idle | SessionStatus::Closed))))
             .collect();
         for owner in ready {
             let shown = self.queue_owner.clone();
@@ -3177,33 +3313,21 @@ impl App {
                 Some((SessionStatus::Closed, _)) => {
                     let (text, images) = self.queue_take_all();
                     self.queue_owner = None;
-                    let now = self.editor.text().to_string();
-                    self.editor.set(&if now.is_empty() { text } else { format!("{text}
-{now}") });
-                    self.reattach(images);
-                    self.toast(ToastKind::Info, "The session these prompts were queued for closed: they are back in the prompt".into());
-                    return self.refresh_menu();
+                    self.prompt_of(Some(&owner)).put_back(&text, images);
+                    let here = self.session.as_deref() == Some(owner.as_str()) || !self.tabs.open.contains(&owner);
+                    self.toast(ToastKind::Info, format!("The session these prompts were queued for closed: they are back in {}", if here { "the prompt" } else { "its tab's prompt" }));
+                    return if here { self.refresh_menu() } else { Vec::new() };
                 }
                 _ => return Vec::new(),
             }
         }
-        // A session that closed (its child exited) takes no more prompts: the next one starts a new session.
-        if self.status() == Some(SessionStatus::Closed) {
-            self.leave();
-        }
-        let Some(id) = self.session.clone() else {
-            if self.starting {
-                return Vec::new();
-            }
-            self.starting = true;
-            self.opening = false;
-            return vec![Action::Start { model: self.next_model.clone() }];
-        };
-        if self.status() != Some(SessionStatus::Idle) || self.compacting() {
+        // No session yet: one starts for them, whichever tab is shown.
+        if self.starting {
             return Vec::new();
         }
-        let (text, images) = self.pop_queue(0);
-        vec![Action::Prompt { session: id, text, images }]
+        self.starting = true;
+        self.opening = false;
+        vec![Action::Start { model: self.next_model.clone() }]
     }
 
     /// The queued prompts of the session shown: another tab's show in their own.
@@ -3249,13 +3373,31 @@ impl App {
         (self.queue.drain(..).collect::<Vec<_>>().join("\n"), images)
     }
 
-    /// Puts queued clipboard images back in the prompt as chips, after its text was put back.
-    fn reattach(&mut self, images: Vec<PastedImage>) {
-        for img in images {
-            // The data is base64: 4 characters carry 3 bytes.
-            let bytes = img.data.len() / 4 * 3;
-            self.editor.attach_pasted_image(&img.mime_type, img.data, bytes);
+    /// Keeps a prompt's clipboard images for when its text comes back from the history or the stash.
+    fn keep_images(&mut self, text: &str) {
+        let images = self.editor.inline_images();
+        if images.is_empty() {
+            return;
         }
+        self.kept_images.retain(|(t, _)| t != text);
+        self.kept_images.push_back((text.to_string(), images));
+        if self.kept_images.len() > KEPT_IMAGES {
+            self.kept_images.pop_front();
+        }
+    }
+
+    /// Puts a prompt from the history or the stash in the box, with the images it was typed with. Those of an earlier
+    /// run are gone: their labels go too, and that is said, so no prompt looks as if it carried them.
+    fn restore(&mut self, text: &str) {
+        self.editor.set("");
+        if let Some((_, images)) = self.kept_images.iter().find(|(t, _)| t == text) {
+            return self.editor.put_back(text, images.clone());
+        }
+        let clean = without_image_labels(text);
+        if clean != text {
+            self.toast(ToastKind::Warning, "Its pasted image is no longer here: paste it again".into());
+        }
+        self.editor.put_back(&clean, Vec::new());
     }
 
     /// Attaches an image read from the system clipboard on `prompt.paste`, or falls back to the kill register.
@@ -3267,7 +3409,7 @@ impl App {
             return Vec::new();
         }
         if let Some(img) = img {
-            self.editor.attach_pasted_image(&img.mime_type, img.data, img.bytes);
+            self.editor.attach_pasted_image(&img.mime_type, img.data);
             return self.refresh_menu();
         }
         let r = self.editor.register.clone();
@@ -3503,6 +3645,9 @@ impl App {
         if key.kind == KeyEventKind::Release {
             return Vec::new();
         }
+        if self.loading && matches!(self.link, Link::Failed(_)) && key.code == KeyCode::Char('r') && key.modifiers.is_empty() {
+            return self.retry_link();
+        }
         self.settle();
         if !matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown) {
             self.mouse_skip = None;
@@ -3557,6 +3702,9 @@ impl App {
         }
         if matches!(key.code, KeyCode::Char(_)) && !(ctrl || alt || sup) {
             self.typed_at = Some(now);
+        } else if key.code == KeyCode::Enter {
+            // Sent: what comes next interrupts no sentence.
+            self.typed_at = None;
         }
         if self.composer.is_some() {
             if let Some(out) = self.composer_key(&key) {
@@ -3833,6 +3981,9 @@ impl App {
             Dialog::Worktrees { selected, confirm } => return self.worktrees_key(key, &ids, selected, confirm, page),
             Dialog::Permissions { selected, confirm } => return self.permissions_key(key, &ids, selected, confirm),
             Dialog::Trust { cwd } => {
+                if self.dialog_grace(key, now) {
+                    return Vec::new();
+                }
                 if has("dialog.close") || matches!(key.code, KeyCode::Char('n' | 'N')) {
                     self.dialog = None;
                     return Vec::new();
@@ -3937,8 +4088,7 @@ impl App {
                 } else if has("queued_prompt.undo") {
                     // Back into the prompt box.
                     let (text, images) = self.pop_queue(selected);
-                    self.editor.set(&text);
-                    self.reattach(images);
+                    self.editor.put_back(&text, images);
                     self.dialog = None;
                 } else if has("queued_prompt.delete") {
                     self.pop_queue(selected);
@@ -3952,7 +4102,7 @@ impl App {
                     self.dialog = Some(Dialog::Stash { selected: step(selected, n, prev) });
                 } else if has("dialog.select.submit") {
                     if let Some(e) = self.stash.take(index) {
-                        self.editor.set(&e.text);
+                        self.restore(&e.text);
                     }
                     self.dialog = None;
                 } else if has("stash.delete") {
@@ -4320,14 +4470,21 @@ impl App {
     }
 
     fn start_search(&mut self) {
-        let matches = self.history.search(self.editor.text());
-        if let Some(first) = matches.first() {
-            self.editor.set(first);
-        }
-        self.search = Some(Search { matches, index: 0 });
+        self.search_for(self.editor.text().to_string());
     }
 
-    /// `None` when the key is not the search's: it ends the search and is dropped, as the old TUI does.
+    /// Shows the newest prompt that starts with `query`; none leaves what was typed.
+    fn search_for(&mut self, query: String) {
+        let matches = self.history.search(&query);
+        match matches.first().cloned() {
+            Some(first) => self.restore(&first),
+            None => self.editor.set(&query),
+        }
+        self.search = Some(Search { query, matches, index: 0 });
+    }
+
+    /// Typing narrows the search, and backspace widens it. Any other key ends it on what it found, and `None` passes
+    /// the key on to do what it does.
     fn search_key(&mut self, key: &KeyEvent) -> Option<Vec<Action>> {
         let ids = self.keymap.matches(key, false);
         let s = self.search.as_mut()?;
@@ -4335,12 +4492,27 @@ impl App {
             if !s.matches.is_empty() {
                 s.index = (s.index + 1) % s.matches.len();
                 let text = s.matches[s.index].clone();
-                self.editor.set(&text);
+                self.restore(&text);
             }
             return Some(Vec::new());
         }
-        self.search = None;
-        Some(if ids.contains(&"input.submit") { self.submit() } else { Vec::new() })
+        let mut query = s.query.clone();
+        match key.code {
+            KeyCode::Char(ch) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) => query.push(ch),
+            KeyCode::Backspace if key.modifiers.is_empty() && !query.is_empty() => {
+                query.pop();
+            }
+            KeyCode::Esc => {
+                self.search = None;
+                return Some(Vec::new());
+            }
+            _ => {
+                self.search = None;
+                return None;
+            }
+        }
+        self.search_for(query);
+        Some(Vec::new())
     }
 
     fn menu_key(&mut self, key: &KeyEvent) -> Option<Vec<Action>> {
@@ -4395,13 +4567,12 @@ impl App {
         match e.pick {
             Pick::Local(local) if e.bare => self.run_local(local),
             Pick::Command(_) if e.bare => {
-                let typed = self.editor.text().to_string();
+                // What was being typed stays for after, its pastes and images with it.
+                let typed = std::mem::take(&mut self.editor);
                 self.editor.set(&e.label);
                 let out = self.submit();
-                // What was being typed stays for after.
-                if !typed.is_empty() && self.editor.is_empty() {
-                    self.editor.set(&typed);
-                }
+                let left = std::mem::replace(&mut self.editor, typed);
+                self.editor.append(left);
                 out
             }
             _ => {
@@ -4452,6 +4623,7 @@ impl App {
                 if text.is_empty() {
                     self.toast(ToastKind::Info, "nothing to stash".into());
                 } else {
+                    self.keep_images(&text);
                     self.stash.push(&text);
                     self.editor.reset();
                     self.history.reset();
@@ -4459,11 +4631,17 @@ impl App {
                 }
             }
             Local::StashPop => match self.stash.pop() {
-                Some(e) => self.editor.set(&e.text),
+                Some(e) => self.restore(&e.text),
                 None => self.toast(ToastKind::Info, "no stashed prompts".into()),
             },
-            Local::StashList if self.stash.entries.is_empty() => self.toast(ToastKind::Info, "no stashed prompts".into()),
-            Local::StashList => self.dialog = Some(Dialog::Stash { selected: 0 }),
+            Local::StashList => {
+                self.stash.refresh();
+                if self.stash.entries.is_empty() {
+                    self.toast(ToastKind::Info, "no stashed prompts".into());
+                } else {
+                    self.dialog = Some(Dialog::Stash { selected: 0 });
+                }
+            }
             Local::Queue if self.queue_here().is_empty() => self.toast(ToastKind::Info, "no queued prompts".into()),
             Local::Queue => self.dialog = Some(Dialog::Queue { selected: 0 }),
             Local::Images if self.editor.images().is_empty() => self.toast(ToastKind::Info, "no images attached".into()),
@@ -4484,6 +4662,7 @@ impl App {
             Local::Mcps => self.dialog = Some(Dialog::Info { info: Info::Mcp }),
             Local::Permissions => return self.open_permissions(),
             Local::Debug => self.dialog = Some(Dialog::Info { info: Info::Debug }),
+            Local::Exit => return vec![Action::Quit],
             Local::Run(id) => return self.run_session(id).unwrap_or_default(),
         }
         Vec::new()
@@ -4547,11 +4726,27 @@ impl App {
         };
         if has("dialog.select.submit") || matches!(key.code, KeyCode::Left | KeyCode::Right) {
             let back = key.code == KeyCode::Left;
+            let enter = has("dialog.select.submit");
             if let (Some(row), Some(p)) = (rows.get(selected), self.permissions.clone()) {
                 match row {
                     PermRow::Mode => {
-                        let next = cycle(&p.mode, &["manual", "accept-edits", "auto", "full-access"], back);
+                        // Full access is one more Enter away, and never what an arrow wraps round to.
+                        let modes = ["manual", "accept-edits", "auto", "full-access"];
+                        let at = modes.iter().position(|m| *m == p.mode).unwrap_or(0);
+                        let next = match (back, at) {
+                            (true, at) => modes[at.saturating_sub(1)],
+                            (false, 3) if enter => modes[0],
+                            (false, at) => modes[(at + 1).min(3)],
+                        };
+                        let asked = enter && confirm.as_deref() == Some("full-access");
                         self.dialog = Some(Dialog::Permissions { selected, confirm: None });
+                        if next == p.mode {
+                            return Vec::new();
+                        }
+                        if next == "full-access" && !asked {
+                            self.dialog = Some(Dialog::Permissions { selected, confirm: Some(next.into()) });
+                            return Vec::new();
+                        }
                         return self.set_permission(format!("mode {next}"));
                     }
                     PermRow::OutsideRead => {
@@ -4643,8 +4838,13 @@ impl App {
     }
 
     fn recall(&mut self, direction: isize) {
-        if let Some(text) = self.history.step(direction, self.editor.text()) {
-            self.editor.set(&text);
+        if let Some((text, recalled)) = self.history.step(direction, self.editor.text()) {
+            if recalled {
+                self.restore(&text);
+            } else {
+                self.editor.set(&text);
+            }
+            self.history.shown(self.editor.text());
             if direction < 0 {
                 self.editor.buffer_home(false);
             }
@@ -4745,6 +4945,7 @@ impl App {
             self.armed = None;
             if typed {
                 let text = self.editor.expanded();
+                self.keep_images(text.trim());
                 self.history.append(text.trim());
                 self.editor.reset();
                 self.menu = None;
@@ -4764,6 +4965,7 @@ impl App {
         if text.is_empty() {
             return None;
         }
+        self.keep_images(&text);
         self.history.append(&text);
         self.editor.reset();
         self.menu = None;
@@ -4842,6 +5044,10 @@ impl App {
             }
             return Vec::new();
         };
+        // As Enter does: a session that closed takes no more prompts, and the next one starts a new session.
+        if self.status() == Some(SessionStatus::Closed) {
+            self.leave();
+        }
         if let Some(out) = self.slash_here(&text) {
             return out;
         }
@@ -4850,6 +5056,34 @@ impl App {
     }
 
     /// The project memory file `/memory` opens: existing `AGENTS.md` or `CLAUDE.md`, defaulting to `AGENTS.md`.
+    /// A link in a reply: the web and mail in the browser, a file of the workspace in the editor. Any other is named.
+    fn open_link(&mut self, url: String) -> Vec<Action> {
+        let lower = url.to_ascii_lowercase();
+        if ["https://", "http://", "mailto:"].iter().any(|s| lower.starts_with(s)) {
+            return vec![Action::OpenUrl(url)];
+        }
+        match self.linked_file(&url) {
+            Some(path) => vec![Action::OpenFile(path)],
+            None => {
+                self.toast(ToastKind::Info, format!("Not a file of this workspace: {url}"));
+                Vec::new()
+            }
+        }
+    }
+
+    /// The workspace's file `link` names, whatever line it adds (`src/a.rs:12`, `src/a.rs#L12`).
+    fn linked_file(&self, link: &str) -> Option<std::path::PathBuf> {
+        let link = link.strip_prefix("file://").unwrap_or(link);
+        // `file:///C:/x` has a slash before the drive.
+        let link = link.strip_prefix('/').filter(|l| l.as_bytes().get(1) == Some(&b':')).unwrap_or(link);
+        let link = link.split('#').next().unwrap_or(link).replace("%20", " ");
+        let named = link.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':');
+        let dir = std::path::PathBuf::from(self.work_dir());
+        let root = dir.canonicalize().ok()?;
+        let inside = |l: &str| Some(dir.join(l)).filter(|p| p.canonicalize().is_ok_and(|p| p.is_file() && p.starts_with(&root)));
+        inside(&link).or_else(|| inside(named))
+    }
+
     fn memory_file(&self) -> std::path::PathBuf {
         let dir = std::path::PathBuf::from(self.work_dir());
         for name in ["AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"] {
@@ -4864,6 +5098,10 @@ impl App {
     /// A slash command that runs here and never goes to a session: `/login` opens its popup, and with no session open
     /// none starts for a command. A skill, `/init`, or a filesystem path like `/usr/bin` is a prompt and goes as one.
     fn slash_here(&mut self, text: &str) -> Option<Vec<Action>> {
+        // As OpenCode's prompt takes them.
+        if matches!(text, "/exit" | "/quit" | "exit" | "quit" | ":q") {
+            return Some(vec![Action::Quit]);
+        }
         if !text.starts_with('/') {
             return None;
         }
@@ -5258,7 +5496,8 @@ mod tests {
         app.start_failed("untrusted workspace: /w".into());
         assert_eq!(app.editor.text(), "hi");
         assert!(app.queue.is_empty());
-        assert_eq!(app.notice.as_deref(), Some("untrusted workspace: /w"));
+        assert!(matches!(&app.dialog, Some(Dialog::Trust { cwd }) if cwd == "/w"));
+        assert!(app.toasts.is_empty(), "the question says it, not the server's own words");
     }
 
     #[test]
@@ -5267,7 +5506,7 @@ mod tests {
         typed(&mut app, "first");
         assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Prompt { session: "s1".into(), text: "first".into(), images: Vec::new() }]);
         typed(&mut app, "second");
-        app.failed("Closed".into(), Some(("first".into(), Vec::new())));
+        app.prompt_failed("s1", "Closed".into(), "first", Vec::new());
         assert_eq!(app.editor.text(), "first\nsecond");
     }
 
@@ -5492,6 +5731,269 @@ mod tests {
         assert_eq!(app.editor.text(), "");
         app.activate("s1".into());
         assert_eq!(app.editor.text(), "for s1");
+    }
+
+    #[test]
+    fn a_prompt_given_with_a_session_that_will_not_open_comes_back_to_the_box() {
+        let mut app = App::new("/w".into());
+        app.resume = Some("L1".into());
+        app.queue_first("go on".into());
+        app.connected();
+        app.on_reply(Then::Started { replaces: None }, Err("session L1 is already open".into()));
+        assert_eq!(app.editor.text(), "go on");
+        assert!(app.queue.is_empty());
+    }
+
+    #[test]
+    fn a_prompt_waiting_for_a_new_session_is_never_sent_to_another() {
+        let mut app = idle();
+        app.run_session("session.new");
+        app.link = Link::Connecting;
+        typed(&mut app, "new work");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![]);
+        app.activate("s1".into());
+        let out = app.connected();
+        assert!(out.iter().any(|a| matches!(a, Action::Start { .. })), "a session of its own starts for it: {out:?}");
+        app.on_reply(Then::Moved("s1".into()), Ok(json!({ "id": "s1b" })));
+        assert!(app.queue_here().is_empty(), "a session that moved takes none of it");
+        app.started("s2".into());
+        assert_eq!(status_of(&mut app, "s2", 1, SessionStatus::Idle), vec![Action::Prompt { session: "s2".into(), text: "new work".into(), images: Vec::new() }]);
+    }
+
+    #[test]
+    fn a_session_that_never_ran_gives_its_first_prompt_back() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        typed(&mut app, "hi");
+        press(&mut app, key(KeyCode::Enter));
+        app.started("s1".into());
+        status_of(&mut app, "s1", 1, SessionStatus::Starting);
+        status_of(&mut app, "s1", 2, SessionStatus::Closed);
+        assert_eq!((app.editor.text(), app.session.as_deref()), ("hi", None));
+        assert!(app.queue.is_empty() && app.parked_queues.is_empty());
+    }
+
+    #[test]
+    fn a_closed_background_sessions_queue_goes_to_its_own_tab() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        queue(&mut app, "for s1");
+        app.opened_existing("s2".into());
+        typed(&mut app, "draft s2");
+        status_of(&mut app, "s1", 3, SessionStatus::Closed);
+        assert_eq!(app.editor.text(), "draft s2");
+        app.activate("s1".into());
+        assert_eq!(app.editor.text(), "for s1");
+        app.activate("s2".into());
+        app.prompt_failed("s1", "Closed".into(), "again", Vec::new());
+        assert_eq!(app.editor.text(), "draft s2");
+        app.activate("s1".into());
+        assert_eq!(app.editor.text(), "again\nfor s1");
+    }
+
+    #[test]
+    fn closing_a_tab_leaves_its_draft_with_it() {
+        let mut app = idle();
+        app.opened_existing("s2".into());
+        typed(&mut app, "draft s2");
+        app.activate("s1".into());
+        typed(&mut app, "draft s1");
+        app.run_session("session.tab.close");
+        assert_eq!((app.session.as_deref(), app.editor.text()), (Some("s2"), "draft s2"));
+        app.run_session("session.new");
+        assert_eq!(app.editor.text(), "");
+    }
+
+    #[test]
+    fn a_question_takes_neither_the_prompt_nor_its_paste() {
+        let mut app = idle();
+        app.on_paste(&"line\n".repeat(30));
+        let draft = app.editor.expanded();
+        request(&mut app, 2, "question", "Which name?", &[]);
+        assert!(app.editor.is_empty(), "the answer starts empty");
+        app.grace = None;
+        typed(&mut app, "bob");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), answer("r2", "bob"));
+        assert_eq!(app.editor.expanded(), draft);
+    }
+
+    #[test]
+    fn a_half_typed_answer_waits_in_its_tab() {
+        let mut app = idle();
+        typed(&mut app, "draft");
+        request(&mut app, 2, "question", "Which name?", &[]);
+        app.grace = None;
+        typed(&mut app, "bo");
+        app.opened_existing("s2".into());
+        assert_eq!(app.editor.text(), "");
+        app.activate("s1".into());
+        assert_eq!(app.editor.text(), "bo");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), answer("r2", "bo"));
+        assert_eq!(app.editor.text(), "draft");
+    }
+
+    #[test]
+    fn a_question_answered_elsewhere_gives_the_prompt_back() {
+        let mut app = idle();
+        typed(&mut app, "draft");
+        request(&mut app, 2, "question", "Which name?", &[]);
+        app.on_event(&Event { event: "request.resolved".into(), session: "s1".into(), seq: 3, from: None, data: EventData::RequestResolved { request_id: "r2".into(), answer: "x".into() } });
+        assert_eq!(app.editor.text(), "draft");
+    }
+
+    #[test]
+    fn a_moved_background_session_keeps_its_draft_and_queue() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        queue(&mut app, "later");
+        typed(&mut app, "draft s1");
+        app.opened_existing("s2".into());
+        app.on_reply(Then::Moved("s1".into()), Ok(json!({ "id": "s1b" })));
+        assert_eq!((app.session.as_deref(), app.editor.text()), (Some("s1b"), "draft s1"));
+        assert_eq!(app.queue_here(), ["later"]);
+    }
+
+    #[test]
+    fn a_stashed_or_recalled_prompt_keeps_its_image() {
+        let mut app = idle();
+        typed(&mut app, "look ");
+        app.editor.attach_pasted_image("image/png", "AAAA".into());
+        let images = app.editor.inline_images();
+        press(&mut app, ctrl('s'));
+        assert!(app.editor.is_empty());
+        app.run_local(Local::StashPop);
+        assert_eq!(app.editor.inline_images(), images);
+        press(&mut app, key(KeyCode::Enter));
+        assert!(app.editor.is_empty());
+        press(&mut app, key(KeyCode::Up));
+        assert_eq!(app.editor.inline_images(), images);
+        // One from an earlier run is gone, and its label with it.
+        app.kept_images.clear();
+        app.editor.reset();
+        app.restore("look [Image 1] here");
+        assert_eq!(app.editor.text(), "look here");
+        assert!(app.toasts.iter().any(|t| t.text.contains("no longer here")));
+    }
+
+    #[test]
+    fn an_aside_waits_until_the_prompt_is_sent() {
+        let mut app = idle();
+        let t0 = Instant::now();
+        app.on_key(key(KeyCode::Char('n')), t0, 10);
+        app.on_aside("s1".into(), "why".into(), Ok("because".into()));
+        assert!(app.dialog.is_none(), "it would take the keys being typed");
+        app.on_tick(t0 + TYPING_GRACE * 4);
+        assert!(app.dialog.is_none(), "the prompt still has text");
+        app.editor.reset();
+        assert!(app.animating());
+        app.on_tick(t0 + TYPING_GRACE * 4);
+        assert!(matches!(app.dialog, Some(Dialog::Aside { .. })));
+    }
+
+    #[test]
+    fn exit_words_leave_the_client() {
+        for word in ["/exit", "/quit", "exit", "quit", ":q"] {
+            for mut app in [App::new("/w".into()), idle()] {
+                app.editor.insert_str(word);
+                assert_eq!(app.submit(), vec![Action::Quit], "{word}");
+            }
+        }
+    }
+
+    #[test]
+    fn full_access_takes_a_second_enter_and_no_arrow_wraps_to_it() {
+        let mut app = idle();
+        let at = |app: &mut App, mode: &str| {
+            app.permissions = Some(PermissionsState { mode: mode.into(), ..Default::default() });
+            app.dialog = Some(Dialog::Permissions { selected: 0, confirm: None });
+        };
+        at(&mut app, "manual");
+        assert_eq!(press(&mut app, key(KeyCode::Left)), vec![]);
+        at(&mut app, "auto");
+        assert_eq!(press(&mut app, key(KeyCode::Right)), vec![]);
+        assert_eq!(press(&mut app, key(KeyCode::Right)), vec![], "an arrow only asks");
+        let out = press(&mut app, key(KeyCode::Enter));
+        assert!(format!("{out:?}").contains("full-access"), "{out:?}");
+        at(&mut app, "full-access");
+        let out = press(&mut app, key(KeyCode::Enter));
+        assert!(format!("{out:?}").contains("manual"), "{out:?}");
+    }
+
+    #[test]
+    fn a_letter_typed_as_the_trust_question_opens_does_not_answer_it() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        let t0 = Instant::now();
+        app.on_key(key(KeyCode::Char('m')), t0, 10);
+        app.start_failed("untrusted workspace: /w".into());
+        assert_eq!(app.on_key(key(KeyCode::Char('y')), t0, 10), vec![]);
+        assert_eq!(app.editor.text(), "my");
+        assert_eq!(app.on_key(key(KeyCode::Char('y')), t0 + TYPING_GRACE * 2, 10).len(), 1);
+    }
+
+    #[test]
+    fn an_old_session_in_an_untrusted_folder_asks_and_then_opens() {
+        let mut app = App::new("/w".into());
+        app.connected();
+        app.open_session("L1", Some("/other".into()));
+        app.on_reply(Then::Started { replaces: None }, Err("untrusted workspace: /other".into()));
+        assert!(matches!(&app.dialog, Some(Dialog::Trust { cwd }) if cwd == "/other"));
+        let out = app.on_reply(Then::Trusted, Ok(json!({})));
+        assert!(matches!(&out[..], [Action::Call { method: "session.start", .. }]), "{out:?}");
+    }
+
+    #[test]
+    fn context_opened_during_a_turn_is_asked_when_it_ends() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        app.open_context();
+        let out = status(&mut app, 3, SessionStatus::Idle);
+        assert!(matches!(&out[..], [Action::Prompt { text, .. }] if text == "/context"), "{out:?}");
+    }
+
+    #[test]
+    fn a_link_to_a_workspace_file_opens_it_and_any_other_is_named() {
+        let dir = std::env::temp_dir().join(format!("lykos-link-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.rs"), "").unwrap();
+        let mut app = App::new(dir.to_string_lossy().into_owned());
+        for link in ["src/a.rs", "src/a.rs:12", "src/a.rs#L12", "src/a.rs:12:3"] {
+            assert!(matches!(&app.open_link(link.into())[..], [Action::OpenFile(p)] if p.ends_with("a.rs")), "{link}");
+        }
+        assert_eq!(app.open_link("../outside.txt".into()), vec![]);
+        assert!(app.toasts.last().unwrap().text.contains("../outside.txt"));
+        assert_eq!(app.open_link("https://x.y".into()), vec![Action::OpenUrl("https://x.y".into())]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_server_that_did_not_start_is_tried_again_on_a_key() {
+        let mut app = App::new("/w".into());
+        app.loading = true;
+        app.link = Link::Failed("no".into());
+        assert_eq!(press(&mut app, key(KeyCode::Char('r'))), vec![Action::Retry]);
+        app.loading = false;
+        app.link = Link::Failed("no".into());
+        typed(&mut app, "hi");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Retry]);
+        assert!(matches!(&app.connected()[0], Action::Start { .. }), "the prompt starts its session then");
+    }
+
+    #[test]
+    fn typing_narrows_a_history_search() {
+        let mut app = idle();
+        app.history.append("deploy now");
+        app.history.append("parser fix");
+        app.history.append("deploy later");
+        press(&mut app, ctrl('r'));
+        assert_eq!(app.editor.text(), "deploy later");
+        typed(&mut app, "pa");
+        assert_eq!(app.editor.text(), "parser fix");
+        press(&mut app, key(KeyCode::Backspace));
+        press(&mut app, key(KeyCode::Backspace));
+        assert_eq!(app.editor.text(), "deploy later");
+        press(&mut app, key(KeyCode::Esc));
+        assert!(app.search.is_none());
     }
 
     #[test]

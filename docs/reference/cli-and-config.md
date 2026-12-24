@@ -71,8 +71,8 @@ The `lykos` executable provides the following commands:
 | `verify <session>` | Record whether a session worked, by exactly one of `--cmd "<command>"` (run here; its exit code decides), `--yes` or `--no` |
 | `extensions [list\|install]` | `list` shows every extension declared in `extensions:` and `lykos_extensions:`, which list it came from, its version, whether it is installed on this host, and whether it is a default extension shipped inside Lykos. `install` installs every declared-but-missing one at its exact version into the Engine host directory; defaults are never installed, and a second run does nothing |
 | `rewind` | Git checkpoint inspection and rollback; each checkpoint is listed with its hash and the session and turn it belongs to. `lykos rewind <hash>` restores by any unambiguous hash prefix of at least 4 characters; `lykos rewind <n>` by index (0 is the newest), which shifts as checkpoints are written. An unknown or ambiguous hash restores nothing. Inside an interactive session, `/rewind` (and Esc Esc) rewinds code, conversation or both to before an earlier prompt, including one from before a `lykos resume`, which rebuilds the session from its transcript, or summarizes the conversation from it (`sessions-and-archive.md` §2.2.1; T263, T264, T265) |
-| `seal [subcommand]` | Sealed TDD operations: `key init` (generate Ed25519 keypair, commit public key at `.lykos/seals/keys/<key_id>.pub`, save private key to `~/.lykos/seal-keys/<key_id>.pem`), `create [<commit>] [--branch <name>]` (verify all sealed tests fail with assertion failures in clean worktree using detected reporter adapter (`node:test`, `vitest`, `cargo`, or the weaker exit-code fallback), prune merged seal files whose seal commit is reachable from base and supersede active seals in history whose tests changed, commit `.lykos/seals/<branch>.json`, record ledger event), `status [--branch <name>] [--json]` (verify active seals against committed public keys and check for staleness/tampering), `verify [--branch <name>] [--commit <sha>] [--working-tree]` (verify active seals via git and signature checks, exit non-zero on tampering, and record verified/tampered ledger event; the base branch is the local one or `origin`'s copy, and a seal whose base has no history here fails verification; `--working-tree` (T232) also compares the explicit sealed paths in the working tree and the index against the seal commit, which the commit comparison alone cannot see), and `hook install` (install or update a Git `pre-push` hook running `lykos seal verify` for every pushed ref without overwriting custom hooks) |
-| `cost` | Rollup and analysis of session costs (`--since`, `--compare`, `--by`) |
+| `seal [subcommand]` | Sealed TDD operations: `key init` (generate Ed25519 keypair, commit public key at `.lykos/seals/keys/<key_id>.pub`, save private key to `~/.lykos/seal-keys/<key_id>.pem`, or under `LYKOS_HOME_DIR` when it is set), `create [<commit>] [--branch <name>]` (verify all sealed tests fail with assertion failures in clean worktree using detected reporter adapter (`node:test`, `vitest`, `cargo`, or the weaker exit-code fallback), prune merged seal files whose seal commit is reachable from base and supersede active seals in history whose tests changed, commit `.lykos/seals/<branch>.json`, record ledger event), `status [--branch <name>] [--json]` (verify active seals against committed public keys and check for staleness/tampering), `verify [--branch <name>] [--commit <sha>] [--working-tree]` (verify active seals via git and signature checks, exit non-zero on tampering, and record verified/tampered ledger event; a branch rewritten without the seal the ledger holds for it fails; the base branch is the local one or `origin`'s copy, and a seal whose base has no history here fails verification; `--working-tree` (T232) also compares the explicit sealed paths in the working tree and the index against the seal commit, which the commit comparison alone cannot see), and `hook install` (install or update a Git `pre-push` hook running `lykos seal verify` for every pushed ref without overwriting custom hooks) |
+| `cost` | Rollup and analysis of session costs (`--since`, `--compare`, `--by`), summed from the recorded calls. A call on a model with no verified price has no figure: a sum with only such calls reads `$?`, one that mixes them reads its known part and `+?` |
 | `tools` | Tool registry, measured schema cost and measured dispatch counts (`--since`). Reports only — it demotes nothing, and a window with no data reads `unmeasured` rather than `0` |
 | `hud` | Render one-shot HUD statusline or diagnostics (`hud --statusline`) |
 | `watch` | Terminal full-screen monitoring surface |
@@ -82,7 +82,7 @@ The `lykos` executable provides the following commands:
 | `export claude [--global]` | Export exposed specialists as Claude Code agents: writes a marked Haiku shim per specialist whose effective role is subagent or all (an absent role means all; project beating user beating shipped; only primary is hidden) to `<agents>/lykos-<name>.md`, delegating to MCP tool `mcp__lykos__lykos_<name>` and returning the tool's result unchanged. Specialist names are sanitized to MCP tool names (`specialistToolName`); when multiple specialists sanitize to the same tool name, exact raw name matching the sanitized suffix wins first, otherwise alphabetical precedence (`localeCompare`), keeping collision losers silent. Specialists colliding with reserved async tools (`lykos_start`, `lykos_status`, `lykos_steer`, `lykos_stop`) are omitted with a warning to stderr matching `lykos mcp`. Project scope writes to `<cwd>/.claude/agents/` and adds `mcpServers.lykos` to `<cwd>/.mcp.json` (preserving other entries, creating if missing, refusing unparseable JSON without overwriting). `--global` writes to `~/.claude/agents/`, never touches `~/.claude.json` or project files, and prints the user-scope `claude mcp add` command. An unmarked `lykos-*.md` file is never overwritten (refused, named on stderr, exit 1 while writing remaining files) and never deleted. Re-running regenerates marked files from current specialists and prunes stale marked shims whose specialist is no longer exposed (including now-ineligible reserved tools) |
 | `config codemode` | Each `engine.codemode` value and the layer that set it (P24 T310) |
 | `config roles [--json]` | Each role in `models.roles`, the model it runs on, and the layer that set it (`defaults`, `global (<path>)`, `project (<path>)`, `env`, `flags`) (T239) |
-| `budget [show\|set]` | Show current caps or set cap values in `.lykos/config.yaml` |
+| `budget [show\|set]` | Show current caps or set cap values in `.lykos/config.yaml`. The day cap counts what ended sessions spent today and what running ones have spent so far, known prices only. At a cap, `on_exceed: stop` refuses new runs and `warn` says so and goes on; `max_concurrent_delegates` always refuses |
 | `stats [--since 7d]` | Code Mode script calls and failures per model |
 | `memory [list\|add\|forget]` | Manage project mistake memory entries |
 | `prompt --show` | Display the assembled system prompt head block and tool schemas (flags: `--specialist`, `--output-style`, `--context`, `--tools`, `--subagents`, `--json`); also prints the specialist stream message in its own labelled section (ADR-0044) |
@@ -161,6 +161,10 @@ In interactive sessions, the `/permissions` slash command (and `/mode`) manages 
 
 ## 3. Configuration Keys (`config.yaml`)
 
+A key Lykos does not know, a value of the wrong type or an unknown choice stops the start, with the key and the file
+named: a misspelt cap or containment key would otherwise be no cap and no containment. A key with nothing after it is
+the same as the key left out. Keys an older Lykos had still load and do nothing.
+
 ```yaml
 version: "0.1.0"
 
@@ -204,6 +208,8 @@ providers:
         # `auto` sends no effort, so the endpoint decides; `none` asks for no reasoning.
         # Left out (with no `reasoning:`), the model offers all seven; `reasoning: false` offers none.
         efforts: [auto, none, low, medium, high]
+        # contextWindow: 200000   # what the model reads at most, when the endpoint's own figure is known
+        # maxTokens: 32000        # what one reply may use, reasoning included (32,000 when left out)
 
 # Models and routing defaults
 models:
@@ -221,14 +227,14 @@ models:
     quick-alt: "opencode/glm-5.3-flash-free"
     review-both: "omniroute/deepseek/deepseek-flash-high"
     review-both-alt: "omniroute/antigravity/claude-opus-4-6-thinking"
-  fallback: []
+  fallback: { chain: [], max_switches: 1 }
 
 # Spending limits
 budget:
   per_run_usd: 0.50
   per_day_usd: 5.00
   max_concurrent_delegates: 3
-  on_exceed: "stop"           # "stop" | "warn" | "downgrade"
+  on_exceed: "stop"           # "stop" refuses new runs | "warn" says so and goes on
 
 # Telemetry destinations
 telemetry:
@@ -568,7 +574,15 @@ containment:
   # config's image); a file that sets it fails to load.
   # Also: `.git`, `.lykos` and `.pi` are read-only inside the container in every mode.
 
-# Interception hooks
+# Interception hooks: a policy as a command. A list, empty by default. One entry:
+#   - event: pre_tool           # session_start | turn_start | pre_tool | post_tool | session_end
+#     tools: [write, edit]      # pre_tool and post_tool only; left out: every tool
+#     command: test "$LYKOS_HOOK_PATH" != "package-lock.json"
+#     timeout_seconds: 30       # the default
+#     blocking: true            # the default; false: a non-zero exit is told to the model and denies nothing
+# A non-zero exit denies the call on pre_tool and is a note to the model on the others, with what the command
+# printed. The command reads LYKOS_HOOK_EVENT, LYKOS_HOOK_TOOL and LYKOS_HOOK_PATH (the path the call names, if any)
+# from its environment. Esc stops a hook that is running, and the call it was asked about.
 hooks: []
 
 # Mistake memory policy
@@ -652,26 +666,14 @@ ui:
   theme: "sky"                # "sky" | "mono" | "rose-pine" | "nord" | ...
   color: "auto"               # "auto" | "always" | "never"
   glyphs: "unicode"           # "unicode" | "ascii"
-  show_avoided: false
-  statusline_refresh_hint: 2
   hud:
-    enabled: true
     format: "{status} {tokens} | {context} | {cost}"
-    delegate_line: true
-    max_lines: 2
-    show_avoided: false
   statusline:
-    enabled: true
     format: "{model} {context} | {cost} | {rate_limits}"
     delegate_line: true
-    refresh_hint: 2
   watch:
     panels: ["now", "cost", "tokens", "context", "health", "session"]
     refresh_hz: 4
-  footer: true
-  completion_position: "above"
-  tool_result_preview: false
-  tool_wait_limit_seconds: 300
 
 # The engine server (P5 #35, engine-server.md §4): how long `lykos serve` stays up
 # with no client connected and no session starting, running or waiting. It waits at
@@ -853,7 +855,8 @@ In delegated and standalone sessions, `SealAllowanceGate` allows test execution 
 ## 4. Environment Variables
 
 ### 4.1 Config Layer Overrides (`envLayer`)
-These environment variables participate in the standard config precedence hierarchy:
+These environment variables participate in the standard config precedence hierarchy. A number that is not one, or a
+switch that is not `1`, `0`, `true`, `false`, `yes`, `no`, `on` or `off`, stops the start with the variable named:
 - `LYKOS_MODEL_DEFAULT`: Sets `models.default`.
 - `LYKOS_BUDGET_PER_RUN_USD`: Sets `budget.per_run_usd`.
 - `LYKOS_BUDGET_PER_DAY_USD`: Sets `budget.per_day_usd`.
@@ -876,6 +879,10 @@ These environment variables participate in the standard config precedence hierar
 - `LYKOS_TUI_SKIP_DOWNLOAD`: If `1`, `npm install` fetches no `lykos-tui`.
 - `LYKOS_ENGINE_CHILD`, `LYKOS_RECORD_EVENTS`: Tests only (engine-server.md §5).
 - `LYKOS_HOME_DIR`: Everything Lykos keeps for the user (default `~/.lykos`): settings, engine packages, agent definitions, the project registry and its trust, credentials, memory, seal keys, worktrees, the engine server's `run` and lykos-tui's `tui`. The CLI sets `LYKOS_CODING_AGENT_DIR` to this directory for the engine.
+- `LYKOS_BASH_TIMEOUT`: The limit, in seconds, of a `bash` call that names none (default 300). `0` means no limit.
+- `LYKOS_TOOL_RESULT_MAX_BYTES`: How much of one tool result the model is sent (default 32768). The archive keeps it whole.
+- `LYKOS_ASCII`: If `1`, the line session, `hud`, `watch` and `theme` draw with ASCII characters only.
+- `LYKOS_CREDENTIALS_DB`: The credential store's file (default `credentials.db` under `~/.lykos`).
 - `LYKOS_DEBUG`: If set (and not `0`), an error no command handled prints its whole message and stack trace after `lykos:`. Without it, only the message's first line is printed.
 - `DEEPSEEK_API_KEY`: API credential for DeepSeek provider.
 - `ANTHROPIC_API_KEY`: API credential for Anthropic provider.

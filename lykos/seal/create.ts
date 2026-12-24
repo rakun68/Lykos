@@ -7,7 +7,7 @@ import { defaultLedgerPath, recordSealEvent } from "../ledger/use.js";
 import { localExecutor, type ProjectExecutor } from "../tools/executor.js";
 import { parseYaml } from "../config/yaml-file.js";
 import { activeSeals, findSealCommit } from "./active.js";
-import { canonicalJson, listPrivateKeys, signPayload } from "./crypto.js";
+import { canonicalJson, getSealKeysDir, listPrivateKeys, signPayload } from "./crypto.js";
 import {
   commitSealFile,
   commitSingleFile,
@@ -209,7 +209,7 @@ export async function sealCreate(opts: SealCreateOptions): Promise<SealCreateRes
   if (privKeys.length === 0) {
     return {
       ok: false,
-      errors: ['lykos seal create: no private key found in ~/.lykos/seal-keys/. Run "lykos seal key init" first.'],
+      errors: [`lykos seal create: no private key found in ${getSealKeysDir(opts.homeDir)}. Run "lykos seal key init" first.`],
     };
   }
 

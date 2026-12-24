@@ -28,7 +28,6 @@ import { resolveProject } from "../session/identity.js";
 import { admit, finish } from "../delegate/ownership.js";
 import {
   guardToolCall,
-  taskExceedsRunCap,
   type BudgetVerdict,
 } from "../ledger/budget.js";
 import { resolvePathRulesAndContext, type ApprovalGate } from "../gate/approval.js";
@@ -43,6 +42,8 @@ import type { ContainmentLevel, ContainmentRecord } from "../containment/contain
 import { resolveChildContainment, type ChildContainment } from "../containment/request.js";
 import type { ContainerRuntimeDriver } from "../containment/runtime.js";
 import type { Provider } from "../session/model-runtime.js";
+import type { LiveSpend } from "../session/spend.js";
+import { stderrWrite } from "../io-mode.js";
 import type { WorkTree } from "../session/session.js";
 
 /**
@@ -145,6 +146,8 @@ export interface SpawnContext {
   env?: NodeJS.ProcessEnv;
   /** LIVE-6: notified whenever a spawned child completes a model call so the parent's live session cost includes subagent spend. */
   onChildCall?: (call: { costUsd: number | null }) => void;
+  /** What the parent has spent and the ledger does not hold yet, set once its usage is counted. */
+  liveSpend?: () => LiveSpend;
 }
 
 /**
@@ -237,6 +240,8 @@ export interface ChildRunRequest {
   containment?: ContainmentLevel;
   /** LIVE-6: notified whenever the child starts a tool call, so the `agent` tool can emit progress updates. */
   onToolStart?: (toolName: string) => void;
+  /** The turn's: Esc stops the child too. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -345,16 +350,10 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
     try {
       ({ taskId, projectId } = ensureParentSessionForSpawn(ledger, ctx));
 
-      if (taskExceedsRunCap(ledger, ctx.parentSessionId, ctx.config.budget.per_run_usd)) {
-        return {
-          status: "blocked",
-          message:
-            `lykos: blocked — task tree already exceeds the ` +
-            `$${ctx.config.budget.per_run_usd.toFixed(4)} per-run cap (T39.4)`,
-          details: { blocked: true, capKind: "run" },
-        };
-      }
-
+      // T39.4: the budget applies to the tree. The ledger holds finished sessions; the live parent adds its own calls,
+      // and its count of its children's calls holds those of a child still running.
+      const live = ctx.liveSpend?.();
+      const recordedUsd = ledger.taskCallTotals(ctx.parentSessionId).costUsd ?? 0;
       const preflight: BudgetVerdict = guardToolCall({
         toolName: "spawn",
         args: { prompt: req.prompt, model: app.model ?? ctx.modelSpec },
@@ -362,8 +361,10 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
         budget: ctx.config.budget,
         defaultModel: ctx.modelSpec,
         trippedSessions: new Set(),
-        taskSpentUsd: ledger.taskCallTotals(ctx.parentSessionId).costUsd ?? 0,
+        taskSpentUsd: Math.max(recordedUsd + (live?.ownUsd ?? 0), live?.runUsd ?? 0),
+        ...(live !== undefined ? { unrecordedSpentUsd: live.todayUsd, liveSessionId: ctx.parentSessionId } : {}),
       });
+      if (!preflight.tripped && preflight.warning !== undefined) stderrWrite(`lykos: warning: ${preflight.warning}\n`);
       if (preflight.tripped) {
         return {
           status: "blocked",
@@ -467,6 +468,7 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
       workspace: ctx.workspace,
       ...(ctx.workTree !== undefined ? { workTree: ctx.workTree } : {}),
       prompt: req.prompt,
+      ...(req.signal !== undefined ? { signal: req.signal } : {}),
       label: `${req.description} — ${role}`,
       ledgerPath: ctx.ledgerPath,
       autoApprove: ctx.autoApprove,
@@ -509,7 +511,7 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
       return { status: "blocked", message: `lykos: blocked — ${result.reason}`, details: { blocked: true } };
     }
     if (result.status === "error") {
-      finalOwnerState = "error";
+      finalOwnerState = req.signal?.aborted === true ? "stopped" : "error";
       return {
         status: "error",
         message: `lykos: subagent error — ${result.message}`,
@@ -585,7 +587,7 @@ export function buildAgentTool(ctx: SpawnContext): ToolDefinition {
         }),
       ),
     }),
-    async execute(_toolCallId, params, _signal, onUpdate, _ctx) {
+    async execute(_toolCallId, params, signal, onUpdate, _ctx) {
       const text = (s: string) => [{ type: "text" as const, text: s }];
       let toolCount = 0;
 
@@ -593,6 +595,7 @@ export function buildAgentTool(ctx: SpawnContext): ToolDefinition {
         prompt: params.prompt,
         description: params.description,
         role: params.subagent_type ?? "explore",
+        ...(signal !== undefined ? { signal } : {}),
         ...(params.model !== undefined ? { model: params.model } : {}),
         ...(params.containment !== undefined ? { containment: params.containment } : {}),
         onToolStart: () => {

@@ -55,6 +55,7 @@ import {
   DEFAULT_REMINDER_INTERVAL,
   type TaskListState,
 } from "../tools.js";
+import { CONTINUE_TYPE, judgeReply, newSilentStopState, type EndedReply } from "./silent-stop.js";
 import {
   newStagnationState,
   observeToolCall,
@@ -97,6 +98,8 @@ export interface HarnessObservation {
   hookDenials: number;
   /** T105: notes hooks appended to what the model reads. */
   hookNotes: number;
+  /** Why the last turn ended with no answer: asking the model to go on did not help, or the stagnation brake stopped it. Cleared by the next prompt. */
+  unanswered?: string | undefined;
 }
 
 export function newHarnessObservation(): HarnessObservation {
@@ -284,6 +287,29 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
         });
       }
 
+      // A reply cut at the output limit, or an empty one, is asked to go on instead of ending the turn in silence.
+      const silent = newSilentStopState();
+      engine.on("agent_start", () => {
+        Object.assign(silent, newSilentStopState());
+        obs.unanswered = undefined;
+      });
+      engine.on("turn_end", (event, ctx) => {
+        for (const r of event.toolResults) silent.lastTool = resolveActualToolName(r.toolName, undefined) ?? r.toolName;
+        const verdict = judgeReply(silent, event.message as EndedReply, obs.contextWindow);
+        if (verdict === undefined || event.outcome !== "completed") return undefined;
+        const drop = verdict.drop ? [{ type: "context_edit" as const, targetId: event.messageEntryId, replacement: null }] : [];
+        // What the person queued meanwhile is the better way to go on.
+        if (event.context.pendingMessages.length > 0 || ctx.signal?.aborted === true) return { entries: drop };
+        if (verdict.action === "give-up") {
+          obs.unanswered = verdict.error;
+          return { entries: drop };
+        }
+        return {
+          entries: [...drop, { type: "custom_message" as const, customType: CONTINUE_TYPE, content: verdict.ask, display: true, details: { notice: verdict.notice } }],
+          continue: true,
+        };
+      });
+
       // T150: the T109 continuation threshold watch that lived here is now the
       // `lykos-continuation` default extension (`extensions/defaults/`).
 
@@ -390,10 +416,11 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
       if (opts.hooks !== undefined) {
         const { registry, cwd } = opts.hooks;
         if (registry.has("pre_tool")) {
-          engine.on("tool_call", async (event) => {
+          engine.on("tool_call", async (event, ctx) => {
             const e = event as { toolName?: string; input?: Record<string, unknown> };
             const result = await registry.run("pre_tool", {
               cwd,
+              ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
               ...(e.toolName !== undefined ? { toolName: e.toolName } : {}),
               ...(e.input !== undefined ? { input: e.input } : {}),
             });
@@ -410,7 +437,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
         }
       }
 
-      engine.on("tool_result", async (event) => {
+      engine.on("tool_result", async (event, ctx) => {
         // Engine's ToolResultEvent is a discriminated union over tool names;
         // ToolResultDiet reads only `toolName`, `input` and `content`, which
         // every member carries. The cast is to the structural subset this
@@ -431,6 +458,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
           const e = event as { toolName?: string; input?: Record<string, unknown>; isError?: boolean };
           const run = await opts.hooks.registry.run("post_tool", {
             cwd: opts.hooks.cwd,
+            ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
             ...(e.toolName !== undefined ? { toolName: e.toolName } : {}),
             ...(e.input !== undefined ? { input: e.input } : {}),
             ...(e.isError !== undefined ? { isError: e.isError } : {}),
@@ -511,6 +539,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
               opts.postEdit.state,
               opts.postEdit.run,
               opts.postEdit.events ?? events,
+              ctx.signal,
             );
             if (checked !== undefined) note = note === undefined ? checked : `${note}\n${checked}`;
           }
@@ -535,6 +564,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
             if (note === undefined) note = verdict.note;
             if (verdict.action === "stop") {
               obs.stagnationStopped = true;
+              obs.unanswered = verdict.note.replace(/^\[lykos-stagnation\] /, "");
               opts.onHardStop?.(verdict.note);
             }
           }

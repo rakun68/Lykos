@@ -54,6 +54,35 @@ describe("the workspace's changes for the diff viewer", () => {
     assert.deepEqual(branch.files.map((f) => [f.file, f.additions, f.deletions]), [["a.txt", 2, 1], ["gone.txt", 0, 1], ["new.txt", 2, 0]]);
   });
 
+  it("names every file as it is on disk, and says why one has no patch", () => {
+    const dir = repo();
+    writeFileSync(join(dir, "café.txt"), "a\n");
+    writeFileSync(join(dir, "with space.txt"), "a\n");
+    writeFileSync(join(dir, "blob.bin"), "a\0b");
+    writeFileSync(join(dir, "run.sh"), "x\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "names");
+    git(dir, "checkout", "-q", "-b", "feature");
+    writeFileSync(join(dir, "café.txt"), "b\n");
+    writeFileSync(join(dir, "with space.txt"), "b\n");
+    writeFileSync(join(dir, "blob.bin"), "a\0c");
+    writeFileSync(join(dir, "empty b .gitkeep"), "");
+    git(dir, "add", "-A");
+    git(dir, "update-index", "--chmod=+x", "run.sh");
+    git(dir, "commit", "-q", "-m", "changes");
+    const files = workspaceDiff(dir, "committed").files;
+    const notes = Object.fromEntries(files.map((f) => [f.file, f.note]));
+    assert.deepEqual(notes, {
+      "blob.bin": "Binary file",
+      "café.txt": undefined,
+      "empty b .gitkeep": "Empty file",
+      "run.sh": "Mode changed from 100644 to 100755",
+      "with space.txt": undefined,
+    });
+    writeFileSync(join(dir, "untracked.txt"), "");
+    assert.deepEqual(workspaceDiff(dir, "working").files.find((f) => f.file === "untracked.txt")?.note, "Empty file");
+  });
+
   it("shows only untracked files before the first commit, and says when there is no base", () => {
     const dir = mkdtempSync(join(tmpdir(), "lykos-diff-"));
     dirs.push(dir);

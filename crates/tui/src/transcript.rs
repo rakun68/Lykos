@@ -384,7 +384,11 @@ fn activity_label(ctx: &Ctx, ids: &[usize]) -> (String, bool) {
             _ => {}
         }
     }
-    let label = counts.iter().filter(|(_, n)| *n > 0).map(|(name, n)| format!("{n} {name}{}", if *n == 1 { "" } else { "s" })).collect::<Vec<_>>().join(", ");
+    let failed = ids.iter().filter(|&&i| matches!(&ctx.items[i], Item::Tool { state: ToolState::Error, .. })).count();
+    let mut label = counts.iter().filter(|(_, n)| *n > 0).map(|(name, n)| format!("{n} {name}{}", if *n == 1 { "" } else { "s" })).collect::<Vec<_>>().join(", ");
+    if failed > 0 {
+        label.push_str(&format!(", {failed} failed"));
+    }
     let busy = ids.iter().copied().find(|&i| ctx.active(i));
     if !label.is_empty() || busy.is_none() {
         return (label, busy.is_some());
@@ -1203,6 +1207,8 @@ struct StreamCache {
     width: usize,
     settled_bytes: usize,
     settled_rows: Vec<Row>,
+    /// The code block the settled text ends in the middle of.
+    fence: Option<markdown::OpenFence>,
     last_len: usize,
     last_done: bool,
     /// Whether the text ended in a blank line: trailing newlines change no row, but they settle a table's hold.
@@ -1321,8 +1327,9 @@ pub fn layout(cache: &RefCell<Cache>, session: &Session, look: Look, width: usiz
                     cache.stream = StreamCache { item: i, width, ..StreamCache::default() };
                 }
                 let tail = &trimmed[cache.stream.settled_bytes..];
-                let rendered = markdown::render_streaming(tail, width.saturating_sub(3));
+                let rendered = markdown::render_streaming(tail, width.saturating_sub(3), cache.stream.fence.take());
                 let table_hold = rendered.hold.filter(|_| !blank).map(|h| h + cache.stream.settled_rows.len());
+                cache.stream.fence = rendered.fence;
                 if rendered.settled_bytes > 0 {
                     cache.stream.settled_bytes += rendered.settled_bytes;
                     cache.stream.settled_rows.extend(rendered.settled.into_iter().map(|s| Row::rich(3, s)));

@@ -61,7 +61,9 @@ enum Msg {
     ConnectFailed(String),
     Started(String),
     /// A request failed; for a prompt, its text, to put back.
-    Failed(String, Option<(String, Vec<editor::PastedImage>)>),
+    Failed(String),
+    /// A prompt of this session that did not go through: its text and images come back to it.
+    PromptFailed { session: String, message: String, text: String, images: Vec<editor::PastedImage> },
     /// The session under way could not start.
     StartFailed(String),
     /// An answer did not reach its session: the session, the request's id, and why.
@@ -492,8 +494,12 @@ fn handle(app: &mut App, msg: Msg, height: usize) -> (bool, Vec<Action>) {
             (true, Vec::new())
         }
         Msg::Started(id) => (true, app.started(id)),
-        Msg::Failed(m, prompt) => {
-            app.failed(m, prompt);
+        Msg::Failed(m) => {
+            app.failed(m);
+            (true, Vec::new())
+        }
+        Msg::PromptFailed { session, message, text, images } => {
+            app.prompt_failed(&session, message, &text, images);
             (true, Vec::new())
         }
         Msg::StartFailed(m) => {
@@ -620,7 +626,6 @@ fn state_dir() -> Option<PathBuf> {
     lykos_client::address::user_dir("LYKOS_TUI_DIR", "tui")
 }
 
-/// OSC 52: the terminal puts the text on the system clipboard, over SSH too.
 /// A link in the system's browser: the web and mail only, handed over as one argument (no shell reads it).
 fn open_url(url: &str) {
     let lower = url.to_ascii_lowercase();
@@ -643,6 +648,7 @@ fn open_url(url: &str) {
     let _ = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
 }
 
+/// OSC 52: the terminal puts the text on the system clipboard, over SSH too.
 fn copy(term: &mut Terminal<io::Stdout>, text: &str) {
     // Windows' own console drops OSC 52, so a local TUI sets the clipboard itself; over SSH only the terminal can.
     #[cfg(windows)]
@@ -706,7 +712,7 @@ const MAX_FILES: usize = 200_000;
 
 fn list_files(cwd: &str) -> Vec<String> {
     let git = std::process::Command::new("git")
-        .args(["ls-files", "-co", "--exclude-standard"])
+        .args(["ls-files", "-coz", "--exclude-standard"])
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -714,9 +720,9 @@ fn list_files(cwd: &str) -> Vec<String> {
         .spawn();
     if let Ok(mut child) = git {
         let mut files = Vec::new();
-        let lines = child.stdout.take().map(io::BufReader::new).into_iter().flat_map(|r| io::BufRead::split(r, b'\n'));
+        let lines = child.stdout.take().map(io::BufReader::new).into_iter().flat_map(|r| io::BufRead::split(r, 0));
         for line in lines.map_while(Result::ok).take(MAX_FILES) {
-            files.push(String::from_utf8_lossy(&line).trim_end_matches('\r').to_string());
+            files.push(String::from_utf8_lossy(&line).into_owned());
         }
         // Past the cap the pipe is closed and git ends by itself.
         if child.wait().is_ok_and(|s| s.success()) || files.len() == MAX_FILES {
@@ -817,7 +823,7 @@ fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>, cancel: Arc
             let msg = match &action {
                 Action::CancelCompaction { session } => Msg::CancelFailed(session.clone(), e.to_string()),
                 Action::Answer { session, request_id, .. } => Msg::AnswerFailed(session.clone(), request_id.clone(), e.to_string()),
-                _ => Msg::Failed(e.to_string(), None),
+                _ => Msg::Failed(e.to_string()),
             };
             if tx.send(msg).is_err() {
                 return;
@@ -830,11 +836,20 @@ fn urgent(opts: Options, actions: Receiver<Action>, tx: Sender<Msg>, cancel: Arc
 fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg>, cancel: Arc<AtomicBool>) {
     let timeout = opts.request_timeout;
     let apart = opts.clone();
-    let mut client = match Client::connect(opts) {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = tx.send(Msg::ConnectFailed(e.to_string()));
-            return;
+    let mut client = loop {
+        match Client::connect(opts.clone()) {
+            Ok(c) => break c,
+            Err(e) => {
+                let _ = tx.send(Msg::ConnectFailed(e.to_string()));
+                // Until the user asks for another try.
+                loop {
+                    match actions.recv() {
+                        Ok(Action::Retry) => break,
+                        Ok(Action::Quit) | Err(_) => return,
+                        Ok(_) => {}
+                    }
+                }
+            }
         }
     };
     // The events thread hands each event to the UI's own channel: no forwarding thread in between (Neon's TUI gaps, F5).
@@ -914,13 +929,17 @@ fn requests(opts: Options, args: Args, actions: Receiver<Action>, tx: Sender<Msg
                 Ok(Msg::Reply(then.clone(), res))
             }
             Action::Quit => return,
+            Action::Retry => continue,
             // The main loop does these itself.
             Action::Aside { .. } | Action::Recap { .. } | Action::Shell { .. } | Action::StopShell { .. } | Action::ListFiles(_) | Action::Copy(_) | Action::Notify { .. } | Action::OpenUrl(_) | Action::PasteImage | Action::Editor(_) | Action::OpenFile(_) | Action::NewTerminal | Action::Suspend => continue,
         };
         let msg = match reply {
             Ok(Msg::Connected) => continue,
             Ok(m) => m,
-            Err(e) => Msg::Failed(e.to_string(), if let Action::Prompt { text, images, .. } = action { Some((text, images)) } else { None }),
+            Err(e) => match action {
+                Action::Prompt { session, text, images } => Msg::PromptFailed { session, message: e.to_string(), text, images },
+                _ => Msg::Failed(e.to_string()),
+            },
         };
         if tx.send(msg).is_err() {
             return;
@@ -991,7 +1010,7 @@ fn bench(app: &mut App, term: &mut Terminal<io::Stdout>) {
 "));
         }
         app.open_diff();
-        app.on_reply(app::Then::Diff, Ok(serde_json::json!({ "base": "HEAD", "branch": "main", "files": [{ "file": "big.rs", "status": "modified", "additions": lines / 2, "deletions": lines / 2, "patch": patch }] })));
+        app.on_reply(app::Then::Diff(app.diff_asked), Ok(serde_json::json!({ "base": "HEAD", "branch": "main", "files": [{ "file": "big.rs", "status": "modified", "additions": lines / 2, "deletions": lines / 2, "patch": patch }] })));
         if let Some(v) = app.diff.as_mut() {
             v.fullscreen = true;
         }
@@ -1229,7 +1248,7 @@ mod tests {
     #[test]
     fn request_timeout_surfaces_as_error_toast() {
         let mut app = App::new("/w".into());
-        let (dirty, _) = handle(&mut app, Msg::Failed("request 'session.prompt' timed out after 30s".into(), Some(("hello".into(), Vec::new()))), 24);
+        let (dirty, _) = handle(&mut app, Msg::PromptFailed { session: "s1".into(), message: "request 'session.prompt' timed out after 30s".into(), text: "hello".into(), images: Vec::new() }, 24);
         assert!(dirty);
         assert!(
             app.toasts.iter().any(|t| t.kind == app::ToastKind::Error && t.text.contains("timed out")),
@@ -1241,7 +1260,7 @@ mod tests {
         // And with it the images it was sent with.
         let image = editor::PastedImage { name: "clipboard image 1".into(), mime_type: "image/png".into(), data: "AAAA".into() };
         let mut app = App::new("/w".into());
-        handle(&mut app, Msg::Failed("Closed".into(), Some(("look".into(), vec![image.clone()]))), 24);
+        handle(&mut app, Msg::PromptFailed { session: "s1".into(), message: "Closed".into(), text: "look".into(), images: vec![image.clone()] }, 24);
         assert!(app.editor.text().starts_with("look"));
         assert_eq!(app.editor.inline_images(), vec![image]);
     }

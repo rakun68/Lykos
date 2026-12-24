@@ -7,10 +7,11 @@
 // at the session's end.
 //
 // A glob in `sealed_paths` is not an explicit path: the veto covers it, and a file it matched is sealed by name in
-// the seal's own list when `seal create` expands it.
+// the seal's own list when `seal create` expands it. A name with brackets (`[id].test.js`) that is a file in the seal
+// commit is that file. Paths go to git as written (`LITERAL`), never as patterns.
 
 import type { ActiveSeal } from "./active.js";
-import { gitExec } from "./git.js";
+import { gitExec, resolveRef } from "./git.js";
 
 /** One sealed path whose working tree or index differs from its seal commit. */
 export interface SealedDrift {
@@ -31,6 +32,7 @@ export interface SealRestore {
 }
 
 const GLOB_CHARS = /[*?[\]{}]/;
+const LITERAL = "--literal-pathspecs";
 
 function normalize(p: string): string {
   return p.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
@@ -40,14 +42,15 @@ function normalize(p: string): string {
  * The paths of `seal` the guard compares: named, inside the repository, and not the seal's own record. Throws when the
  * committed record's `sealed_paths` is not a list of paths: a seal the guard cannot read is never read as empty.
  */
-export function explicitSealedPaths(seal: ActiveSeal): string[] {
+export function explicitSealedPaths(seal: ActiveSeal, cwd: string, env?: NodeJS.ProcessEnv): string[] {
   const listed: unknown = seal.seal.sealed_paths;
   if (!Array.isArray(listed) || !listed.every((p): p is string => typeof p === "string")) {
     throw new Error(`the seal record ${seal.relPath} has no list of sealed paths`);
   }
+  const isFile = (p: string): boolean => resolveRef(`${seal.sealCommit}:${p}`, cwd, env) !== null;
   return listed
     .map(normalize)
-    .filter((p) => p.length > 0 && p !== normalize(seal.relPath) && !p.startsWith(".lykos/") && !p.startsWith("../") && !GLOB_CHARS.test(p));
+    .filter((p) => p.length > 0 && p !== normalize(seal.relPath) && !p.startsWith(".lykos/") && !p.startsWith("../") && (!GLOB_CHARS.test(p) || isFile(p)));
 }
 
 function names(out: string): string[] {
@@ -60,7 +63,7 @@ function names(out: string): string[] {
  */
 function unhide(cwd: string, paths: readonly string[], env?: NodeJS.ProcessEnv): void {
   // `ls-files -v` tags an assume-unchanged path with a lowercase letter and a skip-worktree one with `S`.
-  const hidden = names(gitExec(["-c", "core.quotepath=false", "ls-files", "-v", "--", ...paths], cwd, env))
+  const hidden = names(gitExec([LITERAL, "-c", "core.quotepath=false", "ls-files", "-v", "--", ...paths], cwd, env))
     .filter((line) => /^[a-zS] /.test(line))
     .map((line) => line.slice(2));
   if (hidden.length === 0) return;
@@ -73,11 +76,11 @@ function unhide(cwd: string, paths: readonly string[], env?: NodeJS.ProcessEnv):
 export function sealedDrift(cwd: string, seals: readonly ActiveSeal[], env?: NodeJS.ProcessEnv): SealedDrift[] {
   const found: SealedDrift[] = [];
   for (const s of seals) {
-    const paths = explicitSealedPaths(s);
+    const paths = explicitSealedPaths(s, cwd, env);
     if (paths.length === 0) continue;
     unhide(cwd, paths, env);
-    const tree = new Set(names(gitExec(["-c", "core.quotepath=false", "diff", "--name-only", s.sealCommit, "--", ...paths], cwd, env)));
-    const index = new Set(names(gitExec(["-c", "core.quotepath=false", "diff", "--cached", "--name-only", s.sealCommit, "--", ...paths], cwd, env)));
+    const tree = new Set(names(gitExec([LITERAL, "-c", "core.quotepath=false", "diff", "--name-only", s.sealCommit, "--", ...paths], cwd, env)));
+    const index = new Set(names(gitExec([LITERAL, "-c", "core.quotepath=false", "diff", "--cached", "--name-only", s.sealCommit, "--", ...paths], cwd, env)));
     for (const path of new Set([...tree, ...index])) {
       found.push({
         path,
@@ -103,7 +106,7 @@ export function restoreSealed(cwd: string, seals: readonly ActiveSeal[], env?: N
     // A seal whose paths cannot be read fails as its record: never as an empty list.
     const failed = seals.flatMap((seal) => {
       try {
-        return explicitSealedPaths(seal);
+        return explicitSealedPaths(seal, cwd, env);
       } catch {
         return [seal.relPath];
       }
@@ -115,7 +118,7 @@ export function restoreSealed(cwd: string, seals: readonly ActiveSeal[], env?: N
   for (const d of drift) bySeal.set(d.sealCommit, [...(bySeal.get(d.sealCommit) ?? []), d]);
   for (const [commit, list] of bySeal) {
     try {
-      gitExec(["checkout", commit, "--", ...list.map((d) => d.path)], cwd, env);
+      gitExec([LITERAL, "checkout", commit, "--", ...list.map((d) => d.path)], cwd, env);
     } catch {
       // The comparison below says which paths are still different.
     }

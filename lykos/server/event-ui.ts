@@ -3,10 +3,12 @@
  * turned into a protocol event instead. Engine's events are read the way `surface/s0.ts`'s `attach` reads them, and the
  * status line's numbers come from the same `deriveHud` the old footer uses.
  */
+import { continueNotice } from "../loop/silent-stop.js";
 import type { ApprovalRequest } from "../gate/approval.js";
 import type { InteractiveSession } from "../session/interactive.js";
 import { effortLabel } from "../config/model-efforts.js";
-import { bindExtensionNotify, deriveHud, ownRunCostUsd, ownRunCostUsdForDate, previewResult, priorUnrecordedTodayCostUsd, type AgentUi, type AgentUiOptions, type StreamEvent } from "../surface/s0.js";
+import { bindExtensionNotify, deriveHud, previewResult, type AgentUi, type AgentUiOptions, type StreamEvent } from "../surface/s0.js";
+import { ownRunCostUsd, ownRunCostUsdForDate, priorUnrecordedTodayCostUsd } from "../session/spend.js";
 import { extractDiff, type ConversationView } from "../surface/renderers/conversation.js";
 import { toolNote, toolSummary } from "../surface/tool-line.js";
 import { renderJson } from "../surface/renderers/json.js";
@@ -14,7 +16,7 @@ import type { EventData, SessionStatus, UsageData } from "./protocol.js";
 import { headTokens } from "../session/context-breakdown.js";
 import { resolveCompactionEnd } from "../session/live-capture.js";
 import { ReplyClock, replyModel } from "../session/reply-clock.js";
-import { liveSnapshotTodaySpend, readLiveSnapshot, readTodayWithRunning, recordLiveUsage } from "../ledger/live.js";
+import { liveSnapshotTodaySpend, localDay, readLiveSnapshot, readTodayWithRunning, recordLiveUsage, todayWithOwn } from "../ledger/live.js";
 import type { TodaySnapshot } from "../surface/types.js";
 import { headOf, tailOf } from "../text-cut.js";
 
@@ -54,7 +56,7 @@ export function toolEndData(
   extra?: { parentId?: string; durationMs?: number },
 ): EventData {
   const diff = isError ? undefined : extractDiff(name, args, result);
-  const { note, output: full } = toolNote(name, args, result, previewResult(result));
+  const { note, output: full } = toolNote(name, args, result, previewResult(result), isError);
   const preview = full !== undefined && full.length > PREVIEW_MAX ? cutPreview(full, SHELL_TOOLS.has(name)) : full;
   return {
     type: "tool.end",
@@ -142,7 +144,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
   const usage = (state: Parameters<AgentUi["writeHud"]>[0], sessionId: string): ReturnType<AgentUi["writeHud"]> => {
     const callsNow = callCountOf(state);
     const now = new Date();
-    const todayDate = now.toISOString().slice(0, 10);
+    const todayDate = localDay(now);
     if (priorLiveBaseline === undefined) {
       const existing = readLiveSnapshot(opts.ledgerPath, sessionId);
       const todayCostUsd = liveSnapshotTodaySpend(existing, todayDate);
@@ -178,28 +180,10 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
           { todaySpend: { date: todayDate, costUsd: ownSpend } },
         );
       }
-      const rollup = readTodayWithRunning(opts.ledgerPath, { excludeSessionId: sessionId, now });
-      cachedToday = rollup
-        ? {
-            date: rollup.date,
-            spentUsd: rollup.spentUsd,
-            sessions: rollup.sessions,
-            successes: rollup.successes,
-          }
-        : null;
+      cachedToday = readTodayWithRunning(opts.ledgerPath, { excludeSessionId: sessionId, now });
       lastTodayRefreshCalls = callsNow;
     }
-    const countsSessionToday = opts.startedUtc.slice(0, 10) === todayDate || ownSpend > 0;
-    const todayWithCurrent: TodaySnapshot | null =
-      cachedToday !== null
-        ? {
-            ...cachedToday,
-            spentUsd: cachedToday.spentUsd + ownSpend,
-            sessions: Math.max(cachedToday.sessions, countsSessionToday ? 1 : 0),
-          }
-        : ownSpend > 0
-          ? { date: todayDate, spentUsd: ownSpend, sessions: 1, successes: 0 }
-          : null;
+    const todayWithCurrent = todayWithOwn(cachedToday, todayDate, opts.startedUtc, ownSpend);
     const contextUsage = session.getContextUsage?.();
     const model = opts.header.model;
     const vm = deriveHud({
@@ -320,6 +304,11 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
             resetMessageOutput();
             usageEmittedForCall = false;
             break;
+          case "entry_appended": {
+            const notice = continueNotice(ev.entry);
+            if (notice !== undefined) hooks.emit({ type: "system", text: notice });
+            break;
+          }
           case "message_end": {
             const out = ev.message?.usage?.output;
             if (typeof out === "number" && Number.isFinite(out) && out > 0) turnBaseOutput += out;

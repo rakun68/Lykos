@@ -9,7 +9,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { defaultExtensionVersion } from "../extensions/defaults/index.js";
-import { call, lastToolResult, reply, runScriptedSession, say, scriptedPiHost, type ModelContext } from "./scripted-session.js";
+import { call, lastToolResult, reply, runScriptedSession, say, scriptedEngineHost, type ModelContext } from "./scripted-session.js";
 
 const EXTENSION = `
 import { Type } from "typebox";
@@ -37,7 +37,7 @@ export default function (engine) {
 `;
 
 function install(): void {
-  const dir = join(scriptedPiHost(), "npm", "node_modules", "demo-engine-tools");
+  const dir = join(scriptedEngineHost(), "npm", "node_modules", "demo-engine-tools");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "demo-engine-tools", version: "1.0.0", type: "module" }));
   writeFileSync(join(dir, "index.js"), EXTENSION);

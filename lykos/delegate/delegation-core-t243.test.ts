@@ -16,7 +16,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { defaultLedgerPath, openLedgerSync } from "../ledger/use.js";
 import { TranscriptWriter } from "../session/transcript.js";
 import { parseFlags } from "../cli/delegation.js";
-import { unknownRunFlag } from "../cli/args.js";
+import { unknownFlag, unknownRunFlag } from "../cli/args.js";
 import { createMcpServer, runDelegated } from "./mcp-server.js";
 import { ledgerViews, waitForSessions } from "./views.js";
 import { steerElsewhere } from "./owner-views.js";
@@ -345,6 +345,11 @@ describe("T243: the commands", () => {
     assert.equal(unknownRunFlag(["--", "--not-a-flag"]), undefined);
     assert.equal(unknownRunFlag(["-m", "x", "brief"]), "-m", "a short option is not taken as the brief");
     assert.equal(unknownRunFlag(["-", "brief"]), undefined, "- is stdin");
+    for (const brief of ["- fix the login bug\n- add a test", "-5 is parsed wrong", "-- keep the comment"]) {
+      assert.equal(unknownRunFlag([brief]), brief.startsWith("--") ? brief : undefined, brief);
+    }
+    assert.equal(unknownFlag(["use", "--force", "here"], ["scope"], ["all"]), "--force");
+    assert.equal(unknownFlag(["--scope", "--force", "--", "--force"], ["scope"], ["all"]), undefined);
     const parsed = parseFlags(["a", "--since", "1"], "wait", ["timeout"], ["any"]);
     assert.ok("error" in parsed && /unknown flag --since/.test(parsed.error));
     const ws = workspace();

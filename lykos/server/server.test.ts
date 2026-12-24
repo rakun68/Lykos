@@ -15,6 +15,7 @@ import { EngineServer } from "./server.js";
 import { PROTOCOL_VERSION, type Event, type EventData, type KeybindsResult, type ProvidersResult, type SessionOptions, type SessionSummary } from "./protocol.js";
 import { WorkspaceTrustError } from "../gate/trust.js";
 import { Ledger } from "../ledger/ledger.js";
+import { appendCallJournal } from "../session/call-journal.js";
 import { osProcessAlive } from "../tools/process-probe.js";
 
 const fixture = fileURLToPath(new URL("./scripted-child.fixture.ts", import.meta.url));
@@ -761,6 +762,30 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
     }
   });
 
+  it("archiving a session that crashed writes the calls it made to the ledger first", async () => {
+    const { server, key } = setup();
+    await server.listen();
+    const cwd = project();
+    const ledgerPath = join(cwd, ".lykos", "ledger.db");
+    try {
+      const led = Ledger.open(ledgerPath);
+      led.startSession({ id: "crashed", brief: "went down", startedUtc: "2026-09-02T00:00:00.000Z" });
+      led.close();
+      appendCallJournal(ledgerPath, "crashed", { hop: "direct", source: "assistant_message", provider: "deepseek", model: "deepseek-v4-flash", input: 5000, output: 10, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0, costUsd: 0, ts: Date.parse("2026-09-02T00:01:00Z") });
+      const c = await connectEngine(server.address, key);
+      await c.request("session.archive", { cwd, ledgerSessionId: "crashed" });
+      const after = Ledger.open(ledgerPath);
+      const row = after.db.prepare(`SELECT COUNT(*) AS calls, SUM(cost_usd) AS usd FROM calls WHERE session_id = 'crashed'`).get() as { calls: number; usd: number | null };
+      after.close();
+      assert.equal(row.calls, 1);
+      assert.ok((row.usd ?? 0) > 0);
+      c.close();
+    } finally {
+      await server.stop("test");
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("opens an old session from its transcript at once, and starts it only when it is sent a prompt", async () => {
     const { server, key } = setup();
     await server.listen();
@@ -888,12 +913,62 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       const first = await c.request<SessionSummary>("session.start", { cwd, resume: "s1" });
       await assert.rejects(c.request("session.move", { session: first.id, cwd: elsewhere }), /could not start in/);
       const open = await c.request<SessionSummary[]>("sessions.list", {});
-      assert.deepEqual(open.map((s) => [s.cwd, s.ledgerSessionId, s.status]), [[cwd, "s1", "idle"]]);
+      assert.deepEqual(open.map((s) => [s.id, s.cwd, s.ledgerSessionId, s.status]), [[first.id, cwd, "s1", "idle"]], "under the id its tab has");
+      const turn = collect(c, idleAfterTurn);
+      await c.request("subscribe", { sessions: [first.id] });
+      await c.request("session.prompt", { session: first.id, text: "still here" });
+      await turn;
       c.close();
     } finally {
       await server.stop("test");
       rmSync(cwd, { recursive: true, force: true });
       rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it("a prompt sent while a session moves reaches the session that continues it", async () => {
+    const cwd = project();
+    const elsewhere = mkdtempSync(join(tmpdir(), "lykos-move-"));
+    const { server, key } = setup(60, true, undefined, { LYKOS_TEST_CHILD_EXIT_DELAY_MS: "1000" });
+    await server.listen();
+    try {
+      const c = await connectEngine(server.address, key);
+      const first = await c.request<SessionSummary>("session.start", { cwd, resume: "s1" });
+      await c.request("session.options", { session: first.id, wake: true });
+      await c.request("subscribe");
+      const turn = collect(c, (events) => events.some((e) => e.event === "turn.end"));
+      const moving = c.request<SessionSummary>("session.move", { session: first.id, cwd: elsewhere });
+      await new Promise((r) => setTimeout(r, 200));
+      await c.request("session.prompt", { session: first.id, text: "typed meanwhile" });
+      const moved = await moving;
+      const events = await turn;
+      assert.equal(events.find((e) => e.event === "turn.end")?.session, moved.id);
+      assert.deepEqual((await c.request<SessionSummary[]>("sessions.list", {})).map((s) => s.id), [moved.id]);
+      c.close();
+    } finally {
+      await server.stop("test");
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it("says that a session's process ended by itself, with its exit code", async () => {
+    const cwd = project();
+    const { server, key } = setup(60, true, undefined, { LYKOS_TEST_DIE_ON_START: "1" });
+    await server.listen();
+    try {
+      const c = await connectEngine(server.address, key);
+      await c.request("subscribe");
+      const seen = collect(c, (events) => events.some((e) => e.event === "session.status" && (e.data as { session: SessionSummary }).session.status === "closed"));
+      await c.request("session.start", { cwd });
+      const said = (await seen).flatMap((e) => (e.data.type === "system" ? [e.data] : []));
+      assert.equal(said.length, 1);
+      assert.match(said[0]!.text, /ended unexpectedly \(exit code 7\)/);
+      assert.equal(said[0]!.level, "error");
+      c.close();
+    } finally {
+      await server.stop("test");
+      rmSync(cwd, { recursive: true, force: true });
     }
   });
 

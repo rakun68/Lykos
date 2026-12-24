@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { effortLabel, effortLevel, thinkingLevelMapOf, withoutAutoEffort } from "./model-efforts.js";
-import { generateProviderConfig } from "./providers.js";
+import { generateProviderConfig, UNDECLARED_MAX_TOKENS } from "./providers.js";
 import type { ProvidersConfig } from "./types.js";
 import { effortsOf } from "../session/provider-models.js";
 
@@ -53,10 +53,10 @@ test("a declared model with no reasoning or efforts offers every effort; efforts
   assert.deepEqual(result.errors, []);
   const written = JSON.parse(readFileSync(targetPath, "utf8")) as { providers: Record<string, { models: Record<string, unknown>[] }> };
   assert.deepEqual(written.providers.gw!.models, [
-    { id: "plain", reasoning: true, thinkingLevelMap: ALL },
-    { id: "narrow", reasoning: true, thinkingLevelMap: { off: "auto", minimal: null, low: null, medium: null } },
-    { id: "flat", reasoning: false },
-    { id: "none", reasoning: false },
+    { id: "plain", reasoning: true, thinkingLevelMap: ALL, maxTokens: UNDECLARED_MAX_TOKENS },
+    { id: "narrow", reasoning: true, thinkingLevelMap: { off: "auto", minimal: null, low: null, medium: null }, maxTokens: UNDECLARED_MAX_TOKENS },
+    { id: "flat", reasoning: false, maxTokens: UNDECLARED_MAX_TOKENS },
+    { id: "none", reasoning: false, maxTokens: UNDECLARED_MAX_TOKENS },
   ]);
   assert.deepEqual(written.providers.table!.models, [{ id: "t" }]);
 });

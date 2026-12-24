@@ -18,8 +18,8 @@
 //      tokens or multi-turn cost building up inside a single call. `spawn` also passes
 //      `taskSpentUsd` (the task tree's recorded spend), so the estimate is added to what the tree
 //      has already cost; `run` passes none.
-//   2. `spawn` separately refuses when the task tree's recorded cost already exceeds the cap
-//      (`taskExceedsRunCap`, T39.4), before it calls the guard.
+//   2. A run that has already spent its cap is refused whatever the prompt costs, a model with no
+//      price included (T39.4: the figure is the task tree's, not one session's).
 //   3. A `trippedSessions` set naming sessionIds already seen over the cap refuses any request
 //      carrying one of them as `args.sessionId`. Neither live caller passes a sessionId or a
 //      non-empty set, so this path is exercised only by tests today.
@@ -31,7 +31,7 @@
 
 import { parseProviderModel } from "./ingest.js";
 import type { Ledger, StartSessionInput } from "./ledger.js";
-import { readTodayRollup } from "./live.js";
+import { readTodayWithRunning } from "./live.js";
 import { priceCall } from "./prices.js";
 import { estimateTokensChars4 } from "./tool-schema.js";
 import type { BudgetConfig } from "../config/types.js";
@@ -51,7 +51,8 @@ export function isGatedTool(toolName: string): boolean {
 export type BudgetCapKind = "day" | "run" | "concurrency";
 
 export type BudgetVerdict =
-  | { tripped: false }
+  /** `warning`: a spend cap is reached and `budget.on_exceed` is `warn`, so the call goes on and the person is told. */
+  | { tripped: false; warning?: string }
   | {
       tripped: true;
       capKind: BudgetCapKind;
@@ -77,8 +78,10 @@ export interface BudgetGuardInput {
    * expensive children must not get another free pass on a "fresh" node.
    */
   taskSpentUsd?: number;
-  /** Spend not yet in the ledger (a live session ingests at close): added to today's total. */
+  /** The asking session's spend of today that is not in the ledger yet (a live session ingests at close). */
   unrecordedSpentUsd?: number;
+  /** The asking session, whose own `live.json` is then left out: `unrecordedSpentUsd` is its figure. */
+  liveSessionId?: string;
 }
 
 function extractPromptTexts(toolName: string, args: Record<string, unknown> | undefined): string[] {
@@ -127,15 +130,28 @@ function estimatePromptCostUsd(
 }
 
 /**
- * Pure decision function — no I/O beyond the one fast cache read
- * (`readTodayRollup`, a plain JSON file, not SQLite). Safe to call on every
- * gated tool call without meaningfully slowing the request.
+ * The caps, under `budget.on_exceed`: `stop` refuses the call, `warn` lets it go on with a warning. The concurrency
+ * cap is not a spend cap, so it always refuses.
  */
 export function guardToolCall(input: BudgetGuardInput): BudgetVerdict {
+  const verdict = checkCaps(input);
+  return verdict.tripped && verdict.capKind !== "concurrency" && input.budget.on_exceed === "warn"
+    ? { tripped: false, warning: verdict.reason }
+    : verdict;
+}
+
+/**
+ * Pure decision function: no I/O beyond the cache files (`today.json`, and `live.json` of the sessions running now),
+ * not SQLite. Safe to call on every gated tool call without meaningfully slowing the request.
+ */
+function checkCaps(input: BudgetGuardInput): BudgetVerdict {
   if (!isGatedTool(input.toolName)) return { tripped: false };
   const now = input.now ?? new Date();
 
-  const rollup = readTodayRollup(input.ledgerPath);
+  const rollup = readTodayWithRunning(input.ledgerPath, {
+    ...(input.liveSessionId !== undefined ? { excludeSessionId: input.liveSessionId } : {}),
+    now,
+  });
   const spentToday = (rollup?.spentUsd ?? 0) + (input.unrecordedSpentUsd ?? 0);
   if (spentToday >= input.budget.per_day_usd) {
     return {
@@ -170,12 +186,23 @@ export function guardToolCall(input: BudgetGuardInput): BudgetVerdict {
     };
   }
 
+  // Known spend counts whatever the model: an unpriced one has no estimate to add.
+  const alreadySpent = input.taskSpentUsd ?? 0;
+  if (alreadySpent > 0 && alreadySpent >= input.budget.per_run_usd) {
+    return {
+      tripped: true,
+      capKind: "run",
+      reason: `per-run spend cap reached: ${fmtUsd(alreadySpent)} already spent >= ${fmtUsd(input.budget.per_run_usd)} cap`,
+      detail: { taskSpentUsd: alreadySpent, capUsd: input.budget.per_run_usd },
+    };
+  }
+
   const promptTexts = extractPromptTexts(input.toolName, input.args);
   if (promptTexts.length > 0) {
     const modelArg = typeof input.args?.model === "string" ? (input.args.model as string) : undefined;
     const { provider, model } = parseProviderModel(modelArg ?? input.defaultModel);
     const estimatedUsd = estimatePromptCostUsd(promptTexts, provider, model, now);
-    const treeSpent = input.taskSpentUsd ?? 0;
+    const treeSpent = alreadySpent;
     if (estimatedUsd !== null && estimatedUsd + treeSpent >= input.budget.per_run_usd) {
       return {
         tripped: true,
@@ -205,16 +232,6 @@ export function guardToolCall(input: BudgetGuardInput): BudgetVerdict {
  */
 export function sessionExceedsRunCap(ledger: Ledger, sessionId: string, perRunUsd: number): boolean {
   return (ledger.callTotals(sessionId).costUsd ?? 0) > perRunUsd;
-}
-
-/**
- * T39.4: the budget applies to the tree, not the node. Walks from `sessionId`
- * up to the root parent (if any), then sums cost across that root and every
- * descendant linked by `parent_session_id`. Prefer task_id when the root has
- * one — that is the unit `08-sessions-and-archive.md` §5 prices.
- */
-export function taskExceedsRunCap(ledger: Ledger, sessionId: string, perRunUsd: number): boolean {
-  return (ledger.taskCallTotals(sessionId).costUsd ?? 0) > perRunUsd;
 }
 
 /**

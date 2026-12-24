@@ -14,9 +14,10 @@ import type { ApprovalRequest } from "../gate/approval.js";
 import type { CompactionRecord } from "../loop/self-compact.js";
 import { resolveCompactionEnd } from "../session/live-capture.js";
 import type { StandaloneSessionState } from "../session/session.js";
+import { ownRunCostUsdForDate, priorUnrecordedTodayCostUsd } from "../session/spend.js";
 import { collect } from "./collect.js";
 import { derive } from "./derive.js";
-import { liveSnapshotTodaySpend, readLiveSnapshot, readTodayWithRunning } from "../ledger/live.js";
+import { liveSnapshotTodaySpend, localDay, readLiveSnapshot, readTodayWithRunning, todayWithOwn } from "../ledger/live.js";
 import { stdoutWrite } from "../io-mode.js";
 import {
   extractDiff,
@@ -36,7 +37,7 @@ import type { RunLastCall, RunSnapshot, Snapshot, TodaySnapshot, ViewModel } fro
 import type { CacheObservation } from "./cache-gauge.js";
 import type { SemanticToken } from "./theme/types.js";
 import type { ContextBreakdown } from "../session/context-breakdown.js";
-import { closestCommands, isCommandWord, isOwnedName, resolveExtensionCommandName, resolvePiCommandName, resolveSkillName } from "./commands.js";
+import { closestCommands, isCommandWord, isOwnedName, resolveExtensionCommandName, resolveEngineCommandName, resolveSkillName } from "./commands.js";
 
 /** One coloured run of a system line: `writeSystem`'s `parts`. */
 export interface SystemPart {
@@ -64,6 +65,8 @@ export interface StreamEvent {
   errorMessage?: string;
   success?: boolean;
   finalError?: string;
+  /** The session entry an `entry_appended` event carries. */
+  entry?: unknown;
 }
 
 export interface Subscribable {
@@ -212,7 +215,7 @@ export function parseInteractiveInput(line: string, opts?: { continuation?: bool
   }
   // T163: an Engine extension's command is Engine's to run — sent as text, as before
   // it was completable, so Engine's prompt path dispatches it.
-  if (resolvePiCommandName(name) !== undefined) return { kind: "prompt", text: trimmed };
+  if (resolveEngineCommandName(name) !== undefined) return { kind: "prompt", text: trimmed };
   if (!isOwnedName(name)) {
     if (isCommandWord(name)) {
       return { kind: "unknown-command", command: `/${name}`, suggestions: closestCommands(name) };
@@ -380,58 +383,6 @@ export function contextFraction(percent: number | null): number | null {
   return percent === null ? null : percent / 100;
 }
 
-/** LIVE-4: this session's own direct priced spend so far (excludes subagents, which have their own live.json/ledger rows). */
-export function ownRunCostUsd(state: StandaloneSessionState): number {
-  let sum = 0;
-  for (const c of state.usage.calls) {
-    if (typeof c.costUsd === "number" && Number.isFinite(c.costUsd)) sum += c.costUsd;
-  }
-  return sum;
-}
-
-function callUtcDate(ts: string | number): string | null {
-  if (typeof ts === "number") {
-    return Number.isFinite(ts) ? new Date(ts).toISOString().slice(0, 10) : null;
-  }
-  if (ts.length >= 10 && /^\d{4}-\d{2}-\d{2}/.test(ts)) {
-    const parsed = Date.parse(ts);
-    return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : ts.slice(0, 10);
-  }
-  const parsed = Date.parse(ts);
-  return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : null;
-}
-
-/**
- * R4(b): this process's direct priced spend incurred on `todayDate` (YYYY-MM-DD, UTC).
- * Calls with a timestamp are filtered by their own UTC date so an overnight session counts only today's calls;
- * calls without a timestamp fall back to whether the session started on `todayDate`.
- */
-export function ownRunCostUsdForDate(
-  state: StandaloneSessionState,
-  todayDate: string,
-  startedUtc: string,
-): number {
-  const startedToday = startedUtc.slice(0, 10) === todayDate;
-  let sum = 0;
-  for (const c of state.usage.calls) {
-    if (typeof c.costUsd !== "number" || !Number.isFinite(c.costUsd)) continue;
-    if (c.ts !== undefined) {
-      if (callUtcDate(c.ts) === todayDate) sum += c.costUsd;
-    } else if (startedToday) {
-      sum += c.costUsd;
-    }
-  }
-  return sum;
-}
-
-/** R4(a): prior spend from this session on `todayDate` not yet reflected in `today.json`. */
-export function priorUnrecordedTodayCostUsd(state: StandaloneSessionState, todayDate: string): number {
-  const prior = state.priorUsage;
-  if (prior === undefined || prior.unrecordedTodayDate !== todayDate) return 0;
-  const usd = prior.unrecordedTodayCostUsd;
-  return typeof usd === "number" && Number.isFinite(usd) && usd > 0 ? usd : 0;
-}
-
 export function deriveHud(opts: {
   ledgerPath: string;
   config: ResolvedConfig;
@@ -445,24 +396,12 @@ export function deriveHud(opts: {
   let todayOverride = opts.todayOverride;
   if (todayOverride === undefined) {
     const now = new Date();
-    const todayDate = now.toISOString().slice(0, 10);
+    const todayDate = localDay(now);
     const rollup = readTodayWithRunning(opts.ledgerPath, { excludeSessionId: opts.sessionId, now });
     const priorLiveToday = liveSnapshotTodaySpend(readLiveSnapshot(opts.ledgerPath, opts.sessionId), todayDate);
     const priorToday = Math.max(priorUnrecordedTodayCostUsd(opts.state, todayDate), priorLiveToday);
     const ownSpend = priorToday + ownRunCostUsdForDate(opts.state, todayDate, opts.startedUtc);
-    const countsSessionToday = opts.startedUtc.slice(0, 10) === todayDate || ownSpend > 0;
-    if (rollup !== null) {
-      todayOverride = {
-        date: rollup.date,
-        spentUsd: rollup.spentUsd + ownSpend,
-        sessions: Math.max(rollup.sessions, countsSessionToday ? 1 : 0),
-        successes: rollup.successes,
-      };
-    } else if (ownSpend > 0) {
-      todayOverride = { date: todayDate, spentUsd: ownSpend, sessions: 1, successes: 0 };
-    } else {
-      todayOverride = null;
-    }
+    todayOverride = todayWithOwn(rollup, todayDate, opts.startedUtc, ownSpend);
   }
   const base = collect({
     ledgerPath: opts.ledgerPath,

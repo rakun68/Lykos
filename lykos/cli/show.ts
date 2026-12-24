@@ -789,9 +789,8 @@ export function runShow(ledgerPath: string, sessionId: string, opts?: ShowOption
       verified = true;
     }
 
-    // readTranscript throws on an unparseable line that is NOT the last one
-    // (a mid-file corruption it refuses to guess about). That is a reportable
-    // state, the same as a hash mismatch — not a stack trace out of the CLI.
+    // A transcript that cannot be opened is a reportable state, the same as a hash mismatch — not a stack trace out
+    // of the CLI. Lines inside it that cannot be read are counted, and said below.
     let read: ReturnType<typeof readTranscript>;
     try {
       read = readTranscript(path);
@@ -799,7 +798,7 @@ export function runShow(ledgerPath: string, sessionId: string, opts?: ShowOption
       process.stderr.write(`lykos show: cannot replay session ${row.id}: ${(err as Error).message}\n`);
       return 1;
     }
-    const { events, truncated } = read;
+    const { events, truncated, unreadable } = read;
     const completedCallIds = new Set<string>();
     for (const ev of events) {
       if (ev.kind === "tool_result" && ev.tool_call_id !== undefined) completedCallIds.add(ev.tool_call_id);
@@ -868,7 +867,7 @@ export function runShow(ledgerPath: string, sessionId: string, opts?: ShowOption
         commits,
         compactions,
         seal_events: sealEvents,
-        transcript: { path, sha256: row.transcript_sha256, verified, truncated },
+        transcript: { path, sha256: row.transcript_sha256, verified, truncated, unreadable },
         meta,
         file_changing_turns: turns,
         rewinds,
@@ -904,6 +903,9 @@ export function runShow(ledgerPath: string, sessionId: string, opts?: ShowOption
       const interrupted =
         event.kind === "tool_call" && event.tool_call_id !== undefined && !completedCallIds.has(event.tool_call_id);
       stdoutWrite(formatEventBlock(event, { interrupted }));
+    }
+    if (unreadable > 0) {
+      stdoutWrite(`⚠ ${unreadable} line${unreadable === 1 ? "" : "s"} of the transcript could not be read and ${unreadable === 1 ? "is" : "are"} left out.\n`);
     }
     if (truncated) {
       stdoutWrite("⚠ transcript truncated — the last line was partial (process likely killed mid-write).\n");
