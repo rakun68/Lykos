@@ -9,6 +9,7 @@ import { defaultLedgerPath } from "../ledger/ledger.js";
 import { withLedgerReadOnlySync, withLedgerSync } from "../ledger/use.js";
 import { hostGit } from "../git/host-git.js";
 import { defaultWorktreesRoot } from "../git/worktree.js";
+import { sweepCallJournals } from "../session/call-journal.js";
 import { sessionMarkdown } from "../session/export-markdown.js";
 import { allProjectSources, gatherSessions, gatherSessionsYielding, type SessionSource } from "../session/sources.js";
 import type { SessionListRow } from "../session/listing.js";
@@ -128,7 +129,7 @@ export function renameHistorySession(ledgerPath: string, id: string, title: stri
  */
 export function resolveResumeId(ledgerPath: string, idOrPrefix: string): string {
   if (!existsSync(ledgerPath)) return idOrPrefix;
-  return withLedgerSync(ledgerPath, (l) => {
+  return withLedgerReadOnlySync(ledgerPath, (l) => {
     const exact = l.db.prepare(`SELECT id FROM sessions WHERE id = ?`).get(idOrPrefix) as { id: string } | undefined;
     if (exact !== undefined) return exact.id;
     const escaped = idOrPrefix.replace(/[\\%_]/g, "\\$&");
@@ -147,7 +148,12 @@ export function resolveResumeId(ledgerPath: string, idOrPrefix: string): string 
 
 /** OpenCode `session.delete`, as an archive: the row and transcript stay; the TUI's list leaves it out. */
 export function archiveHistorySession(ledgerPath: string, id: string): void {
-  if (!withProjectLedger(ledgerPath, (l) => l.archiveSession(id))) throw new Error(`no session ${id}`);
+  const archived = withProjectLedger(ledgerPath, (l) => {
+    // Archiving ends the row, and the calls of a crashed session are written only to a row that has not ended.
+    sweepCallJournals(l, { only: id });
+    return l.archiveSession(id);
+  });
+  if (!archived) throw new Error(`no session ${id}`);
 }
 
 const MAX_EXPORT_NAMES = 1000;

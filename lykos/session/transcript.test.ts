@@ -152,6 +152,18 @@ describe("readTranscript", () => {
     assert.equal(truncated, true);
     assert.ok(readdirSync(dir).includes("transcript.jsonl"));
   });
+
+  it("leaves out a damaged line in the middle and still reads what follows it", () => {
+    const ledgerPath = fakeLedgerPath();
+    const path = transcriptFilePath(ledgerPath, "sess-disk-full");
+    mkdirSync(transcriptDir(ledgerPath, "sess-disk-full"), { recursive: true });
+    const line = (turn: number): string => JSON.stringify({ kind: "turn_start", ts_utc: "2026-08-29T00:00:00.000Z", turn_index: turn, turn });
+    writeFileSync(path, `${line(0)}\n{"kind":"tool_call","na\n${line(1)}\n`, "utf8");
+    const read = readTranscript(path);
+    assert.deepEqual(read.events.map((e) => e.turn_index), [0, 1]);
+    assert.equal(read.unreadable, 1);
+    assert.equal(read.truncated, false);
+  });
 });
 
 describe("T54 meta.json v2: the resume contract", () => {

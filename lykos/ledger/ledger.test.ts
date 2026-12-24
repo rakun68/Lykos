@@ -126,6 +126,22 @@ describe("Ledger", () => {
     reopened.close();
   });
 
+  it("leaves the views alone when they are current: opening a ledger takes them from no one", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "lykos-views-kept-")), "ledger.db");
+    Ledger.open(path).close();
+    const version = (): number => {
+      const raw = new Database(path, { readonly: true });
+      try {
+        return raw.pragma("schema_version", { simple: true }) as number;
+      } finally {
+        raw.close();
+      }
+    };
+    const before = version();
+    Ledger.open(path).close();
+    assert.equal(version(), before);
+  });
+
   it("does not mix exploration metric versions when a session is resumed", () => {
     const ledger = Ledger.open(":memory:");
     const id = ledger.startSession({ harnessCommit: "metric-version" });

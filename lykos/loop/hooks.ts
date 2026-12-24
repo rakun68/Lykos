@@ -65,6 +65,8 @@ export interface HookContext {
   isError?: boolean;
   /** `turn_start` only. */
   turnIndex?: number;
+  /** The turn's: Esc stops a hook command. */
+  signal?: AbortSignal;
 }
 
 export type HookOutcome =
@@ -426,6 +428,7 @@ export type HookCommandRunner = (
   cwd: string,
   timeoutMs: number,
   env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
 ) => HookCommandRun | Promise<HookCommandRun>;
 
 /**
@@ -439,7 +442,7 @@ export type HookCommandRunner = (
  * kill must not become a deny of the tool call the hook was watching.
  */
 export function createHookCommandRunner(executor: ProjectExecutor): HookCommandRunner {
-  return (command, cwd, timeoutMs, env) => runHookCommand(executor, command, cwd, timeoutMs, env);
+  return (command, cwd, timeoutMs, env, signal) => runHookCommand(executor, command, cwd, timeoutMs, env, signal);
 }
 
 /** The runner for this machine, which is what a session without a container has. */
@@ -451,13 +454,16 @@ const runHookCommand = (
   cwd: string,
   timeoutMs: number,
   env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
 ): Promise<HookCommandRun> =>
   new Promise<HookCommandRun>((resolvePromise) => {
+    if (signal?.aborted === true) return resolvePromise({ exitCode: null, output: "", problem: "cancelled" });
     let settled = false;
     const finish = (run: HookCommandRun): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       resolvePromise(run);
     };
     const child = executor.spawn(command, [], {
@@ -473,23 +479,21 @@ const runHookCommand = (
     };
     onUtf8(child.stdout, append);
     onUtf8(child.stderr, append);
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      void killExecChild(child, "SIGTERM").then(() => {
-        finish({
-          exitCode: null,
-          output: output.trim(),
-          problem: `killed by SIGTERM (timeout after ${timeoutMs}ms)`,
-        });
-      });
-    }, timeoutMs);
+    let killed = false;
+    const kill = (problem: string): void => {
+      if (killed) return;
+      killed = true;
+      void killExecChild(child, "SIGTERM").then(() => finish({ exitCode: null, output: output.trim(), problem }));
+    };
+    const timer = setTimeout(() => kill(`killed by SIGTERM (timeout after ${timeoutMs}ms)`), timeoutMs);
+    const onAbort = (): void => kill("cancelled");
+    signal?.addEventListener("abort", onAbort, { once: true });
     child.on("error", (err) => {
-      if (timedOut) return;
+      if (killed) return;
       finish({ exitCode: null, output: output.trim(), problem: err.message });
     });
     child.on("close", (code) => {
-      if (timedOut) return;
+      if (killed) return;
       finish({ exitCode: code, output: output.trim() });
     });
   });
@@ -547,7 +551,11 @@ export function resolveHookDecls(
           LYKOS_HOOK_EVENT: ctx.event,
           LYKOS_HOOK_TOOL: ctx.toolName ?? "",
           LYKOS_HOOK_PATH: firstString(ctx.input ?? {}, ["path", "file_path", "filePath"]) ?? "",
-        });
+        }, ctx.signal);
+        // Stopped by the person, so the call it was asked about does not run either.
+        if (ctx.signal?.aborted === true && result.exitCode === null) {
+          return ctx.event === "pre_tool" ? { action: "deny", reason: "cancelled" } : { action: "continue" };
+        }
         if (result.problem !== undefined) {
           // A hook that cannot run says nothing about the call. Denying here
           // would let a typo in config.yaml stop the agent from working.

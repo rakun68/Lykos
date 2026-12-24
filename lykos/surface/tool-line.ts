@@ -70,11 +70,12 @@ const STATUS_LINE = /(?:^|\n+)(?:Command exited with code|exit code) (-?\d+|none
  * How a call went, in a few words, and its output without the line that said so. Read from what the tool reported:
  * nothing is counted that the output does not hold whole.
  */
-export function toolNote(name: string, args: unknown, result: unknown, output: string | undefined): { note?: string; output?: string } {
+export function toolNote(name: string, args: unknown, result: unknown, output: string | undefined, failed: boolean): { note?: string; output?: string } {
   const plain = output !== undefined ? { output } : {};
   if (output === undefined) return plain;
   if (SHELL_TOOLS.has(name)) {
-    const exit = STATUS_LINE.exec(output);
+    // A command that worked may print such a line itself (`npm test; echo "exit code $?"`): that is its output.
+    const exit = failed ? STATUS_LINE.exec(output) : null;
     if (exit) return { note: exit[1] === "none" ? "stopped" : `exit ${exit[1]}`, output: output.slice(0, exit.index) };
     const timedOut = /(?:^|\n)Command timed out after (\d+(?:\.\d+)?) seconds[^\n]*\s*$/.exec(output);
     if (timedOut) return { ...plain, note: `timed out after ${timedOut[1]}s` };

@@ -618,8 +618,15 @@ export class TranscriptWriter {
       turn_index: this.turnIndex++,
       ...event,
     };
-    appendFileSync(this.path, `${JSON.stringify(record)}\n`, "utf8");
+    // An append cut short (a full disk) may have left half a line: the next record starts on a line of its own.
+    const start = this.torn ? "\n" : "";
+    this.torn = true;
+    appendFileSync(this.path, `${start}${JSON.stringify(record)}\n`, "utf8");
+    this.torn = false;
   }
+
+  /** The last append failed. */
+  private torn = false;
 
   /**
    * Redacted first (never write a secret to any file, including an
@@ -692,12 +699,14 @@ export interface ReadTranscriptResult {
   events: (TranscriptEventRecord & TranscriptEventInput)[];
   /** true if the file's last line did not parse — e.g. a kill mid-write. */
   truncated: boolean;
+  /** Lines before the last one that did not parse (a write cut short). They are left out of `events`. */
+  unreadable: number;
 }
 
-/** Parses every complete line; a trailing partial line (process killed mid-write) is reported, not thrown. */
+/** Parses every complete line. One that does not parse is counted and left out: the rest of the session still reads. */
 export function readTranscript(path: string): ReadTranscriptResult {
   const resolved = resolveTranscriptFile(path);
-  const parser = transcriptParser(path, readTranscriptBytes(resolved?.path ?? path));
+  const parser = transcriptParser(readTranscriptBytes(resolved?.path ?? path));
   parser.parse(Infinity);
   return parser.result;
 }
@@ -706,16 +715,16 @@ export function readTranscript(path: string): ReadTranscriptResult {
 export async function readTranscriptYielding(path: string): Promise<ReadTranscriptResult> {
   const file = resolveTranscriptFile(path)?.path ?? path;
   const buf = await readFile(file);
-  const parser = transcriptParser(path, file.endsWith(".gz") ? await promisify(gunzip)(buf) : buf);
+  const parser = transcriptParser(file.endsWith(".gz") ? await promisify(gunzip)(buf) : buf);
   while (!parser.parse(PARSE_SLICE_MS)) await new Promise<void>((resolve) => setImmediate(resolve));
   return parser.result;
 }
 
 const PARSE_SLICE_MS = 8;
 
-function transcriptParser(path: string, bytes: Buffer): { parse(ms: number): boolean; result: ReadTranscriptResult } {
+function transcriptParser(bytes: Buffer): { parse(ms: number): boolean; result: ReadTranscriptResult } {
   const lines = bytes.toString("utf8").split("\n").filter((l) => l.length > 0);
-  const result: ReadTranscriptResult = { events: [], truncated: false };
+  const result: ReadTranscriptResult = { events: [], truncated: false, unreadable: 0 };
   let i = 0;
   /** Parses for about `ms`; true once every line is. */
   const parse = (ms: number): boolean => {
@@ -726,7 +735,7 @@ function transcriptParser(path: string, bytes: Buffer): { parse(ms: number): boo
         result.events.push(JSON.parse(lines[i]!) as TranscriptEventRecord & TranscriptEventInput);
       } catch {
         if (i === lines.length - 1) result.truncated = true;
-        else throw new Error(`readTranscript: ${path} has an unparseable line before the last one (${i + 1}/${lines.length})`);
+        else result.unreadable += 1;
       }
     }
     return true;

@@ -7,7 +7,8 @@ import { continueNotice } from "../loop/silent-stop.js";
 import type { ApprovalRequest } from "../gate/approval.js";
 import type { InteractiveSession } from "../session/interactive.js";
 import { effortLabel } from "../config/model-efforts.js";
-import { bindExtensionNotify, deriveHud, ownRunCostUsd, ownRunCostUsdForDate, previewResult, priorUnrecordedTodayCostUsd, type AgentUi, type AgentUiOptions, type StreamEvent } from "../surface/s0.js";
+import { bindExtensionNotify, deriveHud, previewResult, type AgentUi, type AgentUiOptions, type StreamEvent } from "../surface/s0.js";
+import { ownRunCostUsd, ownRunCostUsdForDate, priorUnrecordedTodayCostUsd } from "../session/spend.js";
 import { extractDiff, type ConversationView } from "../surface/renderers/conversation.js";
 import { toolNote, toolSummary } from "../surface/tool-line.js";
 import { renderJson } from "../surface/renderers/json.js";
@@ -55,7 +56,7 @@ export function toolEndData(
   extra?: { parentId?: string; durationMs?: number },
 ): EventData {
   const diff = isError ? undefined : extractDiff(name, args, result);
-  const { note, output: full } = toolNote(name, args, result, previewResult(result));
+  const { note, output: full } = toolNote(name, args, result, previewResult(result), isError);
   const preview = full !== undefined && full.length > PREVIEW_MAX ? cutPreview(full, SHELL_TOOLS.has(name)) : full;
   return {
     type: "tool.end",

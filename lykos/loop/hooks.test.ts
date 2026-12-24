@@ -520,6 +520,25 @@ describe("spawnHookCommand (D21)", () => {
   });
 });
 
+describe("a hook command the person stopped", () => {
+  it("ends with Esc, and the call it was asked about does not run", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-hook-stop-"));
+    writeFileSync(join(dir, "wait.js"), "setTimeout(() => {}, 60000);\n", "utf8");
+    try {
+      const registry = new HookRegistry();
+      for (const hook of resolveHookDecls([{ event: "pre_tool", command: `node ${JSON.stringify(join(dir, "wait.js"))}`, timeout_seconds: 60 }]).hooks) registry.register(hook);
+      const stop = new AbortController();
+      setTimeout(() => stop.abort(), 300);
+      const started = Date.now();
+      const run = await registry.run("pre_tool", { cwd: dir, toolName: "bash", input: {}, signal: stop.signal });
+      assert.equal(run.denied?.reason, "cancelled");
+      assert.ok(Date.now() - started < 30_000, "it did not wait for the hook");
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+});
+
 describe("builtinHooks", () => {
   it("ships the protected-path rule first, so a deny beats a note", () => {
     const names = builtinHooks().map((h) => h.name);

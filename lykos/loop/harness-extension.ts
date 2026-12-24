@@ -416,10 +416,11 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
       if (opts.hooks !== undefined) {
         const { registry, cwd } = opts.hooks;
         if (registry.has("pre_tool")) {
-          engine.on("tool_call", async (event) => {
+          engine.on("tool_call", async (event, ctx) => {
             const e = event as { toolName?: string; input?: Record<string, unknown> };
             const result = await registry.run("pre_tool", {
               cwd,
+              ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
               ...(e.toolName !== undefined ? { toolName: e.toolName } : {}),
               ...(e.input !== undefined ? { input: e.input } : {}),
             });
@@ -436,7 +437,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
         }
       }
 
-      engine.on("tool_result", async (event) => {
+      engine.on("tool_result", async (event, ctx) => {
         // Engine's ToolResultEvent is a discriminated union over tool names;
         // ToolResultDiet reads only `toolName`, `input` and `content`, which
         // every member carries. The cast is to the structural subset this
@@ -457,6 +458,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
           const e = event as { toolName?: string; input?: Record<string, unknown>; isError?: boolean };
           const run = await opts.hooks.registry.run("post_tool", {
             cwd: opts.hooks.cwd,
+            ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
             ...(e.toolName !== undefined ? { toolName: e.toolName } : {}),
             ...(e.input !== undefined ? { input: e.input } : {}),
             ...(e.isError !== undefined ? { isError: e.isError } : {}),
@@ -537,6 +539,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
               opts.postEdit.state,
               opts.postEdit.run,
               opts.postEdit.events ?? events,
+              ctx.signal,
             );
             if (checked !== undefined) note = note === undefined ? checked : `${note}\n${checked}`;
           }
