@@ -9,49 +9,21 @@
  * request carries, never in what is enforced, which is what makes `append` the
  * safe default rather than the lax one.
  *
- * **This file runs in its own module graph.** Engine's loader calls jiti with
- * `moduleCache: false` (`dist/core/extensions/loader.js`), so the instance Engine
- * evaluates is NOT the instance `boot.ts` imports. Module-level state therefore
- * does not cross the boundary, and anything the host must share with the handler
- * has to travel by a channel both graphs can see: the environment for the
- * restriction itself, and one well-known key on `globalThis` for the denial log.
- * An earlier version of this file kept the denial log in a module-level variable
- * and recorded nothing in production while every test passed.
+ * **The restriction is an object the session holds**, handed to this guard, to `tool_call` and to the `/specialist`
+ * switch, and read at each call. A subagent's session runs in the same process, so nothing here may live in
+ * `process.env`, on `globalThis` or in the module: the child's restriction would replace its parent's.
  */
 
-import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from "@lykos/coding-agent";
+import type { InlineExtension, ToolCallEvent, ToolCallEventResult } from "@lykos/coding-agent";
 import type { DenialLog } from "../gate/approval.js";
-import {
-  SPECIALIST_NAME_ENV,
-  SPECIALIST_OFF_LIMITS_ENV,
-  SPECIALIST_ALLOWED_ENV,
-  REGISTRY_OFF_TOOLS_ENV,
-  decodeSpecialistOffLimitsEnv,
-  decodeRegistryOffToolsEnv,
-  DEFAULT_REGISTRY_OFF_TOOLS,
-} from "../config/extensions.js";
+import { DEFAULT_REGISTRY_OFF_TOOLS } from "../config/extensions.js";
 
-export { SPECIALIST_NAME_ENV, SPECIALIST_OFF_LIMITS_ENV, SPECIALIST_ALLOWED_ENV, REGISTRY_OFF_TOOLS_ENV };
-
-/**
- * The one key both module graphs read. Namespaced and versioned so a future
- * change to what is stored here cannot be mistaken for the old shape.
- */
-export const GUARD_DENIAL_LOG_KEY = "__lykos_specialist_guard_denials_v1__";
-
-type GuardGlobal = typeof globalThis & { [GUARD_DENIAL_LOG_KEY]?: DenialLog };
-
-export function setGuardDenialLog(log?: DenialLog): void {
-  const g = globalThis as GuardGlobal;
-  if (log === undefined) {
-    delete g[GUARD_DENIAL_LOG_KEY];
-    return;
-  }
-  g[GUARD_DENIAL_LOG_KEY] = log;
-}
-
-export function getGuardDenialLog(): DenialLog | undefined {
-  return (globalThis as GuardGlobal)[GUARD_DENIAL_LOG_KEY];
+/** What one session's specialist may not call. A switch of specialist changes it in place. */
+export interface SpecialistRestriction {
+  specialistName?: string | undefined;
+  offLimitTools?: readonly string[] | undefined;
+  /** What a refusal names as usable instead. */
+  allowedTools?: readonly string[] | undefined;
 }
 
 export function buildSpecialistRefusal(
@@ -68,53 +40,35 @@ export function buildSpecialistRefusal(
 }
 
 export interface SpecialistGuardHandlerOpts {
-  specialistName?: string;
-  offLimitTools?: readonly string[];
+  restriction?: SpecialistRestriction;
   registryOffTools?: readonly string[];
-  allowedTools?: readonly string[];
-  residentTools?: readonly string[];
   denials?: DenialLog;
+}
+
+/** The refusal of a tool the specialist or the registry switches off, recorded in `denials`; undefined when it may run. */
+export function refuseOffLimits(toolName: string, opts: SpecialistGuardHandlerOpts): string | undefined {
+  const { restriction } = opts;
+  const off = restriction?.offLimitTools?.includes(toolName) === true || (opts.registryOffTools ?? DEFAULT_REGISTRY_OFF_TOOLS).includes(toolName);
+  if (!off) return undefined;
+  const specialist = restriction?.specialistName ?? "unnamed";
+  opts.denials?.record("specialist_restricted", toolName, specialist);
+  return buildSpecialistRefusal(specialist, toolName, restriction?.allowedTools ?? []);
 }
 
 export function createSpecialistGuardHandler(
   opts: SpecialistGuardHandlerOpts = {},
 ): (event: ToolCallEvent) => ToolCallEventResult | undefined {
-  return (event: ToolCallEvent): ToolCallEventResult | undefined => {
-    const specialistOffLimits =
-      opts.offLimitTools ?? decodeSpecialistOffLimitsEnv(process.env[SPECIALIST_OFF_LIMITS_ENV]) ?? [];
-    const registryOff =
-      opts.registryOffTools ??
-      decodeRegistryOffToolsEnv(process.env[REGISTRY_OFF_TOOLS_ENV]) ??
-      DEFAULT_REGISTRY_OFF_TOOLS;
-
-    const allOff = new Set([...specialistOffLimits, ...registryOff]);
-    if (allOff.size === 0) {
-      return undefined;
-    }
-
-    const toolName = event.toolName;
-    if (!allOff.has(toolName)) {
-      return undefined;
-    }
-
-    const specialist = opts.specialistName ?? process.env[SPECIALIST_NAME_ENV] ?? "unnamed";
-    const denials = opts.denials ?? getGuardDenialLog();
-    denials?.record("specialist_restricted", toolName, specialist);
-
-    const allowed =
-      opts.allowedTools ??
-      opts.residentTools ??
-      decodeSpecialistOffLimitsEnv(process.env[SPECIALIST_ALLOWED_ENV]) ??
-      [];
-
-    const reason = buildSpecialistRefusal(specialist, toolName, allowed);
-    return {
-      block: true,
-      reason,
-    };
+  return (event) => {
+    const reason = refuseOffLimits(event.toolName, opts);
+    return reason === undefined ? undefined : { block: true, reason };
   };
 }
 
-export default function specialistGuardExtension(engine: ExtensionAPI): void {
-  engine.on("tool_call", createSpecialistGuardHandler());
+export function createSpecialistGuardExtension(opts: SpecialistGuardHandlerOpts): InlineExtension {
+  return {
+    name: "lykos-specialist-guard",
+    factory: (engine) => {
+      engine.on("tool_call", createSpecialistGuardHandler(opts));
+    },
+  };
 }

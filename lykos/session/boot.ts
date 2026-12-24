@@ -10,8 +10,7 @@
 import type { WorkTree } from "./session.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { isStoreTrusted, type TrustSource } from "../gate/trust.js";
-import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, join, resolve } from "node:path";
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -155,10 +154,6 @@ import {
   resolveHostExtensions,
   type HostExtensionResolution,
   type ResolvedExtension,
-  encodeSpecialistOffLimitsEnv,
-  encodeRegistryOffToolsEnv,
-  REGISTRY_OFF_TOOLS_ENV,
-  DEFAULT_REGISTRY_OFF_TOOLS,
 } from "../config/extensions.js";
 import { installPiExtensionCompat } from "../compat/pi-extensions.js";
 import { configYamlToEngineSettings, createEngineSettingsManager } from "../config/engine-settings.js";
@@ -171,12 +166,7 @@ import { isInteractionMode, MODE_INFO } from "../gate/modes.js";
 import { applySpecialist, type SpecialistApplication, type SpecialistContext, type SpecialistFields } from "./specialist-apply.js";
 import { assembleMountedCatalogHead } from "./mounted-catalog-head.js";
 import { DEFAULT_SPECIALIST } from "../config/specialists.js";
-import {
-  SPECIALIST_NAME_ENV,
-  SPECIALIST_OFF_LIMITS_ENV,
-  SPECIALIST_ALLOWED_ENV,
-  setGuardDenialLog,
-} from "../tools/specialist-guard-extension.js";
+import { createSpecialistGuardExtension, type SpecialistRestriction } from "../tools/specialist-guard-extension.js";
 import {
   encodeRepoMapPolicyEnv,
   REPO_MAP_POLICY_ENV,
@@ -370,6 +360,8 @@ export interface BootedStandaloneSession {
   harnessObservation: HarnessObservation;
   /** T87: refusals this session — declined by the human, or outside the root. */
   denials: DenialLog;
+  /** What this session's specialist may not call. `/specialist` changes it in place. */
+  restriction: SpecialistRestriction;
   /**
    * P10.4 (ticket 15, D5): this session's language servers.
    *
@@ -849,12 +841,6 @@ interface AssembleOpts {
   resolvedConfig?: ResolvedConfig;
 }
 
-export function specialistGuardExtensionPath(): string {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const tsPath = join(here, "..", "tools", "specialist-guard-extension.ts");
-  return existsSync(tsPath) ? tsPath : join(here, "..", "tools", "specialist-guard-extension.js");
-}
-
 /**
  * GAP-3: wraps an interactive gate so a human's denial (a `"deny"` with no rule/mode `denialReason`)
  * notifies the session to stop the current turn (or subagent run) and return control to the user.
@@ -926,7 +912,6 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
   // to hand `authorizeExtensionTool`, and it is the same log every other gated
   // call writes to rather than a second one for extension tools.
   const denials = new DenialLog();
-  setGuardDenialLog(denials);
   // The gate the host hands its tools is the WRAPPED one, so an approval for
   // an extension's own tool fires `approval_decided` exactly as every other
   // approval does. The indirection is what breaks the cycle between the two:
@@ -1035,18 +1020,11 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
     ...(opts.specialistToolNames !== undefined ? { specialistToolNames: opts.specialistToolNames } : {}),
   });
 
-  process.env[REGISTRY_OFF_TOOLS_ENV] = encodeRegistryOffToolsEnv(DEFAULT_REGISTRY_OFF_TOOLS);
-
-  if (app.offLimitToolNames.length > 0) {
-    process.env[SPECIALIST_NAME_ENV] = specialistName ?? "unnamed";
-    process.env[SPECIALIST_OFF_LIMITS_ENV] = encodeSpecialistOffLimitsEnv(app.offLimitToolNames);
-    const residentToolNames = app.tools.filter((t) => t.disposition === "resident").map((t) => t.name);
-    process.env[SPECIALIST_ALLOWED_ENV] = encodeSpecialistOffLimitsEnv(residentToolNames);
-  } else {
-    delete process.env[SPECIALIST_NAME_ENV];
-    delete process.env[SPECIALIST_OFF_LIMITS_ENV];
-    delete process.env[SPECIALIST_ALLOWED_ENV];
-  }
+  const restriction: SpecialistRestriction = {
+    specialistName,
+    offLimitTools: app.offLimitToolNames,
+    allowedTools: app.tools.filter((t) => t.disposition === "resident").map((t) => t.name),
+  };
 
   const neutralHead = opts.neutralHead === true;
 
@@ -1229,6 +1207,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
     },
     gate: sessionGate,
     denials,
+    restriction,
     mailbox,
     modelProvider: opts.model.provider ?? "",
     modelId: opts.model.id ?? "",
@@ -1340,7 +1319,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
   }
   // P24 T311: with Code Mode on, a script reaches every mounted tool through the dispatcher `tool_call` uses.
   if (codemodeExtension !== undefined) {
-    exposeMountedToolsToScripts(customTools, activeToolNames, { gate: sessionGate, denials });
+    exposeMountedToolsToScripts(customTools, activeToolNames, { gate: sessionGate, denials, restriction });
   }
   // T154: the session's FINAL tool list — exactly what reaches the wire — is
   // decided once, here, and both the head block and the head contract's drift
@@ -1402,10 +1381,15 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
     cwd,
     agentDir,
     settingsManager,
-    extensionFactories: codemodeExtension !== undefined ? [harnessExtension, codemodeExtension] : [harnessExtension],
+    // The guard first: a call it refuses reaches no hook and is counted by nothing after it.
+    extensionFactories: [
+      createSpecialistGuardExtension({ restriction, denials }),
+      harnessExtension,
+      ...(codemodeExtension !== undefined ? [codemodeExtension] : []),
+    ],
     noExtensions: true,
     noThemes: true,
-    additionalExtensionPaths: [...hostExtensions.paths, specialistGuardExtensionPath()],
+    additionalExtensionPaths: hostExtensions.paths,
     ...(skillsPolicy.paths.length > 0 ? { additionalSkillPaths: skillsPolicy.paths } : {}),
     ...(skillsPolicy.enabled
       ? {
@@ -1582,6 +1566,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
     headContract,
     harnessObservation,
     denials,
+    restriction,
     lsp,
     jobs,
     jobWake,

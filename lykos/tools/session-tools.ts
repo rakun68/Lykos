@@ -64,6 +64,7 @@ import {
   COORDINATOR_ASK_TOOL_NAME,
   COORDINATOR_GIVE_UP_TOOL_NAME,
 } from "./coordinator.js";
+import type { SpecialistRestriction } from "./specialist-guard-extension.js";
 import { TOOL_CALL_TOOL_NAME, buildToolCallTool } from "./tool-call.js";
 import { TOOL_SEARCH_TOOL_NAME, buildToolSearchTool } from "./tool-search.js";
 import {
@@ -211,6 +212,8 @@ export interface LoadToolsDeps {
   executor?: ProjectExecutor;
   gate: ApprovalGate;
   denials?: DenialLog;
+  /** What the session's specialist may not call, for `tool_call`. */
+  restriction?: SpecialistRestriction;
   modelProvider: string;
   modelId: string;
   /**
@@ -713,6 +716,7 @@ export function loadTools(names: readonly string[], deps: LoadToolsDeps): Loaded
         tools: transportTargets,
         gate: deps.gate,
         ...(deps.denials !== undefined ? { denials: deps.denials } : {}),
+        ...(deps.restriction !== undefined ? { restriction: deps.restriction } : {}),
       }),
     );
   }

@@ -337,47 +337,6 @@ export function extensionSetLabel(extensions: readonly ResolvedExtension[]): str
   return extensions.map((e) => `${e.name}@${e.version}`).join(", ");
 }
 
-/**
- * Specialists band 2 ticket 02: the environment surface for tool restriction
- * enforcement (D2). All three names and the codec live HERE and nowhere else.
- *
- * The guard extension is loaded by Engine through jiti with `moduleCache: false`,
- * so it is evaluated as its own module graph rather than sharing this process's
- * import cache. A second copy of the encoding in that file would be a second
- * source of truth across a boundary neither side can see, and the first change
- * to one of them would make the writer and the reader disagree silently.
- */
-export const SPECIALIST_NAME_ENV = "LYKOS_SPECIALIST_NAME";
-export const SPECIALIST_OFF_LIMITS_ENV = "LYKOS_SPECIALIST_OFF_LIMITS";
-export const SPECIALIST_ALLOWED_ENV = "LYKOS_SPECIALIST_ALLOWED";
-export const REGISTRY_OFF_TOOLS_ENV = "LYKOS_REGISTRY_OFF_TOOLS";
-
-export function encodeSpecialistOffLimitsEnv(tools: readonly string[]): string {
-  return JSON.stringify(tools);
-}
-
-export function decodeSpecialistOffLimitsEnv(raw: string | undefined): string[] | null {
-  if (raw === undefined || raw === "") return null;
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return null;
-    for (const item of parsed) {
-      if (typeof item !== "string") return null;
-    }
-    return parsed as string[];
-  } catch {
-    return null;
-  }
-}
-
-export function encodeRegistryOffToolsEnv(tools: readonly string[]): string {
-  return JSON.stringify(tools);
-}
-
-export function decodeRegistryOffToolsEnv(raw: string | undefined): string[] | null {
-  return decodeSpecialistOffLimitsEnv(raw);
-}
-
 /** Same names as `TOOL_REGISTRY` rows with residency `off`. Not a second list. */
 export const DEFAULT_REGISTRY_OFF_TOOLS: readonly string[] = REGISTRY_OFF_TOOLS;
 
