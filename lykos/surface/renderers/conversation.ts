@@ -21,6 +21,9 @@ export interface DiffLine {
 export interface DiffView {
   path: string;
   lines: DiffLine[];
+  /** How many added and removed lines `lines` leaves out, when it is cut. */
+  moreAdded?: number;
+  moreRemoved?: number;
 }
 
 export interface ToolBlock {
@@ -181,14 +184,26 @@ export function renderApprovalBlock(approval: ApprovalView, theme: ResolvedTheme
 export function parseUnifiedDiff(path: string, patch: string, maxLines = 40): DiffView {
   const lines: DiffLine[] = [];
   for (const raw of patch.split("\n")) {
-    if (lines.length >= maxLines) break;
     if (raw.startsWith("@@")) lines.push({ kind: "hunk", text: raw });
     else if (raw.startsWith("+") && !raw.startsWith("+++")) lines.push({ kind: "add", text: raw.slice(1) });
     else if (raw.startsWith("-") && !raw.startsWith("---")) lines.push({ kind: "del", text: raw.slice(1) });
     else if (raw.startsWith("+++") || raw.startsWith("---") || raw.startsWith("diff ")) continue;
     else if (raw.length > 0) lines.push({ kind: "ctx", text: raw.startsWith(" ") ? raw.slice(1) : raw });
   }
-  return { path, lines };
+  return cutDiff(path, lines, maxLines);
+}
+
+/** The first `max` lines, and how many changed ones that leaves out. */
+function cutDiff(path: string, lines: readonly DiffLine[], max: number): DiffView {
+  const rest = lines.slice(max);
+  const moreAdded = rest.filter((l) => l.kind === "add").length;
+  const moreRemoved = rest.filter((l) => l.kind === "del").length;
+  return {
+    path,
+    lines: lines.slice(0, max),
+    ...(moreAdded > 0 ? { moreAdded } : {}),
+    ...(moreRemoved > 0 ? { moreRemoved } : {}),
+  };
 }
 
 function asRecord(v: unknown): Record<string, unknown> | null {
@@ -220,14 +235,12 @@ export function extractDiff(name: string, args: unknown, result: unknown): DiffV
       for (const l of oldText.split("\n")) lines.push({ kind: "del", text: l });
       for (const l of newText.split("\n")) lines.push({ kind: "add", text: l });
     }
-    return { path, lines: lines.slice(0, 40) };
+    return cutDiff(path, lines, 40);
   }
   if (name === "write" && typeof arg?.content === "string") {
-    const lines: DiffLine[] = arg.content
-      .split("\n")
-      .slice(0, 20)
-      .map((text) => ({ kind: "add" as const, text }));
-    return { path, lines };
+    // The newline a file ends with starts no line of its own.
+    const lines: DiffLine[] = arg.content === "" ? [] : arg.content.replace(/\r?\n$/, "").split("\n").map((text) => ({ kind: "add" as const, text }));
+    return cutDiff(path, lines, 20);
   }
   return undefined;
 }

@@ -27,26 +27,21 @@
 // pointed at: `grep` and `find` use ripgrep and fd, which do not follow symlinks
 // unless asked, so naming a directory is the point at which a link is crossed.
 
-import { existsSync } from "node:fs";
-import { dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
+import { resolve } from "node:path";
 import type { ToolDefinition } from "@lykos/coding-agent";
 import {
   ApprovalDeniedError,
   folderOfPath,
   pathDenialMessage,
-  projectIdForCwd,
   resolvePathRulesAndContext,
   type ApprovalGate,
 } from "../gate/approval.js";
+import { projectIdForCwd } from "../gate/project-id.js";
 import { decidePath, type PathAccess, type PathContext, type PathDecisionResult, type PathRule } from "../gate/path-rules.js";
 import { rememberExtraDir } from "../gate/permissions.js";
 import { resolveEditPath } from "./edit.js";
 import { realpathOfNearest } from "../real-path.js";
-
-function insideRoot(root: string, target: string): boolean {
-  const rel = relative(root, target);
-  return rel === "" || !(rel.startsWith("..") || isAbsolute(rel));
-}
+import { isWithinRoot } from "../gate/within-root.js";
 
 /** Every path-like argument a file tool was given, by the parameter names the file tools use. */
 function pathsOf(params: unknown): string[] {
@@ -145,5 +140,5 @@ export function confinedPathVerdict(
 
 /** Whether `path`, symlinks followed, lies inside the workspace at `cwd`. */
 export function isInsideWorkspace(cwd: string, path: string): boolean {
-  return insideRoot(realpathOfNearest(resolve(cwd)), realpathOfNearest(resolve(path)));
+  return isWithinRoot(realpathOfNearest(resolve(cwd)), realpathOfNearest(resolve(path)));
 }

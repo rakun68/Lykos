@@ -190,7 +190,7 @@ describe("config.yaml feeds every engine setting group (#66)", () => {
         gate: new AutoApproveGate(),
         ledgerPath: ":memory:",
         modelSpec: "test/stub",
-        piProjectTrusted: false,
+        engineProjectTrusted: false,
       });
       try {
         assert.equal(session.settingsManager.isProjectTrusted(), false);

@@ -18,10 +18,11 @@ import { authorizeEditBody, type ApprovalGate, type DenialLog } from "../gate/ap
 import { isWithinRoot } from "../gate/within-root.js";
 import {
   applyEditsToNormalizedContent,
-  detectLineEnding,
+  decodeUtf8,
   normalizeToLF,
-  restoreLineEndings,
+  notUtf8Message,
   splitBom,
+  type AppliedEdits,
   type TextEdit,
 } from "./edit-match.js";
 
@@ -225,9 +226,11 @@ export function buildEditPlanTools(opts: EditPlanToolsOpts): ToolDefinition[] {
         }
         const originalBytes = readFileSync(absPath);
         const originalSha256 = sha256Hex(originalBytes);
-        const rawText = originalBytes.toString("utf8");
+        const rawText = decodeUtf8(originalBytes);
+        if (rawText === undefined) {
+          return { content: textContent(`edit_plan: ${notUtf8Message(bucket.relPath)}`), isError: true, details: undefined };
+        }
         const { bom, text } = splitBom(rawText);
-        const ending = detectLineEnding(text);
         const normalized = normalizeToLF(text);
 
         const textEdits: TextEdit[] = bucket.items.map((e) => ({
@@ -236,7 +239,7 @@ export function buildEditPlanTools(opts: EditPlanToolsOpts): ToolDefinition[] {
           ...(e.all === true ? { replaceAll: true } : {}),
         }));
 
-        let applied: { newContent: string; baseContent: string };
+        let applied: AppliedEdits;
         try {
           applied = applyEditsToNormalizedContent(normalized, textEdits, bucket.relPath);
         } catch (err) {
@@ -248,7 +251,7 @@ export function buildEditPlanTools(opts: EditPlanToolsOpts): ToolDefinition[] {
           };
         }
 
-        const newContent = bom + restoreLineEndings(applied.newContent, ending);
+        const newContent = bom + applied.applyTo(text);
         const diffResult = generateDiffString(applied.baseContent, applied.newContent);
         const fileDiff = `--- ${bucket.relPath}\n+++ ${bucket.relPath}\n${diffResult.diff}`;
 

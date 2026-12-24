@@ -2,12 +2,12 @@
 
 `lykos mcp` serves Lykos as an MCP worker over standard IO. This file is the contract: what a caller may
 send, what it gets back, and how the server and the process behind each call talk. Decisions:
-ADR-0036 and
-ADR-0038 (amended by ADR-0056: `ok` now needs a passing verification). Source:
+[ADR-0038](../adr/0038-each-mcp-call-runs-a-session-in-its-own-process.md); `ok` needs a passing verification. Source:
 `lykos/delegate/mcp-server.ts` (the surface), `lykos/delegate/session-protocol.ts` (the wire),
 `lykos/delegate/session-process.ts` (the runner) and `lykos/cli/session-child.ts` (the child).
 
-Register it with a client: `claude mcp add lykos -- npx -y lykos mcp`. The client starts the server in the
+Register it with a client: `claude mcp add lykos -- lykos mcp`, or `lykos export claude`, which writes the
+same entry. Lykos is not on npm: never register `npx lykos`, which would run whatever package has that name. The client starts the server in the
 project's directory, which is the workspace its calls run against.
 
 ## What a call does
@@ -22,16 +22,22 @@ A call is the same session `lykos run` starts. Both build it through
 
 ## Tools
 
-`lykos mcp` exposes seven orchestration tools (the five asynchronous ones, `lykos_start`, `lykos_status`, `lykos_steer`, `lykos_stop`, `lykos_decide`, and the blocking `lykos_review_session` and `lykos_cycle`), dynamically discovered specialist tools (`lykos_<name>`), and four framed aliases (`lykos_implement`, `lykos_refactor`, `lykos_debug`, `lykos_review`), where an alias claimed by a specialist is that specialist's tool.
+`lykos mcp` exposes eight orchestration tools (the five asynchronous ones, `lykos_start`, `lykos_status`, `lykos_steer`, `lykos_stop`, `lykos_decide`, `lykos_script`, and the blocking `lykos_review_session` and `lykos_cycle`), dynamically discovered specialist tools (`lykos_<name>`), and four framed aliases (`lykos_implement`, `lykos_refactor`, `lykos_debug`, `lykos_review`), where an alias claimed by a specialist is that specialist's tool.
+
+### How long a call takes
+
+A specialist tool, an alias, `lykos_review_session` and `lykos_cycle` answer when their session ends: minutes, or hours
+for a cycle. A client built on the MCP SDK gives a call 60 s unless told otherwise, and a cancelled call stops its session.
+Raise the client's limit (Claude Code: `MCP_TOOL_TIMEOUT`, in milliseconds), or use `lykos_start` and `lykos_status`.
 
 ### Asynchronous Tools (T223)
 
 Orchestrators can run sessions concurrently without blocking by using `lykos_start` and monitoring them with `lykos_status`:
 
 - **`lykos_start`**: Starts an asynchronous Lykos session in the background and returns immediately with `{ session_id, state: "running", specialist }`. Requires `specialist` and `brief`. Request parameters (`tool`, `label`, `mode: "auto"`) and unframed prompt assembly align directly with pure specialist tools.
-- **`lykos_status`**: Polls or waits on one or more sessions. Accepts either `session_id` (single string) or `session_ids` (array of strings). Accepts `wait_seconds` (0 to 300) to block until sessions finish or ask a question. If `any: true` is set, returns as soon as any requested session finishes or enters the `waiting` state; otherwise waits until all requested sessions finish or the timeout expires. Returns an array of `{ session_id, state, elapsed_seconds, turns, last_tool, cost_usd, unpriced_calls, question, result? }`. `state` is one of `"running"`, `"waiting"`, `"stopped"`, `"done"`, or `"error"`. Metrics (`turns`, `cost_usd`, `unpriced_calls`, `last_tool`) are read from the ledger; `cost_usd` is null when every call is unpriced or no ledger exists, and `unpriced_calls` is the count of unpriced calls (0 when all calls are priced; null only when the ledger is unreadable). Both `cost_usd` and `unpriced_calls` are computed directly from the `calls` table so a pre-L3 row's 0 cannot leak through and a live session gets the count too. When a session stops or completes, `result` carries its full result object conforming to the T220 result contract. Unknown session IDs return an error naming the unknown ID.
+- **`lykos_status`**: Polls or waits on one or more sessions. Accepts either `session_id` (single string) or `session_ids` (array of strings). Accepts `wait_seconds` (0 to 300) to block until sessions finish or ask a question. If `any: true` is set, returns as soon as any requested session finishes or enters the `waiting` state; otherwise waits until all requested sessions finish or the timeout expires. A session told to stop and still ending what it started is `stopping`. Returns `{ sessions }`, an array of `{ session_id, state, elapsed_seconds, turns, last_tool, cost_usd, unpriced_calls, question, result? }`. `state` is one of `"running"`, `"waiting"`, `"stopped"`, `"done"`, or `"error"`. Metrics (`turns`, `cost_usd`, `unpriced_calls`, `last_tool`) are read from the ledger; `cost_usd` is null when every call is unpriced or no ledger exists, and `unpriced_calls` is the count of unpriced calls (0 when all calls are priced; null only when the ledger is unreadable). Both `cost_usd` and `unpriced_calls` are computed directly from the `calls` table so a pre-L3 row's 0 cannot leak through and a live session gets the count too. When a session stops or completes, `result` carries its full result object conforming to the T220 result contract. Unknown session IDs return an error naming the unknown ID.
 - **`lykos_steer`**: Delivers a steering message into an active session's running loop via `AgentSession.steer`. Requires `session_id` and `message`. If the session is currently in the `waiting` state, `message` answers the pending question: the session transitions back to `"running"`, `question` is cleared to null, and execution resumes. Refused with an error if the session is unknown or has already ended/stopped; the refusal explicitly explains that an ended session must be continued by resuming with `session_id`.
-- **`lykos_stop`**: Aborts a running or waiting session gracefully, waiting up to 10 seconds for the runner to resolve before returning `{ session_id, state: "stopped" }`. It records the session in the ledger as stopped and resumable (`resumable = 1`, `notes = "stopped: lykos_stop"`), leaving already-ended rows untouched. Any held tree locks (`write_in_place`) are released. The session's result (retrievable via `lykos_status`) conforms to the T220 result contract: `outcome` is in the closed set (`unverified`, `ok`, `disputed`, `error`, `needs_answer`), `verification` is populated, and `next` does not recommend `review_or_accept` without passing verification.
+- **`lykos_stop`**: Aborts a running or waiting session gracefully, waiting up to 10 seconds for the runner to resolve before returning `{ session_id, state: "stopped" }`. One still ending what it started after that is `state: "stopping"` with `next: "wait"`; its branch stays locked until it has ended. It records the session in the ledger as stopped and resumable (`resumable = 1`, `notes = "stopped: lykos_stop"`), leaving already-ended rows untouched. Any held tree locks (`write_in_place`) are released. The session's result (retrievable via `lykos_status`) conforms to the T220 result contract: `outcome` is in the closed set (`unverified`, `ok`, `disputed`, `error`, `needs_answer`), `verification` is populated, and `next` does not recommend `review_or_accept` without passing verification.
 - **`lykos_script`** (P24 T325, D11): Runs one Code Mode JavaScript script (`code`) inside a Lykos session of `specialist` (default `"general"`) without making an LLM call — the session is driven by the engine's faux provider scripted to issue one `codemode` call and end. Every nested tool call takes the real path (dispatcher, gate, seal, containment, archive, ledger). Because there is no human channel, any nested write/edit/bash that would ask is refused and the script sees an `Error` (D8). Runs with `engine.codemode.enabled: true`, `engine.codemode.background_after_ms: 0` (foreground only; `max_background` and `jobs.max_automatic_turns` do not apply), `engine.codemode.ask: false`, and no per-session breaker (`engine.codemode.breaker_failures` disabled). Accepts `{ code, specialist?, budget?, containment?, session_id?, request_id?, sealed?, background? }`. Blocking calls return `{ outcome, session_id, result }`; `background: true` returns `{ session_id, state: "running" }` immediately and the result is read via `lykos_status`. Counts against both `mcp.max_sessions` and `delegation.max_sessions`.
 
 **Server Lifetime**: A started session dies with its server. When the MCP server closes or shuts down, all live sessions (both background and blocking) are aborted, marked stopped in the ledger with reason `"stopped: server shutdown"`, marked resumable, and any held locks are released.
@@ -78,7 +84,7 @@ The four earlier framed tools (`lykos_implement`, `lykos_refactor`, `lykos_debug
 
 ### Inputs
 
-Specialist tools (`lykos_<name>`) accept fifteen inputs: `brief`, `constraints`, `budget`, `max_steps`, `request_id`, `sealed`, `red`, `reseal`, `files`, `test`, `rulings_from`, `containment`, `session_id`, `write_in_place`, and `base`. They take no `model`, `provider`, or `specialist` inputs. The deprecated framed aliases additionally accept `model`, `specialist`, and `scope`.
+Specialist tools (`lykos_<name>`) accept sixteen inputs: `brief`, `constraints`, `budget`, `max_steps`, `request_id`, `sealed`, `red`, `reseal`, `files`, `test`, `rulings_from`, `containment`, `session_id`, `write_in_place`, `base`, and `scope`. They take no `model`, `provider`, or `specialist` inputs. The deprecated framed aliases additionally accept `model` and `specialist`.
 
 | Field | Type | Supported Tools | |
 | --- | --- | --- | --- |
@@ -97,7 +103,7 @@ Specialist tools (`lykos_<name>`) accept fifteen inputs: `brief`, `constraints`,
 | `session_id` | string | All | Continue that earlier session instead of starting one. Takes the `sessionId` of a previous result. |
 | `write_in_place` | boolean | All | Opt in to writing in the caller's own tree instead of on a branch of its own. Ignored by read-only specialists. See [Where a writing call's work lands](#where-a-writing-calls-work-lands). |
 | `base` | string | All | The branch a new worktree starts from. Ignored when `session_id` is given. Defaults to HEAD. |
-| `scope` | string[] | Deprecated aliases only | Optional list of glob patterns for repo-relative paths the change is expected to touch. A changed file outside scope raises an `OUT-OF-SCOPE` flag. |
+| `scope` | string[] | All session tools | Optional list of glob patterns for repo-relative paths the change is expected to touch. A changed file outside scope raises an `OUT-OF-SCOPE` flag. |
 | `model` | string | Deprecated aliases only | `provider/model` override. Ignored on pure specialist tools. |
 | `specialist` | string | Deprecated aliases only | Specialist role to run. Ignored on pure specialist tools. `lykos_implement` with no specialist defaults to `implementer` when starting from a branch with an active seal, and `build` otherwise. An explicit specialist always wins. |
 

@@ -33,6 +33,8 @@ pub enum Item {
         name: String,
         summary: String,
         state: ToolState,
+        /// How it went in a few words (`exit 101`), once it ended.
+        note: Option<String>,
         preview: Option<String>,
         diff: Option<DiffData>,
         duration_ms: Option<u64>,
@@ -41,6 +43,10 @@ pub enum Item {
         tool_count: u32,
     },
     System(String),
+    /// A note that says something went wrong: a failed turn, a blocked prompt.
+    Error(String),
+    /// A run of provider retries: why the first failed, how many there were, and the most there may be.
+    Retry { reason: String, attempt: u64, max_attempts: u64 },
     /// A compaction: running until it ends, then the summary the model is sent in place of what it cut, or
     /// `failed` (cancelled, or the engine's error).
     Compaction { running: bool, summary: Option<String>, failed: Option<String> },
@@ -60,6 +66,9 @@ pub struct RetryInfo {
     pub reason: String,
 }
 
+/// How many in-place changes a session remembers for its views, at least.
+const CHANGED_KEPT: usize = 1024;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     pub summary: SessionSummary,
@@ -75,7 +84,7 @@ pub struct Session {
     pub last_seq: u64,
     /// Tool calls finished, and nested ones started: what a view kept from the items reads again when it changes.
     pub tool_ends: u64,
-    /// Which item each of those changed, in order (`changed.len() == tool_ends`): a view lays out again only
+    /// Which item each of those changed, in order, the oldest dropped: a view lays out again only
     /// from the earliest item changed since it last looked, not the whole transcript (PR 88 audit finding 47).
     pub changed: Vec<usize>,
     /// The session's background jobs, and its shell calls holding the turn (P5 #48).
@@ -112,6 +121,16 @@ impl Session {
     fn touched(&mut self, i: usize) {
         self.tool_ends += 1;
         self.changed.push(i);
+        // A view reads what changed since its last frame; one further behind than this lays out everything.
+        if self.changed.len() >= 2 * CHANGED_KEPT {
+            self.changed.drain(..CHANGED_KEPT);
+        }
+    }
+
+    /// The earliest item changed since a view had seen `ends` changes; None when that is no longer known.
+    pub fn changed_since(&self, ends: u64) -> Option<usize> {
+        let dropped = self.tool_ends.checked_sub(self.changed.len() as u64)?;
+        self.changed.get(ends.checked_sub(dropped)? as usize..)?.iter().min().copied()
     }
 
     fn close_stream(&mut self) {
@@ -291,6 +310,7 @@ impl Session {
                     name: name.clone(),
                     summary: summary.clone(),
                     state: ToolState::Running,
+                    note: None,
                     preview: None,
                     diff: None,
                     duration_ms: None,
@@ -309,7 +329,7 @@ impl Session {
                     }
                 }
             }
-            EventData::ToolEnd { tool_id, ok, preview: p, diff: d, parent_id, duration_ms: dur, .. } => {
+            EventData::ToolEnd { tool_id, ok, note: n, preview: p, diff: d, parent_id, duration_ms: dur, .. } => {
                 if let Some(pid) = parent_id {
                     let child = self.items.iter_mut().enumerate().rev().find_map(|(i, it)| match it {
                         Item::Tool { id, children, .. } if id == pid => {
@@ -325,10 +345,11 @@ impl Session {
                     }
                 }
                 let found = self.items.iter_mut().enumerate().rev().find_map(|(i, it)| match it {
-                    Item::Tool { id, state, preview, diff, duration_ms, .. } if id == tool_id => Some((i, state, preview, diff, duration_ms)),
+                    Item::Tool { id, state, note, preview, diff, duration_ms, .. } if id == tool_id => Some((i, state, note, preview, diff, duration_ms)),
                     _ => None,
                 });
-                if let Some((i, state, preview, diff, duration_ms)) = found {
+                if let Some((i, state, note, preview, diff, duration_ms)) = found {
+                    *note = n.clone();
                     *state = if *ok { ToolState::Ok } else { ToolState::Error };
                     *duration_ms = *dur;
                     *preview = p.clone();
@@ -338,9 +359,9 @@ impl Session {
                     self.touched(i);
                 }
             }
-            EventData::System { text } => {
+            EventData::System { text, level } => {
                 self.close_stream();
-                self.items.push(Item::System(text.clone()));
+                self.items.push(if level.as_deref() == Some("error") { Item::Error(text.clone()) } else { Item::System(text.clone()) });
             }
             EventData::Compaction { phase, aborted, error, summary: s } => {
                 if phase == "queued" {
@@ -377,8 +398,21 @@ impl Session {
                     }
                 }
             }
-            EventData::Retry { phase, attempt, max_attempts, delay_ms, reason, .. } => {
+            EventData::Retry { phase, attempt, max_attempts, delay_ms, reason, detail, .. } => {
                 if phase == "start" {
+                    // Kept in the transcript, so a turn that took long says why: one row a run of retries.
+                    let at = self.items.len().checked_sub(1);
+                    match (at, self.items.last_mut()) {
+                        (Some(i), Some(Item::Retry { attempt: a, .. })) if *attempt > *a => {
+                            *a = *attempt;
+                            self.touched(i);
+                        }
+                        _ => {
+                            self.close_stream();
+                            let reason = detail.clone().or_else(|| reason.clone()).unwrap_or_default();
+                            self.items.push(Item::Retry { reason, attempt: *attempt, max_attempts: *max_attempts });
+                        }
+                    }
                     self.retry = Some(RetryInfo {
                         attempt: *attempt,
                         max_attempts: *max_attempts,
@@ -577,5 +611,20 @@ mod tests {
             store.sessions["s1"].items,
             vec![Item::Compaction { running: false, summary: None, failed: Some("Compaction did not finish".into()) }]
         );
+    }
+}
+
+#[cfg(test)]
+mod changed {
+    use super::*;
+
+    #[test]
+    fn a_view_asks_what_changed_since_it_looked_and_the_list_stays_small() {
+        let mut s = Session::new(serde_json::from_value(serde_json::json!({ "id": "s", "title": null, "status": "idle", "cwd": "/", "model": "m", "startedAt": "", "origin": "tui", "ledgerSessionId": null })).unwrap());
+        for i in 0..5000 {
+            s.touched(i);
+        }
+        assert!(s.changed.len() < 2 * CHANGED_KEPT);
+        assert_eq!((s.changed_since(4998), s.changed_since(5000), s.changed_since(3)), (Some(4998), None, None));
     }
 }

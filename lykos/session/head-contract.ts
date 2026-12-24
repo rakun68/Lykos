@@ -160,7 +160,7 @@ export function parseBootFields(systemPrompt: string): Record<HeadField, string>
 }
 
 /**
- * Byte-identical to `PiWorker.headFingerprint()` in the patched worker.
+ * Byte-identical to `EngineWorker.headFingerprint()` in the patched worker.
  * Hash the observed head (system prompt + ordered tool names), not a catalog
  * reconstruction. A NUL separator keeps the two halves from colliding.
  */

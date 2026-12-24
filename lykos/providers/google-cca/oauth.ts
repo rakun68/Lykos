@@ -17,12 +17,13 @@
 // - Refresh merges the stored credential under the refreshed one, so `email`
 //   survives a refresh and ticket 02's identity key stays stable.
 
-import { createHash, randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { applyProjectHook, GoogleOAuthError, type ProjectHookContext, timedFetch } from "./project.js";
 import { decodeRuleValue, type GoogleOAuthRule } from "./rules.js";
 import type { FetchLike, OAuthCredentials, OAuthLoginCallbacks } from "./types.js";
+import { callbackPage, generatePkce, generateState } from "../oauth-common.js";
+export { generatePkce } from "../oauth-common.js";
 
 export const CALLBACK_TIMEOUT_MS = 300_000;
 
@@ -81,28 +82,6 @@ function projectContext(
     ...(deps.env !== undefined ? { env: deps.env } : {}),
     ...(deps.now !== undefined ? { now: deps.now } : {}),
   };
-}
-
-/** 96 random bytes as the verifier, SHA-256 base64url as the challenge. */
-export function generatePkce(): { verifier: string; challenge: string } {
-  const verifier = randomBytes(96).toString("base64url");
-  const challenge = createHash("sha256").update(verifier).digest("base64url");
-  return { verifier, challenge };
-}
-
-/** 16 random bytes as hex. */
-function generateState(): string {
-  return randomBytes(16).toString("hex");
-}
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-}
-
-function page(ok: boolean, message: string): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Lykos sign-in</title></head><body><p>${escapeHtml(
-    ok ? "Signed in. You can close this tab and return to Lykos." : message,
-  )}</p></body></html>`;
 }
 
 interface CallbackServer {
@@ -164,7 +143,7 @@ async function startCallbackServer(
       outcome = { ok: true, code: got };
     }
     res.writeHead(outcome.ok ? 200 : 400, { "Content-Type": "text/html; charset=utf-8", Connection: "close" });
-    res.end(page(outcome.ok, outcome.ok ? "" : outcome.message));
+    res.end(callbackPage(outcome.ok, outcome.ok ? "" : outcome.message));
     if (outcome.ok) settle?.resolve(outcome.code);
     else if (outcome.fatal) settle?.reject(new GoogleOAuthError(`${rule.provider} OAuth callback: ${outcome.message}`));
   });

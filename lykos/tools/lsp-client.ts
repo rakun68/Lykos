@@ -62,6 +62,7 @@ import {
 import type { Diagnostic } from "vscode-languageserver-protocol";
 import { SHIPPED_DEFAULTS } from "../config/defaults.js";
 import type { LspServerDecl } from "../config/types.js";
+import { onUtf8 } from "../utf8.js";
 
 // ---------------------------------------------------------------------------
 // The server table (D4)
@@ -610,8 +611,8 @@ export class LspClient {
       for (const waiter of [...this.waiters]) waiter.resolve();
       this.waiters.clear();
     });
-    child.stderr?.on("data", (chunk: Buffer) => {
-      this.stderr = `${this.stderr}${chunk.toString("utf8")}`.slice(-4000);
+    onUtf8(child.stderr, (text) => {
+      this.stderr = `${this.stderr}${text}`.slice(-4000);
     });
 
     const connection = createMessageConnection(

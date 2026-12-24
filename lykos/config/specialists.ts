@@ -59,7 +59,6 @@
 // than reimplemented.
 
 import { existsSync, readdirSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gateRerunCommandProblem } from "../gate/rerun-failures.js";
@@ -69,6 +68,7 @@ import { detectVolatile } from "../session/head-contract.js";
 import { discoverSkillNames } from "../session/skills.js";
 import { readYamlObjectFile } from "./yaml-file.js";
 import type { ConfigFile, ConfigLayer, ThinkingLevel, SpecialistMode } from "./types.js";
+import { lykosHomeDir } from "./home.js";
 
 export type { SpecialistMode } from "./types.js";
 export const SPECIALIST_MODES: readonly SpecialistMode[] = ["append", "override"];
@@ -467,7 +467,7 @@ export function resolveSpecialist(
   globalDir?: string,
   shippedDir: string = shippedSpecialistsDir(),
 ): ResolvedSpecialist {
-  const resolvedGlobal = globalDir ?? join(homedir(), ".lykos");
+  const resolvedGlobal = globalDir ?? lykosHomeDir();
   const shippedPath = findSpecialistPath(shippedDir, name);
   const projectPath = findSpecialistPath(projectSpecialistsDir(cwd), name);
   const globalPath = findSpecialistPath(globalSpecialistsDir(resolvedGlobal), name);

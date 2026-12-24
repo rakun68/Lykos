@@ -2,11 +2,11 @@
 // renderer. Resolved project → global → shipped; `extends` inherits tokens.
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { createRequire } from "node:module";
 import { SHIPPED_PALETTES } from "./palettes.js";
 import type { Palette, PaletteHex, SemanticToken } from "./types.js";
+import { lykosHomeDir } from "../../config/home.js";
 
 const SEMANTIC_TOKENS: SemanticToken[] = [
   "bg",
@@ -98,7 +98,7 @@ function resolveThemePath(name: string, roots: ThemeLoadRoots): string | null {
   }
   const candidates: string[] = [];
   if (roots.cwd) candidates.push(join(projectThemesDir(roots.cwd), `${name}.yaml`));
-  const globalDir = roots.globalDir ?? join(homedir(), ".lykos");
+  const globalDir = roots.globalDir ?? lykosHomeDir();
   candidates.push(join(themesDir(globalDir), `${name}.yaml`));
   for (const path of candidates) {
     if (existsSync(path)) return path;
@@ -187,7 +187,7 @@ export function listUserThemeNames(roots: ThemeLoadRoots): string[] {
   const names = new Set<string>();
   const dirs: string[] = [];
   if (roots.cwd) dirs.push(projectThemesDir(roots.cwd));
-  dirs.push(themesDir(roots.globalDir ?? join(homedir(), ".lykos")));
+  dirs.push(themesDir(roots.globalDir ?? lykosHomeDir()));
   for (const dir of dirs) {
     if (!existsSync(dir)) continue;
     for (const entry of readdirSync(dir)) {

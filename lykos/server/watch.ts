@@ -9,11 +9,11 @@
  */
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
-import { ledgerViews, steerElsewhere, stopElsewhere } from "../delegate/mcp-server.js";
-import type { SessionView } from "../delegate/ownership.js";
+import { ownerViews, steerElsewhere, stopElsewhere } from "../delegate/owner-views.js";
+import { observedOwnerLiveness, type SessionView } from "../delegate/ownership.js";
 import { defaultLedgerPath } from "../ledger/ledger.js";
 import type { TranscriptRecord } from "../session/replay.js";
-import { transcriptFilePath } from "../session/transcript.js";
+import { readTranscriptBytes, transcriptFilePath } from "../session/transcript.js";
 import { TranscriptEvents } from "./transcript-events.js";
 import type { DelegatedInfo, EventData, SessionStatus } from "./protocol.js";
 import type { FromChild, ToChild } from "./session-child.js";
@@ -24,7 +24,7 @@ const POLL_MS = 250;
 /** The project's delegated sessions that run now, by ledger session id. */
 export function delegatedLive(workspace: string): Record<string, DelegatedInfo> {
   const out: Record<string, DelegatedInfo> = {};
-  for (const v of ledgerViews(workspace)) {
+  for (const v of ownerViews(workspace, undefined, observedOwnerLiveness)) {
     if (v.state === "running" || v.state === "waiting") out[v.session_id] = { owner: v.owner, state: v.state, startedAt: v.started_at, specialist: v.specialist };
   }
   return out;
@@ -32,7 +32,7 @@ export function delegatedLive(workspace: string): Record<string, DelegatedInfo> 
 
 /** Whether the project's ledger has a delegated session `id`, and its owner. */
 export function delegatedView(workspace: string, id: string): SessionView | undefined {
-  return ledgerViews(workspace, [id])[0];
+  return ownerViews(workspace, [id], observedOwnerLiveness)[0];
 }
 
 export interface WatchOptions {
@@ -62,6 +62,8 @@ export class DelegatedWatch {
   private question: string | null = null;
   private timer: NodeJS.Timeout | undefined;
   private polling = false;
+  /** The session ended: nothing more comes, so the watch reads no more. */
+  private ended = false;
 
   constructor(private readonly opts: WatchOptions) {
     this.path = transcriptFilePath(defaultLedgerPath(opts.workspace), opts.id);
@@ -69,7 +71,9 @@ export class DelegatedWatch {
 
   start(): void {
     this.poll();
-    if (this.connected) this.timer = setInterval(() => this.poll(), this.opts.pollMs ?? POLL_MS);
+    // A session that had already ended on the first read never gets a timer: clearing one that did not exist yet
+    // left this interval polling forever.
+    if (this.connected && !this.ended) this.timer = setInterval(() => this.poll(), this.opts.pollMs ?? POLL_MS);
   }
 
   send(msg: ToChild): boolean {
@@ -140,7 +144,8 @@ export class DelegatedWatch {
       this.readTranscript();
       const state = view?.state ?? "missing";
       if (state !== this.state) this.changed(state, view);
-      else if (view !== undefined && view.question !== this.question) this.asked(view.question);
+      // A crashed session keeps the question it had, and no prompt answers it.
+      else if (view !== undefined && state !== "crashed" && view.question !== this.question) this.asked(view.question);
     } catch (err) {
       this.system(`cannot read the session: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -161,7 +166,10 @@ export class DelegatedWatch {
     if (state === "missing") this.system(`no delegated session ${this.opts.id} in this project`);
     else if (state === "crashed") this.system(`its owner is gone: lykos recover ${this.opts.id} takes it over`);
     else this.system(`the session ${first ? "had ended" : "ended"}: ${state}`);
-    // Nothing more comes once it ended: the transcript is read whole, so the watch stops reading.
+    // A crashed session can be taken over by `lykos recover` and run on, so the watch keeps reading it. Nothing more
+    // comes once it ended any other way: the transcript is read whole, so the watch stops reading.
+    if (state === "crashed") return;
+    this.ended = true;
     if (this.timer !== undefined) clearInterval(this.timer);
     this.timer = undefined;
   }
@@ -177,18 +185,28 @@ export class DelegatedWatch {
 
   /** The transcript's lines written since the last read; a line still being written waits for the next. */
   private readTranscript(): void {
-    if (!existsSync(this.path)) return;
+    if (!existsSync(this.path)) {
+      // Archived before the watch opened: the file is compressed and whole.
+      if (this.offset > 0 || !existsSync(`${this.path}.gz`)) return;
+      const bytes = readTranscriptBytes(`${this.path}.gz`);
+      this.offset = bytes.length;
+      return this.take(bytes);
+    }
     const size = statSync(this.path).size;
     if (size <= this.offset) return;
     const fd = openSync(this.path, "r");
     let chunk: Buffer;
     try {
       chunk = Buffer.alloc(size - this.offset);
-      readSync(fd, chunk, 0, chunk.length, this.offset);
+      chunk = chunk.subarray(0, readSync(fd, chunk, 0, chunk.length, this.offset));
     } finally {
       closeSync(fd);
     }
-    this.offset = size;
+    this.offset += chunk.length;
+    this.take(chunk);
+  }
+
+  private take(chunk: Buffer): void {
     const lines = (this.partial + this.decoder.write(chunk)).split("\n");
     this.partial = lines.pop() ?? "";
     for (const line of lines) {

@@ -46,6 +46,7 @@ export function installPrune(engine: ExtensionAPI, policy: PrunePolicyEnv, deps:
       prior,
       {
         ...policy,
+        cwd: ctx.cwd,
         suffixTokenLimit: DEFAULT_SUFFIX_TOKEN_LIMIT,
         idleFlushMs: idleFlushMs(deps.env ?? process.env, ctx.model?.api),
       },

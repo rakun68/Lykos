@@ -6,7 +6,7 @@
 // Lykos itself has to be the thing that opens the URL once a click on
 // `[n]` resolves to one.
 //
-// Same shape as `clipboard.ts`'s `readClipboard()`: one platform command
+// One platform command
 // per OS, `spawnSync` with an ARGV ARRAY (never a shell string), so the
 // URL can never be interpreted as shell syntax no matter what a model
 // puts in a markdown link — this is the one place in this file's whole

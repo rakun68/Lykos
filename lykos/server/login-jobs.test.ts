@@ -29,7 +29,7 @@ test("a browser sign-in with no session opens its URL, asks for the code, and st
       return { type: "oauth", access: code, refresh: "r", expires: Date.now() + 3_600_000 };
     }) as unknown as LoginRuntime["login"],
   };
-  const jobs = new LoginJobs({ dbPath: () => join(dir, "credentials.db"), openBrowser: (url) => opened.push(url), createRuntime: async () => runtime });
+  const jobs = new LoginJobs({ dbPath: () => join(dir, "credentials.db"), openBrowser: (url) => opened.push(url), createRuntime: async () => runtime, keepDoneMs: 20 });
   try {
     const id = jobs.start("fake", false);
     const asking = await poll(jobs, id, (s) => s.ask !== undefined);
@@ -40,7 +40,9 @@ test("a browser sign-in with no session opens its URL, asks for the code, and st
     const done = await poll(jobs, id, (s) => s.done !== undefined);
     assert.equal(done.done?.ok, true, done.lines.join("\n"));
     assert.match(done.lines.at(-1) ?? "", /logged in to fake/);
-    assert.throws(() => jobs.status(id), /no sign-in/, "a finished sign-in is forgotten once read");
+    assert.equal(jobs.status(id).done?.ok, true, "a reply that was lost can be asked for again");
+    await new Promise((r) => setTimeout(r, 60));
+    assert.throws(() => jobs.status(id), /no sign-in/, "a finished sign-in is forgotten soon after it is read");
 
     // Cancelled while it asks: the question gets no answer and the sign-in is gone.
     const second = jobs.start("fake", false);

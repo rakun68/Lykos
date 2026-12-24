@@ -676,7 +676,7 @@ export interface BootConfig {
    * T183: false withholds the project's engine settings and resource discovery.
    * Package resolution can install a declared package even with extensions disabled.
    */
-  piProjectTrusted?: boolean;
+  engineProjectTrusted?: boolean;
   /** T217: output style text override. Absent derives from config.output_style. */
   outputStyleText?: string;
   /** T217: global directory for config / output styles. Defaults to ~/.lykos. */
@@ -720,7 +720,7 @@ export interface ReadOnlyChildTestOverride {
 export const ENGINE_BUILTIN_TOOL_NAMES: readonly string[] = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
 
 /** T154: every tool the loaded Engine extensions registered, by name. Read after the resource loader has loaded them. */
-export function piExtensionToolNames(loader: { getExtensions(): { extensions: ReadonlyArray<{ tools: ReadonlyMap<string, unknown> }> } }): string[] {
+export function engineExtensionToolNames(loader: { getExtensions(): { extensions: ReadonlyArray<{ tools: ReadonlyMap<string, unknown> }> } }): string[] {
   return loader.getExtensions().extensions.flatMap((e) => [...e.tools.keys()]);
 }
 
@@ -759,7 +759,7 @@ interface AssembleOpts {
   /** T171: whether the project is trusted; gates a workspace-local language server. */
   workspaceTrusted?: boolean;
   /** T183: false withholds project engine settings and resource discovery. */
-  piProjectTrusted?: boolean;
+  engineProjectTrusted?: boolean;
   /** P10.6 (ticket 19, D6): the resolved `eval.python` interpreter. Absent or empty means Python is unconfigured, which is the shipped default. */
   evalPython?: string;
   /** T168 part B: the resolved `edit.require_read`. Absent means off, the shipped default. */
@@ -1089,7 +1089,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
   const settingsManager = createEngineSettingsManager({
     cwd: opts.stateRoot ?? cwd,
     globalDir: agentDir,
-    projectTrusted: opts.piProjectTrusted !== false,
+    projectTrusted: opts.engineProjectTrusted !== false,
   });
   // T190: the handoff side call repeats the live turn's `thinkingBudgets` and `transport`, which only the
   // settings manager holds; the extension reads the policy, so they join it here, before the extensions load.
@@ -1360,7 +1360,7 @@ ${note}
     const defined = new Set<string>([
       ...ENGINE_BUILTIN_TOOL_NAMES,
       ...customTools.map((t) => t.name),
-      ...piExtensionToolNames(resourceLoader),
+      ...engineExtensionToolNames(resourceLoader),
     ]);
     const names = activeToolNames.filter((n) => defined.has(n));
     // T155: declaring an Engine extension is consent for all of its tools. Engine drops
@@ -1369,7 +1369,7 @@ ${note}
     // `self_compact` among them — is admitted here, in load order, fixed at
     // boot like every other resident tool. An extension switched off in config
     // is not loaded and registers nothing; one loaded inert registers nothing.
-    for (const name of piExtensionToolNames(resourceLoader)) {
+    for (const name of engineExtensionToolNames(resourceLoader)) {
       if (!names.includes(name)) names.push(name);
     }
     // P4 T149: whatever joined above, a read-only child boots with read tools only.
@@ -1434,7 +1434,7 @@ ${note}
   await resourceLoader.reload();
   // The merged config includes project values. Untrusted delegates use the
   // engine settings loaded from the trusted global layer instead.
-  if (opts.resolvedConfig !== undefined && opts.piProjectTrusted !== false) {
+  if (opts.resolvedConfig !== undefined && opts.engineProjectTrusted !== false) {
     const resolvedEngineOverrides = configYamlToEngineSettings(opts.resolvedConfig as unknown as Record<string, unknown>);
     if (Object.keys(resolvedEngineOverrides).length > 0) {
       settingsManager.applyOverrides(resolvedEngineOverrides);
@@ -1892,7 +1892,7 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
     // #22: trusted means the user-level store, which `prompt` writes. `flag` is a
     // per-run override and does not trust a project's own binaries.
     workspaceTrusted: isStoreTrusted(input.trustSource),
-    ...(input.piProjectTrusted === false ? { piProjectTrusted: false } : {}),
+    ...(input.engineProjectTrusted === false ? { engineProjectTrusted: false } : {}),
     // P10.6 (ticket 19, D6): the resolved interpreter, on the same terms.
     // Empty is the shipped default and is what makes `eval` name the key.
     evalPython: config.eval.python,

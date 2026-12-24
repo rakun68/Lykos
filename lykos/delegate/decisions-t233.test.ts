@@ -12,7 +12,8 @@ import { defaultLedgerPath, openLedgerSync } from "../ledger/use.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CAUSES, DECISIONS, recordFindingDecision } from "./decisions.js";
-import { createMcpServer, ledgerViews } from "./mcp-server.js";
+import { createMcpServer } from "./mcp-server.js";
+import { ledgerViews } from "./views.js";
 import { NEXT_TOKENS } from "./session-protocol.js";
 
 const saved: Record<string, string | undefined> = {};

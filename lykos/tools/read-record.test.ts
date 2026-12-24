@@ -316,10 +316,10 @@ describe("the descriptions", () => {
     assert.equal(REQUIRE_READ_SENTENCE.match(/\./g)?.length, 1, "one sentence");
   });
 
-  it("the gated list is still the same four tools in the same order", () => {
+  it("the gated list is write and the two shells: edit is built beside them", () => {
     const dir = mkdtempSync(resolve(tmpdir(), "lykos-reqread-names-"));
     const names = buildGatedTools(dir, new RecordingGate(), undefined, { reads: new FileReadRecord(true) }).map((t) => t.name);
-    assert.deepEqual(names, ["write", "edit", "bash", "powershell"]);
+    assert.deepEqual(names, ["write", "bash", "powershell"]);
   });
 
   it("the tails the classifier matches are the ones the check throws", () => {

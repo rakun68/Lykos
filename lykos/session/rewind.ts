@@ -53,6 +53,7 @@ import { randomUUID } from "node:crypto";
 import { createCheckpoint, restoreCheckpointByHash, shortHash } from "../loop/checkpoint.js";
 import type { TranscriptRecord } from "./replay.js";
 import type { RedoEvent, RewindEvent } from "./transcript.js";
+import { headOf } from "../text-cut.js";
 
 /** What is put back: both, the conversation alone, or the files alone; or the conversation from the prompt on, summarized. */
 export type RewindRestore = "both" | "conversation" | "code" | "summarize";
@@ -586,7 +587,7 @@ export function promptIndex(points: readonly RewindPoint[], text: string, nth: n
 export function rewindPointLabel(point: RewindPoint, width = 72): string {
   const first = point.text.split("\n")[0] ?? "";
   const more = first.length > width || point.text.includes("\n");
-  const text = `${first.slice(0, width)}${more ? "…" : ""}`;
+  const text = `${headOf(first, width)}${more ? "…" : ""}`;
   return point.turn !== undefined ? `${text}  (turn ${point.turn})` : text;
 }
 

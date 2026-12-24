@@ -69,6 +69,8 @@ import {
 } from "./rerun-failures.js";
 import { NULL_EVENT_SINK, type LykosEventSink, type LykosExtensionHost, type VerificationVerdictEvent } from "../extensions/api.js";
 import type { TaskItem } from "../tools.js";
+import type { TaskItemVerifier } from "../tools/task-list.js";
+import { ApprovalDeniedError, authorizeCommand, type ApprovalGate, type DenialLog } from "./approval.js";
 import type { SealOrder } from "../seal/order.js";
 
 export interface GateConfig {
@@ -179,12 +181,12 @@ export function buildTaskVerifier(opts: {
   run?: CommandRunner;
   /** T172: where the command runs when `run` is not given. Absent means this machine. */
   executor?: ProjectExecutor;
-}): (item: TaskItem) => Promise<{ ok: boolean; exitCode: number | null; output: string; problem?: string }> {
+}): TaskItemVerifier {
   const run = opts.run ?? (opts.executor !== undefined ? createCommandRunner(opts.executor) : spawnCommandRunner);
   const timeoutMs = opts.timeoutMs ?? 300_000;
   const maxOutputBytes = opts.maxOutputBytes ?? 2000;
-  return async (item) => {
-    const result = await run(item.verify!, opts.cwd, timeoutMs);
+  return async (item, signal) => {
+    const result = await run(item.verify!, opts.cwd, timeoutMs, signal);
     if (result.problem !== undefined) {
       // A command that could not run is NOT a failed step. Refusing `done`
       // here would trap the model behind a broken command it cannot fix and
@@ -203,6 +205,26 @@ export function buildTaskVerifier(opts: {
       exitCode: result.exitCode,
       output: clamp(result.output.trim(), maxOutputBytes),
     };
+  };
+}
+
+/**
+ * A verify command is written by the model, so it passes the same gate as `bash` before it runs. A person's "no"
+ * stops the turn, as it does for `bash`. A refusal nobody can answer (a delegated session) leaves the step unverified:
+ * the model cannot fix the refusal, so blocking `done` on it would trap it.
+ */
+export function approvedTaskVerifier(
+  verifier: TaskItemVerifier,
+  deps: { cwd: string; gate: ApprovalGate; denials?: DenialLog },
+): TaskItemVerifier {
+  return async (item, signal) => {
+    try {
+      await authorizeCommand(deps.cwd, deps.gate, `check todo step ${item.id}`, item.verify!, deps.denials);
+    } catch (err) {
+      if (!(err instanceof ApprovalDeniedError) || deps.gate.asksHuman === true) throw err;
+      return { ok: false, exitCode: null, problem: "not approved", output: err.message };
+    }
+    return verifier(item, signal);
   };
 }
 

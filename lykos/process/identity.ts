@@ -18,7 +18,7 @@
 // time up to CLOCK_SLACK_MS after the record is the same process. The slack errs toward `alive`, the safe side:
 // a pid reused that soon reads as alive until it exits.
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 export type Liveness = "alive" | "dead" | "unknown";
@@ -92,14 +92,22 @@ function linuxCreatedAt(pid: number): CreationTime {
   return linuxBootMs + Math.floor((ticks * 1000) / linuxTicksPerSecond);
 }
 
+const psArgs = (pid: number): string[] => ["-o", "stat=", "-o", "lstart=", "-p", String(pid)];
+
 function macCreatedAt(pid: number): CreationTime {
   let out: string;
   try {
-    out = execFileSync("ps", ["-o", "stat=", "-o", "lstart=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    out = execFileSync("ps", psArgs(pid), { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   } catch (err) {
     // ps exits 1 with no output when there is no such process.
     return (err as { status?: number }).status === 1 ? null : undefined;
   }
+  return parsePs(out);
+}
+
+/** `ps -o stat= -o lstart=`'s line: empty or a zombie is no live process. */
+function parsePs(raw: string): CreationTime {
+  const out = raw.trim();
   if (out === "") return null;
   const [state = "", ...rest] = out.split(/\s+/);
   // A zombie has exited; only its exit status waits to be read.
@@ -108,24 +116,44 @@ function macCreatedAt(pid: number): CreationTime {
   return Number.isFinite(ms) ? ms : undefined;
 }
 
+const cimArgs = (pid: number): string[] => [
+  "-NoProfile",
+  "-NonInteractive",
+  "-Command",
+  `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction Stop; ` +
+    `if ($null -eq $p) { 'none' } else { $p.CreationDate.ToUniversalTime().ToString('o') }`,
+];
+const CIM_TIMEOUT_MS = 15_000;
+
 function windowsCreatedAt(pid: number): CreationTime {
-  const script =
-    `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction Stop; ` +
-    `if ($null -eq $p) { 'none' } else { $p.CreationDate.ToUniversalTime().ToString('o') }`;
-  let out: string;
   try {
-    out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-      timeout: 15_000,
-    }).trim();
+    return parseCim(execFileSync("powershell.exe", cimArgs(pid), { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: CIM_TIMEOUT_MS }));
   } catch {
     return undefined;
   }
+}
+
+/** CIM's answer: an ISO time, or `none` when no process has the pid. */
+function parseCim(raw: string): CreationTime {
+  const out = raw.trim();
   if (out === "none") return null;
   const ms = Date.parse(out);
   return Number.isFinite(ms) ? ms : undefined;
+}
+
+/** The OS creation time of `pid`, read by a child process the event loop does not wait on. */
+function processCreatedAtAsync(pid: number, platform: NodeJS.Platform): Promise<CreationTime> {
+  if (platform === "win32") {
+    return new Promise((done) =>
+      execFile("powershell.exe", cimArgs(pid), { encoding: "utf8", windowsHide: true, timeout: CIM_TIMEOUT_MS }, (err, out) => done(err ? undefined : parseCim(out))),
+    );
+  }
+  if (platform === "darwin") {
+    return new Promise((done) =>
+      execFile("ps", psArgs(pid), { encoding: "utf8" }, (err, out) => done(err ? ((err as { code?: unknown }).code === 1 ? null : undefined) : parsePs(out))),
+    );
+  }
+  return Promise.resolve(processCreatedAt(pid, platform));
 }
 
 /** The OS creation time of `pid`, read now. */
@@ -145,8 +173,65 @@ export function liveness(identity: ProcessIdentity, deps: IdentityDeps = {}): Li
   const exists = pidExists(identity.pid, deps.signalZero);
   if (exists === false) return "dead";
   if (exists === undefined) return "unknown";
-  const created = (deps.createdAt ?? ((pid: number) => processCreatedAt(pid, deps.platform)))(identity.pid);
+  return verdict((deps.createdAt ?? ((pid: number) => processCreatedAt(pid, deps.platform)))(identity.pid), identity.recordedAt);
+}
+
+function verdict(created: CreationTime, recordedAt: number): Liveness {
   if (created === null) return "dead";
   if (created === undefined) return "unknown";
-  return created <= identity.recordedAt + CLOCK_SLACK_MS ? "alive" : "dead";
+  return created <= recordedAt + CLOCK_SLACK_MS ? "alive" : "dead";
+}
+
+/** How long an observed creation time is used before it is read again. */
+export const OBSERVED_TTL_MS = 30_000;
+const observedCreation = new Map<number, { value: CreationTime; at: number }>();
+/** The read running for each pid. Dropped when the pid is seen gone, so its answer cannot stand for the pid's next process. */
+const observing = new Map<number, symbol>();
+
+export interface ObservedDeps {
+  platform?: NodeJS.Platform;
+  signalZero?: (pid: number) => void;
+  /** Reads the creation time without blocking; tests pass a stand-in. */
+  query?: (pid: number) => Promise<CreationTime>;
+  now?: () => number;
+}
+
+/**
+ * Liveness for a view that is read many times a second and must never block: the engine server's session list and
+ * watches (AR-01). A CIM query costs a PowerShell start, about 0.4 s, and `liveness` waits on it. Here the pid's
+ * existence is checked now and its creation time comes from the last background read: `unknown` until the first one
+ * answers (a view keeps the recorded state on `unknown`), read again after OBSERVED_TTL_MS, one read per pid at a
+ * time. A pid reused within that window reads `alive` until the next read: the safe side. A read that found the pid
+ * gone while it exists now says nothing of the process there now: `unknown`, read again at once. Decisions (recover,
+ * ownership, quiescence) use `liveness`, read fresh. Linux reads /proc, which is cheap, so it reads now.
+ */
+export function observedLiveness(identity: ProcessIdentity, deps: ObservedDeps = {}): Liveness {
+  const platform = deps.platform ?? process.platform;
+  if (platform === "linux" && deps.query === undefined) return liveness(identity, deps);
+  const exists = pidExists(identity.pid, deps.signalZero);
+  if (exists === false) {
+    observedCreation.delete(identity.pid);
+    observing.delete(identity.pid);
+    return "dead";
+  }
+  if (exists === undefined) return "unknown";
+  const now = deps.now ?? Date.now;
+  const known = observedCreation.get(identity.pid);
+  // The pid exists now, so a read that found it gone was of an earlier process.
+  const stale = known === undefined || known.value === null || now() - known.at >= OBSERVED_TTL_MS;
+  if (stale && !observing.has(identity.pid)) {
+    if (observedCreation.size > 1024) observedCreation.clear();
+    const pid = identity.pid;
+    const read = Symbol();
+    observing.set(pid, read);
+    const query = deps.query ?? ((p: number) => processCreatedAtAsync(p, platform));
+    void query(pid)
+      .catch(() => undefined)
+      .then((value) => {
+        if (observing.get(pid) !== read) return;
+        observing.delete(pid);
+        observedCreation.set(pid, { value, at: now() });
+      });
+  }
+  return known === undefined || known.value === null ? "unknown" : verdict(known.value, identity.recordedAt);
 }

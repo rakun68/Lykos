@@ -20,7 +20,8 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ensureWorkspaceTrust } from "../gate/trust.js";
 import { defaultLedgerPath, openLedgerSync } from "../ledger/use.js";
 import { TranscriptWriter } from "../session/transcript.js";
-import { createMcpServer, ledgerViews } from "./mcp-server.js";
+import { createMcpServer } from "./mcp-server.js";
+import { ledgerViews } from "./views.js";
 import { recordClaim, type ClaimCheck } from "./claims.js";
 import type { SessionOutcome, SessionRequest, SessionRunner } from "./session-protocol.js";
 

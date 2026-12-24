@@ -247,6 +247,15 @@ describe("runPostEditCheck", () => {
 });
 
 describe("spawnCommandRunner", () => {
+  it("ends the command when it is cancelled", async () => {
+    const cancel = new AbortController();
+    const started = Date.now();
+    setTimeout(() => cancel.abort(), 300);
+    const result = await spawnCommandRunner('node -e "setTimeout(()=>{},30000)"', process.cwd(), 60_000, cancel.signal);
+    assert.equal(result.problem, "cancelled");
+    assert.ok(Date.now() - started < 15_000);
+  });
+
   it("runs a real command and reports its exit code and output", async () => {
     const result = await spawnCommandRunner("node -e \"console.log('hi'); process.exit(3)\"", process.cwd(), 20_000);
     assert.equal(result.exitCode, 3);

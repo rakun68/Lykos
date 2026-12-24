@@ -5,21 +5,17 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, relative } from "node:path";
 import {
-  createBashToolDefinition,
-  createEditToolDefinition,
-  createPowerShellToolDefinition,
+  createBashToolDefinition, createPowerShellToolDefinition,
   createWriteToolDefinition,
   type ToolDefinition,
-  type WriteOperations,
+  type WriteOperations
 } from "@lykos/coding-agent";
 import {
-  buildBashOperations,
-  buildEditOperations,
-  buildPowerShellOperations,
+  buildBashOperations, buildPowerShellOperations,
   buildWriteOperations,
   type ApprovalGate,
   type DenialLog,
-  type ShellOperationsOpts,
+  type ShellOperationsOpts
 } from "../gate/approval.js";
 import { REQUIRE_READ_SENTENCE, type FileReadRecord } from "./read-record.js";
 
@@ -91,7 +87,6 @@ export function buildGatedTools(
   return [
     // Engine's own description, byte for byte, unless `edit.require_read` is on.
     reads?.requireRead === true ? { ...write, description: `${write.description}${REQUIRE_READ_SENTENCE}` } : write,
-    createEditToolDefinition(cwd, { operations: buildEditOperations(cwd, gate, denials) }),
     createBashToolDefinition(cwd, { operations: buildBashOperations(cwd, gate, denials, opts) }),
     createPowerShellToolDefinition(cwd, {
       operations: buildPowerShellOperations(cwd, gate, denials, opts),

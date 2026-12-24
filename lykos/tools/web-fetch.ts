@@ -64,7 +64,7 @@
 // rather than passing silently.
 
 import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
+import { isIP, type LookupFunction } from "node:net";
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import TurndownService from "turndown";
@@ -287,6 +287,8 @@ export interface WebRequestInit {
   redirect: "manual";
   headers: Record<string, string>;
   signal?: AbortSignal;
+  /** The addresses the host was judged by: the connection goes to one of these, never to a second lookup's answer. */
+  addresses?: readonly string[];
 }
 
 /**
@@ -300,8 +302,58 @@ export interface WebRequestInit {
 export type WebFetcher = (url: string, init: WebRequestInit) => Promise<WebResponseLike>;
 
 /** The real one, and the only thing in this module that opens a socket. */
-export const SYSTEM_WEB_FETCHER: WebFetcher = (url, init) =>
-  fetch(url, init) as unknown as Promise<WebResponseLike>;
+export const SYSTEM_WEB_FETCHER: WebFetcher = async (url, init) => {
+  const { addresses, ...request } = init;
+  if (addresses === undefined) return (await fetch(url, request)) as unknown as WebResponseLike;
+  // Loaded on the first page: a session that fetches none does not pay for it.
+  const undici = await import("undici");
+  // No connection is kept: the next request brings the addresses it was judged by.
+  // A host the environment sends to a proxy goes there, and the proxy resolves its name. Every other connection,
+  // `NO_PROXY`'s included, is made here and pinned.
+  const dispatcher = new undici.EnvHttpProxyAgent({ pipelining: 0, connect: { lookup: pinnedLookup(addresses) } });
+  try {
+    return (await undici.fetch(url, { ...request, dispatcher })) as unknown as WebResponseLike;
+  } finally {
+    // Ends once the body has been read or cancelled.
+    void dispatcher.close().catch(() => undefined);
+  }
+};
+
+/** A `dns.lookup` that answers with these addresses whatever the name. */
+export function pinnedLookup(addresses: readonly string[]): LookupFunction {
+  return (_hostname, options, callback) => {
+    const known = addresses.map((address) => ({ address, family: isIP(address.split("%")[0] ?? address) }));
+    if (options.all === true) callback(null, known);
+    else callback(null, known[0]!.address, known[0]!.family);
+  };
+}
+
+const CHARSET = /charset\s*=\s*["']?([\w.:-]+)/i;
+
+/** The charset a page's `<meta>` names, in the part of it a browser looks at. */
+function metaCharset(bytes: Buffer): string | undefined {
+  for (const [tag] of bytes.toString("latin1", 0, 4096).matchAll(/<meta[^>]*>/gi)) {
+    const named = CHARSET.exec(tag)?.[1];
+    if (named !== undefined) return named;
+  }
+  return undefined;
+}
+
+/** The body as text in the charset its byte order mark, header or `<meta>` names; UTF-8 when none does. */
+export function decodePage(bytes: Buffer, contentType: string): string {
+  const utf8Mark = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  const mark = bytes.length < 2 ? 0 : bytes.readUInt16BE(0);
+  const charset =
+    (mark === 0xfffe ? "utf-16le" : mark === 0xfeff ? "utf-16be" : utf8Mark ? "utf-8" : undefined) ??
+    CHARSET.exec(contentType)?.[1] ??
+    (contentType === "" || isHtml(contentType) ? metaCharset(bytes) : undefined);
+  try {
+    return new TextDecoder(charset ?? "utf-8").decode(bytes);
+  } catch {
+    // A charset nobody knows.
+    return bytes.toString("utf8");
+  }
+}
 
 export interface CappedBody {
   bytes: Buffer;
@@ -611,6 +663,7 @@ export function buildWebFetchTool(opts: WebFetchToolOpts): ToolDefinition {
       }
 
       let current = startUrl;
+      let addresses = first.addresses;
       let hops = 0;
       let response: WebResponseLike;
       const controller = new AbortController();
@@ -628,6 +681,7 @@ export function buildWebFetchTool(opts: WebFetchToolOpts): ToolDefinition {
                 "user-agent": WEB_FETCH_USER_AGENT,
               },
               signal: controller.signal,
+              addresses,
             });
           } catch (err) {
             const reason = `lykos web_fetch: ${current} could not be reached (${(err as Error).message}).`;
@@ -686,16 +740,18 @@ export function buildWebFetchTool(opts: WebFetchToolOpts): ToolDefinition {
             };
           }
           current = hop.url.href;
+          addresses = hop.addresses;
         }
 
         if (response.status < 200 || response.status >= 300) {
+          discardBody(response);
           const reason = `lykos web_fetch: ${current} answered HTTP ${response.status}, so there is no page to read.`;
           return { content: text(reason), isError: true, details: { url: current, status: response.status, error: reason } };
         }
 
         const contentType = contentTypeOf(response);
         const body = await readCapped(response.body, WEB_FETCH_MAX_BYTES);
-        const raw = body.bytes.toString("utf8");
+        const raw = decodePage(body.bytes, contentType);
 
         let page: CachedPage;
         if (isHtml(contentType) || (contentType === "" && /^\s*<(!doctype|html)/i.test(raw))) {

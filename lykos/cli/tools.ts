@@ -63,6 +63,7 @@ import { resolveStandaloneTools } from "../tools/session-tools.js";
 import type { RiskTier } from "../tools/tool-risk.js";
 import { stdoutWrite } from "../io-mode.js";
 import { pad } from "../surface/format.js";
+import { parseSinceDays } from "./since.js";
 
 /** The one string this report prints where it has no measurement. Never "0", never "-". */
 export const UNMEASURED = "unmeasured";
@@ -325,14 +326,6 @@ function padStart(s: string, width: number): string {
 
 function tokensText(tokens: number | null): string {
   return tokens === null ? UNMEASURED : String(tokens);
-}
-
-/** "7d" -> 7. Whole days only, the same shape `lykos cost --since` accepts. */
-function parseSinceDays(since: string): number | null {
-  const m = /^(\d+)d$/.exec(since.trim());
-  if (!m) return null;
-  const days = Number(m[1]);
-  return days > 0 ? days : null;
 }
 
 function writeRegistrySection(rows: readonly RegistryRow[]): void {

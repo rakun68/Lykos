@@ -13,6 +13,7 @@
 
 import { isAbsolute, posix } from "node:path";
 import type { Ledger } from "../ledger/use.js";
+import { isRecord } from "../is-record.js";
 
 export const CLAIM_CHECK_KINDS = ["line", "search", "command", "reproduction"] as const;
 export type ClaimCheckKind = (typeof CLAIM_CHECK_KINDS)[number];
@@ -35,10 +36,6 @@ export const CLAIM_CHECK_SHAPES = [
 ].join("\n");
 
 export type ParsedCheck = { ok: true; check: ClaimCheck } | { ok: false; message: string };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** A repository-relative path with forward slashes, or why it is not one. `.git` is never a path a check may name. */
 export function repoPath(value: unknown, label: string): { ok: true; path: string } | { ok: false; message: string } {

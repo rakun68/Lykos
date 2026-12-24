@@ -271,7 +271,7 @@ async function runInteractive(cwd: string, opts: RunCliOptions, trustSource: "st
   if (process.stdin.isTTY && process.stdout.isTTY && tuiCarries) {
     if (opts.mode !== undefined) {
       const { rememberMode } = await import("../gate/permissions.js");
-      const { projectIdForCwd } = await import("../gate/approval.js");
+      const { projectIdForCwd } = await import("../gate/project-id.js");
       rememberMode(projectIdForCwd(cwd), opts.mode);
     }
     const { runTui } = await import("./tui.js");

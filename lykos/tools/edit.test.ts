@@ -343,7 +343,7 @@ describe("edit's call renderer (T168 R5)", () => {
   const theme = { fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, bold: (t: string) => t };
 
   /** Renders the call as Engine's interactive mode would once the arguments are complete, and lets any preview settle. */
-  async function renderCall(args: unknown): Promise<{ preview: Rendered["preview"]; invalidated: number }> {
+  async function renderCall(args: unknown, expectPreview: boolean): Promise<{ preview: Rendered["preview"]; invalidated: number }> {
     await preloadEditRenderers();
     const f = fixture("let a = 1;\nlet b = a;\n");
     const tool = buildEditTool({ cwd: f.dir, gate: f.gate, denials: f.denials }) as unknown as {
@@ -362,23 +362,25 @@ describe("edit's call renderer (T168 R5)", () => {
       expanded: false,
       showImages: false,
     });
-    await new Promise((r) => setTimeout(r, 100));
+    // A preview that is due is waited for, however slow the machine; one that must not come gets time to show up.
+    const until = Date.now() + (expectPreview ? 30_000 : 250);
+    while (Date.now() < until && state.callComponent?.preview === undefined) await new Promise((r) => setTimeout(r, 10));
     return { preview: state.callComponent?.preview, invalidated };
   }
 
   it("Engine's preview of a text that occurs twice is an error — the reason a replaceAll call skips it", async () => {
-    const r = await renderCall({ path: "a.ts", edits: [{ oldText: "a", newText: "x" }] });
+    const r = await renderCall({ path: "a.ts", edits: [{ oldText: "a", newText: "x" }] }, true);
     assert.match(r.preview?.error ?? "", /occurrences/);
   });
 
   it("a replaceAll call is rendered with no preview, so a valid rename never shows as a failure", async () => {
-    const r = await renderCall({ path: "a.ts", edits: [{ oldText: "a", newText: "x", replaceAll: true }] });
+    const r = await renderCall({ path: "a.ts", edits: [{ oldText: "a", newText: "x", replaceAll: true }] }, false);
     assert.equal(r.preview, undefined);
     assert.equal(r.invalidated, 0);
   });
 
   it("an ordinary unique edit still gets Engine's diff preview", async () => {
-    const r = await renderCall({ path: "a.ts", edits: [{ oldText: "let b", newText: "const b" }] });
+    const r = await renderCall({ path: "a.ts", edits: [{ oldText: "let b", newText: "const b" }] }, true);
     assert.match(r.preview?.diff ?? "", /const b/);
   });
 });

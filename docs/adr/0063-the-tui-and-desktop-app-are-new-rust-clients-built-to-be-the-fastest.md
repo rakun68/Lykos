@@ -1,7 +1,7 @@
 # The TUI and the desktop app are new Rust clients, built to be the fastest
 
-Decided by the maintainer on 2026-11-23, opening P5. **Amends [ADR-0046](0046-the-tui-is-a-client-of-the-engine.md)
-and [ADR-0052](0052-rust-where-a-profile-names-the-hot-path.md)**: the TUI's stack is chosen now, by the
+Decided by the maintainer on 2026-11-23, opening P5. **Amends ADR-0046 and ADR-0052**,
+which are not published here: the TUI's stack is chosen now, by the
 maintainer, not from measured startup and frame times.
 
 ## The decision

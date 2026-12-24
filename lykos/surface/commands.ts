@@ -73,6 +73,7 @@ export interface SkillLikeCommand {
   filePath?: string | undefined;
 }
 
+import { editDistance } from "../edit-distance.js";
 import { COMPACT_MODE_NAMES } from "../loop/compaction-chain.js";
 import { EFFORT_LEVELS } from "./effort.js";
 import { INTERACTION_MODES } from "../gate/modes.js";
@@ -271,7 +272,7 @@ function reachableEngineCommands(): readonly EngineCommandSpec[] {
 }
 
 /** T163: engine-extension commands as command specs, under the names Tab should offer. */
-export function piExtensionCommandSpecs(): readonly CommandSpec[] {
+export function engineExtensionCommandSpecs(): readonly CommandSpec[] {
   return reachableEngineCommands().map((c) => ({
     name: `/${c.name}`,
     // As for a Lykos extension's command: nothing says whether it sends a
@@ -384,7 +385,7 @@ export function allCommands(): readonly CommandSpec[] {
     if (c.name === "/output-style") return { ...c, args: outputStyleNames };
     return c;
   });
-  return [...builtins, ...skillCommands(), ...extensionCommandSpecs(), ...piExtensionCommandSpecs()];
+  return [...builtins, ...skillCommands(), ...extensionCommandSpecs(), ...engineExtensionCommandSpecs()];
 }
 
 /**
@@ -459,23 +460,6 @@ export function isOwnedName(word: string): boolean {
  */
 export function isCommandWord(word: string): boolean {
   return /^[A-Za-z][A-Za-z0-9_:-]*$/.test(word);
-}
-
-function editDistance(a: string, b: string): number {
-  const m = a.length;
-  const n = b.length;
-  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
-  for (let i = 1; i <= m; i++) {
-    let prev = dp[0]!;
-    dp[0] = i;
-    for (let j = 1; j <= n; j++) {
-      const tmp = dp[j]!;
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      dp[j] = Math.min(dp[j]! + 1, dp[j - 1]! + 1, prev + cost);
-      prev = tmp;
-    }
-  }
-  return dp[n]!;
 }
 
 /** Closest known slash commands to a mistyped `word` (without leading `/`), for "Unknown command /word". */

@@ -68,7 +68,7 @@ export type CallClass =
  * (`sed -n '10,40p'`), but both can write — `sed -i` and any redirect are
  * caught by the mutation checks in `classifyShellSegment` below.
  */
-const EXPLORER_COMMANDS: ReadonlyMap<string, ExploreKind> = new Map<string, ExploreKind>([
+export const EXPLORER_COMMANDS: ReadonlyMap<string, ExploreKind> = new Map<string, ExploreKind>([
   ["ls", "search"],
   ["tree", "search"],
   ["find", "search"],
@@ -254,10 +254,125 @@ export interface ExploreToolCallLike {
  * commands. Backslash escapes and both quote styles are tracked here.
  */
 export function splitShellSegments(command: string): string[] {
+  return splitSegments(command, true);
+}
+
+/** `${name}` and the operators whose word is plain text. Any other `${` can hide a quote or run a command. */
+const PLAIN_PARAMETER = /^\$\{#?\w+(?:[:#%^,/+?-][^'"`\\$@{}\n]*)?\}/;
+
+/**
+ * True when `command` holds a shell form `splitShellSegments` does not read, so a command can hide from it: `$'…'`,
+ * a heredoc, a `${` that is more than a name, nested backticks, or a quote that never closes. The gate then asks.
+ */
+export function hasUnreadShellForm(command: string): boolean {
+  let quote: '"' | "'" | null = null;
+  let wordStart = true;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === "\\") {
+      i += 1;
+      if (command[i] !== "\n") wordStart = false;
+      continue;
+    }
+    if (ch === "`") {
+      const end = substitutionEnd(command, i + 1, "`");
+      const inner = command.slice(i + 1, end);
+      if (/[\\#'"()]/.test(inner) || hasUnreadShellForm(inner)) return true;
+      i = end;
+      wordStart = false;
+      continue;
+    }
+    if (ch === "$") {
+      const next = command[i + 1];
+      if (next === "'" && quote === null) return true;
+      if (next === "{") {
+        const plain = PLAIN_PARAMETER.exec(command.slice(i));
+        if (plain === null) return true;
+        i += plain[0].length - 1;
+      } else if (next === "(" && quote === '"') {
+        const end = substitutionEnd(command, i + 2, ")");
+        if (hasUnreadShellForm(command.slice(i + 2, end))) return true;
+        i = end;
+      }
+      wordStart = false;
+      continue;
+    }
+    if (ch === '"') {
+      quote = quote === null ? '"' : null;
+      wordStart = false;
+      continue;
+    }
+    if (quote !== null) continue;
+    if (ch === "'") quote = "'";
+    else if (ch === "<" && command[i + 1] === "<") {
+      if (command[i + 2] !== "<") return true;
+      i += 2;
+    } else if (ch === "#" && wordStart) {
+      i = commentEnd(command, i) - 1;
+      continue;
+    }
+    wordStart = STARTS_WORD.test(ch);
+  }
+  return quote !== null;
+}
+
+/** After one of these, unquoted, a `#` starts a comment. */
+const STARTS_WORD = /[ \t\n;|&()<>]/;
+
+/** The end of the comment at `from`: its newline, or the end of the command. */
+function commentEnd(command: string, from: number): number {
+  const end = command.indexOf("\n", from);
+  return end === -1 ? command.length : end;
+}
+
+/** The end (exclusive of the closer) of the substitution whose text starts at `from`, or the end of the line. */
+function substitutionEnd(command: string, from: number, closer: ")" | "`"): number {
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+  let wordStart = true;
+  for (let i = from; i < command.length; i += 1) {
+    const ch = command[i]!;
+    const starts = wordStart;
+    // An escaped newline joins two lines, so it leaves the word where it was.
+    if (!(ch === "\\" && command[i + 1] === "\n")) wordStart = quote === null && STARTS_WORD.test(ch);
+    if (closer === ")" && quote === null && ch === "#" && starts) {
+      i = commentEnd(command, i) - 1;
+      wordStart = true;
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (ch === "\\") i += 1;
+    else if (closer === "`") {
+      if (ch === "`") return i;
+    } else if (quote === '"' && ch === "$" && command[i + 1] === "(") i = substitutionEnd(command, i + 2, ")");
+    else if (ch === '"') quote = quote === null ? '"' : null;
+    else if (quote === '"') continue;
+    else if (ch === "'") quote = "'";
+    else if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      if (depth === 0) return i;
+      depth -= 1;
+    }
+  }
+  return command.length;
+}
+
+/**
+ * `quoted`: a substitution inside double quotes is a command of its own, placed before the segment it is part of.
+ * It also drops comments and escaped newlines, as the shell does.
+ * The exploration metric passes false: version 3 did none of this, and its rows stay comparable.
+ */
+function splitSegments(command: string, quoted: boolean): string[] {
   const segments: string[] = [];
   let current = "";
   let quote: '"' | "'" | null = null;
   let i = 0;
+  let wordStart = true;
 
   const flush = (): void => {
     if (current.trim().length > 0) segments.push(current.trim());
@@ -266,6 +381,18 @@ export function splitShellSegments(command: string): string[] {
 
   while (i < command.length) {
     const ch = command[i]!;
+
+    if (quoted && quote !== "'") {
+      if (ch === "\\" && command[i + 1] === "\n") {
+        i += 2;
+        continue;
+      }
+      if (quote === null && ch === "#" && wordStart) {
+        i = commentEnd(command, i);
+        continue;
+      }
+      wordStart = quote === null && (STARTS_WORD.test(ch) || ch === "`");
+    }
 
     if (quote === "'") {
       // Single quotes take everything literally, including backslashes.
@@ -291,6 +418,14 @@ export function splitShellSegments(command: string): string[] {
       if (ch === '"') {
         current += ch;
         quote = null;
+      }
+      else if (quoted && (ch === "`" || (ch === "$" && command[i + 1] === "("))) {
+        const from = i + (ch === "`" ? 1 : 2);
+        const end = substitutionEnd(command, from, ch === "`" ? "`" : ")");
+        segments.push(...splitSegments(command.slice(from, end), true));
+        current += command.slice(i, end + 1);
+        i = end + 1;
+        continue;
       }
       else current += ch;
       i += 1;
@@ -362,7 +497,10 @@ export function tokenizeSegment(segment: string): string[] {
     const ch = segment[i]!;
     if (quote) {
       if (ch === quote) quote = null;
-      else {
+      else if (quote === '"' && ch === "\\" && /["\\$`]/.test(segment[i + 1] ?? "")) {
+        current += segment[i + 1]!;
+        i += 1;
+      } else {
         current += ch;
         started = true;
       }
@@ -552,7 +690,7 @@ export function classifyShellSegment(segment: string): SegmentClass {
  * inspect — a chain that greps and then heads the result is a search.
  */
 export function classifyBashCommand(command: string): CallClass {
-  const segments = splitShellSegments(command);
+  const segments = splitSegments(command, false);
   let best: ExploreKind | undefined;
   const rank: Record<ExploreKind, number> = { search: 0, read: 1, history: 2, inspect: 3 };
   for (const seg of segments) {

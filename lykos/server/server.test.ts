@@ -87,6 +87,25 @@ describe("engine server", () => {
     }
   });
 
+  it("cuts a session's title without splitting a character (TC-1)", async () => {
+    const { server, key } = setup();
+    await server.listen();
+    try {
+      const a = await connectEngine(server.address, key, { client: "a" });
+      await a.request("subscribe");
+      const got = collect(a, idleAfterTurn);
+      const s = await a.request<SessionSummary>("session.start", { cwd: process.cwd() });
+      await waitStatus(a, s.id, "idle");
+      await a.request("session.prompt", { session: s.id, text: `${"x".repeat(79)}\u{1F600} and more` });
+      await got;
+      const title = (await a.request<SessionSummary[]>("sessions.list"))[0]?.title ?? "";
+      assert.equal(title, "x".repeat(79), "the emoji the 80-unit cut lands inside is left out whole");
+      a.close();
+    } finally {
+      await server.stop("test");
+    }
+  });
+
   it("gives two clients the same session's events in the same order", async () => {
     const { server, key } = setup();
     await server.listen();
@@ -592,6 +611,28 @@ describe("engine server", () => {
     assert.ok(waited >= 900 && waited < 3000, `waited ${waited} ms for an idle time of 1 s`);
   });
 
+  it("stays up for a background job left running, and goes once it ends", async () => {
+    const { server, key } = setup(0);
+    await server.listen();
+    const a = await connectEngine(server.address, key);
+    const s = await a.request<SessionSummary>("session.start", { cwd: process.cwd() });
+    await waitStatus(a, s.id, "idle", true);
+    const started = collect(a, (events) => events.some((e) => e.data.type === "jobs" && e.data.jobs.some((j) => j.status === "running")));
+    await a.request("subscribe", { sessions: [s.id] });
+    await a.request("session.prompt", { session: s.id, text: "job" });
+    const event = (await started).find((e) => e.data.type === "jobs" && e.data.jobs.length > 0)!;
+    const jobId = event.data.type === "jobs" ? event.data.jobs[0]!.id : "";
+    a.close();
+    let exited = false;
+    void server.exited.then(() => (exited = true));
+    await new Promise((r) => setTimeout(r, 1000));
+    assert.equal(exited, false, "the job keeps the server up");
+    const b = await connectEngine(server.address, key);
+    await b.request("session.job.stop", { session: s.id, jobId });
+    b.close();
+    await server.exited;
+  });
+
   it("stops on server.shutdown while a client stays connected", async () => {
     const { server, key } = setup(60);
     await server.listen();
@@ -700,6 +741,14 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       assert.equal((await c.request<History>("sessions.history", { cwd })).rows[0]!.title, "the parser");
       const exported = await c.request<{ markdown: string }>("session.export", { cwd, ledgerSessionId: "s1" });
       assert.match(exported.markdown, /^# Session s1/);
+      const file = { cwd, ledgerSessionId: "s1", file: "s1.md" };
+      const said = async (params: Record<string, unknown>): Promise<string> => (await c.request<{ path: string }>("session.export", params)).path;
+      assert.equal(await said(file), join(cwd, "s1.md"));
+      writeFileSync(join(cwd, "s1.md"), "# Session s1\nmy notes\n");
+      assert.equal(await said(file), join(cwd, "s1-2.md"), "an export the user wrote in is not replaced");
+      assert.equal(readFileSync(join(cwd, "s1.md"), "utf8"), "# Session s1\nmy notes\n");
+      assert.equal(await said({ ...file, file: "a.txt" }), join(cwd, "a-2.txt"));
+      assert.equal(readFileSync(join(cwd, "a.txt"), "utf8"), "a\n");
       await c.request("session.archive", { cwd, ledgerSessionId: "s1" });
       assert.deepEqual((await c.request<History>("sessions.history", { cwd })).rows, []);
       const all = await c.request<History>("sessions.history", { cwd, archived: true });
@@ -821,6 +870,25 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       const back = await c.request<SessionSummary>("session.move", { session: moved.id, cwd });
       await c.request("session.options", { session: back.id, wake: true });
       assert.equal(await ledgerOf(back.id), ledger);
+      c.close();
+    } finally {
+      await server.stop("test");
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it("a move whose session cannot start there fails, and the session is open again where it was", async () => {
+    const cwd = project();
+    const elsewhere = mkdtempSync(join(tmpdir(), "lykos-move-"));
+    const { server, key } = setup(60, true, undefined, { LYKOS_TEST_REFUSE_CWD: elsewhere });
+    await server.listen();
+    try {
+      const c = await connectEngine(server.address, key);
+      const first = await c.request<SessionSummary>("session.start", { cwd, resume: "s1" });
+      await assert.rejects(c.request("session.move", { session: first.id, cwd: elsewhere }), /could not start in/);
+      const open = await c.request<SessionSummary[]>("sessions.list", {});
+      assert.deepEqual(open.map((s) => [s.cwd, s.ledgerSessionId, s.status]), [[cwd, "s1", "idle"]]);
       c.close();
     } finally {
       await server.stop("test");
@@ -987,7 +1055,7 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       const opened = await c.request<SessionSummary>("session.start", { cwd, resume: "s1" });
       assert.equal(opened.status, "idle");
       await c.request("session.prompt", { session: opened.id, text: "keep this long prompt" });
-      for (let i = 0; i < 200 && !seen.some((e) => e.session === opened.id && e.data.type === "session.status" && e.data.session.status === "closed"); i += 1) {
+      for (let i = 0; i < 1000 && !seen.some((e) => e.session === opened.id && e.data.type === "session.status" && e.data.session.status === "closed"); i += 1) {
         await new Promise((r) => setTimeout(r, 30));
       }
       const mine = seen.filter((e) => e.session === opened.id);

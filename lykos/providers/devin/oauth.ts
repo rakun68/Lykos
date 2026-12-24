@@ -19,10 +19,12 @@
 // - No thrown message carries a token or a response body: a failed exchange names its status.
 // - No refresh: an expired credential asks for `lykos login devin` again.
 
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { OAuthCredentials, OAuthLoginCallbacks } from "../google-cca/types.js";
+import { callbackPage, generatePkce } from "../oauth-common.js";
+export { generatePkce } from "../oauth-common.js";
 
 // Devin's CLI login endpoints.
 export const DEVIN_AUTHORIZE_URL = "https://app.devin.ai/auth/cli/continue";
@@ -65,13 +67,6 @@ export class DevinOAuthError extends Error {
   }
 }
 
-/** 96 random bytes as a base64url verifier, its SHA-256 as the challenge. */
-export function generatePkce(): { verifier: string; challenge: string } {
-  const verifier = randomBytes(96).toString("base64url");
-  const challenge = createHash("sha256").update(verifier).digest("base64url");
-  return { verifier, challenge };
-}
-
 /** Unverified, `null` when malformed. */
 function decodeJwtPayload(token: string): Record<string, unknown> | null {
   const parts = token.split(".");
@@ -101,16 +96,6 @@ export function buildDevinAuthorizeUrl(authorizeUrl: string, redirectUri: string
   params.set("state", state);
   params.set("prompt", "select_account");
   return `${authorizeUrl}?${params.toString()}`;
-}
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-}
-
-function page(ok: boolean, message: string): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Lykos sign-in</title></head><body><p>${escapeHtml(
-    ok ? "Signed in. You can close this tab and return to Lykos." : message,
-  )}</p></body></html>`;
 }
 
 interface CallbackServer {
@@ -166,7 +151,7 @@ async function startCallbackServer(deps: DevinOAuthDeps, expectedState: string, 
       outcome = { ok: true, code: got };
     }
     res.writeHead(outcome.ok ? 200 : 400, { "Content-Type": "text/html; charset=utf-8", Connection: "close" });
-    res.end(page(outcome.ok, outcome.ok ? "" : outcome.message));
+    res.end(callbackPage(outcome.ok, outcome.ok ? "" : outcome.message));
     if (outcome.ok) settle?.resolve(outcome.code);
     else if (outcome.fatal) settle?.reject(new DevinOAuthError(`Devin OAuth callback: ${outcome.message}`));
   });

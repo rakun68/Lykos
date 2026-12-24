@@ -11,10 +11,10 @@
 // developer's own `.lykos/security/`. The WALK is injected too — a simple
 // recursive `readdir` rather than Engine's `find` — so no test shells out to `fd`.
 // What that costs is worth saying plainly: the `credential-file.*` rules'
-// justification is that the DEFAULT walk (`piWalk`, Engine's `find`) honours
+// justification is that the DEFAULT walk (`engineWalk`, Engine's `find`) honours
 // `.gitignore`, and an injected walk cannot demonstrate that property. What is
-// tested here is the matching; the gitignore behaviour belongs to `piWalk` and
-// is the reason the default is `piWalk` rather than a hand-rolled walk.
+// tested here is the matching; the gitignore behaviour belongs to `engineWalk` and
+// is the reason the default is `engineWalk` rather than a hand-rolled walk.
 //
 // **NO COMPLETE CREDENTIAL LITERAL APPEARS IN THIS FILE.** Every sample key is
 // assembled by concatenation at run time, and so is every raw-disk-device

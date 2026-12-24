@@ -6,9 +6,9 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { withFileLock, writeFileAtomic } from "../locked-file.js";
-import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { listProjects, pathOnlyProject, resolveProject } from "../session/identity.js";
+import { lykosHomeDir } from "../config/home.js";
 
 export type TrustSource = "stored" | "flag" | "prompt";
 
@@ -40,7 +40,7 @@ export class WorkspaceTrustError extends Error {
   }
 }
 
-export function defaultTrustPath(globalDir = join(homedir(), ".lykos")): string {
+export function defaultTrustPath(globalDir = lykosHomeDir()): string {
   return join(globalDir, "trust.json");
 }
 

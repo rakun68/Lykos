@@ -1,7 +1,6 @@
 import { firstPositional, positionals, RUN_BOOLEAN_FLAGS, RUN_VALUED_FLAGS, unknownRunFlag } from "./args.js";
-import { stderrWrite } from "../io-mode.js";
 import { parseInteractionMode, type InteractionMode } from "../gate/modes.js";
-import { claimProtocolStream, stdoutWrite } from "../io-mode.js";
+import { claimProtocolStream, stderrWrite, stdoutWrite } from "../io-mode.js";
 import type { ColorFlag } from "../surface/theme/resolve.js";
 import type { ImageAttachment } from "../session/session.js";
 
@@ -40,7 +39,8 @@ const VALUE_FLAGS_SEARCH = [
   "limit",
 ];
 
-function flagValue(args: string[], name: string): string | undefined {
+function flagValue(all: string[], name: string): string | undefined {
+  const args = all.includes("--") ? all.slice(0, all.indexOf("--")) : all;
   const prefix = `--${name}=`;
   const inline = args.find((a) => a.startsWith(prefix));
   if (inline) return inline.slice(prefix.length);
@@ -220,7 +220,7 @@ export const COMMANDS: readonly Command[] = [
       if (sub === undefined || sub === "list") return runThemeList(themeOpts);
       if (sub === "preview") {
         if (!name) {
-          process.stderr.write("lykos theme preview: expected a theme name, e.g. `lykos theme preview rose-pine-moon`\n");
+          stderrWrite("lykos theme preview: expected a theme name, e.g. `lykos theme preview rose-pine-moon`\n");
           return 1;
         }
         return runThemePreview(themeOpts, name);
@@ -228,7 +228,7 @@ export const COMMANDS: readonly Command[] = [
       if (sub === "eject") {
         return runThemeEject(themeOpts, name, outName);
       }
-      process.stderr.write(`lykos theme: unknown subcommand "${sub}". Use "list", "preview <name>", or "eject [base] [name]".\n`);
+      stderrWrite(`lykos theme: unknown subcommand "${sub}". Use "list", "preview <name>", or "eject [base] [name]".\n`);
       return 1;
     },
   },
@@ -245,7 +245,7 @@ export const COMMANDS: readonly Command[] = [
         return runExportClaude(cwd, { global: rest.includes("--global") });
       }
       if (sub === undefined) {
-        process.stderr.write("lykos export: expected `claude` or a session id, e.g. `lykos export 1a2b3c4d [file]`\n");
+        stderrWrite("lykos export: expected `claude` or a session id, e.g. `lykos export 1a2b3c4d [file]`\n");
         return 1;
       }
       // T267: anything else names a session.
@@ -266,12 +266,12 @@ export const COMMANDS: readonly Command[] = [
       if (sub === undefined || sub === "list") return runAgentsList(agentsDir);
       if (sub === "show") {
         if (!name) {
-          process.stderr.write("lykos agents show: expected an agent name, e.g. `lykos agents show scout`\n");
+          stderrWrite("lykos agents show: expected an agent name, e.g. `lykos agents show scout`\n");
           return 1;
         }
         return runAgentsShow(agentsDir, name);
       }
-      process.stderr.write(`lykos agents: unknown subcommand "${sub}". Use "list" or "show <name>".\n`);
+      stderrWrite(`lykos agents: unknown subcommand "${sub}". Use "list" or "show <name>".\n`);
       return 1;
     },
   },
@@ -289,18 +289,18 @@ export const COMMANDS: readonly Command[] = [
       const contextRaw = flagValue(rest, "context");
       if (contextRaw !== undefined) {
         if (sub !== "show") {
-          process.stderr.write(`lykos specialist ${sub ?? "list"}: --context applies only to "show <name>"\n`);
+          stderrWrite(`lykos specialist ${sub ?? "list"}: --context applies only to "show <name>"\n`);
           return 1;
         }
         if (contextRaw !== "session-start" && contextRaw !== "switch" && contextRaw !== "subagent") {
-          process.stderr.write(`lykos specialist: --context must be "session-start", "switch", or "subagent", got "${contextRaw}"\n`);
+          stderrWrite(`lykos specialist: --context must be "session-start", "switch", or "subagent", got "${contextRaw}"\n`);
           return 1;
         }
       }
       if (sub === undefined || sub === "list") return runSpecialistList(cwd, globalDir);
       if (sub === "show") {
         if (!name) {
-          process.stderr.write("lykos specialist show: expected a specialist name, e.g. `lykos specialist show plan`\n");
+          stderrWrite("lykos specialist show: expected a specialist name, e.g. `lykos specialist show plan`\n");
           return 1;
         }
         return runSpecialistShow(cwd, name, {
@@ -308,7 +308,7 @@ export const COMMANDS: readonly Command[] = [
           ...(contextRaw !== undefined ? { context: contextRaw } : {}),
         });
       }
-      process.stderr.write(`lykos specialist: unknown subcommand "${sub}". Use "list" or "show <name>".\n`);
+      stderrWrite(`lykos specialist: unknown subcommand "${sub}". Use "list" or "show <name>".\n`);
       return 1;
     },
   },
@@ -321,7 +321,7 @@ export const COMMANDS: readonly Command[] = [
     ],
     run: async (rest, { cwd }) => {
       if (!rest.includes("--show")) {
-        process.stderr.write("lykos prompt: expected --show (the only mode today), e.g. `lykos prompt --show`\n");
+        stderrWrite("lykos prompt: expected --show (the only mode today), e.g. `lykos prompt --show`\n");
         return 1;
       }
       const { runPrompt } = await import("./prompt.js");
@@ -329,12 +329,12 @@ export const COMMANDS: readonly Command[] = [
       const specialist = flagValue(rest, "specialist");
       const outputStyle = flagValue(rest, "output-style");
       if (rest.some((a) => a === "--target" || a.startsWith("--target="))) {
-        process.stderr.write("lykos prompt: --target was removed: a delegated run boots the same head as a standalone one (ADR-0036)\n");
+        stderrWrite("lykos prompt: --target was removed: a delegated run boots the same head as a standalone one (ADR-0036)\n");
         return 1;
       }
       const contextRaw = flagValue(rest, "context");
       if (contextRaw !== undefined && contextRaw !== "session-start" && contextRaw !== "switch" && contextRaw !== "subagent") {
-        process.stderr.write(`lykos prompt: --context must be "session-start", "switch", or "subagent", got "${contextRaw}"\n`);
+        stderrWrite(`lykos prompt: --context must be "session-start", "switch", or "subagent", got "${contextRaw}"\n`);
         return 1;
       }
       return runPrompt(cwd, {
@@ -356,7 +356,7 @@ export const COMMANDS: readonly Command[] = [
     run: async (rest, { cwd }) => {
       const [sessionId] = positionals(rest, ["call"]);
       if (!sessionId) {
-        process.stderr.write("lykos show: expected a session id, e.g. `lykos show 1a2b3c4d`\n");
+        stderrWrite("lykos show: expected a session id, e.g. `lykos show 1a2b3c4d`\n");
         return 1;
       }
       const callId = flagValue(rest, "call");
@@ -405,7 +405,7 @@ export const COMMANDS: readonly Command[] = [
       const model = flagValue(rest, "model");
       const lineSource = createReadlineLineSource();
       const ledgerPath = await resolveLedgerPath(cwd);
-      let sessionId = rest.find((a) => !a.startsWith("--"));
+      let sessionId = positionals(rest, ["model"])[0];
       if (!sessionId) {
         const { allProjectSources, pickSession } = await import("./sessions.js");
         const sources = rest.includes("--all")
@@ -476,19 +476,19 @@ export const COMMANDS: readonly Command[] = [
       }
       if (sub === "name") {
         if (!id) {
-          process.stderr.write('lykos task name: expected a task id, e.g. `lykos task name 1a2b3c4d "the parser rename"`\n');
+          stderrWrite('lykos task name: expected a task id, e.g. `lykos task name 1a2b3c4d "the parser rename"`\n');
           return 1;
         }
         return runTaskName(ledgerPath, id, nameParts.join(" "));
       }
       if (sub === "abandon") {
         if (!id) {
-          process.stderr.write("lykos task abandon: expected a task id, e.g. `lykos task abandon 1a2b3c4d`\n");
+          stderrWrite("lykos task abandon: expected a task id, e.g. `lykos task abandon 1a2b3c4d`\n");
           return 1;
         }
         return runTaskAbandon(ledgerPath, id);
       }
-      process.stderr.write(
+      stderrWrite(
         `lykos task: unknown subcommand "${sub}". Use "list", "name <id> <name>", or "abandon <id>".\n`,
       );
       return 1;
@@ -540,7 +540,7 @@ export const COMMANDS: readonly Command[] = [
       const days = flagValue(rest, "days");
       const parsed = days !== undefined ? Number(days) : undefined;
       if (parsed !== undefined && (!Number.isFinite(parsed) || parsed < 0)) {
-        process.stderr.write(`lykos archive: --days expects a non-negative number, got "${days}"\n`);
+        stderrWrite(`lykos archive: --days expects a non-negative number, got "${days}"\n`);
         return 1;
       }
       return runArchive(await resolveLedgerPath(cwd), {
@@ -557,9 +557,9 @@ export const COMMANDS: readonly Command[] = [
       "            an exit code or a person decides; an agent's own claim never does",
     ],
     run: async (rest, { cwd }) => {
-      const sessionId = rest.find((a) => !a.startsWith("--"));
+      const sessionId = positionals(rest, ["cmd"])[0];
       if (!sessionId) {
-        process.stderr.write(
+        stderrWrite(
           'lykos verify: expected a session id, e.g. `lykos verify 1a2b3c4d --cmd "npm test"`\n',
         );
         return 1;
@@ -610,7 +610,7 @@ export const COMMANDS: readonly Command[] = [
       const [sub] = rest;
       if (sub === "roles") return runConfigRoles(cwd, rest.includes("--json"));
       if (sub === "codemode") return runConfigCodemode(cwd);
-      process.stderr.write(`lykos config: unknown subcommand "${sub ?? ""}". Use "roles [--json]" or "codemode".\n`);
+      stderrWrite(`lykos config: unknown subcommand "${sub ?? ""}". Use "roles [--json]" or "codemode".\n`);
       return 1;
     },
   },
@@ -624,7 +624,7 @@ export const COMMANDS: readonly Command[] = [
       const [sub, key, value] = rest;
       if (sub === undefined || sub === "show") return runBudgetShow(cwd);
       if (sub === "set") return runBudgetSet(cwd, key ?? "", value);
-      process.stderr.write(`lykos budget: unknown subcommand "${sub}". Use "show" or "set <key> <value>".\n`);
+      stderrWrite(`lykos budget: unknown subcommand "${sub}". Use "show" or "set <key> <value>".\n`);
       return 1;
     },
   },
@@ -642,14 +642,17 @@ export const COMMANDS: readonly Command[] = [
       const { isMemoryFile, isMemoryScope, runMemoryAdd, runMemoryForget, runMemoryList, runMemoryRediscovered, runMemoryStale, runMemoryStatus } =
         await import("./memory.js");
       const [sub, ...args] = rest;
+      // The words without quotes are one text, and a flag's value is never one of them.
+      const words = positionals(args, ["scope", "file", "src", "paths", "reason", "by", "session", "source", "calls"]);
+      const text = words.join(" ");
       const scopeRaw = flagValue(args, "scope");
       const fileRaw = flagValue(args, "file");
       if (scopeRaw !== undefined && !isMemoryScope(scopeRaw)) {
-        process.stderr.write(`lykos memory: --scope must be "project" or "global", got "${scopeRaw}"\n`);
+        stderrWrite(`lykos memory: --scope must be "project" or "global", got "${scopeRaw}"\n`);
         return 1;
       }
       if (fileRaw !== undefined && !isMemoryFile(fileRaw)) {
-        process.stderr.write(`lykos memory: --file must be "gotchas" or "failed-approaches", got "${fileRaw}"\n`);
+        stderrWrite(`lykos memory: --file must be "gotchas" or "failed-approaches", got "${fileRaw}"\n`);
         return 1;
       }
       const srcRaw = flagValue(args, "src");
@@ -665,9 +668,9 @@ export const COMMANDS: readonly Command[] = [
       if (sub === undefined || sub === "list") {
         return runMemoryList(cwd, { ...opts, ...(args.includes("--all") ? { all: true } : {}) });
       }
-      if (sub === "add") return runMemoryAdd(cwd, args[0] ?? "", opts);
+      if (sub === "add") return runMemoryAdd(cwd, text, opts);
       if (sub === "forget" || sub === "invalidate") {
-        return runMemoryForget(cwd, args[0] ?? "", {
+        return runMemoryForget(cwd, text, {
           ...opts,
           ...(args.includes("--purge") ? { purge: true } : {}),
           ...(flagValue(args, "reason") !== undefined ? { reason: flagValue(args, "reason")! } : {}),
@@ -679,8 +682,8 @@ export const COMMANDS: readonly Command[] = [
       if (sub === "propose" || sub === "proposals" || sub === "accept") {
         const { runMemoryAccept, runMemoryProposals, runMemoryPropose } = await import("./memory-propose.js");
         if (sub === "proposals") return runMemoryProposals(cwd);
-        if (sub === "accept") return runMemoryAccept(cwd, args[0] ?? "");
-        return runMemoryPropose(cwd, args[0] ?? "", {
+        if (sub === "accept") return runMemoryAccept(cwd, words[0] ?? "");
+        return runMemoryPropose(cwd, text, {
           ...(fileRaw !== undefined ? { file: fileRaw } : {}),
           ...(srcRaw !== undefined ? { src: srcRaw } : {}),
           ...(pathsRaw !== undefined
@@ -690,7 +693,7 @@ export const COMMANDS: readonly Command[] = [
       }
       if (sub === "rediscovered") {
         const callsRaw = flagValue(args, "calls");
-        return await runMemoryRediscovered(await resolveLedgerPath(cwd), args[0] ?? "", {
+        return await runMemoryRediscovered(await resolveLedgerPath(cwd), text, {
           ...(args.includes("--list") ? { list: true } : {}),
           ...(flagValue(args, "session") !== undefined ? { session: flagValue(args, "session")! } : {}),
           ...(flagValue(args, "source") !== undefined ? { source: flagValue(args, "source")! } : {}),
@@ -698,7 +701,7 @@ export const COMMANDS: readonly Command[] = [
           ...(callsRaw !== undefined && Number.isFinite(Number(callsRaw)) ? { calls: Number(callsRaw) } : {}),
         });
       }
-      process.stderr.write(
+      stderrWrite(
         `lykos memory: unknown subcommand "${sub}". Use "list", "add <text>", "forget <id-or-match>", or "status".\n`,
       );
       return 1;
@@ -713,6 +716,7 @@ export const COMMANDS: readonly Command[] = [
       "            [--mode manual|accept-edits|auto|full-access] [--in-place] a delegated session writes on a worktree and branch of its own (mode auto, the default);",
       "            --in-place writes in this tree instead, and is needed outside a git repository",
       "            [--specialist name] selects a specialist; switch mid-session with /specialist",
+      "            [--output-style name] how its answers read, from the output styles installed",
       "            [--ask-outcome] re-arms the end-of-session \"did that work?\" question (off by default)",
       "            the task can also come from files and stdin: `lykos run @task.md`, `... | lykos run -`",
       "            (stdin, then each @file, then the argument; `--` makes the next argument the task verbatim).",
@@ -726,15 +730,17 @@ export const COMMANDS: readonly Command[] = [
     ],
     run: async (rest, { cwd }) => {
       const { runRun } = await import("./run.js");
+      // After `--` everything is the brief: a word of it that looks like a flag is never one.
+      const flags = rest.includes("--") ? rest.slice(0, rest.indexOf("--")) : rest;
       // G12: no arguments and nothing piped prints the usage.
       if (rest.length === 0 && process.stdin.isTTY === true) {
-        stdoutWrite(`${(findCommand("run")?.help ?? []).join("\n")}\n`);
+        stderrWrite(`${(findCommand("run")?.help ?? []).join("\n")}\n`);
         return 2;
       }
       // R19: an unknown flag is an error, never part of the brief or silently ignored.
       const unknown = unknownRunFlag(rest);
       if (unknown !== undefined) {
-        process.stderr.write(
+        stderrWrite(
           `lykos run: unknown flag ${unknown} (known: ${[...RUN_VALUED_FLAGS.map((f) => `--${f} <value>`), ...RUN_BOOLEAN_FLAGS.map((f) => `--${f}`)].join(", ")})\n`,
         );
         return 1;
@@ -742,7 +748,7 @@ export const COMMANDS: readonly Command[] = [
       let prompt: string | undefined;
       let taskFile: string | undefined;
       let images: ImageAttachment[] = [];
-      if (rest.includes("--interactive")) {
+      if (flags.includes("--interactive")) {
         prompt = firstPositional(rest, RUN_VALUED_FLAGS);
       } else {
         const { existsSync } = await import("node:fs");
@@ -756,7 +762,7 @@ export const COMMANDS: readonly Command[] = [
       }
       if (taskFile !== undefined) {
         prompt = "(task file)";
-      } else if (!rest.includes("--interactive")) {
+      } else if (!flags.includes("--interactive")) {
         const { parseRunBriefArgs, readProcessStdin, resolveRunBrief } = await import("./brief.js");
         const resolved = await resolveRunBrief(parseRunBriefArgs(rest), {
           cwd,
@@ -764,55 +770,55 @@ export const COMMANDS: readonly Command[] = [
           readStdin: readProcessStdin,
         });
         if ("error" in resolved) {
-          process.stderr.write(`lykos run: ${resolved.error}\n`);
+          stderrWrite(`lykos run: ${resolved.error}\n`);
           return 1;
         }
         prompt = resolved.brief;
         images = resolved.images;
       }
-      const model = flagValue(rest, "model");
-      const toolsRaw = flagValue(rest, "tools");
-      const budget = flagValue(rest, "budget");
-      if (rest.some((a) => a === "--shape" || a.startsWith("--shape="))) {
-        process.stderr.write(
+      const model = flagValue(flags, "model");
+      const toolsRaw = flagValue(flags, "tools");
+      const budget = flagValue(flags, "budget");
+      if (flags.some((a) => a === "--shape" || a.startsWith("--shape="))) {
+        stderrWrite(
           "lykos run: --shape is retired; there is one engine now. Use --containment off|auto|required to choose where commands run (--containment off is what --shape standalone did).\n",
         );
         return 1;
       }
-      const specialist = flagValue(rest, "specialist");
-      const outputStyle = flagValue(rest, "output-style");
-      const taskRaw = flagValue(rest, "task");
+      const specialist = flagValue(flags, "specialist");
+      const outputStyle = flagValue(flags, "output-style");
+      const taskRaw = flagValue(flags, "task");
       let joined: { taskId: string; projectId: string | null } | undefined;
       if (taskRaw !== undefined) {
         const { resolveTaskForRun } = await import("./task.js");
         const resolved = resolveTaskForRun(await resolveLedgerPath(cwd), taskRaw);
         if ("error" in resolved) {
-          process.stderr.write(`lykos run --task: ${resolved.error}\n`);
+          stderrWrite(`lykos run --task: ${resolved.error}\n`);
           return 1;
         }
         joined = resolved;
       }
-      const containmentRaw = flagValue(rest, "containment");
+      const containmentRaw = flagValue(flags, "containment");
       if (containmentRaw !== undefined && containmentRaw !== "off" && containmentRaw !== "auto" && containmentRaw !== "required") {
-        process.stderr.write(`lykos run: --containment must be "off", "auto" or "required", got "${containmentRaw}"\n`);
+        stderrWrite(`lykos run: --containment must be "off", "auto" or "required", got "${containmentRaw}"\n`);
         return 1;
       }
-      const networkRaw = flagValue(rest, "network");
+      const networkRaw = flagValue(flags, "network");
       if (networkRaw !== undefined && networkRaw !== "open" && networkRaw !== "none") {
-        process.stderr.write(`lykos run: --network must be "open" or "none", got "${networkRaw}"\n`);
+        stderrWrite(`lykos run: --network must be "open" or "none", got "${networkRaw}"\n`);
         return 1;
       }
-      const modeRaw = flagValue(rest, "mode");
+      const modeRaw = flagValue(flags, "mode");
       let mode: InteractionMode | undefined;
       if (modeRaw !== undefined) {
         const parsed = parseInteractionMode(modeRaw);
         if (!parsed.ok) {
-          process.stderr.write(`lykos run: ${parsed.error}\n`);
+          stderrWrite(`lykos run: ${parsed.error}\n`);
           return 1;
         }
         mode = parsed.mode;
       }
-      const maxStepsRaw = flagValue(rest, "max-steps");
+      const maxStepsRaw = flagValue(flags, "max-steps");
       let maxSteps: number | undefined;
       if (maxStepsRaw !== undefined) {
         maxSteps = Number(maxStepsRaw);
@@ -821,9 +827,9 @@ export const COMMANDS: readonly Command[] = [
           return 1;
         }
       }
-      const requestId = flagValue(rest, "request-id");
-      const base = flagValue(rest, "base");
-      const rulingsFrom = flagValue(rest, "rulings-from");
+      const requestId = flagValue(flags, "request-id");
+      const base = flagValue(flags, "base");
+      const rulingsFrom = flagValue(flags, "rulings-from");
       return runRun(cwd, prompt, {
         ...(images.length > 0 ? { images } : {}),
         ...(rulingsFrom !== undefined ? { rulingsFrom: rulingsFrom.split(",").map((s) => s.trim()).filter((s) => s !== "") } : {}),
@@ -832,17 +838,17 @@ export const COMMANDS: readonly Command[] = [
         ...(requestId !== undefined ? { requestId } : {}),
         ...(base !== undefined ? { base } : {}),
         ...(mode !== undefined ? { mode } : {}),
-        ...(rest.includes("--in-place") ? { inPlace: true } : {}),
+        ...(flags.includes("--in-place") ? { inPlace: true } : {}),
         ...(containmentRaw !== undefined ? { containment: containmentRaw } : {}),
         ...(networkRaw !== undefined ? { network: networkRaw } : {}),
         ...(model !== undefined ? { model } : {}),
         ...(toolsRaw !== undefined ? { tools: toolsRaw.split(",").map((t) => t.trim()) } : {}),
         ...(budget !== undefined ? { budgetPerRunUsd: budget } : {}),
-        ...(rest.includes("--yes") ? { autoApprove: true } : {}),
-        ...(rest.includes("--trust-workspace") ? { trustWorkspace: true } : {}),
-        ...(rest.includes("--interactive") ? { interactive: true } : {}),
-        ...(rest.includes("--subagents") ? { subagents: true } : {}),
-        ...(rest.includes("--ask-outcome") ? { askOutcome: true } : {}),
+        ...(flags.includes("--yes") ? { autoApprove: true } : {}),
+        ...(flags.includes("--trust-workspace") ? { trustWorkspace: true } : {}),
+        ...(flags.includes("--interactive") ? { interactive: true } : {}),
+        ...(flags.includes("--subagents") ? { subagents: true } : {}),
+        ...(flags.includes("--ask-outcome") ? { askOutcome: true } : {}),
         ...(joined !== undefined ? { taskId: joined.taskId } : {}),
         ...(joined?.projectId ? { projectId: joined.projectId } : {}),
         ...(specialist !== undefined ? { specialist } : {}),
@@ -860,7 +866,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     name: "wait",
-    help: ["  wait      `lykos wait <id>... [--any] [--timeout s]`: block until delegated sessions end, from any process (JSON with `next`)"],
+    help: ["  wait      `lykos wait <id>... [--any] [--questions] [--timeout s]`: block until delegated sessions end, from any process (JSON with `next`)"],
     run: async (rest, { cwd }) => {
       const { runWait } = await import("./delegation.js");
       return runWait(cwd, rest);
@@ -993,10 +999,15 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "mcp",
     help: [
-      "  mcp       serve the delegate surface over MCP (lykos_implement/refactor/debug/review);",
+      "  mcp       serve Lykos to another agent over MCP, on this directory: a lykos_<specialist> tool for each",
+      "            specialist, and lykos_start/status/steer/stop to run them in the background. Takes no arguments;",
       "            each call runs a delegated session in a `lykos session-child` process of its own",
     ],
-    run: async (_rest, { cwd }) => {
+    run: async (rest, { cwd }) => {
+      if (rest.length > 0) {
+        stderrWrite(`lykos mcp: takes no arguments, got "${rest.join(" ")}". It serves the directory it starts in.\n`);
+        return 1;
+      }
       const version = await readPackageVersion();
       const { runMcp } = await import("./mcp.js");
       return runMcp(cwd, version);
@@ -1004,7 +1015,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     name: "--version",
-    aliases: ["version"],
+    aliases: ["version", "-v", "-V"],
     help: [
       "  --version print the lykos and pinned engine version",
     ],
@@ -1022,9 +1033,14 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "help",
     aliases: ["-h", "--help"],
-    help: [],
-    run: async () => {
-      stdoutWrite(usageText());
+    help: ["  help      this text, or one command's: `lykos help <command>`, `lykos <command> --help`"],
+    run: async ([name]) => {
+      const help = name !== undefined ? commandHelp(name) : usageText();
+      if (help === undefined) {
+        stderrWrite(`lykos help: unknown command "${name}". \`lykos help\` lists them.\n`);
+        return 1;
+      }
+      stdoutWrite(help);
       return 0;
     },
   },
@@ -1036,9 +1052,9 @@ export const COMMANDS: readonly Command[] = [
       "            socket (Linux) open only to this user; exits after tui.server_idle_seconds with no client and",
       "            nothing running. A client starts it when none runs. See docs/reference/engine-server.md",
     ],
-    run: async (args, ctx) => {
+    run: async (args) => {
       const { runServe } = await import("./serve.js");
-      return runServe(ctx.cwd, args);
+      return runServe(args);
     },
   },
   {
@@ -1079,6 +1095,30 @@ export function usageText(): string {
     ...COMMANDS.flatMap((c) => c.help),
     "",
   ].join("\n");
+}
+
+/** One command's own help, or undefined when there is no such command. */
+export function commandHelp(name: string): string | undefined {
+  const cmd = findCommand(name);
+  return cmd === undefined ? undefined : `${cmd.help.join("\n")}\n`;
+}
+
+/** Every command's flags that take the argument after them, whose value may read like a flag. */
+const VALUED_FLAGS: ReadonlySet<string> = new Set([
+  ...RUN_VALUED_FLAGS,
+  ...VALUE_FLAGS_SEARCH,
+  ...["actor", "add", "by", "call", "calls", "cause", "cmd", "color", "compare", "context", "dataset", "days", "drop", "file", "filter"],
+  ...["forward", "from", "idle", "message", "out", "paths", "python", "reason", "ref", "repo", "reseal", "scope", "session", "source"],
+  ...["src", "timeout", "why"],
+]);
+
+/** Whether a command's arguments ask for its help: `-h` or `--help` before any `--`, and not the value of a flag. */
+export function asksForHelp(rest: readonly string[]): boolean {
+  const end = rest.indexOf("--");
+  return rest.slice(0, end === -1 ? undefined : end).some((a, i) => {
+    const before = rest[i - 1];
+    return (a === "--help" || a === "-h") && before !== "-m" && !(before?.startsWith("--") === true && VALUED_FLAGS.has(before.slice(2)));
+  });
 }
 
 export function findCommand(nameOrAlias: string): Command | undefined {

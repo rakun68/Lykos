@@ -8,7 +8,7 @@ desktop supervisor.
 ### Customization
 
 **Specialist**:
-A named, file-backed bundle of nineteen settings that reconfigures how the agent approaches a class
+A named, file-backed bundle of twenty settings that reconfigures how the agent approaches a class
 of work, and says how it wants to be applied. The same file configures the session a person drives and the agent a coordinator delegates
 to, so there is no second place that decides what a delegate may hold. An agent picks a specialist
 for the subagent it spawns; a person picks one for the session in front of them.
@@ -74,7 +74,7 @@ entry in the extension list is its only switch: most ship listed (on), and one m
 _Avoid_: built-in, core feature, bundled plugin
 
 **Permission mode**:
-What the agent may do without asking, chosen by the user: Manual, Accept Edits or Auto. It belongs
+What the agent may do without asking, chosen by the user: Manual, Accept Edits, Auto or Full Access. It belongs
 to the user, never to a specialist, and is remembered per project.
 _Avoid_: interaction mode, approval mode, safety level, plan mode
 
@@ -160,7 +160,7 @@ _Avoid_: run id, job id, thread id
 **Coordinator**:
 The agent that delegates to Lykos and acts on what comes back: another agent, or
 Lykos itself. It answers a delegated session's questions and rules on its disputes.
-_Avoid_: orchestrator, caller (except for the MCP client), parent, lead
+_Also_: orchestrator, in user-facing text. _Avoid_: caller (except for the MCP client), parent, lead
 
 **Result contract**:
 What a delegated session returns, built from evidence the harness collected rather than from the

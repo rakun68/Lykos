@@ -29,6 +29,7 @@ import {
   type ToolBlock,
 } from "./renderers/conversation.js";
 import { renderJson } from "./renderers/json.js";
+import { toolSummary } from "./tool-line.js";
 import type { ResolvedTheme } from "./theme/resolve.js";
 import { contextTokens } from "../ledger/context-tokens.js";
 import type { RunLastCall, RunSnapshot, Snapshot, TodaySnapshot, ViewModel } from "./types.js";
@@ -375,7 +376,7 @@ export interface LiveSessionFacts {
  * fraction. Passing Engine's number straight through showed 11.1k of a 1M window
  * as 111%.
  */
-export function piContextFraction(percent: number | null): number | null {
+export function contextFraction(percent: number | null): number | null {
   return percent === null ? null : percent / 100;
 }
 
@@ -528,6 +529,8 @@ export interface AgentUi {
    * is why `text` is never optional.
    */
   writeSystem(text: string, parts?: readonly SystemPart[]): void;
+  /** Something went wrong (a failed turn, a blocked prompt), for a surface that shows it as that; else `writeSystem`. */
+  writeError?(text: string): void;
   /** A slash command's answer, for a surface that shows it apart from the conversation (a popup); else `writeSystem`. */
   writeReport?(command: string, text: string, context?: ContextBreakdown): void;
   /** T124: display a queued follow-up without pretending it is a new turn. */
@@ -562,16 +565,6 @@ export function previewResult(result: unknown): string | undefined {
   } catch {
     return String(result);
   }
-}
-
-export function toolSummary(name: string, args: unknown): string {
-  if (args !== null && typeof args === "object") {
-    const rec = args as Record<string, unknown>;
-    if (typeof rec.path === "string") return rec.path;
-    if (typeof rec.command === "string") return rec.command;
-    if (typeof rec.pattern === "string") return rec.pattern;
-  }
-  return name;
 }
 
 export function createAgentUi(opts: AgentUiOptions): AgentUi {

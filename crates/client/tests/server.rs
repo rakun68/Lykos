@@ -89,7 +89,7 @@ fn starts_reuses_resyncs_and_refuses_an_old_protocol() {
                 assert!(!new_server, "same server dropped the connection, not a restart");
                 up = true;
             }
-            Update::Event(_) | Update::Malformed(_) => {}
+            Update::Event(_) | Update::Malformed(_) | Update::Refused(_) => {}
         },
         |s| idle_after(s, 2),
     );
@@ -108,6 +108,52 @@ fn starts_reuses_resyncs_and_refuses_an_old_protocol() {
     assert_eq!(text, "hello therewhile away");
     events.stop();
     fresh.stop();
+
+    // TC-15: a refused reconnect (here a key that no longer matches the server's) is retried, not given up for
+    // good, so the events thread picks the server up again once the key matches, without restarting the client.
+    let refused = a.subscribe(BTreeMap::new());
+    let mut seen_store = Store::default();
+    pump(&refused, &mut seen_store, |_| {}, |s| s.sessions.contains_key(&id));
+    let key_path = opts.dir.join("engine.key");
+    let key = std::fs::read_to_string(&key_path).unwrap();
+    std::fs::write(&key_path, "00".repeat(32)).unwrap();
+    a.request("server.disconnect", json!({})).unwrap();
+    let mut reasons = Vec::new();
+    let until = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < until {
+        match refused.rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(Update::Refused(m)) => reasons.push(m),
+            Ok(Update::Event(e)) => {
+                seen_store.apply(&e);
+            }
+            Ok(Update::Reconnected { .. }) => panic!("reconnected with a key the server does not hold"),
+            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => panic!("the events thread ended on a refusal; reasons: {reasons:?}"),
+        }
+    }
+    // Four seconds of retries at a backoff capped at 2 s: each refused attempt is reported, so a consumer that is gone
+    // ends the thread, and the backoff keeps them apart.
+    assert!((2..=8).contains(&reasons.len()), "a Refused per retry, backed off: {reasons:?}");
+    assert!(reasons.iter().all(|r| r.contains("key")), "{reasons:?}");
+    std::fs::write(&key_path, key).unwrap();
+    let back = Instant::now() + Duration::from_secs(10);
+    loop {
+        match refused.rx.recv_timeout(back.saturating_duration_since(Instant::now())) {
+            Ok(Update::Reconnected { new_server, .. }) => {
+                assert!(!new_server, "the same server, reached again once the key matched");
+                break;
+            }
+            Ok(Update::Event(e)) => {
+                seen_store.apply(&e);
+            }
+            Ok(_) => {}
+            Err(e) => panic!("never reconnected once the key matched: {e:?}"),
+        }
+    }
+    // And the stream works again: a new turn's events arrive.
+    a.request("session.prompt", json!({ "session": id, "text": "after the refusal" })).unwrap();
+    pump(&refused, &mut seen_store, |_| {}, |s| idle_after(s, 3));
+    refused.stop();
 
     // A client of an older protocol is refused, with both versions named.
     let mut old = opts.clone();

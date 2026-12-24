@@ -94,3 +94,11 @@ describe("T212 review: comments and file descriptors", () => {
     assert.deepEqual(commandPathAccesses("cat a.txt 2>&1"), [{ path: "a.txt", access: "read" }]);
   });
 });
+
+describe("touch -r", () => {
+  it("reads the file whose times it copies, and writes the others", () => {
+    for (const cmd of ["touch -r /ref a.txt", "touch --reference=/ref a.txt", "touch -r/ref a.txt", "touch --reference /ref a.txt"]) {
+      assert.deepEqual(commandPathAccesses(cmd), [{ path: "/ref", access: "read" }, { path: "a.txt", access: "write" }], cmd);
+    }
+  });
+});

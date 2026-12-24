@@ -24,7 +24,6 @@
 // (`ImageAttachment`), with Engine's `<file name="…"></file>` block naming it in the text; the session refuses it
 // when its model takes no images.
 
-import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { resolvePathRulesAndContext } from "../gate/approval.js";
@@ -33,6 +32,7 @@ import type { ImageAttachment } from "../session/session.js";
 import { resolveEditPath } from "../tools/edit.js";
 import { confinedPathVerdict } from "../tools/workspace-confine.js";
 import { RUN_VALUED_FLAGS } from "./args.js";
+import { stripBom } from "../loop/prompt-diet.js";
 
 export interface RunBriefArgs {
   /** The task argument, if one was given. */
@@ -48,8 +48,8 @@ export interface RunBriefArgs {
 /**
  * Splits `lykos run`'s arguments into the task, `@path` files and the stdin
  * marker. A flag's value is never one of them (`RUN_VALUED_FLAGS`), and after
- * `--` the next argument is the task verbatim, even if it starts with `@` or
- * is `-`, as `firstPositional` already treats it.
+ * `--` the rest is the task verbatim, even if it starts with `@` or is `-`.
+ * Words given without quotes are one task: `lykos run fix the bug`.
  */
 export function parseRunBriefArgs(args: readonly string[], valued: readonly string[] = RUN_VALUED_FLAGS): RunBriefArgs {
   const consumesNext = new Set(valued.map((n) => `--${n}`));
@@ -57,9 +57,9 @@ export function parseRunBriefArgs(args: readonly string[], valued: readonly stri
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--") {
-      const next = args[i + 1];
-      if (out.message === undefined && next !== undefined) {
-        out.message = next;
+      const rest = args.slice(i + 1);
+      if (out.message === undefined && rest.length > 0) {
+        out.message = rest.join(" ");
         out.verbatim = true;
       }
       break;
@@ -76,7 +76,7 @@ export function parseRunBriefArgs(args: readonly string[], valued: readonly stri
       out.files.push(stripQuotes(arg.slice(1)));
       continue;
     }
-    if (out.message === undefined) out.message = arg;
+    out.message = out.message === undefined ? arg : `${out.message} ${arg}`;
   }
   return out;
 }
@@ -160,10 +160,6 @@ export async function resolveRunBrief(args: RunBriefArgs, src: BriefSources): Pr
     return { error: 'expected a brief, e.g. `lykos run "..."`, `lykos run @task.md` or `... | lykos run -`' };
   }
   return { brief, fromStdin: stdinText !== undefined, files, images };
-}
-
-function stripBom(text: string): string {
-  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
 /** Reads all of process.stdin as UTF-8, saying after a second what it is waiting for. */

@@ -54,7 +54,7 @@ import {
   type PeerMailbox,
 } from "../tools.js";
 import { ensureParentSessionForSpawn } from "../tools/spawn.js";
-import { isFileChangingCall } from "../tools/tool-call.js";
+import { isFileChangingCall } from "../tools/tool-call-name.js";
 import {
   renderGateOutcome,
   resolveGatePolicy,
@@ -112,7 +112,8 @@ import {
   type DelegateToolCall,
   type DelegateUsageCall,
 } from "../ledger/ingest.js";
-import { AutoApproveGate, DenyAllGate, projectIdForCwd, ReadOnlyGate, resolvePathRulesAndContext, unwrapGate, type ApprovalGate } from "../gate/approval.js";
+import { projectIdForCwd } from "../gate/project-id.js";
+import { AutoApproveGate, DenyAllGate, ReadOnlyGate, resolvePathRulesAndContext, unwrapGate, type ApprovalGate } from "../gate/approval.js";
 import { canSealAllowanceEverAllow, createSealTestCommandAllowance, DelegatedGate, getAllowedPatterns, getGateVerifyCommand, SubagentGate, wrapApprovalGateWithSealAllowance, type DeniedAction } from "../gate/delegated.js";
 import { loadPermissions } from "../gate/permissions.js";
 import type { ApprovalMetrics } from "../gate/approval-metrics.js";
@@ -1491,7 +1492,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
   // T183: a delegated session loads the project's own extensions only when the user-level store trusts the
   // project. `cwd` is the project's root even when the files are in a worktree, so the identity is the project's.
   let skippedExtensions: string[] = [];
-  let piProjectTrusted = true;
+  let engineProjectTrusted = true;
   if (input.delegated === true) {
     const narrowed = withoutUntrustedProjectExtensions({ config, layers, cwd, trusted: projectTrusted });
     // A `!command` credential the project declares would run on the host when Engine resolves the provider's key.
@@ -1504,7 +1505,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
     const skippedItems = [...narrowed.skipped, ...commands.skipped, ...hostCommands.skipped, ...containment.skipped];
     // Project engine packages can install on the host. Name the declarations withheld from the untrusted project.
     if (!projectTrusted) {
-      piProjectTrusted = false;
+      engineProjectTrusted = false;
       skippedItems.push(...projectEnginePackages(cwd));
     }
     skippedExtensions = skippedItems.map(skippedLabel);
@@ -1787,7 +1788,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
         : {}),
     specialistName: specialist,
     ...(input.trustSource !== undefined ? { trustSource: input.trustSource } : {}),
-    ...(piProjectTrusted ? {} : { piProjectTrusted: false }),
+    ...(engineProjectTrusted ? {} : { engineProjectTrusted: false }),
     ...(input.specialistFields !== undefined ? { specialist: input.specialistFields } : {}),
     ...(input.specialistContext !== undefined ? { specialistContext: input.specialistContext } : {}),
     ...(readOnly ? { readOnly: true } : {}),

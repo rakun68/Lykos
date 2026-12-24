@@ -3,10 +3,10 @@
  * engine server. Every write is the ledger's own: a rename sets the brief, an archive sets `archived_utc` and the
  * session stays in `lykos session --all`, resumable. Nothing here deletes a session or its transcript.
  */
-import { existsSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import { defaultLedgerPath } from "../ledger/ledger.js";
-import { withLedgerSync } from "../ledger/use.js";
+import { withLedgerReadOnlySync, withLedgerSync } from "../ledger/use.js";
 import { hostGit } from "../git/host-git.js";
 import { defaultWorktreesRoot } from "../git/worktree.js";
 import { sessionMarkdown } from "../session/export-markdown.js";
@@ -95,6 +95,19 @@ function toHistoryRows(rows: readonly SessionListRow[], opts: HistoryOpts): Hist
     }));
 }
 
+/** The history row a resume of `id` continues, archived or not, or undefined when the ledger has none or cannot be read. */
+export function resumedRow(ledgerPath: string, id: string): { title: string | null; model: string | null } | undefined {
+  if (!existsSync(ledgerPath)) return undefined;
+  try {
+    return withLedgerReadOnlySync(
+      ledgerPath,
+      (l) => l.db.prepare(`SELECT COALESCE(s.brief, t.brief) AS title, s.model AS model FROM sessions s LEFT JOIN tasks t ON t.id = s.task_id WHERE s.id = ?`).get(id) as { title: string | null; model: string | null } | undefined,
+    );
+  } catch {
+    return undefined;
+  }
+}
+
 function withProjectLedger<T>(path: string, fn: Parameters<typeof withLedgerSync<T>>[1]): T {
   if (!existsSync(path)) throw new Error(`no ledger at ${path}: nothing has been recorded in this project yet`);
   return withLedgerSync(path, fn);
@@ -137,11 +150,24 @@ export function archiveHistorySession(ledgerPath: string, id: string): void {
   if (!withProjectLedger(ledgerPath, (l) => l.archiveSession(id))) throw new Error(`no session ${id}`);
 }
 
+const MAX_EXPORT_NAMES = 1000;
+
 /** OpenCode `session.export`: P22's Markdown, as `lykos export` writes it. Written to `file`, under `cwd`, when one is named. */
 export function exportHistorySession(ledgerPath: string, cwd: string, id: string, file?: string): { markdown: string; path?: string } {
   const markdown = sessionMarkdown(ledgerPath, id);
   if (file === undefined || file === "") return { markdown };
-  const path = resolve(cwd, file);
-  writeFileSync(path, markdown, "utf8");
-  return { markdown, path };
+  const asked = resolve(cwd, file);
+  const { dir, name, ext } = parse(asked);
+  mkdirSync(dir, { recursive: true });
+  // A file already there is never replaced, an earlier export included: notes may have been added to it. The next free
+  // name is taken instead, and the answer says which.
+  for (let n = 1; ; n += 1) {
+    const path = n === 1 ? asked : join(dir, `${name}-${n}${ext}`);
+    try {
+      writeFileSync(path, markdown, { flag: "wx" });
+      return { markdown, path };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST" || n === MAX_EXPORT_NAMES) throw err;
+    }
+  }
 }

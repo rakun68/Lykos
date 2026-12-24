@@ -72,11 +72,11 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { Type } from "typebox";
 import { buildSessionContext, estimateTokens } from "@lykos/coding-agent";
 import type { CompactionResult, ExtensionAPI, ExtensionContext } from "@lykos/coding-agent";
+import { lykosHomeDir } from "../../config/home.js";
 import { DEFAULT_METHOD_ORDER, parseCompactArgs, runChain, type CompactionMethod, type FellThrough } from "../../loop/compaction-chain.js";
 import {
   applyShakes,
@@ -163,8 +163,8 @@ function figures(ctx: ExtensionContext): Figures | undefined {
 }
 
 function readPrompt(cwd: string, file: string, fallback: string): string {
-  for (const base of [cwd, homedir()]) {
-    const path = join(base, ...SELF_COMPACT_PROMPTS_DIR, file);
+  for (const dir of [join(cwd, ...SELF_COMPACT_PROMPTS_DIR), join(lykosHomeDir(), ...SELF_COMPACT_PROMPTS_DIR.slice(1))]) {
+    const path = join(dir, file);
     try {
       if (existsSync(path)) {
         const text = readFileSync(path, "utf8").trim();
@@ -492,7 +492,7 @@ export default function lykosSelfCompact(engine: ExtensionAPI): void {
   // Engine's own compactions while this strategy is active: the last resort
   // underneath (story 38) is recorded beside the handoff's. T190: a compaction
   // Engine starts with no agent note goes through the method chain first.
-  const piTrigger = (reason: "manual" | "threshold" | "overflow"): CompactionTrigger =>
+  const engineTrigger = (reason: "manual" | "threshold" | "overflow"): CompactionTrigger =>
     reason === "manual" ? "manual" : reason === "threshold" ? "engine-threshold" : "engine-overflow";
 
   // Observed, never changed: the cache key the live turn sends, which the handoff side call shares.
@@ -586,7 +586,7 @@ export default function lykosSelfCompact(engine: ExtensionAPI): void {
       engine.appendEntry(SHAKE_ENTRY_TYPE, done.plan);
       record(
         compactionRecord(ctx, {
-          trigger: piTrigger(event.reason),
+          trigger: engineTrigger(event.reason),
           result: "ok",
           attempt: 1,
           tokens_before: tokensBefore,
@@ -633,7 +633,7 @@ export default function lykosSelfCompact(engine: ExtensionAPI): void {
     const via = takeChosen();
     record(
       compactionRecord(ctx, {
-        trigger: piTrigger(event.reason),
+        trigger: engineTrigger(event.reason),
         result: "ok",
         attempt: 1,
         tokens_before: event.compactionEntry.tokensBefore ?? null,
@@ -653,7 +653,7 @@ export default function lykosSelfCompact(engine: ExtensionAPI): void {
     const via = takeChosen();
     record(
       compactionRecord(ctx, {
-        trigger: piTrigger(event.reason),
+        trigger: engineTrigger(event.reason),
         result: event.aborted ? "cancelled" : "failed",
         ...(event.errorMessage !== undefined ? { error: event.errorMessage } : {}),
         attempt: 1,

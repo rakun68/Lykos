@@ -55,11 +55,12 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { capToolResultText } from "./prompt-diet.js";
-import { isFileChangingCall } from "../tools/tool-call.js";
+import { isFileChangingCall } from "../tools/tool-call-name.js";
 import { TREE_KILL_SPAWN_OPTIONS, killExecChild } from "../tools/job-runner.js";
 import { localExecutor, type ProjectExecutor } from "../tools/executor.js";
 import { NULL_EVENT_SINK, type LykosEventSink } from "../extensions/api.js";
 import { redactValue } from "../ledger/redact.js";
+import { onUtf8 } from "../utf8.js";
 
 export interface PostEditPolicy {
   enabled: boolean;
@@ -224,7 +225,7 @@ export interface CommandRun {
   problem?: string;
 }
 
-export type CommandRunner = (command: string, cwd: string, timeoutMs: number) => Promise<CommandRun>;
+export type CommandRunner = (command: string, cwd: string, timeoutMs: number, signal?: AbortSignal) => Promise<CommandRun>;
 
 /**
  * The real runner. `spawn` rather than `spawnSync`: Engine's `tool_result`
@@ -253,50 +254,54 @@ export type CommandRunner = (command: string, cwd: string, timeoutMs: number) =>
  * proves a function was called.
  */
 export function createCommandRunner(executor: ProjectExecutor): CommandRunner {
-  return (command, cwd, timeoutMs) => runCommand(executor, command, cwd, timeoutMs);
+  return (command, cwd, timeoutMs, signal) => runCommand(executor, command, cwd, timeoutMs, signal);
 }
 
 /** The runner for this machine, which is what a session without a container has. */
 export const spawnCommandRunner: CommandRunner = createCommandRunner(localExecutor);
 
-const runCommand = (executor: ProjectExecutor, command: string, cwd: string, timeoutMs: number): Promise<CommandRun> =>
+const runCommand = (executor: ProjectExecutor, command: string, cwd: string, timeoutMs: number, signal?: AbortSignal): Promise<CommandRun> =>
   new Promise<CommandRun>((resolve) => {
+    if (signal?.aborted === true) return resolve({ exitCode: null, output: "", problem: "cancelled", ms: 0 });
     const started = Date.now();
     let settled = false;
     const finish = (run: Omit<CommandRun, "ms">) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       resolve({ ...run, ms: Date.now() - started });
     };
     const child = executor.spawn(command, [], { cwd, shell: true, windowsHide: true, ...TREE_KILL_SPAWN_OPTIONS });
     let output = "";
     // Bounded in memory as well as in what is shown: a compiler in a loop can
     // emit megabytes, and holding all of it to then keep 4 KB is pointless.
-    const append = (chunk: Buffer) => {
-      if (output.length < 1_000_000) output += chunk.toString("utf8");
+    const append = (text: string) => {
+      if (output.length < 1_000_000) output += text;
     };
-    child.stdout?.on("data", append);
-    child.stderr?.on("data", append);
+    onUtf8(child.stdout, append);
+    onUtf8(child.stderr, append);
     // Claimed BEFORE the kill, not after it. Killing the tree makes the shell
     // exit, so `close` fires while the kill is still being awaited — and a
     // `close` allowed to settle the promise there would report the shell's
     // exit code as though the command had finished on its own, turning "it
     // hung and we killed it" into "it failed", which is the one thing the
     // post-edit loop must never get wrong.
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      void killExecChild(child).then(() => {
-        finish({ exitCode: null, output, problem: `timed out after ${Math.round(timeoutMs / 1000)}s` });
-      });
-    }, timeoutMs);
+    let killed = false;
+    const kill = (problem: string): void => {
+      if (killed) return;
+      killed = true;
+      void killExecChild(child).then(() => finish({ exitCode: null, output, problem }));
+    };
+    const timer = setTimeout(() => kill(`timed out after ${Math.round(timeoutMs / 1000)}s`), timeoutMs);
+    const onAbort = (): void => kill("cancelled");
+    signal?.addEventListener("abort", onAbort, { once: true });
     child.on("error", (err) => {
-      if (timedOut) return;
+      if (killed) return;
       finish({ exitCode: null, output, problem: (err as Error).message });
     });
     child.on("close", (code) => {
-      if (timedOut) return;
+      if (killed) return;
       finish({ exitCode: code, output });
     });
   });

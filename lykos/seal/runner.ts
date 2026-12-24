@@ -3,6 +3,7 @@ import { join, relative } from "node:path";
 import { localExecutor, type ProjectExecutor } from "../tools/executor.js";
 import type { SealAdapter, SealRedTest } from "./types.js";
 import { failureSignature, isCargoTestCommand, parseCargoTestOutput, type FailureSignature } from "./failing-names.js";
+import { onUtf8 } from "../utf8.js";
 
 export const REPORTER_CJS = `
 module.exports = async function* reporter(source) {
@@ -276,11 +277,11 @@ async function runExitMode(
     env: testEnv,
   });
 
-  child.stdout?.on("data", (chunk: Buffer | string) => {
-    stdout += chunk.toString();
+  onUtf8(child.stdout, (text) => {
+    stdout += text;
   });
-  child.stderr?.on("data", (chunk: Buffer | string) => {
-    stderr += chunk.toString();
+  onUtf8(child.stderr, (text) => {
+    stderr += text;
   });
 
   const exitCode = await new Promise<number | null>((resolve, reject) => {
@@ -365,11 +366,11 @@ async function runCargoMode(opts: RunSealedTestsOptions, testEnv: NodeJS.Process
   const cmd = opts.template.includes("{files}") ? opts.template.replace("{files}", quotedFiles) : opts.template;
   let merged = "";
   const child = opts.executor.spawn(cmd, [], { cwd: opts.dir, shell: true, env: testEnv });
-  child.stdout?.on("data", (chunk: Buffer | string) => {
-    merged += chunk.toString();
+  onUtf8(child.stdout, (text) => {
+    merged += text;
   });
-  child.stderr?.on("data", (chunk: Buffer | string) => {
-    merged += chunk.toString();
+  onUtf8(child.stderr, (text) => {
+    merged += text;
   });
   const exitCode = await new Promise<number | null>((resolve, reject) => {
     child.once("error", reject);
@@ -412,11 +413,11 @@ async function runVitestMode(
       containerPaths: true,
     });
 
-    child.stdout?.on("data", (chunk: Buffer | string) => {
-      stdout += chunk.toString();
+    onUtf8(child.stdout, (text) => {
+      stdout += text;
     });
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      stderr += chunk.toString();
+    onUtf8(child.stderr, (text) => {
+      stderr += text;
     });
 
     await new Promise<void>((resolve, reject) => {
@@ -704,11 +705,11 @@ async function runNodeTestMode(
       containerPaths: true,
     });
 
-    child.stdout?.on("data", (chunk: Buffer | string) => {
-      stdout += chunk.toString();
+    onUtf8(child.stdout, (text) => {
+      stdout += text;
     });
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      stderr += chunk.toString();
+    onUtf8(child.stderr, (text) => {
+      stderr += text;
     });
 
     await new Promise<void>((resolve, reject) => {

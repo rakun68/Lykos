@@ -17,7 +17,7 @@ import { sessionOptions, type SessionOptions } from "../session/session-options.
 import { compactionRecordsOf } from "../loop/self-compact.js";
 import { stdoutWrite, stderrWrite } from "../io-mode.js";
 import { detectColorCapability, detectGlyphSet, resolveTheme } from "./theme/resolve.js";
-import { bindExtensionNotify, createAgentUi, type AgentUi } from "./s0.js";
+import { bindExtensionNotify, createAgentUi, type AgentUi, type StreamEvent } from "./s0.js";
 import {
   bootInteractiveSession,
   createReadlineLineSource,
@@ -34,7 +34,8 @@ import {
 } from "../session/interactive.js";
 import type { ReadOnlyPosture } from "../gate/approval.js";
 import { ApprovalMetrics } from "../gate/approval-metrics.js";
-import { AutoApproveGate, projectIdForCwd, TerminalApprovalGate } from "../gate/approval.js";
+import { projectIdForCwd } from "../gate/project-id.js";
+import { AutoApproveGate, TerminalApprovalGate } from "../gate/approval.js";
 import { ModeGate } from "../gate/mode-gate.js";
 import {
   canSealAllowanceEverAllow,
@@ -74,11 +75,6 @@ import { skillsHeadCost } from "../session/skills.js";
 import { type RunInteractiveStandaloneSessionResult as Result } from "../session/interactive.js";
 
 export type FinishInteractiveSession = (opts: Parameters<typeof import("../session/interactive.js").finishInteractiveSession>[0]) => Promise<Result>;
-
-/** Use the same config and specialist directory as the session. */
-function defaultGlobalDir(): string {
-  return lykosHomeDir();
-}
 
 /** The subset of the real `AgentSession` a specialist switch touches. Structural — the concrete session objects both surfaces hold satisfy it. */
 interface SpecialistMutableSession {
@@ -135,7 +131,7 @@ export function createSpecialistSwitcher(opts: {
   /** T215: current permission mode query for specialist stream message format. */
   currentMode?: () => InteractionMode;
 }): SpecialistSwitcher {
-  const globalDir = defaultGlobalDir();
+  const globalDir = lykosHomeDir();
   let currentConfig = opts.initialConfig;
   let currentSpecialistName = opts.initialSpecialistName;
   let pendingSpecialistNotice: string | undefined = opts.initialSpecialistMessage;
@@ -328,8 +324,8 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
   // `const` registry could not have: the roster differs per project.
   setSkillCommands(booted.skillRoster);
   // Ticket 04: same reasoning, for `/specialist <name>`'s Tab-completion.
-  setSpecialistNames(specialistNamesFor(cwd, defaultGlobalDir()));
-  setOutputStyleNames(outputStyleNamesFor(cwd, defaultGlobalDir()));
+  setSpecialistNames(specialistNamesFor(cwd, lykosHomeDir()));
+  setOutputStyleNames(outputStyleNamesFor(cwd, lykosHomeDir()));
   // P10.9 (ticket 21, D5): and the same seam again, for the slash commands
   // this session's Lykos extensions registered. Names and descriptions only —
   // the handler stays on the host, which `runExtensionCommand` below reaches.
@@ -404,7 +400,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
   const options = (): SessionOptions =>
     sessionOptions({
       cwd,
-      globalDir: defaultGlobalDir(),
+      globalDir: lykosHomeDir(),
       session,
       modelSpec,
       modelRuntime,
@@ -443,7 +439,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
   bindExtensionNotify(session, ui);
   booted.compactionBreaker?.setOnTrip((notice) => ui?.writeSystem(notice));
   const unsubUi = session.subscribe
-    ? ui.attach({ subscribe: (fn) => session.subscribe!((ev) => fn(ev as import("./s0.js").StreamEvent)) }, () => state)
+    ? ui.attach({ subscribe: (fn) => session.subscribe!((ev) => fn(ev as StreamEvent)) }, () => state)
     : undefined;
   // BFR-10: send initial usage/HUD as soon as the session is live, so a fresh, resumed, forked or rebuilt
   // session populates the footer immediately instead of waiting for the first turn to end.
@@ -491,7 +487,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
   const stopRotationNotices = showRotationNotices(shared.rotations, (line) => ui?.writeSystem(line));
   const outputStyleSwitcher = createOutputStyleSwitcher({
     cwd,
-    globalDir: defaultGlobalDir(),
+    globalDir: lykosHomeDir(),
     initialOutputStyleName: config.output_style,
   });
 
@@ -570,7 +566,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       codemode: (args) =>
         runCodemodeCommand(args, {
           cwd,
-          globalDir: defaultGlobalDir(),
+          globalDir: lykosHomeDir(),
           session: resolveCodemode(config),
           specialistName: specialistSwitcher.currentSpecialistName(),
         }),
@@ -632,7 +628,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       credential: credentialCommands.credential,
       addProvider: (io) =>
         runProviderAdd(io, {
-          globalPath: globalConfigPath(defaultGlobalDir()),
+          globalPath: globalConfigPath(lykosHomeDir()),
           projectPath: projectConfigPath(cwd),
           taken: [...new Set([...Object.keys(BUILTIN_PROVIDERS), ...Object.keys(config.providers)])],
         }),

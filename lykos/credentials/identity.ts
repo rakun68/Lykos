@@ -4,6 +4,7 @@
 // new one to the provider's pool. Identity is plain key equality.
 
 import { createHash } from "node:crypto";
+import { isRecord } from "../is-record.js";
 
 /** The OAuth fields identity reads. Engine's `OAuthCredential` satisfies it. */
 export interface OAuthIdentityFields {
@@ -30,10 +31,6 @@ function normalizeEmail(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim().toLowerCase();
   return trimmed.length > 0 ? trimmed : null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** Identifiers carried in a JWT's payload claims; undefined when the token is not a three-part JWT. */

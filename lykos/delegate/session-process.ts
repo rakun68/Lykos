@@ -55,6 +55,8 @@ export interface ProcessRunnerOptions {
   env?: NodeJS.ProcessEnv;
   /** After the result arrives, how long a child that has not exited yet is given before it is killed. */
   exitGraceMs?: number;
+  /** How long a cancelled session has to stop what it started before its process is killed. Default 8 s. */
+  stopGraceMs?: number;
 }
 
 const STDERR_TAIL_CHARS = 4000;
@@ -107,7 +109,8 @@ function runChildProcessSession(
       for (const frame of parsed.frames) {
         if (frame.type === "progress") onProgress(frame.message);
         else if (frame.type === "question") onQuestion?.(frame.question);
-        else if (result === undefined) result = frame.result;
+        // What a stopped session says on its way out is not the call's result: the call was cancelled.
+        else if (result === undefined && !cancelled) result = frame.result;
       }
       for (const line of parsed.stray) strayTail = `${strayTail}${line}\n`.slice(-STDERR_TAIL_CHARS);
     };
@@ -126,17 +129,23 @@ function runChildProcessSession(
       spawnError = err;
     });
 
+    let graceTimer: NodeJS.Timeout | undefined;
     const kill = (): void => {
       if (child.exitCode === null && child.signalCode === null) child.kill();
     };
+    // Closing stdin is how a session is told to stop: it aborts, stops its jobs and containers and lets its worktree
+    // go (T256). A signal would end it before any of that. Only one that does not end in time is killed.
     const onAbort = (): void => {
       cancelled = true;
-      kill();
+      stdinEnded = true;
+      child.stdin!.end();
+      graceTimer ??= setTimeout(kill, opts.stopGraceMs ?? 8000);
     };
-    if (signal.aborted) onAbort();
-    else signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) {
+      cancelled = true;
+      kill();
+    } else signal.addEventListener("abort", onAbort, { once: true });
 
-    let graceTimer: NodeJS.Timeout | undefined;
     const finishWhenResult = setInterval(() => {
       if (result === undefined || graceTimer !== undefined) return;
       stdinEnded = true;
@@ -170,7 +179,7 @@ function runChildProcessSession(
       });
     });
 
-    child.stdin!.write(encodeFrame(request));
+    if (!cancelled) child.stdin!.write(encodeFrame(request));
     onSteerable?.(steerFn);
   });
 }

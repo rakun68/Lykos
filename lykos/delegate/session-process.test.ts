@@ -9,7 +9,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -234,7 +234,7 @@ describe("one process per call (T181, story 72)", () => {
     const hang = script("process.stdin.once('data', () => { console.log(JSON.stringify({type:'progress',message:String(process.pid)})); setInterval(() => {}, 1000); });");
     const controller = new AbortController();
     const progress: string[] = [];
-    const runner = createProcessRunner({ env: w.env, child: hang });
+    const runner = createProcessRunner({ env: w.env, child: hang, stopGraceMs: 200 });
     const cancelled = runner({
       request: request(w),
       trustSource: "flag",
@@ -251,6 +251,26 @@ describe("one process per call (T181, story 72)", () => {
     const pid = pids.get("pid")!;
     await new Promise((r) => setTimeout(r, 200));
     assert.throws(() => process.kill(pid, 0), "the child process is gone");
+  });
+
+  it("a cancelled session is told by its closed stdin and may stop what it started before it exits", async () => {
+    const w = world();
+    const marker = join(w.root, "tore-down");
+    const child = script(
+      `process.stdin.once('data', () => console.log(JSON.stringify({type:'progress',message:'up'})));` +
+        `process.stdin.on('end', () => setTimeout(() => { require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'x'); process.exit(0); }, 300));` +
+        `setInterval(() => {}, 1000);`,
+    );
+    const controller = new AbortController();
+    const outcome = await createProcessRunner({ env: w.env, child })({
+      request: request(w),
+      trustSource: "flag",
+      onProgress: () => controller.abort(),
+      signal: controller.signal,
+    });
+    assert.equal(outcome.outcome, "error");
+    if (outcome.outcome === "error") assert.match(outcome.message, /cancelled/);
+    assert.ok(existsSync(marker), "its teardown ran to the end");
   });
 });
 

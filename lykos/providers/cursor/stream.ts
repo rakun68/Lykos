@@ -233,6 +233,7 @@ import {
   WriteShellStdinErrorSchema,
   WriteShellStdinResultSchema,
 } from "./proto.js";
+import { isRecord } from "../../is-record.js";
 
 export const CURSOR_API_URL = "https://api2.cursor.sh";
 export const CURSOR_CLIENT_VERSION = "cli-2026.07.23-e383d2b";
@@ -292,10 +293,6 @@ export function frameConnectMessage(data: Uint8Array, flags = 0): Buffer {
 /** Messages that carry no diagnostic content on their own (connect-error-detail.ts). */
 const GENERIC_CONNECT_ERROR_MESSAGES = new Set(["", "error", "unknown", "unknown error", "internal", "internal error"]);
 const MAX_EXTRA_DETAIL_CHARS = 400;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;

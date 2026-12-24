@@ -7,7 +7,9 @@
 import { resolve } from "node:path";
 import { stderrWrite } from "../io-mode.js";
 import { cycleViews, isCycleId, recoverCycle, runCycle } from "../delegate/cycle.js";
-import { ledgerViews, runDelegated, steerElsewhere, stopElsewhere, waitForQuestions, waitForSessions } from "../delegate/mcp-server.js";
+import { runDelegated } from "../delegate/mcp-server.js";
+import { ledgerViews, waitForQuestions, waitForSessions } from "../delegate/views.js";
+import { steerElsewhere, stopElsewhere } from "../delegate/owner-views.js";
 import { ensureWorkspaceTrust, WorkspaceTrustError, type TrustDecision } from "../gate/trust.js";
 import { loadConfig } from "../config/load.js";
 import { noBashMessage, resolveHostBash } from "../process/host-bash.js";
@@ -114,7 +116,7 @@ export function runStatus(cwd: string, args: readonly string[]): number {
   }
   const next =
     views.length === 0 && cycles.length === 0
-      ? "run"
+      ? null
       : cycles.some((c) => c.next === "recover")
         ? "recover"
         : views.length === 0

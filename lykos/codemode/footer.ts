@@ -2,7 +2,7 @@
 // failed, was refused, or was cancelled. A clean script gets no footer.
 
 import type { CodemodeToolDetails } from "@lykos/coding-agent";
-import { resolveActualToolArgs, resolveActualToolName } from "../tools/tool-call.js";
+import { resolveActualToolArgs, resolveActualToolName } from "../tools/tool-call-name.js";
 
 type CodemodeNestedCall = CodemodeToolDetails["calls"][number];
 

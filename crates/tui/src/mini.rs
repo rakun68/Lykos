@@ -133,7 +133,7 @@ mod tests {
         let (print, live) = m.take(&app, 40);
         assert_eq!(texts(&print), ["line two"], "an item after it: the answer is done");
         assert_eq!(texts(&live), ["⠋ Running command…"], "the running group stays in the footer");
-        ev(&mut app, EventData::ToolEnd { tool_id: "t".into(), name: "bash".into(), ok: true, preview: None, diff: None, parent_id: None, duration_ms: None });
+        ev(&mut app, EventData::ToolEnd { note: None, tool_id: "t".into(), name: "bash".into(), ok: true, preview: None, diff: None, parent_id: None, duration_ms: None });
         ev(&mut app, status(SessionStatus::Idle));
         let (print, live) = m.take(&app, 40);
         assert_eq!((texts(&print), texts(&live), app.current().unwrap().summary.status), (vec!["+ 1 command".to_string()], vec![], SessionStatus::Idle), "the turn ended: everything is printed");

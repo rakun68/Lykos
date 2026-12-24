@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   JOB_LOG_DEFAULT_LINES,
-  JobRegistry,
+  JobRegistry, wholeUtf8,
   TREE_KILL_SPAWN_OPTIONS,
   jobsDirectory,
   killProcessTree,
@@ -380,5 +380,17 @@ describe("P10.5 D2: the registry is session-scoped state", () => {
       await registry.stopAll();
       rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     }
+  });
+});
+
+describe("wholeUtf8", () => {
+  it("stops before a character the window cuts, and only there", () => {
+    const text = Buffer.from("ab\u20ac");
+    assert.equal(wholeUtf8(text), 5);
+    assert.equal(wholeUtf8(text.subarray(0, 4)), 2);
+    assert.equal(wholeUtf8(text.subarray(0, 3)), 2);
+    assert.equal(wholeUtf8(Buffer.from("ab")), 2);
+    assert.equal(wholeUtf8(Buffer.from([0x80, 0x80, 0x80, 0x80])), 4, "not UTF-8: read as it is, never stuck");
+    assert.equal(wholeUtf8(Buffer.from([0xe2])), 1);
   });
 });

@@ -283,9 +283,9 @@ fn rows(app: &App, s: &Session, width: usize, bg: Color) -> Vec<Row> {
         Some(u) if u.run_usd.is_some_and(|c| c > 0.0) => {
             let c = u.run_usd.unwrap_or(0.0);
             if u.run_cost_partial {
-                Some(format!("${c:.2}+? spent"))
+                Some(format!("{}+? spent", crate::view::usd(Some(c))))
             } else {
-                Some(format!("${c:.2} spent"))
+                Some(format!("{} spent", crate::view::usd(Some(c))))
             }
         }
         Some(u) if u.calls > 0 && u.run_usd.is_none() => Some("cost unknown".into()),
@@ -322,13 +322,13 @@ fn rows(app: &App, s: &Session, width: usize, bg: Color) -> Vec<Row> {
             for t in &content.todos {
                 // `component/todo-item.tsx` and `util/todo.ts` `todoMarker`.
                 let (mark, style) = match t.status {
-                    Status::Pending => ("[ ] ", muted),
-                    Status::Doing => ("[•] ", Style::fg(p.gold).on(bg)),
-                    Status::Done => ("[✓] ", muted),
-                    Status::Dropped => ("[-] ", muted.dim()),
+                    Status::Pending => ("◻ ", muted),
+                    Status::Doing => ("◼ ", Style::fg(p.gold).on(bg)),
+                    Status::Done => ("✔ ", muted),
+                    Status::Dropped => ("– ", muted.dim()),
                 };
-                for (i, piece) in crate::wrap::wrap(&t.text, width.saturating_sub(4)).into_iter().enumerate() {
-                    out.push(Row { left: vec![(if i == 0 { mark } else { "    " }.into(), style), (piece, style)], ..Row::default() });
+                for (i, piece) in crate::wrap::wrap(&t.text, width.saturating_sub(2)).into_iter().enumerate() {
+                    out.push(Row { left: vec![(if i == 0 { mark } else { "  " }.into(), style), (piece, style)], ..Row::default() });
                 }
             }
         }
@@ -522,9 +522,9 @@ mod tests {
             EventData::SessionStatus { session: summary },
             EventData::MessageUser { text: "go".into(), prompt_id: None },
             EventData::ToolStart { tool_id: "t1".into(), name: "todo".into(), summary: String::new(), args: serde_json::Value::Null, parent_id: None },
-            EventData::ToolEnd { tool_id: "t1".into(), name: "todo".into(), ok: true, preview: Some(LIST.into()), diff: None, parent_id: None, duration_ms: None },
+            EventData::ToolEnd { note: None, tool_id: "t1".into(), name: "todo".into(), ok: true, preview: Some(LIST.into()), diff: None, parent_id: None, duration_ms: None },
             EventData::ToolStart { tool_id: "t2".into(), name: "edit".into(), summary: String::new(), args: serde_json::Value::Null, parent_id: None },
-            EventData::ToolEnd { tool_id: "t2".into(), name: "edit".into(), ok: true, preview: None, diff: Some(DiffData { path: r"C:\w\src\a.rs".into(), lines: vec![line("add"), line("add"), line("del"), line("ctx")] }), parent_id: None, duration_ms: None },
+            EventData::ToolEnd { note: None, tool_id: "t2".into(), name: "edit".into(), ok: true, preview: None, diff: Some(DiffData { path: r"C:\w\src\a.rs".into(), lines: vec![line("add"), line("add"), line("del"), line("ctx")], ..Default::default() }), parent_id: None, duration_ms: None },
             EventData::Usage { usage: UsageData { context_tokens: Some(12345.0), context_percent: Some(6.2), run_usd: Some(0.5), ..Default::default() } },
         ];
         for (i, data) in events.into_iter().enumerate() {
@@ -551,7 +551,7 @@ mod tests {
     fn a_wide_screen_shows_it_beside_the_session() {
         let app = session();
         let s = screen(&app, 160, 30);
-        for want in ["New session", "Context", "12,345 tokens", "6% used", "$0.50 spent", "▼ Todo", "[•] write the sidebar", "[✓] read the code", "Modified Files", "src/a.rs", "+2 -1", "C:/w"] {
+        for want in ["New session", "Context", "12,345 tokens", "6% used", "$0.50 spent", "▼ Todo", "◼ write the sidebar", "✔ read the code", "Modified Files", "src/a.rs", "+2 -1", "C:/w"] {
             assert!(s.contains(want), "{want}: {s}");
         }
         assert_eq!(crate::diffview::session_width(&app, 160), 128);

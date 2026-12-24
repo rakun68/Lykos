@@ -11,11 +11,11 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { hostGit } from "../git/host-git.js";
 import { defaultWorktreesRoot } from "../git/worktree.js";
 import { withFileLock, writeFileAtomic } from "../locked-file.js";
+import { lykosHomeDir } from "../config/home.js";
 
 export interface ProjectRecord {
   id: string;
@@ -111,7 +111,7 @@ export function gitStatus(workspace: string): string | undefined {
 }
 
 export function defaultRegistryPath(globalDir?: string): string {
-  return join(globalDir ?? join(homedir(), ".lykos"), "projects.json");
+  return join(globalDir ?? lykosHomeDir(), "projects.json");
 }
 
 function loadRegistry(path: string): Registry {

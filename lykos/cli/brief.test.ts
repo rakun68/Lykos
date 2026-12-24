@@ -36,16 +36,17 @@ function sources(cwd: string, opts: { tty?: boolean; stdin?: string } = {}): Bri
 
 describe("parseRunBriefArgs", () => {
   it("separates the task, @files and the stdin marker, and skips flag values", () => {
-    assert.deepEqual(parseRunBriefArgs(["--model", "@not-a-file", "--yes", "@a.md", "-", "do it", "@b.md", "ignored"]), {
-      message: "do it",
+    assert.deepEqual(parseRunBriefArgs(["--model", "@not-a-file", "--yes", "@a.md", "-", "do it", "@b.md", "now"]), {
+      message: "do it now",
       files: ["a.md", "b.md"],
       stdin: true,
     });
   });
 
-  it("after --, the next argument is the task verbatim, even `@x` or `-`", () => {
+  it("after --, the rest is the task verbatim, even `@x` or `-`", () => {
     assert.deepEqual(parseRunBriefArgs(["--yes", "--", "@mention the owner"]), { message: "@mention the owner", files: [], stdin: false, verbatim: true });
     assert.deepEqual(parseRunBriefArgs(["--", "-"]), { message: "-", files: [], stdin: false, verbatim: true });
+    assert.equal(parseRunBriefArgs(["--", "fix", "--the-flag"]).message, "fix --the-flag");
   });
 
   it("strips one pair of quotes a shell left around an @path", () => {

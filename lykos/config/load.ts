@@ -93,6 +93,13 @@ function readYamlFile(path: string): ConfigFile {
   return readYamlObjectFile(path) as ConfigFile;
 }
 
+/** The user's own setting for how long the engine server idles, checked as `loadConfig` checks it. No project is read. */
+export function globalServerIdleSeconds(env: NodeJS.ProcessEnv = process.env): number | undefined {
+  const layer = loadFileLayer("global", globalConfigPath(lykosHomeDir(env)));
+  validateTuiConfig(layer);
+  return layer.value.tui?.server_idle_seconds;
+}
+
 function loadFileLayer(name: "global" | "project", path: string): ConfigLayer {
   if (!existsSync(path)) return { name, path, present: false, value: {} };
   return { name, path, present: true, value: readYamlFile(path) };
@@ -676,6 +683,16 @@ function validateDelegationConfig(layer: ConfigLayer): void {
 }
 
 export function detectDefaultBase(cwd: string): string {
+  const exists = (branch: string): boolean =>
+    [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`].some((ref) => {
+      try {
+        execFileSync("git", ["rev-parse", "--verify", "--quiet", ref], { cwd, stdio: ["ignore", "ignore", "ignore"] });
+        return true;
+      } catch {
+        return false;
+      }
+    });
+
   try {
     const originHead = execFileSync("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], {
       cwd,
@@ -693,26 +710,11 @@ export function detectDefaultBase(cwd: string): string {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
-    if (initBranch) return initBranch;
+    // Git for Windows sets this to `master` for every repository, so it counts only where that branch exists.
+    if (initBranch && exists(initBranch)) return initBranch;
   } catch {}
 
-  try {
-    execFileSync("git", ["rev-parse", "--verify", "--quiet", "refs/heads/master"], {
-      cwd,
-      stdio: ["ignore", "ignore", "ignore"],
-    });
-    return "master";
-  } catch {}
-
-  try {
-    execFileSync("git", ["rev-parse", "--verify", "--quiet", "refs/heads/main"], {
-      cwd,
-      stdio: ["ignore", "ignore", "ignore"],
-    });
-    return "main";
-  } catch {}
-
-  return "master";
+  return ["master", "main"].find(exists) ?? "master";
 }
 
 /**

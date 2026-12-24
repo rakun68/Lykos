@@ -97,7 +97,7 @@ export type Method =
   | "provider.login"
   /** What a new session would offer, `{ cwd, model? }`: `{ efforts, specialists }`, for the lists before one runs. */
   | "session.preview"
-  /** `{ login }`: `{ lines, ask?: { prompt, secret }, done?: { ok } }`. A finished sign-in is forgotten once read. */
+  /** `{ login }`: `{ lines, ask?: { prompt, secret }, done?: { ok } }`. A finished sign-in is kept a minute after it is read. */
   | "provider.login.status"
   /** The answer to the question a sign-in waits on, `{ login, answer }`. */
   | "provider.login.answer"
@@ -239,17 +239,19 @@ export type EventData =
   | { type: "thinking.end"; durationMs?: number }
   | { type: "tool.start"; toolId: string; name: string; summary: string; args: unknown; parentId?: string }
   | { type: "tool.update"; toolId: string; toolCount?: number }
-  | { type: "tool.end"; toolId: string; name: string; ok: boolean; preview?: string; diff?: DiffData; parentId?: string; durationMs?: number }
+  /** `note` says how it went in a few words: `exit 101`, `14 matches`. */
+  | { type: "tool.end"; toolId: string; name: string; ok: boolean; note?: string; preview?: string; diff?: DiffData; parentId?: string; durationMs?: number }
   | { type: "turn.end" }
   /** A fork or a rewind continued in a successor: what the tab shows is replaced by the history that follows. */
   | { type: "transcript.reset" }
   /** The history a `transcript.reset` announced has all been sent: what follows is new. */
   | { type: "transcript.replayed" }
-  | { type: "system"; text: string }
+  /** `level` is `error` when it says something went wrong. */
+  | { type: "system"; text: string; level?: "error" }
   /** A compaction was queued for turn end, dropped from that queue, began, or ended. An end carries the summary the model is sent in place of what it cut, or why it has none. */
   | { type: "compaction"; phase: "queued" | "dequeued" | "start" | "end"; aborted?: boolean; error?: string; summary?: string }
-  /** A transient provider failure entered or left retry backoff (LIVE-3 / GAP-15). */
-  | { type: "retry"; phase: "start"; attempt: number; maxAttempts: number; delayMs: number; reason: string }
+  /** A transient provider failure entered or left retry backoff (LIVE-3 / GAP-15). `detail` is its first line, where `reason` is cut for the footer. */
+  | { type: "retry"; phase: "start"; attempt: number; maxAttempts: number; delayMs: number; reason: string; detail?: string }
   | { type: "retry"; phase: "end"; attempt: number; success: boolean; error?: string }
   /** A slash command's answer: the TUI shows it in a popup (one line: a toast), out of the conversation. `/context` carries its parts. */
   | { type: "report"; command: string; text: string; context?: ContextBreakdown }
@@ -343,4 +345,7 @@ export interface Event {
 export interface DiffData {
   path: string;
   lines: { kind: "add" | "del" | "ctx" | "hunk"; text: string }[];
+  /** How many added and removed lines `lines` leaves out, when it is cut. */
+  moreAdded?: number;
+  moreRemoved?: number;
 }

@@ -12,6 +12,7 @@ import {
   sessionsDir,
   type LiveSnapshot,
 } from "../ledger/live.js";
+import type { ChildSessionView } from "./types.js";
 
 export type SnapshotSource = "live" | "ledger";
 
@@ -166,7 +167,7 @@ export function readSessionFromLedger(ledgerPath: string, sessionId: string): Li
 export function readChildSessions(
   ledgerPath: string,
   parentSessionId: string,
-): import("./types.js").ChildSessionView[] {
+): ChildSessionView[] {
   const db = openReadonlyDb(ledgerPath);
   if (!db) return [];
   try {

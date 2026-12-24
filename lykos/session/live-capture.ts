@@ -41,6 +41,7 @@
 
 import {
   TranscriptWriter,
+  transcriptDir,
   writeSessionMeta,
   type CaptureMode,
   type RecoveryEvent,
@@ -51,7 +52,7 @@ import {
   type TranscriptEventInput,
 } from "./transcript.js";
 import type { ResumePlan } from "./interactive.js";
-import { isFileChangingCall, resolveActualToolArgs } from "../tools/tool-call.js";
+import { isFileChangingCall, resolveActualToolArgs } from "../tools/tool-call-name.js";
 import { readLiveSnapshot, recordLiveTurns } from "../ledger/live.js";
 import { SELF_COMPACT_NOTE_TYPE, type CompactionRecord } from "../loop/self-compact.js";
 import { PRUNE_ENTRY_TYPE, prunePartialFromEntry } from "../loop/tool-result-prune.js";
@@ -211,7 +212,7 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
     if (plan.firstTurn !== undefined) this.nextTurn = plan.firstTurn;
     for (const { ts_utc, turn_index: _turnIndex, ...event } of plan.fork?.records ?? []) {
       if (event.kind === "usage" || event.kind === "outcome") continue;
-      this.writer.append(event as TranscriptEventInput, new Date(ts_utc));
+      this.writer.copyFrom(transcriptDir(this.ledgerPath, plan.fromSessionId), event as TranscriptEventInput, new Date(ts_utc));
     }
     this.resumeMarker({
       from: plan.fromSessionId,
@@ -399,6 +400,7 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
             ...(ev.reason ? { reason: ev.reason } : {}),
             ...(resolved.aborted ? { aborted: true } : ev.aborted !== undefined ? { aborted: false } : {}),
             ...(resolved.summary !== undefined ? { summary: resolved.summary } : {}),
+            ...(resolved.error !== undefined ? { error: resolved.error } : {}),
           });
           break;
         }

@@ -50,7 +50,7 @@
 // in, and it is the direction this phase's gate must err in.
 
 import { classifyToolCall } from "../loop/exploration.js";
-import { resolveActualToolArgs, resolveActualToolName } from "../tools/tool-call.js";
+import { resolveActualToolArgs, resolveActualToolName } from "../tools/tool-call-name.js";
 
 /** Bumped when the definitions above change in a way that makes rows incomparable. */
 // 2 (P4 T143): an edit is whatever the tool registry declares file-changing,

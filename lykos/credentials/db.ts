@@ -5,9 +5,9 @@
 // so a session with no logins, and every test, leaves the home directory alone.
 
 import Database from "better-sqlite3";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from "node:fs";
-import { homedir } from "node:os";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { lykosHomeDir } from "../config/home.js";
 
 export type CredentialDb = Database.Database;
 
@@ -19,7 +19,7 @@ const STICKY_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 export function defaultCredentialDbPath(env: NodeJS.ProcessEnv = process.env): string {
   const override = env.LYKOS_CREDENTIALS_DB;
   if (override !== undefined && override.length > 0) return override;
-  return join(homedir(), ".lykos", "credentials.db");
+  return join(lykosHomeDir(env), "credentials.db");
 }
 
 const DDL = `
@@ -93,6 +93,9 @@ export function openCredentialDb(path: string, opts: { create: boolean }): Crede
     if (!opts.create) return undefined;
     mkdirSync(dirname(path), { recursive: true });
     closeSync(openSync(path, "a", 0o600));
+    chmodSync(path, 0o600);
+  } else if (process.platform !== "win32" && (statSync(path).mode & 0o077) !== 0) {
+    // Copied in or restored with a wider mode: it holds keys, so only its owner reads it.
     chmodSync(path, 0o600);
   }
 

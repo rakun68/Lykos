@@ -56,6 +56,7 @@ import { randomBytes } from "node:crypto";
 import { createWriteStream, mkdirSync, openSync, readSync, closeSync, statSync, type WriteStream } from "node:fs";
 import { join } from "node:path";
 import { localExecutor, type ExecChild, type ProjectExecutor } from "./executor.js";
+import { settleWithin } from "../process/settle.js";
 
 // ---------------------------------------------------------------------------
 // The kill (D3)
@@ -668,13 +669,16 @@ export class JobRegistry {
     if (opts.offset !== undefined) {
       const from = Math.max(0, Math.min(opts.offset, size));
       const length = Math.min(size - from, JOB_LOG_MAX_READ_BYTES);
-      const text = readRange(entry.logPath, from, length);
-      return { text, nextOffset: from + length, size, atEnd: from + length >= size };
+      const atEnd = from + length >= size;
+      // A window that stops inside a character leaves it whole for the next one.
+      const bytes = readRange(entry.logPath, from, length);
+      const used = atEnd ? length : wholeUtf8(bytes);
+      return { text: bytes.toString("utf8", 0, used), nextOffset: from + used, size, atEnd };
     }
 
     const lines = Math.max(1, opts.lines ?? JOB_LOG_DEFAULT_LINES);
     const from = Math.max(0, size - JOB_LOG_MAX_READ_BYTES);
-    const raw = readRange(entry.logPath, from, size - from);
+    const raw = readRange(entry.logPath, from, size - from).toString("utf8");
     const split = raw.split("\n");
     // A window that did not start at the head may have cut the first line in
     // half; dropping it is better than showing a fragment as though it were a
@@ -753,26 +757,25 @@ export class JobRegistry {
   }
 }
 
-function readRange(path: string, from: number, length: number): string {
-  if (length <= 0) return "";
+/** How many of these bytes end on a whole UTF-8 character; all of them when what is cut is not UTF-8. */
+export function wholeUtf8(bytes: Uint8Array): number {
+  for (let back = 1; back <= Math.min(3, bytes.length); back++) {
+    const b = bytes[bytes.length - back]!;
+    if ((b & 0xc0) === 0x80) continue;
+    const need = b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : b >= 0xc0 ? 2 : 1;
+    return need > back && bytes.length > back ? bytes.length - back : bytes.length;
+  }
+  return bytes.length;
+}
+
+function readRange(path: string, from: number, length: number): Buffer {
+  if (length <= 0) return Buffer.alloc(0);
   const fd = openSync(path, "r");
   try {
     const buf = Buffer.alloc(length);
     const read = readSync(fd, buf, 0, length, from);
-    return buf.subarray(0, read).toString("utf8");
+    return buf.subarray(0, read);
   } finally {
     closeSync(fd);
-  }
-}
-
-async function settleWithin(promise: Promise<void>, ms: number): Promise<boolean> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<boolean>((r) => {
-    timer = setTimeout(() => r(false), ms);
-  });
-  try {
-    return await Promise.race([promise.then(() => true), timeout]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
   }
 }

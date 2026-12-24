@@ -24,7 +24,7 @@ import {
   languageForPath,
   metavariablesIn,
   overlapProblems,
-  piWalk,
+  engineWalk,
   renderSkipped,
   resolveScope,
   rewriteProblems,
@@ -199,7 +199,7 @@ describe("P10.4 D5: scope is a path, a directory or a glob, and the walk is Engi
       writeFileSync(join(dir, "src", "a.ts"), "const a = 1;\n", "utf8");
       writeFileSync(join(dir, "build", "a.ts"), "const a = 1;\n", "utf8");
       writeFileSync(join(dir, "notes.md"), "hi\n", "utf8");
-      const scan = await scanFiles(dir, ["."], piWalk(dir));
+      const scan = await scanFiles(dir, ["."], engineWalk(dir));
       // `build/a.ts` is gitignored and never reaches the scan; `notes.md` and
       // the dotfile do reach it and are named as skipped rather than dropped,
       // which is exactly the report D4 asks for.

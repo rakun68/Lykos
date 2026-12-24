@@ -9,6 +9,7 @@ import {
   getFileAtCommit,
   getModifiedFilesSince,
   isAncestor,
+  resolveBase,
   resolveHead,
   resolveRef,
 } from "./git.js";
@@ -91,7 +92,7 @@ export async function verifySeals(opts: VerifySealsOptions = {}): Promise<Verify
   useConfiguredShellPath(config.delegation.shell_path);
 
   if (opts.base) {
-    const baseSha = resolveRef(opts.base, cwd, env);
+    const baseSha = resolveBase(opts.base, cwd, env);
     if (!baseSha) {
       const output = `lykos seal verify: base branch "${opts.base}" could not be resolved\n`;
       return { ok: false, code: 1, output, seals: [] };
@@ -126,6 +127,10 @@ export async function verifySeals(opts: VerifySealsOptions = {}): Promise<Verify
   for (const item of active) {
     const { relPath, sealCommit, seal, missingAtHead, modifiedAtHead, deletedInHistory, baseChanged, untrustedKey, invalidSignature } = item;
     const causes: string[] = [];
+
+    if (item.unresolvedBase !== undefined) {
+      causes.push(`base branch "${item.unresolvedBase}" has no history here to check the seal against: fetch it with its full history, then verify again`);
+    }
 
     if (untrustedKey) {
       causes.push(`untrusted key: public key "${seal.key_id}" not committed at merge-base`);

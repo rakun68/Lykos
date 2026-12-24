@@ -6,6 +6,7 @@
 import type { ToolDefinition } from "@lykos/coding-agent";
 import type { ApprovalGate, DenialLog } from "../gate/approval.js";
 import type { InteractionMode } from "../gate/modes.js";
+import { approvedTaskVerifier } from "../gate/verify-gate.js";
 import type { LykosEventSink } from "../extensions/api.js";
 import type { LspServerDecl } from "../config/types.js";
 import { ASK_TOOL_NAME, buildAskTool, type AskHuman, type AskState } from "./ask.js";
@@ -415,10 +416,8 @@ function buildEditTools(deps: LoadToolsDeps, jobs: JobRegistry): ToolDefinition[
     reads,
     ...(deps.denials !== undefined ? { denials: deps.denials } : {}),
   });
-  // Substituted in place rather than filtered and appended, so the
-  // registration order a session has always had — write, edit, bash — does
-  // not change as a side effect of which editor is in force.
-  const tools = gated.map((t) => (t.name === EDIT_TOOL_NAME ? edit : t));
+  // The registration order a session has always had: write, edit, bash.
+  const tools = gated.flatMap((t) => (t.name === "write" ? [t, edit] : [t]));
   tools.push(buildReadTool({ cwd: deps.cwd, reads }));
   return tools;
 }
@@ -669,7 +668,7 @@ export function loadTools(names: readonly string[], deps: LoadToolsDeps): Loaded
           buildTaskListTool({
             state: deps.taskList.state,
             onChange: deps.taskList.onChange,
-            ...(deps.taskList.verifier !== undefined ? { verifier: deps.taskList.verifier } : {}),
+            ...(deps.taskList.verifier !== undefined ? { verifier: approvedTaskVerifier(deps.taskList.verifier, deps) } : {}),
             ...(deps.taskList.events !== undefined ? { events: deps.taskList.events } : {}),
           }),
         ]

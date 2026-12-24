@@ -1,6 +1,6 @@
 import { detectDefaultBase, loadConfig } from "../config/load.js";
 import { activeSeals } from "./active.js";
-import { getFileAtCommit, getModifiedFilesSince, isAncestor, resolveHead, resolveRef } from "./git.js";
+import { getFileAtCommit, getModifiedFilesSince, isAncestor, resolveBase, resolveHead } from "./git.js";
 import type { SealStatus, SealVerdict } from "./types.js";
 
 export interface SealStatusOptions {
@@ -24,7 +24,7 @@ export function sealStatus(opts: SealStatusOptions): SealStatusResult {
   const head = resolveHead(cwd, env);
   const { resolved: config } = loadConfig({ cwd, env });
   const base = opts.base || config.seal.base || detectDefaultBase(cwd);
-  const baseSha = resolveRef(base, cwd, env);
+  const baseSha = resolveBase(base, cwd, env);
 
   if (!baseSha) {
     const output = `lykos seal status: base branch "${base}" could not be resolved\n`;
@@ -39,7 +39,10 @@ export function sealStatus(opts: SealStatusOptions): SealStatusResult {
     let verdict: SealVerdict = "valid";
     let reason: string | undefined;
 
-    if (untrustedKey) {
+    if (item.unresolvedBase !== undefined) {
+      verdict = "untrusted_key";
+      reason = `base branch "${item.unresolvedBase}" has no history here to check the key against`;
+    } else if (untrustedKey) {
       verdict = "untrusted_key";
       reason = `public key "${seal.key_id}" not committed at merge-base`;
     } else if (invalidSignature) {

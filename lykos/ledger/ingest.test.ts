@@ -15,7 +15,7 @@ import { priceCall } from "./prices.js";
 import { loadSessionSummary, formatSessionSummary } from "./summary.js";
 import { readTranscript, transcriptDir, verifyTranscriptHash } from "../session/transcript.js";
 import { LiveTranscriptRecorder } from "../session/live-capture.js";
-import { ENGINE_DEFAULT_PLUS_SUBAGENTS, ENGINE_DEFAULT_TOOLS, measureToolset, piDefaultBaseline } from "./tool-schema.js";
+import { ENGINE_DEFAULT_PLUS_SUBAGENTS, ENGINE_DEFAULT_TOOLS, measureToolset, engineDefaultBaseline } from "./tool-schema.js";
 import { resolveResidentTools } from "../tools/tool-surface.js";
 
 const OFF_PEAK = new Date("2026-08-29T12:00:00Z");
@@ -1672,7 +1672,7 @@ describe("ingestDelegateSnapshot — T29 declarative extension surface", () => {
     const tools = [...ENGINE_DEFAULT_PLUS_SUBAGENTS];
     const measured = measureToolset(tools);
     assert.ok(measured.complete && measured.tokens !== null);
-    const expectedTokens = measured.tokens! - piDefaultBaseline().tokens;
+    const expectedTokens = measured.tokens! - engineDefaultBaseline().tokens;
     // The share's denominator is BILLED input (fresh + cache_read), the same one
     // v_schema_tax uses and the one problems/14 states its thresholds in -- not
     // the tool schema, which would put engine-subagents alone near 75% and trip the

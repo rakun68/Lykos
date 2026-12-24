@@ -11,10 +11,11 @@
 // - A failed token request names its status only: the body may carry a token. No thrown message here carries a token.
 // - The interaction is Engine's native one (`prompt` / `notify`), which `runLoginFlow` supplies.
 
-import { createHash, randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { ModelRuntime } from "@lykos/coding-agent";
+import { callbackPage } from "../oauth-common.js";
+export { generatePkce, generateState } from "../oauth-common.js";
 
 /** Engine's native provider (`registerNativeProvider`'s argument). */
 export type NativeProvider = Parameters<ModelRuntime["registerNativeProvider"]>[0];
@@ -37,18 +38,6 @@ export class OAuthLoginError extends Error {
     super(message);
     this.name = "OAuthLoginError";
   }
-}
-
-/** 96 random bytes as a base64url verifier, its SHA-256 as the challenge. */
-export function generatePkce(): { verifier: string; challenge: string } {
-  const verifier = randomBytes(96).toString("base64url");
-  const challenge = createHash("sha256").update(verifier).digest("base64url");
-  return { verifier, challenge };
-}
-
-/** 16 random bytes as hex. */
-export function generateState(): string {
-  return randomBytes(16).toString("hex");
 }
 
 /** Unverified, `null` when malformed. */
@@ -210,16 +199,6 @@ export interface CodeFlowOptions {
   loginCommand: string;
 }
 
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-}
-
-function page(ok: boolean, message: string): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Lykos sign-in</title></head><body><p>${escapeHtml(
-    ok ? "Signed in. You can close this tab and return to Lykos." : message,
-  )}</p></body></html>`;
-}
-
 async function listen(server: Server, host: string, port: number): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const onError = (err: Error): void => {
@@ -275,7 +254,7 @@ export async function runCodeFlow(opts: CodeFlowOptions): Promise<{ code: string
     else if (opts.state !== undefined && state !== opts.state) outcome = { ok: false, message: "State mismatch - possible CSRF attack" };
     else outcome = { ok: true, code };
     res.writeHead(outcome.ok ? 200 : 500, { "Content-Type": "text/html; charset=utf-8", Connection: "close" });
-    res.end(page(outcome.ok, outcome.ok ? "" : outcome.message));
+    res.end(callbackPage(outcome.ok, outcome.ok ? "" : outcome.message));
     if (outcome.ok) settle?.resolve(outcome.code);
     // Only a denial carrying our state nonce is genuine; any local process can forge the rest.
     else if (error && (opts.state === undefined || state === opts.state)) settle?.reject(new OAuthLoginError(`${provider} ${outcome.message}`));

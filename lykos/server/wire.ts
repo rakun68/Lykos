@@ -6,8 +6,11 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Socket } from "node:net";
 import { PROTOCOL_VERSION, type Auth, type Challenge, type Hello, type Refused, type Welcome } from "./protocol.js";
 
-/** A refused line is cut here: a peer that never sends a newline cannot grow the buffer without limit. */
-const MAX_LINE = 16 * 1024 * 1024;
+/**
+ * A line longer than this ends the connection: a peer that never sends a newline cannot grow the buffer without
+ * limit. The longest honest line is a prompt with images, base64: this holds about 48 MB of them.
+ */
+const MAX_LINE = 64 * 1024 * 1024;
 
 /** Reads one JSON value per line from a socket. */
 export class LineReader {
@@ -22,7 +25,13 @@ export class LineReader {
     socket.on("data", (chunk: string) => {
       this.buffer += chunk;
       if (this.buffer.length > MAX_LINE) {
-        socket.destroy(new Error("line too long"));
+        // Said before the close, so the client can tell the user more than that the server went away.
+        socket.end(`${JSON.stringify({ id: -1, error: { message: `a request is limited to ${MAX_LINE / 1024 / 1024} MB; send smaller images` } })}\n`);
+        this.buffer = "";
+        // The rest of the line is read and dropped: a client still writing it would otherwise never read the answer.
+        socket.removeAllListeners("data");
+        socket.resume();
+        setTimeout(() => socket.destroy(), 5000).unref();
         return;
       }
       let nl: number;

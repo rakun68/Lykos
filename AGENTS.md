@@ -105,7 +105,8 @@ against the real input, not a stand-in.
 **The ledger records cache read and cache write separately per call.** `avoided` is a model, never
 a measurement, and a gateway's model name is not an endpoint.
 
-**`npm test` writes the user's `~/.lykos/projects.json`.** Back it up before a full run.
+**Tests run in a home folder of their own** (`scripts/test-env.mjs`, loaded by `npm test` and `scripts/test-run.ts`).
+A test file run without it writes the user's `~/.lykos/projects.json`.
 
 ---
 

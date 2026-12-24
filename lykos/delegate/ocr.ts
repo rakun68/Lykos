@@ -187,7 +187,8 @@ export async function runOcr(input: OcrRunInput): Promise<OcrRunOutput> {
     const { code, log } = await new Promise<{ code: number | null; log: string }>((resolveRun, reject) => {
       const child = spawn(argv[0]!, [...argv.slice(1), ...args], { cwd: input.dir, env, stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
       let err = "";
-      child.stderr.on("data", (d: Buffer) => (err += d.toString()));
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (d: string) => (err += d));
       const onAbort = (): void => void child.kill();
       input.signal?.addEventListener("abort", onAbort, { once: true });
       child.on("error", reject);

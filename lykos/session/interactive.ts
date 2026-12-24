@@ -58,27 +58,17 @@ import { writeFileSync } from "node:fs";
 import {
   DEFAULT_INTERACTION_MODE,
   INTERACTION_MODES,
-  MODE_INFO,
-  isInteractionMode,
-  parseInteractionMode,
-  modeSwitchNotice,
-  type InteractionMode,
+  MODE_INFO, parseInteractionMode, type InteractionMode
 } from "../gate/modes.js";
-import { loadPermissions, rememberAllow, rememberMode, type PermissionsOptions } from "../gate/permissions.js";
+import { type PermissionsOptions } from "../gate/permissions.js";
 import { runPermissionsCommand } from "../gate/permissions-command.js";
-import { initPrompt, setSkillCommands, skillPrompt } from "../surface/commands.js";
-import { nestSessions, type SessionListRow } from "./listing.js";
-import { basename, join, resolve } from "node:path";
+import { initPrompt, skillPrompt } from "../surface/commands.js";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import type { ResolvedConfig, ThinkingLevel } from "../config/types.js";
 import { loadConfig } from "../config/load.js";
 import { discoverGateCommand, resolveGatePolicy, renderGateOutcome, renderGateStart, runSessionGate, type GateOutcome } from "../gate/verify-gate.js";
 import { createSealOrder } from "../seal/order.js";
-
-/** T131: the three answers the exit-plan prompt offers. Named constants because the tool's caller has to compare against the exact strings `parseAskAnswer` returns. */
-export const PLAN_CONTINUE_AUTO = "yes — continue in Auto";
-export const PLAN_CONTINUE_MANUAL = "yes — continue in Manual, approving each step";
-export const PLAN_STAY = "no — keep planning";
 import { transcriptDir, type RecoveryEvent } from "./transcript.js";
 import { appendCallJournal, removeCallJournal, sweepCallJournals } from "./call-journal.js";
 import { injectReplayIntoSession, type TranscriptRecord } from "./replay.js";
@@ -88,7 +78,12 @@ import { builtinProviderDecls, cacheModelsPath, generateProviderConfig, speciali
 import { assertHostProviderUsable, assertSpecialistProviderUsable } from "../config/specialist-credentials.js";
 import { DEFAULT_SPECIALIST } from "../config/specialists.js";
 
-import { defaultLedgerPath, openLedger, openLedgerSync, type Ledger } from "../ledger/use.js";
+/** T131: the three answers the exit-plan prompt offers. Named constants because the tool's caller has to compare against the exact strings `parseAskAnswer` returns. */
+export const PLAN_CONTINUE_AUTO = "yes — continue in Auto";
+export const PLAN_CONTINUE_MANUAL = "yes — continue in Manual, approving each step";
+export const PLAN_STAY = "no — keep planning";
+
+import { defaultLedgerPath, openLedger, type Ledger } from "../ledger/use.js";
 import { utcDayBounds } from "../ledger/live.js";
 
 // 2026-09-07 (UI feedback item 2): auto-naming reuses the browser's own
@@ -98,7 +93,6 @@ import { utcDayBounds } from "../ledger/live.js";
 // the hot-path scan cares about.
 import { deriveSessionName } from "./preview.js";
 import { gitStatus, resolveProject } from "./identity.js";
-import { deleteSessionConversation } from "./mutations.js";
 import { ingestDelegateSnapshot, parseProviderModel, writeBootRow, type DelegateSnapshot, type IngestOpts } from "../ledger/ingest.js";
 import type { SessionOptions } from "./session-options.js";
 import type { ModelRuntime } from "@lykos/coding-agent";
@@ -108,30 +102,20 @@ import {
   boot as bootSession,
   buildStandaloneSnapshot,
   endExtensionSession,
-  checkStandaloneBudget,
-  resolveApprovalGate,
-  resolveHostModel,
+  checkStandaloneBudget, resolveHostModel,
   sessionEditedFiles,
-  sessionEditedPaths,
-  startLiveCapture,
-  subscribeStandaloneUsage,
-  type BootedStandaloneSession,
+  sessionEditedPaths, type BootedStandaloneSession,
   type PriorSessionUsage,
   type ImageAttachment,
-  type StandaloneSessionState,
+  type StandaloneSessionState
 } from "./session.js";
 import {
-  hasOpenItems,
-  parseAskAnswer,
-  readTaskListFile,
-  renderAskPrompt,
-  resumeTaskListState,
-  TerminalAsk,
-  type AskHuman,
+  hasOpenItems, readTaskListFile, resumeTaskListState, type AskHuman
 } from "../tools.js";
-import { PostureGate, projectIdForCwd, TerminalApprovalGate, type ApprovalGate, type ReadOnlyPosture } from "../gate/approval.js";
+import { projectIdForCwd } from "../gate/project-id.js";
+import { PostureGate, type ApprovalGate, type ReadOnlyPosture } from "../gate/approval.js";
 import { ApprovalMetrics } from "../gate/approval-metrics.js";
-import { setStderrSink, stdoutWrite, stderrWrite } from "../io-mode.js";
+import { stdoutWrite, stderrWrite } from "../io-mode.js";
 import { extensionFailureNotice } from "../extensions/api.js";
 import { hookFailureNotice } from "../loop/hooks.js";
 import type { JobRegistry } from "../tools/job-runner.js";
@@ -145,7 +129,6 @@ import { runInteractiveSurface } from "../surface/interactive-surface.js";
 import { effortToken } from "../surface/effort.js";
 import { effortLabel, effortLevel, type ThinkingLevelMap } from "../config/model-efforts.js";
 import { fmtUsd } from "../surface/format.js";
-import { openUrl } from "../surface/open-url.js";
 import { parseOutcomeAnswer, renderOutcomePrompt, renderOutcomeResult } from "../surface/outcome.js";
 import { parseCompactArgs } from "../loop/compaction-chain.js";
 import type { CompactionRecord } from "../loop/self-compact.js";
@@ -607,6 +590,11 @@ export async function runInteractiveLoop(opts: RunInteractiveLoopOpts): Promise<
   const chrome = (text: string, parts?: readonly SystemPart[]) => {
     if (ui) ui.writeSystem(text, parts);
     else stderrWrite(text.endsWith("\n") ? text : `${text}\n`);
+  };
+
+  const chromeError = (text: string) => {
+    if (ui?.writeError) ui.writeError(text);
+    else chrome(text);
   };
 
   let turnRunning = false;
@@ -1518,7 +1506,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
       sessionSpentUsd,
     });
     if (verdict.tripped) {
-      chrome(`lykos: blocked — ${verdict.reason}`);
+      chromeError(`lykos: blocked — ${verdict.reason}`);
       if (shellNotice !== undefined) opts.shellNotes?.restore(shellNotice);
       if (specialistNotice !== undefined) heldNotices.specialist = specialistNotice;
       if (modeNotice !== undefined) heldNotices.mode = modeNotice;
@@ -1527,13 +1515,13 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
     }
     const inline = turnOpts?.automatic === true ? [] : (lineSource.takeImages?.() ?? []);
     const attached = turnOpts?.automatic === true || opts.attachImages === undefined ? undefined : await opts.attachImages(rawText, inline);
-    for (const problem of attached?.problems ?? []) chrome(`lykos: ${problem}`);
+    for (const problem of attached?.problems ?? []) chromeError(`lykos: ${problem}`);
     if (attached?.refused !== undefined) {
       if (shellNotice !== undefined) opts.shellNotes?.restore(shellNotice);
       if (specialistNotice !== undefined) heldNotices.specialist = specialistNotice;
       if (modeNotice !== undefined) heldNotices.mode = modeNotice;
       if (outputStyleNotice !== undefined) heldNotices.outputStyle = outputStyleNotice;
-      chrome(`lykos: ${attached.refused}`);
+      chromeError(`lykos: ${attached.refused}`);
       return false;
     }
     delete heldNotices.specialist;
@@ -1590,7 +1578,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
       if (m.stopReason !== "error" || m === reportedFailure) return;
       reportedFailure = m;
       const message = m.errorMessage ?? "the model call failed";
-      chrome(`error: ${message}`);
+      chromeError(`error: ${message}`);
       opts.recorder?.error?.(message);
       return;
     }
@@ -1776,9 +1764,9 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
         // A clipboard image pasted with a steer goes with it, as with a prompt.
         const inline = lineSource.takeImages?.() ?? [];
         const attached = inline.length > 0 && opts.attachImages !== undefined ? await opts.attachImages(steerText, inline) : undefined;
-        for (const problem of attached?.problems ?? []) chrome(`lykos: ${problem}`);
+        for (const problem of attached?.problems ?? []) chromeError(`lykos: ${problem}`);
         if (attached?.refused !== undefined) {
-          chrome(`lykos: ${attached.refused}`);
+          chromeError(`lykos: ${attached.refused}`);
           continue;
         }
         ui?.writeUser(steerText);
@@ -2225,16 +2213,6 @@ export async function bootInteractiveSession(
   });
   booted.readOnlyPosture = posture.posture;
   return booted;
-}
-
-/** The browser is a TUI adapter; ledger mutation remains owned by core. */
-export function closeSessionForBrowser(path: string, sessionId: string): void {
-  const ledger = openLedgerSync(path);
-  try {
-    ledger.closeSession(sessionId);
-  } finally {
-    ledger.close();
-  }
 }
 
 /** The production entry point: boots one session, runs `runInteractiveLoop()` on it, ingests exactly once at the end (T33's "one ledger, one ingest path" — see DECISIONS.md). */

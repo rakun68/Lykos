@@ -321,6 +321,24 @@ describe("the gate, wired into the tool (T100)", () => {
     assert.match(result.content[0]!.text, /2 tests failed/);
   });
 
+  it("a call cancelled while the command runs marks nothing done and records no verdict", async () => {
+    const state = newTaskListState();
+    const cancel = new AbortController();
+    const tool = buildTaskListTool({
+      state,
+      verifier: async (_item, signal) => {
+        cancel.abort();
+        assert.equal(signal?.aborted, true);
+        return { ok: false, exitCode: null, output: "", problem: "cancelled" };
+      },
+    });
+    await call(tool, { add: [{ text: "make it pass", verify: "npm test" }] });
+    const execute = (tool as unknown as { execute: (id: string, p: unknown, signal: AbortSignal) => Promise<unknown> }).execute;
+    await assert.rejects(execute("call-2", { done: [1] }, cancel.signal), /cancelled/);
+    assert.equal(state.items[0]!.status, "pending");
+    assert.equal(state.items[0]!.verified, undefined);
+  });
+
   it("allows done when the command passes, and records the verdict on the item", async () => {
     const state = newTaskListState();
     const tool = buildTaskListTool({

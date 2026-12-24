@@ -347,7 +347,7 @@ describe("P10.9 D1 two surfaces, no mirroring", () => {
     // Engine's own event vocabulary, as `loop/harness-extension.ts` uses it. If a
     // name ever appeared in both lists, an Engine release could change a Lykos
     // extension's payload — which is the coupling D1 exists to prevent.
-    const piEvents = [
+    const engineEvents = [
       "turn_start",
       "turn_end",
       "tool_call",
@@ -356,7 +356,7 @@ describe("P10.9 D1 two surfaces, no mirroring", () => {
       "session_start",
       "session_shutdown",
     ];
-    for (const name of LYKOS_EVENTS) assert.ok(!piEvents.includes(name), name);
+    for (const name of LYKOS_EVENTS) assert.ok(!engineEvents.includes(name), name);
   });
 
   it("an unknown event name reaches nobody and is not an error", () => {

@@ -13,7 +13,7 @@
 
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createMcpServer } from "../delegate/mcp-server.js";
-import { setIoMode } from "../io-mode.js";
+import { setIoMode, stderrWrite } from "../io-mode.js";
 
 export async function runMcp(cwd: string, version: string): Promise<number> {
   // T32: declared before the transport connects, so any writer elsewhere in
@@ -22,7 +22,6 @@ export async function runMcp(cwd: string, version: string): Promise<number> {
   setIoMode("mcp");
   const server = createMcpServer({ workspace: cwd, version });
   const transport = new StdioServerTransport();
-  await server.connect(transport);
 
   let shuttingDown = false;
   const shutdown = async (): Promise<void> => {
@@ -37,15 +36,25 @@ export async function runMcp(cwd: string, version: string): Promise<number> {
     process.exit(0);
   };
 
+  // Set before `connect`, which chains handlers already on the transport (MC-01). Set after it, they replaced the
+  // SDK's own, and the first unparsable stdin line rejected main(): the server died on one bad line. The SDK reads
+  // on after a bad line, so it is reported and serving goes on.
+  transport.onerror = (err) => stderrWrite(`lykos mcp: ${err.message}\n`);
+  transport.onclose = () => void shutdown();
+  await server.connect(transport);
+
+  // The SDK listens to stdin's data and errors only, and reports a stream error as it reports a bad line: stdin's
+  // end, error or close, a broken stdout pipe and the signals all stop here.
+  process.stdin.once("end", () => void shutdown());
+  process.stdin.once("error", () => void shutdown());
+  process.stdin.once("close", () => void shutdown());
+  // Kept for every error, not the first: a write still in flight fails too, and one unhandled error ends the process
+  // before the shutdown does. A client that is gone took stderr with it, where there is nobody left to tell.
+  process.stdout.on("error", () => void shutdown());
+  process.stderr.on("error", () => {});
   process.once("SIGINT", () => void shutdown());
   process.once("SIGTERM", () => void shutdown());
 
-  // Never resolves under normal operation — the process exits when stdin
-  // closes (the transport's own `onclose` triggers process teardown) or on
-  // a signal. Returning a Promise that only rejects keeps main()'s
-  // `Promise<number>` contract honest without a fake resolved exit code.
-  return new Promise<number>((_resolve, reject) => {
-    transport.onclose = () => void shutdown();
-    transport.onerror = (err) => reject(err);
-  });
+  // Never resolves: the process exits through shutdown().
+  return new Promise<number>(() => {});
 }

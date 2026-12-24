@@ -32,21 +32,19 @@
 import { existsSync, statSync, constants as fsConstants } from "node:fs";
 import { access as accessFs, mkdir as mkdirFs, readFile as readFileFs, writeFile as writeFileFs } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, posix, relative, resolve } from "node:path";
+import { dirname, posix, resolve } from "node:path";
 import {
   type BashOperations,
   type EditOperations,
   type PowerShellOperations,
   type WriteOperations,
 } from "@lykos/coding-agent";
-import { resolveProject } from "../session/identity.js";
-import { classifyCommandRisk } from "./command-safety.js";
 import { alwaysOption, decideForMode, type AlwaysRemember, type GatedAction, type InteractionMode } from "./modes.js";
 import { localExecutor, type ProjectExecutor } from "../tools/executor.js";
 import type { AdoptedJob, JobRegistry } from "../tools/job-runner.js";
 import { decideCommandPaths } from "./bash-paths.js";
 import { collectPathRules, decidePath, type PathAccess, type PathContext, type PathRule } from "./path-rules.js";
-import { adoptPathKeyed, loadPermissions, rememberExtraDir, type PermissionsOptions } from "./permissions.js";
+import { loadPermissions, rememberExtraDir } from "./permissions.js";
 import { isWorkspaceTrusted } from "./trust.js";
 import { isWithinRoot } from "./within-root.js";
 
@@ -226,27 +224,7 @@ import {
   TIMEOUT_EXIT_CODE,
   timeoutNotice,
 } from "../loop/bash-timeout.js";
-
-/**
- * The id the per-project permission store is keyed by: the registry's, which `/permissions` and the mode use too. A
- * folder without git once kept its approvals under its own path; they move to the id the first time it is asked for.
- * The directory itself when the registry cannot be read.
- */
-export function projectIdForCwd(cwd: string, opts?: PermissionsOptions): string {
-  const cached = projectIds.get(cwd);
-  if (cached !== undefined) return cached;
-  const dir = resolve(cwd);
-  let id = dir;
-  try {
-    id = resolveProject(dir).id;
-    adoptPathKeyed(dir, id, opts);
-  } catch {
-    // keep the path
-  }
-  projectIds.set(cwd, id);
-  return id;
-}
-const projectIds = new Map<string, string>();
+import { projectIdForCwd } from "./project-id.js";
 
 export function folderOfPath(filePath: string): string {
   try {
@@ -525,6 +503,12 @@ export class TerminalApprovalGate implements ApprovalGate {
   }
 }
 
+/** One spelling per file: Windows names are case-insensitive, so `.GitHub/x` and `.github/x` share an approval. */
+function protectedPathKey(path: string): string {
+  const key = posix.normalize(path.replace(/\\/g, "/"));
+  return process.platform === "win32" ? key.toLowerCase() : key;
+}
+
 interface AuthorizeOpts {
   isPath: boolean;
 }
@@ -568,7 +552,7 @@ async function authorize(
     }
     if (pathVerdict.decision === "ask") {
       isProtected = pathVerdict.protected === true;
-      const normalizedPath = posix.normalize(req.detail.replace(/\\/g, "/"));
+      const normalizedPath = protectedPathKey(req.detail);
       if (!isProtected || !sessionAllowedProtectedPaths.get(gate)?.has(normalizedPath)) {
         pathAsk = {
           rule: pathVerdict.rule ?? (isProtected ? "protected path" : "outside the project directory"),
@@ -642,7 +626,7 @@ async function authorize(
   if (decision === "allow") {
     if (isProtected) {
       const allowed = sessionAllowedProtectedPaths.get(gate) ?? new Set<string>();
-      allowed.add(posix.normalize(req.detail.replace(/\\/g, "/")));
+      allowed.add(protectedPathKey(req.detail));
       sessionAllowedProtectedPaths.set(gate, allowed);
     }
     return;

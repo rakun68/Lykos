@@ -7,6 +7,7 @@ import {
   getMergeBase,
   isAncestor,
   resolveHead,
+  resolveBase,
   resolveRef,
 } from "./git.js";
 import type { SealFile } from "./types.js";
@@ -30,6 +31,8 @@ export interface ActiveSeal {
   baseChanged?: boolean | undefined;
   untrustedKey?: boolean | undefined;
   invalidSignature?: boolean | undefined;
+  /** The base branch this seal is checked against, when it cannot be found here: nothing about the seal can be trusted then. */
+  unresolvedBase?: string | undefined;
 }
 
 function isPrunedBySealCommit(
@@ -171,7 +174,7 @@ function isPrunedBySealCommit(
           otherBase = detectDefaultBase(cwd);
         }
 
-        const otherBaseSha = resolveRef(otherBase, cwd, env);
+        const otherBaseSha = resolveBase(otherBase, cwd, env);
         if (!otherBaseSha) continue;
         let otherMergeBase: string;
         try {
@@ -376,27 +379,25 @@ export function activeSeals(opts: ActiveSealsOptions = {}): ActiveSeal[] {
       baseChanged = true;
     }
 
-    const firstBaseSha = resolveRef(firstBase, cwd, env);
-    if (!firstBaseSha) {
+    const firstBaseSha = resolveBase(firstBase, cwd, env);
+
+    if (firstBaseSha && !baseChanged && isAncestor(sealCommit, firstBaseSha, cwd, env)) {
       continue;
     }
 
-    if (!baseChanged && isAncestor(sealCommit, firstBaseSha, cwd, env)) {
-      continue;
-    }
-
-    let mergeBase: string;
+    // No base here, or no commit in common with it (a shallow clone): the seal stays, marked, and fails verification.
+    let mergeBase: string | undefined;
     try {
-      mergeBase = getMergeBase(head, firstBaseSha, cwd, env);
-    } catch {
-      continue;
-    }
+      if (firstBaseSha) mergeBase = getMergeBase(head, firstBaseSha, cwd, env);
+    } catch {}
 
     let untrustedKey = false;
     let invalidSignature = false;
 
-    const pubKey = getFileAtCommit(mergeBase, `.lykos/seals/keys/${currentSeal.key_id}.pub`, cwd, env);
-    if (!pubKey || computeKeyId(pubKey) !== currentSeal.key_id) {
+    const pubKey = mergeBase ? getFileAtCommit(mergeBase, `.lykos/seals/keys/${currentSeal.key_id}.pub`, cwd, env) : null;
+    if (!mergeBase) {
+      // The key's trust comes from the base, so there is nothing to check it against.
+    } else if (!pubKey || computeKeyId(pubKey) !== currentSeal.key_id) {
       untrustedKey = true;
     } else if (
       currentSeal.signature &&
@@ -439,6 +440,7 @@ export function activeSeals(opts: ActiveSealsOptions = {}): ActiveSeal[] {
       baseChanged,
       untrustedKey,
       invalidSignature,
+      ...(mergeBase ? {} : { unresolvedBase: firstBase }),
     });
   }
 

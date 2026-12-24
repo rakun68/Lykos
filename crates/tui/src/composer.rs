@@ -347,12 +347,12 @@ pub fn draw(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u16) {
     let first = (comp.selected + 1).saturating_sub(ROWS);
     if rows.is_empty() {
         let empty = match comp.tab {
-            Tab::Subagents => " No subagents",
-            Tab::Shell => " No shell commands",
-            Tab::Scripts => " No scripts",
-            Tab::Terminals => " No terminals",
+            Tab::Subagents => "No subagents",
+            Tab::Shell => "No shell commands",
+            Tab::Scripts => "No scripts",
+            Tab::Terminals => "No terminals",
         };
-        buf.text(tx, y + 3, tw, empty, theme::muted().on(c().surface));
+        buf.text(tx + 1, y + 3, tw.saturating_sub(1), empty, theme::muted().on(c().surface));
     }
     for (i, e) in rows.iter().enumerate().skip(first).take(ROWS) {
         let ry = y + 3 + (i - first) as u16;
@@ -360,7 +360,7 @@ pub fn draw(app: &App, buf: &mut Buffer, x: u16, y: u16, width: u16) {
         let bg = if on { c().accent } else { c().surface };
         buf.fill(tx, ry, tw, 1, Style::default().on(bg));
         let fg = if on { Style::fg(c().surface).on(bg).bold() } else { theme::text().on(bg) };
-        let sw = e.status.chars().count() as u16;
+        let sw = lykos_term::display_width(&e.status) as u16;
         buf.text(tx + 1, ry, tw.saturating_sub(sw + 3), &e.label, fg);
         if sw > 0 {
             buf.text(tx + tw - sw - 1, ry, sw, &e.status, if on { fg } else { theme::muted().on(bg) });

@@ -15,7 +15,8 @@ import { firstPositional, RUN_VALUED_FLAGS, unknownRunFlag } from "../cli/args.j
 import { loadConfig } from "../config/load.js";
 import { defaultLedgerPath, openLedgerSync } from "../ledger/use.js";
 import { TranscriptWriter } from "../session/transcript.js";
-import { createMcpServer, ledgerViews } from "./mcp-server.js";
+import { createMcpServer } from "./mcp-server.js";
+import { ledgerViews } from "./views.js";
 import { recordSpecCheck, type SpecPoint } from "./spec-check.js";
 import type { SessionOutcome, SessionRequest, SessionRunner } from "./session-protocol.js";
 

@@ -7,6 +7,7 @@
 // is display-only, so it is not a window here.
 
 import type { UsageFetchInput, UsageProvider, UsageReport, UsageWindow } from "./types.js";
+import { isRecord } from "../../is-record.js";
 
 export const CLAUDE_USAGE_DEFAULT_ENDPOINT = "https://api.anthropic.com/api/oauth";
 
@@ -40,10 +41,6 @@ export function normalizeClaudeBaseUrl(baseUrl?: string): string {
   if (path.toLowerCase().endsWith("/v1")) path = path.slice(0, -3);
   if (!path) return `${url.origin}/api/oauth`;
   return `${url.origin}${path}/api/oauth`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function toNumber(value: unknown): number | undefined {

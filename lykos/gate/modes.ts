@@ -10,8 +10,8 @@
 // was to drive a renderer. This module is pure: modes in, verdict out. The
 // modal renders the prompt; this decides whether there is one.
 
-import { classifyCommandRisk, isAllowlisted, patternsFor, segmentHead, type CommandRisk } from "./command-safety.js";
-import { splitShellSegments } from "../loop/exploration.js";
+import { classifyCommandRisk, isAllowlisted, isPlainFileCommand, patternsFor, type CommandRisk } from "./command-safety.js";
+import { hasUnreadShellForm, splitShellSegments } from "../loop/exploration.js";
 import { RISK_TIER_LABEL, tierForCommandRisk, tierForTool, type RiskTier } from "../tools/tool-risk.js";
 
 export type InteractionMode = "manual" | "accept-edits" | "auto" | "full-access";
@@ -306,12 +306,8 @@ export function decideForMode(
         // A compound line is allowed under Accept Edits only when every parsed segment is a read-tier
         // command or one of the four; any rm or other segment asks.
         const segments = splitShellSegments(action.command);
-        if (segments.length > 0) {
-          const allAllowed = segments.every((seg) => {
-            const head = segmentHead(seg);
-            if (head !== undefined && ACCEPT_EDITS_COMMANDS.has(head)) return true;
-            return classifyCommandRisk(seg) === "read-only";
-          });
+        if (segments.length > 0 && !hasUnreadShellForm(action.command)) {
+          const allAllowed = segments.every((seg) => isPlainFileCommand(seg, ACCEPT_EDITS_COMMANDS) || classifyCommandRisk(seg) === "read-only");
           if (allAllowed) return { verdict: "allow", tier, ...risk };
         }
         if (opts?.approved !== undefined && isAllowlisted(action.command, opts.approved)) {

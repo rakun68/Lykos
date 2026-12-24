@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { SHIPPED_DEFAULTS } from "../config/defaults.js";
 import type { StandaloneSessionState } from "../session/session.js";
 import { resolveTheme } from "./theme/resolve.js";
-import { createAgentUi, parseInteractiveInput, piContextFraction, previewResult, runFromSessionState, type StreamEvent } from "./s0.js";
+import { createAgentUi, parseInteractiveInput, contextFraction, previewResult, runFromSessionState, type StreamEvent } from "./s0.js";
 import { contextSegment } from "./renderers/line.js";
 import { setEngineExtensionCommands } from "./commands.js";
 import { engineCommandsOf } from "./engine-commands.js";
@@ -237,16 +237,16 @@ describe("createAgentUi — streaming and HUD", () => {
   });
 });
 
-describe("piContextFraction — Engine reports context percent on a 0-100 scale (D28)", () => {
+describe("contextFraction — Engine reports context percent on a 0-100 scale (D28)", () => {
   it("turns 11.1k of a 1M window into 1%, not 111%", () => {
     // Engine: percent = (tokens / contextWindow) * 100 (agent-session getContextUsage).
     const usage = { tokens: 11_100, contextWindow: 1_000_000, percent: (11_100 / 1_000_000) * 100 };
-    const pct = piContextFraction(usage.percent);
+    const pct = contextFraction(usage.percent);
     assert.equal(pct, 0.0111);
     assert.match(contextSegment({ usedTokens: usage.tokens, totalTokens: usage.contextWindow, pct }, "full", true), / 1%$/);
   });
   it("keeps an unknown percent unknown", () => {
-    assert.equal(piContextFraction(null), null);
+    assert.equal(contextFraction(null), null);
   });
 });
 

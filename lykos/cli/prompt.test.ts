@@ -245,7 +245,7 @@ describe("lykos prompt --output-style (T217)", () => {
       encoding: "utf8",
     });
     assert.notEqual(res.status, 0, `stdout: ${res.stdout}\nstderr: ${res.stderr}`);
-    assert.match(res.stderr, /OutputStyleNotFoundError/);
-    assert.match(res.stderr, /lykos: no output style named "nonexistent" — available output styles:/);
+    // The message boot raises, as one line: no stack, no doubled prefix (MC-25).
+    assert.match(res.stderr, /^lykos: no output style named "nonexistent" — available output styles:[^\n]*\n$/);
   });
 });

@@ -21,10 +21,7 @@ import {
 import { lockSync } from "proper-lockfile";
 import { isAlias, isMap, isScalar, parseDocument, stringify } from "yaml";
 import { parseYaml, setSectionScalarInConfig } from "./yaml-file.js";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+import { isRecord } from "../is-record.js";
 
 function asString(v: unknown): string | undefined {
   return typeof v === "string" && v.length > 0 ? v : undefined;

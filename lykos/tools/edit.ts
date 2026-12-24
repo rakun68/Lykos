@@ -69,10 +69,10 @@ import {
 import { buildEditOperations, type ApprovalGate, type DenialLog } from "../gate/approval.js";
 import {
   applyEditsToNormalizedContent,
-  detectLineEnding,
+  decodeUtf8,
   normalizeToLF,
+  notUtf8Message,
   prepareEditArguments,
-  restoreLineEndings,
   splitBom,
   type TextEdit,
 } from "./edit-match.js";
@@ -253,16 +253,16 @@ export function buildEditTool(opts: EditToolOpts): ToolDefinition {
         throwIfAborted();
         // Before matching, before the approval gate, before any write.
         opts.reads?.check(absolutePath, rawBytes, path);
-        const rawContent = rawBytes.toString("utf-8");
+        const rawContent = decodeUtf8(rawBytes);
+        if (rawContent === undefined) throw new Error(notUtf8Message(path));
 
         // Strip the BOM before matching: the model will not include an invisible one in oldText.
         const { bom, text: content } = splitBom(rawContent);
-        const originalEnding = detectLineEnding(content);
         const normalizedContent = normalizeToLF(content);
         const applied = applyEditsToNormalizedContent(normalizedContent, edits, path);
         throwIfAborted();
 
-        const finalContent = bom + restoreLineEndings(applied.newContent, originalEnding);
+        const finalContent = bom + applied.applyTo(content);
         await ops.writeFile(absolutePath, finalContent);
         // The file now holds exactly what was written, which the model has seen in the diff it asked for.
         opts.reads?.noteWritten(absolutePath, finalContent);

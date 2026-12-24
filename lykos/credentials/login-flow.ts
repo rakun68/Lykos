@@ -14,9 +14,13 @@
 import { spawn } from "node:child_process";
 import type { ModelRuntime } from "@lykos/coding-agent";
 import type { CredentialStore, LykosModelRuntimeOptions } from "../session/model-runtime.js";
+import { BUILTIN_PROVIDERS, ENGINE_NATIVE_PROVIDERS } from "../config/provider-table.js";
+import { editDistance } from "../edit-distance.js";
 import { openCredentialDb } from "./db.js";
 import { type Credential, listEnabled, upsertCredential } from "./pool.js";
 import { isOpenableUrl, openUrl } from "../surface/open-url.js";
+import { redactTokens } from "../providers/oauth-common.js";
+export { redactTokens } from "../providers/oauth-common.js";
 
 type AuthInteraction = Parameters<ModelRuntime["login"]>[2];
 type AuthPrompt = Parameters<AuthInteraction["prompt"]>[0];
@@ -97,16 +101,6 @@ export function anthropicProhibitionWarning(): string {
     `  "${ANTHROPIC_PROHIBITION_QUOTE}"`,
     "  Anthropic may enforce this without prior notice; the account you sign in with may be suspended.",
   ].join("\n");
-}
-
-/**
- * Masks anything shaped like a token in a message from Engine before it is
- * printed: a JWT, or an unbroken run of 32+ token characters.
- */
-export function redactTokens(message: string): string {
-  return message
-    .replace(/[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/g, "[redacted]")
-    .replace(/[A-Za-z0-9_\-+/=]{32,}/g, "[redacted]");
 }
 
 function enabledCount(dbPath: string, provider: string): number {
@@ -213,6 +207,14 @@ function interactionFor(surface: LoginSurface): AuthInteraction {
   };
 }
 
+/** What to say about a provider name Lykos does not know: the names closest to it, else all of them. */
+function unknownProviderHint(name: string): string | undefined {
+  const known = [...new Set([...Object.keys(BUILTIN_PROVIDERS), ...ENGINE_NATIVE_PROVIDERS])].sort();
+  if (known.includes(name)) return undefined;
+  const near = known.filter((k) => editDistance(name.toLowerCase(), k) <= Math.max(1, Math.floor(name.length / 3)));
+  return `unknown provider "${name}". ${near.length > 0 ? `Did you mean ${near.join(" or ")}?` : `Known: ${known.join(", ")}.`}`;
+}
+
 /**
  * Log in to `provider`: an API key source when `apiKey`, else the provider's
  * OAuth flow. Returns the process-style exit code (0 stored, 1 not).
@@ -233,6 +235,8 @@ export async function runLoginFlow(
     surface.err(`lykos login: ${provider} has no OAuth login; use \`${usage.command} ${provider} --api-key\``);
 
   if (apiKey) {
+    const hint = unknownProviderHint(provider);
+    if (hint !== undefined) surface.err(`lykos login: ${hint} The key is used only if a config file declares a provider with this name.`);
     warn();
     const source = (
       await surface.ask({ prompt: `${provider} API key, $VAR or !command`, secret: true, optionalPrompt: true })
@@ -250,7 +254,7 @@ export async function runLoginFlow(
   if (runtime.getProvider !== undefined) {
     const known = runtime.getProvider(provider);
     if (known === undefined) {
-      surface.err(`lykos login: unknown provider "${provider}"`);
+      surface.err(`lykos login: ${unknownProviderHint(provider) ?? `unknown provider "${provider}".`}`);
       return 1;
     }
     if (known.auth.oauth?.login === undefined) {

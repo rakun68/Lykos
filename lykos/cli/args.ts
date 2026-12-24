@@ -29,6 +29,8 @@ export function unknownRunFlag(args: readonly string[]): string | undefined {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--") return undefined;
+    // `-` alone is stdin. Any other `-x` was meant as a flag: taken as the brief it would start a paid session on it.
+    if (/^-[^-]/.test(arg)) return arg;
     if (!arg.startsWith("--")) continue;
     const eq = arg.indexOf("=");
     const name = arg.slice(2, eq === -1 ? undefined : eq);
@@ -73,11 +75,12 @@ export function firstPositional(args: readonly string[], valued: readonly string
 
 export const SPECIALIST_VALUED_FLAGS = ["context"] as const;
 
-/** Arguments that are neither a flag nor a flag's value, in order. */
+/** Arguments that are neither a flag nor a flag's value, in order. Everything after `--` is one. */
 export function positionals(args: readonly string[], valueFlags: readonly string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i]!;
+    if (arg === "--") return [...out, ...args.slice(i + 1)];
     if (arg.startsWith("--")) {
       const name = arg.slice(2);
       // `--flag=value` carries its own value;

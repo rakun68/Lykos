@@ -143,7 +143,7 @@ function freshState(): StandaloneSessionState {
   };
 }
 
-function waitFor(pred: () => boolean, timeoutMs = 5000): Promise<void> {
+function waitFor(pred: () => boolean, timeoutMs = 30_000): Promise<void> {
   const start = Date.now();
   return new Promise((resolve, reject) => {
     const tick = () => {

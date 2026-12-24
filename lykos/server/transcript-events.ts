@@ -5,21 +5,23 @@
 import type { TranscriptRecord } from "../session/replay.js";
 import { activeBranch, lastAnsweredModel } from "../session/active-branch.js";
 import { INTERRUPTED_OUTCOME, interruptedToolCalls, resumedSettings } from "../session/replay.js";
-import { readSessionMeta, readTranscript, transcriptFilePath } from "../session/transcript.js";
-import { toolSummary } from "../surface/s0.js";
+import { readSessionMeta, readTranscript, readTranscriptYielding, transcriptFilePath } from "../session/transcript.js";
+import { toolSummary } from "../surface/tool-line.js";
 import { toolEndData } from "./event-ui.js";
 import type { EventData } from "./protocol.js";
 
-/**
- * An archived session's conversation, as its resume would show it (the active branch, without the turns a rewind
- * undid), read from its transcript file. Returns false when there is no transcript to read, else what its resume
- * goes on with: the model the last reply on the branch names, and the specialist and effort.
- */
 /**
  * Emits all events for an already-computed active branch, assigning deterministic `turn:<n>` fallback prompt ids
  * to legacy user_message records that predate BFR-15's stored `id`.
  */
 export function emitBranch(branch: readonly TranscriptRecord[], emit: (data: EventData) => void): void {
+  for (const _ of branchSteps(branch, emit)) {
+    // All at once.
+  }
+}
+
+/** `emitBranch`, stopping after each record. */
+function* branchSteps(branch: readonly TranscriptRecord[], emit: (data: EventData) => void): Generator<void> {
   const latest = new Map<number, number>();
   branch.forEach((r, i) => {
     if (r.kind === "turn_start") latest.set(r.turn, i);
@@ -38,16 +40,31 @@ export function emitBranch(branch: readonly TranscriptRecord[], emit: (data: Eve
     }
   });
   const events = new TranscriptEvents(emit);
-  branch.forEach((r, i) => events.record(r, legacyIds.get(i)));
+  for (const [i, r] of branch.entries()) {
+    events.record(r, legacyIds.get(i));
+    yield;
+  }
   events.endTurn();
   events.endInterrupted(branch);
 }
 
-export function emitHistory(
-  ledgerPath: string,
-  sessionId: string,
-  emit: (data: EventData) => void,
-): false | { model?: string; specialist?: string; effort?: string } {
+/** What a session's resume goes on with: the model the last reply on its branch names, and the specialist and effort. */
+export interface HistorySettings {
+  model?: string;
+  specialist?: string;
+  effort?: string;
+}
+
+export interface LoadedHistory {
+  events: EventData[];
+  settings: HistorySettings;
+}
+
+/**
+ * An archived session's conversation, as its resume would show it (the active branch, without the turns a rewind
+ * undid), read from its transcript file. Returns false when there is no transcript to read.
+ */
+export function emitHistory(ledgerPath: string, sessionId: string, emit: (data: EventData) => void): false | HistorySettings {
   let records: TranscriptRecord[];
   try {
     records = readTranscript(transcriptFilePath(ledgerPath, sessionId)).events as TranscriptRecord[];
@@ -56,6 +73,36 @@ export function emitHistory(
   }
   const branch = activeBranch(records);
   emitBranch(branch, emit);
+  return settingsOf(branch, ledgerPath, sessionId);
+}
+
+/** `emitHistory` for the engine server, which must keep the other tabs' events going while it reads a long one. */
+export async function loadHistory(ledgerPath: string, sessionId: string): Promise<LoadedHistory | undefined> {
+  let records: TranscriptRecord[];
+  try {
+    records = (await readTranscriptYielding(transcriptFilePath(ledgerPath, sessionId))).events as TranscriptRecord[];
+  } catch {
+    return undefined;
+  }
+  const branch = activeBranch(records);
+  const events: EventData[] = [];
+  await inSlices(branchSteps(branch, (data) => events.push(data)));
+  return { events, settings: settingsOf(branch, ledgerPath, sessionId) };
+}
+
+/** Runs the steps a few milliseconds at a time, with everything else that waits in between. */
+export async function inSlices(steps: Iterator<void>): Promise<void> {
+  let until = performance.now() + SLICE_MS;
+  while (steps.next().done !== true) {
+    if (performance.now() < until) continue;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    until = performance.now() + SLICE_MS;
+  }
+}
+
+const SLICE_MS = 8;
+
+function settingsOf(branch: readonly TranscriptRecord[], ledgerPath: string, sessionId: string): HistorySettings {
   const model = lastAnsweredModel(branch);
   return { ...(model !== undefined ? { model } : {}), ...resumedSettings(branch, readSessionMeta(ledgerPath, sessionId)) };
 }
@@ -165,6 +212,7 @@ export class TranscriptEvents {
           type: "compaction",
           phase: r.phase,
           ...(r.aborted === true ? { aborted: true } : {}),
+          ...(r.error !== undefined ? { error: r.error } : {}),
           ...(r.summary !== undefined ? { summary: r.summary } : {}),
         });
         return;
@@ -177,7 +225,7 @@ ${r.summary}` });
         }
         return;
       case "error":
-        this.emit({ type: "system", text: `error: ${r.message}` });
+        this.emit({ type: "system", text: `error: ${r.message}`, level: "error" });
         return;
       default:
         return;

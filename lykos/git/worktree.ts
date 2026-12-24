@@ -18,12 +18,13 @@
 // ignored files it wrote (not caches) are copied to `<session id>.ignored`
 // beside the worktree for the same reason, and the result names where.
 
-import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, rmdirSync, writeSync } from "node:fs";
-import { homedir } from "node:os";
+import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, rmdirSync, statSync, writeSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { hostGit, probeGit, type GitRun } from "./host-git.js";
 import { unlinkLinksUnder } from "./links.js";
 import { realpathOfNearest } from "../real-path.js";
+import { lykosHomeDir } from "../config/home.js";
+import { liveness } from "../process/identity.js";
 
 export const BRANCH_PREFIX = "lykos/";
 
@@ -41,7 +42,7 @@ export function branchOf(sessionId: string): string {
 
 /** `~/.lykos/worktrees`: every project's worktrees live under it. */
 export function defaultWorktreesRoot(): string {
-  return join(homedir(), ".lykos", "worktrees");
+  return join(lykosHomeDir(), "worktrees");
 }
 
 export type WorktreeErrorKind = "not-a-repo" | "git-missing" | "busy" | "git";
@@ -110,13 +111,14 @@ export interface WorktreeLease {
   release(): ReleaseResult;
 }
 
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
+/**
+ * The process that holds a lock file, undefined when it is gone. The file was written when the lock was taken, so a
+ * process created after that only has the holder's reused id. One whose creation time cannot be read counts as the holder.
+ */
+function lockHolder(lockPath: string): number | undefined {
+  const pid = Number(readFileSync(lockPath, "utf8").trim());
+  if (!Number.isInteger(pid) || pid <= 0) return undefined;
+  return liveness({ pid, recordedAt: statSync(lockPath).mtimeMs }) === "dead" ? undefined : pid;
 }
 
 function takeLock(lockPath: string, sessionId: string): () => void {
@@ -129,8 +131,8 @@ function takeLock(lockPath: string, sessionId: string): () => void {
       return () => rmSync(lockPath, { force: true });
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      const owner = Number(readFileSync(lockPath, "utf8").trim());
-      if (Number.isInteger(owner) && owner > 0 && alive(owner)) {
+      const owner = lockHolder(lockPath);
+      if (owner !== undefined) {
         throw new WorktreeError("busy", `session ${sessionId} is already running a call (pid ${owner}); a session's worktree is held by one call at a time`);
       }
       rmSync(lockPath, { force: true }); // its owner is gone
@@ -313,8 +315,8 @@ export function removeNamedWorktree(input: { workspace: string; projectId: strin
   }
   const lock = join(projectDir, `${basename(tree.path)}.lock`);
   if (existsSync(lock)) {
-    const owner = Number(readFileSync(lock, "utf8").trim());
-    if (Number.isInteger(owner) && owner > 0 && alive(owner)) throw new WorktreeError("busy", `a session runs in ${tree.path} (pid ${owner}); stop it first`);
+    const owner = lockHolder(lock);
+    if (owner !== undefined) throw new WorktreeError("busy", `a session runs in ${tree.path} (pid ${owner}); stop it first`);
   }
   return finish(tree.path, input.workspace, basename(tree.path), `${tree.path}.ignored`);
 }

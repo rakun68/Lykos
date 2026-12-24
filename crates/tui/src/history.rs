@@ -1,4 +1,4 @@
-//! Prompt history. Kept where the old TUI keeps it, `<workspace>/.lykos/history.json` (`lykos/tui/history.ts`):
+//! Prompt history. Kept in `<workspace>/.lykos/history.json`:
 //! a JSON array of strings, oldest first, capped at 500, rewritten whole on every append. A missing or corrupt
 //! file is empty history. Moving through it follows OpenCode's `prompt/history.tsx` at `4332e24`: the draft is kept
 //! while browsing and comes back past the newest entry, and an edited entry stops the browse.
@@ -57,7 +57,11 @@ impl History {
                 let _ = std::fs::create_dir_all(dir);
             }
             if let Ok(text) = serde_json::to_string(&self.entries) {
-                let _ = std::fs::write(path, text);
+                // Written beside it and moved over it: a crash or a full disk mid-write must not lose the history.
+                let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+                if std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, path)).is_err() {
+                    let _ = std::fs::remove_file(&temp);
+                }
             }
         }
     }

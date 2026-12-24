@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { detectDefaultBase } from "../config/load.js";
 import { localExecutor } from "../tools/executor.js";
 import { activeSeals } from "./active.js";
 import { sealCreate } from "./create.js";
@@ -811,5 +812,50 @@ it("math test", () => {
     const verTampered = await verifySeals({ cwd: repo, env: env(), record: false });
     assert.equal(verTampered.ok, false);
     assert.ok(verTampered.seals[0]!.causes.some((c) => c.includes("test/helpers/fixture.mjs")));
+  });
+});
+
+describe("a seal whose base is not a local branch", () => {
+  const sealedAndGutted = async (): Promise<void> => {
+    write(".lykos/config.yaml", 'seal:\n  base: master\n  test_command: "node --test {files}"\n');
+    commitAll("base");
+    sealKeyInit(repo, home, env());
+    git("checkout", "-q", "-b", "feat");
+    write("test/fail.test.mjs", 'import { it } from "node:test";\nimport assert from "node:assert/strict";\nit("f", () => assert.equal(1, 2));\n');
+    commitAll("red");
+    assert.ok((await sealCreate({ cwd: repo, homeDir: home, env: env() })).ok);
+    write("test/fail.test.mjs", "// gutted\n");
+    commitAll("gut the test");
+  };
+  const clone = (...args: string[]): string => {
+    const to = join(root, "clone");
+    execFileSync("git", ["clone", "-q", ...args, `file://${repo.replace(/\\/g, "/")}`, to], { env: env(), stdio: "ignore" });
+    return to;
+  };
+
+  it("is checked against the remote's copy of the base", async () => {
+    await sealedAndGutted();
+    const cwd = clone("--branch", "feat");
+    const res = await verifySeals({ cwd, env: env(), record: false });
+    assert.equal(res.code, 1);
+    assert.match(res.output, /changed sealed paths: test\/fail\.test\.mjs/);
+    assert.doesNotMatch(res.output, /has no history here/);
+  });
+
+  it("fails, and says why, when the base is not there at all or shares no history", async () => {
+    await sealedAndGutted();
+    const cwd = clone("--single-branch", "--branch", "feat");
+    const res = await verifySeals({ cwd, env: env(), record: false });
+    assert.equal(res.code, 1);
+    assert.match(res.output, /base branch "master" has no history here/);
+    assert.equal(sealStatus({ cwd, env: env(), base: "feat" }).code, 1);
+  });
+
+  it("takes git's default branch name only where that branch exists", () => {
+    write("a.txt", "a\n");
+    commitAll("base");
+    git("branch", "-m", "main");
+    git("config", "init.defaultBranch", "trunk");
+    assert.equal(detectDefaultBase(repo), "main");
   });
 });

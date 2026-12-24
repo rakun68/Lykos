@@ -24,9 +24,8 @@ import {
   truncationMarker,
   unchangedMarker,
   utf8ByteLength,
-  utf8Prefix,
-  utf8Suffix,
 } from "./prompt-diet.js";
+import { utf8Prefix, utf8Suffix } from "../utf8.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -109,8 +108,8 @@ describe("loadContextFilesFromDir (T21.3 AND, not Engine's XOR)", () => {
     writeFileSync(join(dir, "CLAUDE.md"), "claude");
     // Engine 0.84.3 loadContextFileFromDir returns the first of
     // AGENTS.override.md, AGENTS.md, AGENTS.MD, CLAUDE.md, CLAUDE.MD.
-    const piXor = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
-    const firstPresent = piXor.find((name) => {
+    const engineXor = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
+    const firstPresent = engineXor.find((name) => {
       try {
         readFileSync(join(dir, name));
         return true;

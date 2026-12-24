@@ -27,7 +27,7 @@ It runs three ways:
 
 ## Features
 
-- **An approval gate by default.** Three permission modes (`manual`, `accept-edits`, `auto`),
+- **An approval gate by default.** Four permission modes (`manual`, `accept-edits`, `auto`, `full-access`),
   remembered per project, plus path rules where deny always wins. Secret files and `.git/` are
   protected out of the box.
 - **Specialists.** Named bundles of model, tools, skills, prompt and permissions: `plan`, `build`,
@@ -50,7 +50,7 @@ It runs three ways:
 
 ## Requirements
 
-- Node.js 22 or newer
+- Node.js 22.19 or newer, with npm 11 or newer (`npm install -g npm@11`; Node.js 22 ships npm 10)
 - git
 - Docker or Podman, only if you want containment
 
@@ -68,8 +68,8 @@ npm run build
 npm link
 ```
 
-`npm install` also fetches the prebuilt terminal UI, `lykos-tui`, for Windows or Linux x64; no Rust
-toolchain is needed. On another platform, `cargo build --release -p lykos-tui` builds it.
+`npm install` also fetches the prebuilt terminal UI, `lykos-tui`, for Windows x64, Linux x64
+and macOS (Apple silicon and Intel); no Rust toolchain is needed. On another platform, `cargo build --release -p lykos-tui` builds it.
 
 `npm link` puts the `lykos` command on your `PATH`. Check the install:
 
@@ -126,7 +126,7 @@ A task run this way works on a branch and worktree of its own, so your working t
 | `lykos specialist list` | List the specialists available here |
 | `lykos memory` | Review proposed and accepted memories |
 | `lykos mcp` | Serve Lykos as an MCP worker over stdio |
-| `lykos --help` | Every command and flag |
+| `lykos --help` | Every command; `lykos <command> --help` for one |
 
 ## Use Lykos as an MCP worker
 
@@ -159,10 +159,8 @@ Configuration is layered: shipped defaults, then `~/.lykos/config.yaml`, then th
 ## Coming next
 
 - **Rust where it counts.** Rewriting hot-path modules in Rust for startup time and speed.
-- **Lykos orchestrating Lykos.** Running a task, then a whole phase of tickets, through review
-  cycles from the CLI.
-- **A rebuilt terminal UI** with a command palette, model picker and inline diffs, then a desktop
-  supervisor.
+- **Lykos orchestrating Lykos.** Running a whole phase of tickets through review cycles.
+- **A desktop supervisor** beside the terminal UI.
 
 ## License
 

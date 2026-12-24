@@ -11,7 +11,8 @@ import { after, before, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createMcpServer, ledgerViews, waitForQuestions } from "./mcp-server.js";
+import { createMcpServer } from "./mcp-server.js";
+import { ledgerViews, waitForQuestions } from "./views.js";
 import type { SessionRunner } from "./session-protocol.js";
 
 const saved: Record<string, string | undefined> = {};

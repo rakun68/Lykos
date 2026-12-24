@@ -16,7 +16,7 @@ import type { RunStandaloneTaskInput } from "../session/session.js";
 import { runSessionChild } from "../cli/session-child.js";
 import { encodeFrame, PROTOCOL_VERSION, type SessionRequest } from "./session-protocol.js";
 import { admit } from "./ownership.js";
-import { ledgerViews } from "./mcp-server.js";
+import { ledgerViews } from "./views.js";
 import { buildContextPack, PASTE_MAX, PASTE_TOTAL, recordContextPack } from "./context-pack.js";
 import type { Ledger } from "../ledger/use.js";
 

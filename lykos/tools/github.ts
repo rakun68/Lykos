@@ -72,6 +72,7 @@ import {
   type DenialLog,
 } from "../gate/approval.js";
 import { TREE_KILL_SPAWN_OPTIONS, killProcessTree } from "./job-runner.js";
+import { onUtf8, utf8Prefix } from "../utf8.js";
 
 export const GITHUB_TOOL_NAME = "github";
 
@@ -213,20 +214,21 @@ export const LOCAL_GH_RUNNER: GhRunner = {
         return;
       }
 
-      const append = (which: "out" | "err") => (chunk: Buffer): void => {
+      const append = (which: "out" | "err") => (chunk: string): void => {
         if (bytes >= GH_MAX_OUTPUT_BYTES) {
           truncated = true;
           return;
         }
         const room = GH_MAX_OUTPUT_BYTES - bytes;
-        const slice = chunk.length > room ? chunk.subarray(0, room) : chunk;
+        const slice = utf8Prefix(chunk, room);
         if (slice.length < chunk.length) truncated = true;
-        bytes += slice.length;
-        if (which === "out") stdout += slice.toString("utf8");
-        else stderr += slice.toString("utf8");
+        // A cut character leaves bytes unused; the output still ends here.
+        bytes += slice.length < chunk.length ? room : Buffer.byteLength(slice, "utf8");
+        if (which === "out") stdout += slice;
+        else stderr += slice;
       };
-      child.stdout?.on("data", append("out"));
-      child.stderr?.on("data", append("err"));
+      onUtf8(child.stdout, append("out"));
+      onUtf8(child.stderr, append("err"));
 
       child.on("error", (err) => {
         const code = (err as { code?: string }).code;

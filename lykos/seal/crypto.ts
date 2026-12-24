@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { lykosHomeDir } from "../config/home.js";
 
 /** Canonical deterministic JSON serializer with recursively sorted keys. */
 export function canonicalJson(val: unknown): string {
@@ -64,7 +64,7 @@ export function verifySignature(
 }
 
 export function getSealKeysDir(customHome?: string): string {
-  return join(customHome ?? homedir(), ".lykos", "seal-keys");
+  return join(customHome !== undefined ? join(customHome, ".lykos") : lykosHomeDir(), "seal-keys");
 }
 
 export function savePrivateKey(keyId: string, privateKeyPem: string, customHome?: string): string {

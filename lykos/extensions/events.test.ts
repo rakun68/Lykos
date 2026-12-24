@@ -167,7 +167,7 @@ describe("P10.9 D2 checkpoint_written fires from loop/checkpoint.ts", () => {
       {
         cwd: "/repo",
         git: (args, cwd, env) =>
-          args[0] === "rev-parse" && args[1] === "refs/lykos/checkpoints^{tree}"
+          args[0] === "rev-parse" && args[1] === "parent1^{tree}"
             ? { ok: true, stdout: "sametree", stderr: "" }
             : git(args, cwd, env),
         events: host.sink,

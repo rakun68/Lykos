@@ -124,7 +124,7 @@ A remembered approval the user explicitly gave is the user's answer, not the mod
 When prompted, answers are:
 - `y` (or `yes`): Allow this single execution.
 - `n` (or `no`, or `Esc` in `lykos-tui`): Deny execution, stop the current turn (and a subagent's run too), and return control to the user; the tool result tells the model the user denied it and to wait for instructions. A denial by a rule or mode (not a person) does not stop the turn.
-- `a` (or `always`): Offered only when something can be remembered, and labelled with what it stores. For a non-destructive bash command with allowlist patterns (`npm test`), remembers those patterns for this project in `~/.lykos/permissions.json` across every mode that asks. For a write or edit, allows all writes and edits for the rest of this session only (in memory, never persisted). Omitted for destructive commands, opaque commands with no pattern, path-rule asks, and other tool kinds.
+- `a` (or `always`): Offered only when something can be remembered, and labelled with what it stores. For a non-destructive bash command with allowlist patterns (`npm test`), remembers those patterns for this project in `~/.lykos/permissions.json` across every mode that asks. A package script is remembered by its name (`npm run lint` does not cover `npm run deploy`; an older `npm run` entry covers no script). A command that runs what it is given (`timeout`, `docker run`, `npm exec`, `git config`, a shell or its `.exe`, a loop) has no pattern, and neither has one that writes a file through a redirect. For a write or edit, allows all writes and edits for the rest of this session only (in memory, never persisted). Omitted for destructive commands, opaque commands with no pattern, path-rule asks, and other tool kinds.
 - `f` (or `folder`): Offered only for real-path requests whose folder will be remembered (omitted for bash, powershell, commits, network reads, eval, extensions, and protected paths). Allows the call and remembers the named folder as an extra directory for this project.
 
 A path rule's ask (a file outside the project, T210) asks in every mode, Auto included, and never
@@ -172,12 +172,12 @@ names the file.
   tokens (`↓ 1.2k tokens` from the provider when reported mid-stream, or `↓ ~1.2k tokens` estimated at
   `ceil(chars / 4)` over streamed `message.delta` and `thinking.delta` Unicode characters and always
   marked with `~`), and `esc interrupt` (`esc again to interrupt` once armed, `esc cancel` while
-  compacting), else the workspace; on the right, the live usage line (`N tokens · P% used`, triad and
+  compacting), else the workspace; on the right, the live usage line (`N tokens`, triad and
   cost) from the last `usage` event, emitted immediately after each model call (including multi-call
   turns, `/btw` asides, compactions, and subagent calls) and replacing the live stream count at turn
   end. A session emits its initial `usage` event as soon as it is live (after boot,
   resume, fork or rebuild); a resumed session's cost, tokens and call count include its earlier calls
-  from the ledger (read once at boot), while a fork starts its own totals at zero. Unpriced calls render `$?` (`cost unknown` in the sidebar) rather than `$0.0000`; a session
+  from the ledger (read once at boot), while a fork starts its own totals at zero. Unpriced calls render `$?` (`cost unknown` in the sidebar) rather than `$0.00`; a session
   mixing priced and unpriced calls suffixes the priced sum with `+?`. During provider retry backoff,
   the footer phase shows `retrying in Ns (attempt k/n): <short reason>` with a live per-second
   countdown and clears when the retry ends or output resumes. Mini mode (`--mini`)
@@ -201,6 +201,10 @@ names the file.
   does; the footer's spinner says it is starting. `Enter` while a turn runs sends the prompt at once as a steer.
 - **History:** the workspace's `.lykos/history.json`, the last 500 prompts, shared by every TUI in it.
 - **Stash:** `~/.lykos/tui/prompt-stash.jsonl` (or `$LYKOS_TUI_DIR`), the last 50. `Ctrl+S` stashes the prompt (`prompt.stash`), as in Claude Code. A key a config layer binds is tried before a default on the same key, so binding `Ctrl+S` to another action takes it from the stash.
+
+`--prompt <text>` sends `text` as the first prompt. `LYKOS_TUI_SHELL` names the terminal pane's shell; on Windows it is
+else PowerShell 7 when installed. On leaving, the TUI prints `lykos resume <id>` for the session shown. A first run on a
+terminal whose `COLORFGBG` says its background is light starts in the light palette.
 
 **`!` shell mode** (Claude Code's bash mode, OpenCode's shell mode): a prompt that starts with `!` draws its box and
 metadata row in the error colour, `Shell  runs here; its output goes with your next message`. `Enter` runs the rest of
@@ -428,11 +432,11 @@ Where the lists differ from OpenCode on purpose:
   model list is the picker's choice, so it shows with no session.
 - The model list shows no usage limits; the usage dialog shows Lykos's own cost and cache figures.
 - No variant list follows a model choice.
-- Sixteen palettes in four families, no `ansi16` or `mono`, and no `theme.mode.lock`; `ui.theme` in config is not read.
+- Sixteen palettes in four families, no `ansi16` or `mono` (on Unix without `COLORTERM=truecolor` colours go as the nearest of the 256), and no `theme.mode.lock`; `ui.theme` in config is not read.
 - A Lykos session connects to no MCP servers: `/mcps` says so when asked, and neither the palette nor `/status`
   carries it.
 - The debug dialog has no date row.
-- `/usage` and `/thinking` stay the session's commands.
+- `/usage` stays the session's command. `/thinking` and `/verbose` change what the TUI itself shows.
 
 **Sessions and tabs (#42).** OpenCode's session list, tabs, timeline and session actions. The list,
 rename, archive, export and worktrees go to the engine server (`sessions.history`, `session.rename`,
@@ -450,14 +454,18 @@ rename, archive, export and worktrees go to the engine server (`sessions.history
 | `Ctrl+X 1` to `Ctrl+X 0`, `Ctrl+1` to `Ctrl+0` | Tab 1 to 10 |
 | `Ctrl+X G` | The timeline: the session's prompts, newest first; `Enter` scrolls to one |
 | `Ctrl+X C`; `Ctrl+X U`; `Ctrl+X R` | Compact; undo the last prompt, back into the box; redo |
-| `Ctrl+X X` | Export: P22's Markdown, as `lykos export` writes it, to `session-<id>.md` in the workspace |
+| `Ctrl+X X` | Export: P22's Markdown, as `lykos export` writes it, to a path it asks for (`session-<id>.md` in the workspace) |
+
+Each tab keeps its own unsent prompt and scroll position. The strip marks a tab: `?` it waits for an answer (a toast
+says so too), a spinner while it runs, `✗` it failed, `•` its turn ended out of sight. A view scrolled up stays on its
+rows while the reply grows.
 
 TUI commands: `/sessions` (bare `/resume` too) the list, `/open` every project's, `/timeline`,
-`/worktrees`; bare `/new` and `/rename` run the TUI's, and with an argument go to the session.
+`/worktrees`; `/new`, `/clear` and bare `/rename` run the TUI's, and with an argument go to the session.
 
-The session list shows root sessions: Pinned first, then by the UTC day they started (`Today`, else the
-date), newest first, then the archived ones under `Archived`, each marked `archived`; the one shown is marked
-`●` and a pinned one `*`.
+The session list shows root sessions: Pinned first, then by the local day they started (`Today`, `Yesterday`,
+`Sun 20 Dec`), newest first, then the archived ones under `Archived`, each marked `archived`; the one shown is marked
+`●` and a pinned one `★`.
 Typing filters by title. `Enter` shows the session's tab when it runs here, and resumes it otherwise
 (it asks nothing: the TUI agrees to the resume's preflight), an archived one as well. `Ctrl+D` twice archives
 it: the ledger row and transcript stay, it moves to `Archived`, and a resume clears the archive. `Ctrl+R` renames it,
@@ -484,9 +492,9 @@ Where sessions and tabs differ from OpenCode on purpose:
 - The parent and child keys (OpenCode's arrows) and tab history forward (`Ctrl+I`, which a terminal
   sends as `Tab`) are unbound; `session.rename` has no key in the prompt, where `Ctrl+R` searches
   history.
-- The session list groups by UTC day and shows the start time; there is no server-side search and
+- The session list groups by day and shows the start time; there is no server-side search and
   no quick-switch slots (they share `Ctrl+X 1` to `9` with the tabs).
-- Export writes Markdown only, to the workspace, named after the session; there are no export options.
+- Export writes Markdown only, to one file; there are no export options.
 - The timeline shows no times: the transcript keeps none per message.
 - Closing a tab leaves its session running until the server's idle timeout.
 
@@ -496,6 +504,10 @@ The transcript (#44) follows OpenCode's `routes/session/grouping/` and `message-
   one activity line (`3 commands, 1 edit, 2 thoughts, 4 reads`). Medium shows each call, grouping
   only adjacent thoughts (while thinking is hidden) and adjacent reads and searches (while grouping
   is on); high opens those groups. A click on a group's line opens or closes it.
+- **A call's line:** what it was given (a path and range, `pattern in path`, a URL, a query, a subagent and its task) and,
+  once done, how it went (`(exit 101)`, `(timed out after 30s)`, `(14 matches)`, `(no matches)`); a shell that printed
+  nothing says `(no output)`. A long command takes two rows until opened. Errors and provider retries stay in the
+  transcript in their own colour, a run of retries as one row.
 - **Tool output:** under each finished tool call (shown directly at medium/high verbosity, or inside
   an opened activity group at low), a collapsed body, with line limits that follow Claude Code's:
   - **Shell (`bash`, `powershell`, `shell`):** the last 3 lines of output in muted text (4 when only
@@ -544,9 +556,10 @@ The transcript (#44) follows OpenCode's `routes/session/grouping/` and `message-
   terminals so `esc interrupt` and the right-hand usage line stay intact (`⠋ Parising... writing 12s · ↓ ~1.2k tokens esc interrupt`).
   During provider retry backoff, the phase is replaced by `retrying in Ns (attempt k/n): <reason>` counting down once per second until the retry finishes or output resumes.
   In the composer's Subagents tab, each running `agent` row shows its own elapsed time and tool count (`Running · 14s · 3 tools`).
-  Background tabs keep their own clocks and streamed counts; everything resets at turn end when the footer returns to idle.
+  On a narrow screen the word goes first, then the phase. Background tabs keep their own clocks and streamed counts; everything resets at turn end when the footer returns to idle.
 - **Selection:** a drag in the transcript selects rows (shown reversed). `Ctrl+C` copies it; off
   Windows, letting go copies it, as OpenCode does. `/copy` and `<leader>y` copy the last answer.
+  Lines the window wrapped are copied as one, without the marks drawn beside them; code keeps its line breaks.
 - **Scrollbar:** off by default; on, a one-column bar at the transcript's right edge.
 - **Animations:** off, the spinner is a still `⋯`.
 
@@ -572,7 +585,7 @@ waits on the maintainer.
 **Mini mode** (`lykos-tui --mini`, OpenCode's `src/mini`): the transcript goes into the terminal's
 own scrollback, and only a footer is drawn, on the bottom rows: the rows still changing (at most 4),
 then the prompt box. It starts with a blank row and `▪ lykos mini v<version> · <workspace>`; on exit it
-prints `Session  <title>` and `Continue lykos-tui --mini -s <ledger id>`. `-s ID` resumes that session.
+prints `Session  <title>` and `Continue  lykos resume <ledger id>`. `-s ID` resumes that session.
 A row is printed once, when it can no longer change: a prompt when sent, a streaming answer up to its
 last full row, a group when it settles.
 
@@ -580,7 +593,7 @@ Where the transcript and mini mode differ from OpenCode on purpose:
 
 - The toggles and verbosity persist in `state.json`, not in the config.
 - There is no file context part.
-- At low verbosity a shell call reads `$ bash ls`.
+- A shell call reads `$ ls`.
 - Mini mode has no `Ctrl+L`, takes no mouse, and cannot open a group once it is in the scrollback;
   when the footer shrinks, the rows it gives back stay blank until the next print.
 
@@ -591,10 +604,11 @@ Where the transcript and mini mode differ from OpenCode on purpose:
 - **Approval:** the prompt box gives its place to `△ Permission required`, then what the tool will
   do: `$ command` for a shell call, `← Edit path` with the patch for a write or edit (split past 120
   columns, wrapped while diff wrapping is on), `→ Read path`, or `⚙ title`. The decisions the gate
-  offers are buttons; `←` `→` (`h` `l`) move, `↑` `↓` scroll the body, `Enter` confirms, `Esc` denies
+  offers are buttons, each with its key (` y Allow once `), one under the other when a row cannot hold them; `←` `→` (`h` `l`) move, `↑` `↓` scroll the body, `Enter` confirms, `Esc` denies
   and stops the turn (or leaves full screen), `Ctrl+F` shows the
   request full screen. A standing decision (allow always, allow for a folder) replaces the body with
-  what it will keep allowing. `y`, `a`, `f` and `n` still answer directly. The answer goes to the
+  what it will keep allowing. `y`, `a`, `f` and `n` answer directly. A request that comes while a prompt is being typed takes no key until the
+  typing has paused for 500 ms. An answer that does not reach the gate brings the request back. The answer goes to the
   gate unchanged, so each decision behaves and is recorded as it is in the line TUI.
 - **Question:** `Question`, the title, the options numbered, then `N+1. Type your own answer` and
   `If nobody answers: …`. A number, `↑` `↓` and `Enter`, or typing answers; `Esc` dismisses it with
@@ -656,9 +670,10 @@ Where #46 differs from OpenCode on purpose:
   section; the Todo fold is not saved.
 
 **The old TUI's numbers and commands (#53).** The footer's right side is the old footer's triad
-(`renderers/line.ts`): `↑1.2k ⚡74% ✎ 500 ↓230 · 12,345 tokens · 6% used · cache 74% fresh · $0.038 ·
-⚠ context.full +1`, fresh input, cache hit, cache write and output, then the context, the cache gauge,
-the run's cost and the most severe alert with how many more. It takes two thirds of the row at most
+(`renderers/line.ts`): `↑1.2k ⚡74% ✎ 500 ↓230 · 12,345 tokens · cache 74% fresh · $0.04 ·
+⚠ context 91% +1`, fresh input, cache hit, cache write and output, then the context, the cache gauge,
+the run's cost and the most severe alert, in the colour of its severity, with how many more. The context's share of the window is the
+bar above the prompt. A cost has two decimals everywhere, `<$0.01` below a cent. It takes two thirds of the row at most
 and drops whole segments, widest first, down to the cost and the alert. The usage dialog
 (`usage.show`) lists every counter, the cache reading, the recorded outcome (`verified by
 verification_command`, or `unverified`) and each alert with its remedy. Every number is the engine

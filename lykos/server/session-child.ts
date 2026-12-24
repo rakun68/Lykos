@@ -7,9 +7,10 @@
  * three seams swapped: lines come from the server, approvals and questions are asked over the server, and what the
  * surface would print becomes protocol events (`event-ui.ts`).
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { createTwoFilesPatch } from "diff";
-import { projectIdForCwd, TerminalApprovalGate, type ApprovalRequest } from "../gate/approval.js";
+import { projectIdForCwd } from "../gate/project-id.js";
+import { TerminalApprovalGate, type ApprovalRequest } from "../gate/approval.js";
 import { holdGitAnswers, resolveProject } from "../session/identity.js";
 import { alwaysOption, type InteractionMode } from "../gate/modes.js";
 import { resolveApprovalGate, type ImageAttachment } from "../session/session.js";
@@ -20,7 +21,7 @@ import { slashCandidates } from "../surface/commands.js";
 import type { AsideAnswer, AsidePurpose } from "../session/aside.js";
 import type { SessionOptions } from "../session/session-options.js";
 import { createEventUi, toolEndData } from "./event-ui.js";
-import { toolSummary } from "../surface/s0.js";
+import { toolSummary } from "../surface/tool-line.js";
 import type { ShellRun } from "../session/shell-mode.js";
 import { emitBranch, emitHistory } from "./transcript-events.js";
 import type { ProviderAddQuestion } from "../config/provider-add.js";
@@ -185,17 +186,32 @@ export function approvalOptions(
 export function approvalBody(req: ApprovalRequest): Pick<RequestData, "body" | "patch"> {
   const rule = req.pathAsk !== undefined ? `rule: ${req.pathAsk.rule}` : undefined;
   if ((req.kind === "write" || req.kind === "edit") && req.body !== undefined && req.bodyKind !== "text") {
-    let before = "";
-    try {
-      before = readFileSync(req.detail, "utf8");
-    } catch {
-      // A new file: everything in it is added.
-    }
-    const patch = createTwoFilesPatch(req.detail, req.detail, before, req.body, undefined, undefined, { context: 3 });
-    return { patch, ...(rule !== undefined ? { body: rule } : {}) };
+    const patch = approvalPatch(req.detail, req.body);
+    if (patch !== undefined) return { patch, ...(rule !== undefined ? { body: rule } : {}) };
+    const lines = req.body.split("\n").length;
+    const said = `This change is too large to show as a diff: the file would hold ${lines.toLocaleString("en-US")} lines (${Math.ceil(Buffer.byteLength(req.body, "utf8") / 1024).toLocaleString("en-US")} KB).`;
+    return { body: [said, rule].filter((s) => s !== undefined).join("\n") };
   }
   const body = [req.body, rule].filter((s) => s !== undefined).join("\n");
   return body.length > 0 ? { body } : {};
+}
+
+/** A diff past either is not read by anyone, and making it would hold up the session's events and its Esc. */
+const PATCH_MAX_BYTES = 512 * 1024;
+const PATCH_MS = 500;
+
+/** The unified diff of `path` on disk against `after`, or undefined when either is too large or it takes too long. */
+function approvalPatch(path: string, after: string): string | undefined {
+  let before = "";
+  try {
+    if (statSync(path).size > PATCH_MAX_BYTES) return undefined;
+    before = readFileSync(path, "utf8");
+  } catch {
+    // A new file: everything in it is added.
+  }
+  if (after.length > PATCH_MAX_BYTES) return undefined;
+  const patch: string | undefined = createTwoFilesPatch(path, path, before, after, undefined, undefined, { context: 3, timeout: PATCH_MS });
+  return patch !== undefined && patch.length <= PATCH_MAX_BYTES ? patch : undefined;
 }
 
 /** P5 #48: the composer's calls on a session's jobs: a log window, a stop (the process tree), or the move to the background. */
@@ -267,6 +283,8 @@ export async function runSessionChild(
   let handle: InteractiveHandle | undefined;
   let requestSeq = 0;
   let current: string | undefined;
+  /** The requests the client shows: the session waits until every one has an answer. */
+  const unresolved = new Set<string>();
   let aside: ((question: string, purpose?: AsidePurpose) => Promise<AsideAnswer>) | undefined;
   let options: (() => SessionOptions) | undefined;
   let shell: ((command: string, signal?: AbortSignal) => Promise<ShellRun>) | undefined;
@@ -302,7 +320,8 @@ export async function runSessionChild(
         if (resolve) {
           answers.delete(msg.requestId);
           resolve(msg.answer);
-        } else early.set(msg.requestId, msg.answer);
+        } else if (msg.requestId === current && unresolved.has(msg.requestId)) early.set(msg.requestId, msg.answer);
+        // Else it is a second client's answer to a request already settled.
         break;
       }
       case "aside": {
@@ -388,15 +407,18 @@ export async function runSessionChild(
   /** Opens a request: the event goes out, and the next read waits for its answer. */
   const open = (data: Omit<RequestData, "requestId">): void => {
     current = `r${++requestSeq}`;
+    unresolved.add(current);
     emit({ type: "request", request: { requestId: current, ...data } });
     status("waiting");
   };
-  const answer = (secret = false): Promise<string | null> => {
+  /** `then` is what the session does once no request is open: a turn's goes on, a command's typed while idle does not. */
+  const answer = (secret = false, then: SessionStatus = "running"): Promise<string | null> => {
     const id = current;
     if (id === undefined) return Promise.resolve(null);
     const settle = (value: string | null): string | null => {
       emit({ type: "request.resolved", requestId: id, answer: secret ? "" : (value ?? "") });
-      status("running");
+      unresolved.delete(id);
+      status(unresolved.size > 0 ? "waiting" : then);
       return value;
     };
     const ready = early.get(id);
@@ -411,22 +433,18 @@ export async function runSessionChild(
   // again once the key is in.
   lines.secret = async () => {
     open({ kind: "question", title: "API key", detail: "The key itself, $VAR to read an environment variable, or !command to run one.", options: [], secret: true });
-    const key = await answer(true);
-    status("idle");
-    return key;
+    return answer(true, "idle");
   };
   // `/provider add` asks its questions here, also only while the session is idle.
   lines.question = async (q) => {
     open({ kind: "question", title: q.title, detail: q.detail, options: q.options ? [...q.options] : [] });
-    const reply = await answer();
-    status("idle");
-    return reply;
+    return answer(false, "idle");
   };
 
   const gate = resolveApprovalGate({
     autoApprove: params.autoApprove === true,
     interactiveGate: new TerminalApprovalGate(
-      answer,
+      () => answer(),
       silent,
       (req) =>
         open({
@@ -439,7 +457,7 @@ export async function runSessionChild(
       { projectId: projectIdForCwd(params.cwd), cwd: params.cwd },
     ),
   });
-  const ask = new TerminalAsk(answer, silent, (req: AskRequest) =>
+  const ask = new TerminalAsk(() => answer(), silent, (req: AskRequest) =>
     open({
       kind: "question",
       title: req.question,

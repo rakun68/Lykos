@@ -68,7 +68,7 @@ import {
   hasParseError,
   languageForPath,
   overlapProblems,
-  piWalk,
+  engineWalk,
   readForAst,
   renderSkipped,
   rewriteProblems,
@@ -78,7 +78,7 @@ import {
   type AstWalk,
   type PlannedEdit,
 } from "./ast.js";
-import { detectLineEnding } from "./edit-match.js";
+import { notUtf8Message, detectLineEnding } from "./edit-match.js";
 
 export const AST_EDIT_TOOL_NAME = "ast_edit";
 
@@ -191,7 +191,7 @@ export const AST_EDIT_NO_CHANGE =
   "replacement does not differ from what it replaces.";
 
 export function buildAstEditTool(opts: AstEditOpts): ToolDefinition {
-  const walk = opts.walk ?? piWalk(opts.cwd);
+  const walk = opts.walk ?? engineWalk(opts.cwd);
   return defineTool({
     name: AST_EDIT_TOOL_NAME,
     label: "AST edit",
@@ -230,8 +230,9 @@ export function buildAstEditTool(opts: AstEditOpts): ToolDefinition {
         const lang = languageForPath(absolutePath)!;
         let raw: string;
         let source: string;
+        let utf8: boolean;
         try {
-          ({ raw, source } = await readForAst(absolutePath));
+          ({ raw, source, utf8 } = await readForAst(absolutePath));
         } catch (err) {
           failures.push(
             `${displayPath(opts.cwd, absolutePath)}: cannot be read (${err instanceof Error ? err.message : String(err)}).`,
@@ -255,6 +256,11 @@ export function buildAstEditTool(opts: AstEditOpts): ToolDefinition {
         matchedSomething = true;
         const after = applyEdits(source, plan.edits);
         if (after === source) continue;
+        // Only a file the rewrite would write: one with no match does not stop the others.
+        if (!utf8) {
+          failures.push(notUtf8Message(displayPath(opts.cwd, absolutePath)));
+          continue;
+        }
         const display = displayPath(opts.cwd, absolutePath);
         const { diff, firstChangedLine } = generateDiffString(source, after);
         // Whatever line ending the file already had is restored, so a rewrite

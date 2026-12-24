@@ -49,7 +49,7 @@ import {
   displayPath,
   hasParseError,
   languageForPath,
-  piWalk,
+  engineWalk,
   readForAst,
   renderSkipped,
   scanFiles,
@@ -207,7 +207,7 @@ export function renderAstGrepResult(r: AstGrepRender): string {
  * `@ast-grep/napi`, and the tag is P10.3's `recordSnapshot`.
  */
 export function buildAstGrepTool(opts: AstGrepOpts): ToolDefinition {
-  const walk = opts.walk ?? piWalk(opts.cwd);
+  const walk = opts.walk ?? engineWalk(opts.cwd);
   return defineTool({
     name: AST_GREP_TOOL_NAME,
     label: "AST grep",

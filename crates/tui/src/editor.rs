@@ -10,9 +10,10 @@ use std::rc::Rc;
 
 use unicode_width::UnicodeWidthChar;
 
-/// Chip `i` is the character `CHIP_BASE + i`, in Supplementary Private Use Area-A, which no keyboard types.
-const CHIP_BASE: u32 = 0xF0000;
-const CHIP_MAX: u32 = 0xFFFFD;
+/// Chip `i` is the character `CHIP_BASE + i`, in Supplementary Private Use Area-B: no keyboard types it, and icon
+/// fonts (Nerd Fonts) take area A, so their characters can be pasted.
+const CHIP_BASE: u32 = 0x100000;
+const CHIP_MAX: u32 = 0x10FFFD;
 
 /// The old editor's cap on steps. Each step is a whole-buffer snapshot, so the bytes are capped too: a 1 MB
 /// prompt keeps 16 steps, not 200 MB.
@@ -149,6 +150,13 @@ pub fn sanitize(text: &str) -> String {
         }
     }
     out
+}
+
+/// Two fields are the same when they show the same: the text and the cursor.
+impl PartialEq for Editor {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text && self.cursor == other.cursor
+    }
 }
 
 impl Editor {

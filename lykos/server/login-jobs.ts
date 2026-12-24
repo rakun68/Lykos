@@ -1,6 +1,6 @@
 // A sign-in the engine server runs with no session (`provider.login`): the TUI opens its popup at once and polls it.
-// Requests on one connection are answered in turn, so a login is started, read and answered by separate calls, never
-// held open by one.
+// The TUI's request connection waits for one answer at a time, so a login is started, read and answered by separate
+// calls, never held open by one.
 
 import { randomUUID } from "node:crypto";
 import { type LoginRuntime, openAuthUrl, runLoginFlow } from "../credentials/login-flow.js";
@@ -18,12 +18,22 @@ export interface LoginStatus {
 interface Job {
   status: LoginStatus;
   answer?: (value: string | undefined) => void;
+  /** When a client last asked, or the job started. */
+  polledAt: number;
 }
+
+/** A finished sign-in is kept this long after it is first read, so a lost reply can be asked for again. */
+const KEEP_DONE_MS = 60_000;
+/** A client polls about once a second: one silent this long is gone. */
+const ABANDONED_MS = 15 * 60_000;
 
 export interface LoginJobsOptions {
   dbPath: () => string;
   openBrowser?: (url: string) => void;
   createRuntime?: (opts: LykosModelRuntimeOptions) => Promise<LoginRuntime>;
+  /** Tests only. */
+  keepDoneMs?: number;
+  now?: () => number;
 }
 
 export class LoginJobs {
@@ -31,10 +41,15 @@ export class LoginJobs {
 
   constructor(private readonly opts: LoginJobsOptions) {}
 
+  private now(): number {
+    return (this.opts.now ?? Date.now)();
+  }
+
   /** Starts `provider`'s browser sign-in, or its API key question when `apiKey`; returns its id. */
   start(provider: string, apiKey: boolean): string {
     const id = randomUUID();
-    const job: Job = { status: { lines: [] } };
+    const job: Job = { status: { lines: [] }, polledAt: this.now() };
+    for (const [old, j] of this.jobs) if (this.now() - j.polledAt > ABANDONED_MS) this.cancel(old);
     this.jobs.set(id, job);
     const say = (line: string): void => {
       job.status.lines.push(...line.split("\n"));
@@ -75,7 +90,8 @@ export class LoginJobs {
   status(id: string): LoginStatus {
     const job = this.jobs.get(id);
     if (job === undefined) throw new Error(`no sign-in ${id}`);
-    if (job.status.done !== undefined) this.jobs.delete(id);
+    job.polledAt = this.now();
+    if (job.status.done !== undefined) setTimeout(() => this.jobs.delete(id), this.opts.keepDoneMs ?? KEEP_DONE_MS).unref();
     return job.status;
   }
 

@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { admit } from "../delegate/ownership.js";
-import { ledgerViews } from "../delegate/mcp-server.js";
+import { admit, finish } from "../delegate/ownership.js";
+import { ledgerViews } from "../delegate/views.js";
 import { defaultLedgerPath, withLedgerSync } from "../ledger/use.js";
 import { TranscriptWriter } from "../session/transcript.js";
 import { engineAddress, readOrCreateKey } from "./address.js";
@@ -169,5 +169,90 @@ describe("PR 88 audit: watching across a read boundary (finding 35)", () => {
     appendFileSync(file, line.subarray(cut));
     read();
     assert.deepEqual(texts, ["héllo ✓"]);
+  });
+});
+
+describe("a watch on a session that had already ended (AR-01 review)", () => {
+  it("reads it once and sets no timer", async () => {
+    const { DelegatedWatch } = await import("./watch.js");
+    const ws = mkdtempSync(join(tmpdir(), "lykos-watch-ended-"));
+    withLedgerSync(defaultLedgerPath(ws), (l) => {
+      admit(l, { sessionId: "w2", owner: "mcp", specialist: "general", projectCap: 10 });
+      finish(l, "w2", "done", { ok: true });
+    });
+    const statuses: string[] = [];
+    const watch = new DelegatedWatch({
+      workspace: ws,
+      id: "w2",
+      onMessage: (m) => {
+        if (m.kind === "status") statuses.push(m.status);
+      },
+      onExit: () => {},
+      pollMs: 5,
+    });
+    watch.start();
+    try {
+      assert.equal((watch as unknown as { timer: NodeJS.Timeout | undefined }).timer, undefined, "no timer for an ended session");
+      await sleep(50);
+      assert.deepEqual(statuses, ["idle"], "read once");
+    } finally {
+      watch.kill();
+    }
+  });
+
+  it("keeps reading a crashed session, which `lykos recover` can take over (PR review)", async () => {
+    const { DelegatedWatch } = await import("./watch.js");
+    const ws = mkdtempSync(join(tmpdir(), "lykos-watch-crashed-"));
+    const setOwner = (pid: number, at: number) =>
+      withLedgerSync(defaultLedgerPath(ws), (l) => l.db.prepare("UPDATE owners SET owner_pid = ?, owner_recorded_at_ms = ? WHERE session_id = ?").run(pid, at, "w3"));
+    withLedgerSync(defaultLedgerPath(ws), (l) => admit(l, { sessionId: "w3", owner: "mcp", specialist: "general", projectCap: 10 }));
+    setOwner(2147483000, 1);
+    const statuses: string[] = [];
+    const watch = new DelegatedWatch({
+      workspace: ws,
+      id: "w3",
+      onMessage: (m) => {
+        if (m.kind === "status") statuses.push(m.status);
+      },
+      onExit: () => {},
+      pollMs: 5,
+    });
+    watch.start();
+    try {
+      assert.deepEqual(statuses, ["idle"], "read as crashed");
+      assert.notEqual((watch as unknown as { timer: NodeJS.Timeout | undefined }).timer, undefined, "still reading");
+      setOwner(process.pid, Date.now());
+      const until = Date.now() + 5_000;
+      while (!statuses.includes("running") && Date.now() < until) await sleep(10);
+      assert.deepEqual(statuses, ["idle", "running"], "a recovered owner shows the session running again");
+    } finally {
+      watch.kill();
+    }
+  });
+
+  it("does not offer a crashed session's old question as one a prompt answers", async () => {
+    const { DelegatedWatch } = await import("./watch.js");
+    const ws = mkdtempSync(join(tmpdir(), "lykos-watch-crashed-question-"));
+    withLedgerSync(defaultLedgerPath(ws), (l) => {
+      admit(l, { sessionId: "w4", owner: "mcp", specialist: "general", projectCap: 10 });
+      l.db.prepare("UPDATE owners SET owner_pid = ?, owner_recorded_at_ms = ?, state = 'waiting', question = ? WHERE session_id = ?").run(2147483000, 1, "which one?", "w4");
+    });
+    const said: string[] = [];
+    const watch = new DelegatedWatch({
+      workspace: ws,
+      id: "w4",
+      onMessage: (m) => {
+        if (m.kind === "event" && m.data.type === "system") said.push(m.data.text);
+      },
+      onExit: () => {},
+      pollMs: 5,
+    });
+    watch.start();
+    try {
+      await sleep(200);
+      assert.deepEqual(said, ["its owner is gone: lykos recover w4 takes it over"]);
+    } finally {
+      watch.kill();
+    }
   });
 });

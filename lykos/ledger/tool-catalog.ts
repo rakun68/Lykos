@@ -22,8 +22,8 @@ import {
 
 export const CATALOG_META = {
   version: "2026-08-29",
-  piVersion: "0.84.3",
-  piSubagentsVersion: "0.19.0",
+  engineVersion: "0.84.3",
+  subagentsVersion: "0.19.0",
   sourceChecked: "2026-08-29",
   wireFormat: "openai_function_tools",
   agentDescriptionBasis:

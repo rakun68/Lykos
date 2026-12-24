@@ -9,7 +9,9 @@ export type RuleId =
   | "no-tui-directory"
   | "only-ledger-opens-database"
   | "no-core-directory"
-  | "no-engine-outside-compat";
+  | "no-engine-outside-compat"
+  | "no-raw-control-bytes"
+  | "one-home-directory";
 
 export type RuleStatus = "green" | "pending";
 
@@ -46,6 +48,16 @@ export const DEPENDENCY_RULES: readonly RuleSpec[] = [
   {
     id: "no-engine-outside-compat",
     name: "No module names Pi outside compat/ and the .pi/** guards",
+    status: "green",
+  },
+  {
+    id: "no-raw-control-bytes",
+    name: "No source holds a raw control byte: git would show the file as binary",
+    status: "green",
+  },
+  {
+    id: "one-home-directory",
+    name: "Only config/home.ts builds ~/.lykos",
     status: "green",
   },
 ] as const;
@@ -102,6 +114,7 @@ const BANNED_PI_PATTERNS: readonly { name: string; re: RegExp }[] = [
   { name: "@earendil-works", re: /@earendil-works/i },
   { name: "@mariozechner", re: /@mariozechner/i },
   { name: "\\bpi\\b", re: /\bpi\b/i },
+  { name: "piName", re: /\b[pP]i[A-Z][a-z]\w*/ },
 ];
 
 export function parseImportEdges(source: string): ParsedImport[] {
@@ -244,6 +257,8 @@ export function scanFile(relativePath: string, source: string): Violation[] {
       // Allow importing the compat module itself.
       line = line.replaceAll("compat/pi-extensions", "compat/__compat__");
       for (const { name, re } of BANNED_PI_PATTERNS) {
+        // Cursor's wire protocol has messages of its own by this name.
+        if (name === "piName" && file.startsWith("providers/cursor/")) continue;
         if (re.test(line)) {
           violations.push({
             file,
@@ -256,6 +271,15 @@ export function scanFile(relativePath: string, source: string): Violation[] {
       }
     });
   }
+
+  source.split("\n").forEach((line, index) => {
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(line)) {
+      violations.push({ file, line: index + 1, rule: "no-raw-control-bytes", detail: `${file} holds a raw control byte: write it as an escape` });
+    }
+    if (file !== "config/home.ts" && /homedir\(\),\s*["']\.lykos["']/.test(line)) {
+      violations.push({ file, line: index + 1, rule: "one-home-directory", detail: `${file} builds ~/.lykos itself: use lykosHomeDir()` });
+    }
+  });
 
   return violations;
 }

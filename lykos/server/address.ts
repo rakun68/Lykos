@@ -12,7 +12,9 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { lykosHomeDir } from "../config/home.js";
+import { isWithinRoot } from "../gate/within-root.js";
 
 export interface EngineAddress {
   /** The run directory: the key file, the server's log, and on Linux the socket. */
@@ -25,7 +27,7 @@ export interface EngineAddress {
 
 export function engineDir(env: NodeJS.ProcessEnv = process.env): string {
   const override = env.LYKOS_ENGINE_DIR;
-  return resolve(override !== undefined && override !== "" ? override : join(homedir(), ".lykos", "run"));
+  return resolve(override !== undefined && override !== "" ? override : join(lykosHomeDir(env), "run"));
 }
 
 export function engineAddress(dir: string = engineDir(), platform: NodeJS.Platform = process.platform): EngineAddress {
@@ -48,7 +50,7 @@ export function readOrCreateKey(address: EngineAddress): Buffer {
   // On Windows a key outside the profile (whose ACL already keeps other users out) may have been left with an
   // inherited ACL, or put there by someone else: one that is not owner-only is replaced, so no one else knows it.
   // Inside the profile this costs nothing; outside it, one icacls run.
-  if (process.platform === "win32" && existsSync(address.keyPath) && !isInside(address.keyPath, homedir()) && !aclIsOwnerOnly(address.keyPath)) {
+  if (process.platform === "win32" && existsSync(address.keyPath) && !isWithinRoot(homedir(), address.keyPath) && !aclIsOwnerOnly(address.keyPath)) {
     rmSync(address.keyPath, { force: true });
   }
   if (!existsSync(address.keyPath)) {
@@ -76,11 +78,6 @@ export function readOrCreateKey(address: EngineAddress): Buffer {
   const key = Buffer.from(readFileSync(address.keyPath, "utf8").trim(), "hex");
   if (key.length !== 32) throw new Error(`${address.keyPath} does not hold a 32-byte key`);
   return key;
-}
-
-function isInside(path: string, dir: string): boolean {
-  const rel = relative(dir, path);
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 }
 
 /**

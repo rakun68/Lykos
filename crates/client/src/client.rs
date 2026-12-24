@@ -186,6 +186,11 @@ impl Client {
                 Err(Error::Timeout(_)) => return Err(Error::Timeout(timeout_message(method, timeout.unwrap_or_default()))),
                 Err(e) => return Err(e),
             };
+            // Said of the connection, not of one request (a request too large): the server closes it next.
+            if v["id"].as_i64() == Some(-1) {
+                self.conn = None;
+                return Err(Error::Server(v["error"]["message"].as_str().unwrap_or("the engine server refused the request").to_string()));
+            }
             if v["id"].as_u64() != Some(id) {
                 continue;
             }
@@ -214,7 +219,7 @@ impl Client {
 /// resuming a session (`session.start`, `session.move`, `session.options` with `wake: true`), waiting for a session
 /// child to exit (`session.move`, `session.archive`), git worktree operations, transcript export, or sign-in.
 /// They get no timeout; cutting one off would report a failure for work the server still finishes.
-fn unbounded(method: &str, params: &Value) -> bool {
+pub fn unbounded(method: &str, params: &Value) -> bool {
     match method {
         "session.aside"
         | "session.recap"
@@ -252,6 +257,10 @@ pub enum Update {
     Malformed(String),
     /// The events connection dropped; the thread is reconnecting.
     Disconnected(String),
+    /// The server refused this client (its key or protocol); the thread keeps trying, as a key rotated by a restart
+    /// or a server of this protocol may come back. Sent on each refused attempt (at most every 2 s), so a consumer
+    /// that is gone ends the thread.
+    Refused(String),
     /// Resubscribed; the replay of what was missed follows as ordinary events.
     /// `new_server` is true when the server process changed (crash/restart or idle exit);
     /// `live_sessions` are the session IDs the server currently holds.
@@ -284,6 +293,8 @@ impl Events {
 
 fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, mut sink: impl FnMut(Update) -> bool, stop: Arc<AtomicBool>) {
     let mut first = true;
+    // A loss or refusal was reported: the next subscription says Reconnected, the first one too (TC-15).
+    let mut lost = false;
     let mut last_pid: Option<u32> = None;
     let mut backoff = Duration::from_millis(50);
     while !stop.load(Ordering::Relaxed) {
@@ -296,10 +307,11 @@ fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, mut sink: impl
             let after = seen.lock().unwrap().clone();
             conn.send(&json!({ "id": 1, "method": "subscribe", "params": { "after": after } }))?;
             let live_sessions = read_subscribe_sessions(&mut conn, opts.request_timeout, &stop)?;
-            if !first && !sink(Update::Reconnected { new_server, live_sessions }) {
+            if lost && !sink(Update::Reconnected { new_server, live_sessions }) {
                 return Ok(());
             }
             first = false;
+            lost = false;
             last_pid = Some(welcome.pid);
             backoff = Duration::from_millis(50);
             follow_stream(|| conn.recv(), &seen, &mut sink, &stop)
@@ -307,10 +319,15 @@ fn follow(opts: Options, seen: Arc<Mutex<BTreeMap<String, u64>>>, mut sink: impl
         match result {
             Ok(()) => return,
             Err(e @ (Error::Protocol(_) | Error::Auth(_))) => {
-                sink(Update::Disconnected(e.to_string()));
-                return;
+                if !sink(Update::Refused(e.to_string())) {
+                    return;
+                }
+                lost = true;
+                thread::sleep(backoff);
+                backoff = (backoff * 2).min(Duration::from_secs(2));
             }
             Err(e) => {
+                lost = true;
                 if !sink(Update::Disconnected(e.to_string())) {
                     return;
                 }
@@ -339,9 +356,30 @@ fn follow_stream(
     stop: &AtomicBool,
 ) -> Result<()> {
     loop {
-        let Some(v) = recv()? else { return Err(Error::Closed) };
+        let v = match recv() {
+            Ok(Some(v)) => v,
+            Ok(None) => return Err(Error::Closed),
+            // A line that is not JSON even after repair (too deep, cut short) was read whole: report and skip it.
+            // Failing would reconnect, replay the same line and fail again, holding up every event after it.
+            Err(Error::Malformed(m)) => {
+                if !sink(Update::Malformed(format!("skipped an unreadable line from the engine server: {m}"))) || stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         if v.get("event").is_none() {
             continue;
+        }
+        // A session with a gap in its seqs (an unreadable line was skipped, or the server lost some) goes on after it:
+        // the store drops an event that does not follow the last one, so the session would freeze without a word.
+        let filler = gap_filler(&v, &seen.lock().unwrap());
+        if let Some(filler) = filler {
+            record_seen(&mut seen.lock().unwrap(), &filler);
+            if !sink(Update::Event(filler)) {
+                return Ok(());
+            }
         }
         match Event::deserialize(&v) {
             Ok(event) => {
@@ -374,6 +412,15 @@ fn follow_stream(
             }
         }
     }
+}
+
+/// An `Unknown` event standing for the seqs lost between the last event of `v`'s session and `v`. The store applies an
+/// event only when it follows the last one, so without it a session with a skipped line would take no event again.
+fn gap_filler(v: &Value, seen: &BTreeMap<String, u64>) -> Option<Event> {
+    let session = v.get("session")?.as_str()?;
+    let start = v.get("from").and_then(Value::as_u64).or_else(|| v.get("seq")?.as_u64())?;
+    let last = *seen.get(session)?;
+    (start > last + 1).then(|| Event { event: String::new(), session: session.to_string(), seq: start - 1, from: Some(last + 1), data: EventData::Unknown })
 }
 
 fn malformed_placeholder(v: &Value) -> Option<Event> {
@@ -517,5 +564,63 @@ mod tests {
         assert_eq!(store.sessions["s1"].items, vec![Item::Assistant("hello after malformed".into())]);
         let malformed_notices: Vec<_> = updates.iter().filter(|u| matches!(u, Update::Malformed(_))).collect();
         assert_eq!(malformed_notices.len(), 1, "should surface one malformed-event notice");
+    }
+
+    #[test]
+    fn an_unreadable_line_is_skipped_without_reconnecting() {
+        let mut incoming = vec![
+            Err(Error::Malformed("recursion limit exceeded".into())),
+            Ok(Some(json!({ "event": "message.delta", "session": "s1", "seq": 1, "data": { "type": "message.delta", "text": "after" } }))),
+            Ok(None),
+        ]
+        .into_iter();
+        let seen = Mutex::new(BTreeMap::new());
+        let stop = AtomicBool::new(false);
+        let mut updates = Vec::new();
+        let res = follow_stream(|| incoming.next().unwrap(), &seen, &mut |u| {
+            updates.push(u);
+            true
+        }, &stop);
+        assert!(matches!(res, Err(Error::Closed)), "read on to the end, got {res:?}");
+        assert!(matches!(&updates[0], Update::Malformed(m) if m.contains("recursion limit")), "{updates:?}");
+        assert!(matches!(&updates[1], Update::Event(e) if e.seq == 1), "{updates:?}");
+    }
+
+    /// The store applies an event only when it follows the last one, so the seq of a skipped line must be filled, or
+    /// the session takes no event again.
+    #[test]
+    fn a_session_goes_on_after_an_unreadable_line() {
+        use crate::store::Store;
+        let status = |session: &str, seq: u64, status: &str| {
+            json!({ "event": "session.status", "session": session, "seq": seq, "data": { "type": "session.status", "session": {
+                "id": session, "cwd": "/w", "status": status, "model": "m", "title": null,
+                "startedAt": "2026-12-22T00:00:00Z", "origin": "tui", "ledgerSessionId": null
+            } } })
+        };
+        let mut incoming = vec![
+            Ok(Some(status("s1", 1, "running"))),
+            Ok(Some(status("s2", 1, "running"))),
+            // s1's seq 2 and s2's seq 2 and 3 are lost; s2's next event is a folded run that starts at 4.
+            Err(Error::Malformed("recursion limit exceeded".into())),
+            Err(Error::Malformed("recursion limit exceeded".into())),
+            Err(Error::Malformed("recursion limit exceeded".into())),
+            Ok(Some(status("s1", 3, "idle"))),
+            Ok(Some(json!({ "event": "message.delta", "session": "s2", "seq": 6, "from": 4, "data": { "type": "message.delta", "text": "abc" } }))),
+            Ok(Some(status("s2", 7, "idle"))),
+            Ok(None),
+        ]
+        .into_iter();
+        let seen = Mutex::new(BTreeMap::new());
+        let stop = AtomicBool::new(false);
+        let mut store = Store::default();
+        let _ = follow_stream(|| incoming.next().unwrap(), &seen, &mut |u| {
+            if let Update::Event(e) = u {
+                assert!(store.apply(&e), "applies: {e:?}");
+            }
+            true
+        }, &stop);
+        assert_eq!(store.sessions["s1"].summary.status, SessionStatus::Idle);
+        assert_eq!(store.sessions["s2"].summary.status, SessionStatus::Idle);
+        assert_eq!(*seen.lock().unwrap(), BTreeMap::from([("s1".to_string(), 3), ("s2".to_string(), 7)]));
     }
 }

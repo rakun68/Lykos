@@ -55,6 +55,7 @@ import { readFile, stat } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Lang, parse } from "@ast-grep/napi";
 import { createFindToolDefinition } from "@lykos/coding-agent";
+import { decodeUtf8 } from "./edit-match.js";
 
 /**
  * D5's named cap. The walk asks Engine's `find` for at most this many entries and
@@ -417,7 +418,7 @@ export interface AstWalk {
 }
 
 /** Engine's `find`, as a function from a scope to absolute paths. Respects `.gitignore` because `find` does. */
-export function piWalk(cwd: string): AstWalk {
+export function engineWalk(cwd: string): AstWalk {
   const find = createFindToolDefinition(cwd) as unknown as {
     execute: (id: string, params: unknown, signal?: unknown, onUpdate?: unknown, ctx?: unknown) => Promise<{
       content?: Array<{ text?: string }>;
@@ -510,8 +511,10 @@ export function toLF(text: string): string {
   return text.indexOf("\r") === -1 ? text : text.replace(/\r\n?/g, "\n");
 }
 
-/** Read a file for parsing: raw bytes as text, and the LF-normalized form every offset in this module refers to. */
-export async function readForAst(absolutePath: string): Promise<{ raw: string; source: string }> {
-  const raw = await readFile(absolutePath, "utf8");
-  return { raw, source: toLF(raw) };
+/** Read a file for parsing, `utf8` false when some byte was read wrong and so must not be written back: raw bytes as text, and the LF-normalized form every offset in this module refers to. */
+export async function readForAst(absolutePath: string): Promise<{ raw: string; source: string; utf8: boolean }> {
+  const bytes = await readFile(absolutePath);
+  const strict = decodeUtf8(bytes);
+  const raw = strict ?? bytes.toString("utf8");
+  return { raw, source: toLF(raw), utf8: strict !== undefined };
 }

@@ -25,11 +25,11 @@
 // hand without a command.
 
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { withFileLock as withLock, writeFileAtomic } from "../locked-file.js";
 import { parseInteractionMode, type InteractionMode } from "./modes.js";
 import type { PathAccess, PathDecision } from "./path-rules.js";
+import { lykosHomeDir } from "../config/home.js";
 
 interface StoredProject {
   /** Patterns from "always" answers given under the dialog that said "this session" and stored them for the project. */
@@ -67,7 +67,7 @@ export interface ProjectPermissions {
   outside: { read: PathDecision; write: PathDecision };
 }
 
-export function defaultPermissionsPath(globalDir = join(homedir(), ".lykos")): string {
+export function defaultPermissionsPath(globalDir = lykosHomeDir()): string {
   return join(globalDir, "permissions.json");
 }
 

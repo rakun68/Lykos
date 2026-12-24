@@ -3,8 +3,8 @@ import { describe, it } from "node:test";
 import { isOpenableUrl, openUrl } from "./open-url.js";
 
 // `openUrl()` itself shells out to a real platform command (`start`/`open`/
-// `xdg-open`) and is not exercised here for the same reason `clipboard.ts`'s
-// `readClipboard()` has no test file either — actually launching a browser
+// `xdg-open`) and is not exercised here:
+// actually launching a browser
 // is not something a test suite should do as a side effect. `isOpenableUrl`
 // is the part worth pinning: it is the actual security boundary (2026-09-02
 // round nine, item 2's own module doc — never let untrusted text reach a

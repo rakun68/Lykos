@@ -20,7 +20,7 @@ import { measureToolset } from "../ledger/tool-schema.js";
 import { DEFAULT_RESIDENT_TOOLS } from "./tool-surface.js";
 import { riskForTool, tierForTool } from "./tool-risk.js";
 import { tierForToolCall } from "./tool-call.js";
-import { piWalk, type AstWalk } from "./ast.js";
+import { engineWalk, type AstWalk } from "./ast.js";
 import {
   AST_GREP_DESCRIPTION,
   AST_GREP_PARAMETERS,
@@ -95,7 +95,7 @@ describe("P10.4: a pattern finds what a regex misses", () => {
         "utf8",
       );
       const out = textOf(
-        await run(buildAstGrepTool({ cwd: dir, walk: piWalk(dir) }), { pattern: "openLedger($$$ARGS)" }),
+        await run(buildAstGrepTool({ cwd: dir, walk: engineWalk(dir) }), { pattern: "openLedger($$$ARGS)" }),
       );
       // Both call sites, and the wrapped one reported with the lines it
       // actually occupies — a regex for `openLedger\(db, opts\)` finds one.
@@ -117,7 +117,7 @@ describe("P10.4: a pattern finds what a regex misses", () => {
       writeFileSync(join(dir, "a.ts"), "const x = 1;\n", "utf8");
       writeFileSync(join(dir, "notes.md"), "openLedger(db)\n", "utf8");
       writeFileSync(join(dir, "schema.sql"), "select 1;\n", "utf8");
-      const result = await run(buildAstGrepTool({ cwd: dir, walk: piWalk(dir) }), {
+      const result = await run(buildAstGrepTool({ cwd: dir, walk: engineWalk(dir) }), {
         pattern: "openLedger($$$A)",
       });
       const out = textOf(result);
@@ -138,11 +138,11 @@ describe("P10.4: a pattern finds what a regex misses", () => {
     try {
       writeFileSync(join(dir, "a.ts"), "const x = 1;\n", "utf8");
       await assert.rejects(
-        () => run(buildAstGrepTool({ cwd: dir, walk: piWalk(dir) }), { pattern: "$$$" }),
+        () => run(buildAstGrepTool({ cwd: dir, walk: engineWalk(dir) }), { pattern: "$$$" }),
         /did not compile for any language/,
       );
       await assert.rejects(
-        () => run(buildAstGrepTool({ cwd: dir, walk: piWalk(dir) }), { pattern: "   " }),
+        () => run(buildAstGrepTool({ cwd: dir, walk: engineWalk(dir) }), { pattern: "   " }),
         /pattern is empty/,
       );
     } finally {
@@ -154,7 +154,7 @@ describe("P10.4: a pattern finds what a regex misses", () => {
     const dir = tmp("lykos-p104-astgrep-limit-");
     try {
       writeFileSync(join(dir, "a.ts"), "foo(1);\nfoo(2);\nfoo(3);\n", "utf8");
-      const result = await run(buildAstGrepTool({ cwd: dir, walk: piWalk(dir) }), {
+      const result = await run(buildAstGrepTool({ cwd: dir, walk: engineWalk(dir) }), {
         pattern: "foo($A)",
         limit: 2,
       });
@@ -169,7 +169,7 @@ describe("P10.4: a pattern finds what a regex misses", () => {
     const dir = tmp("lykos-p104-astgrep-broken-");
     try {
       writeFileSync(join(dir, "broken.ts"), "foo(1);\nfunction ( {{{\n", "utf8");
-      const out = textOf(await run(buildAstGrepTool({ cwd: dir, walk: piWalk(dir) }), { pattern: "foo($A)" }));
+      const out = textOf(await run(buildAstGrepTool({ cwd: dir, walk: engineWalk(dir) }), { pattern: "foo($A)" }));
       // A partial search is still evidence, so the match is reported — but
       // the file is named so "one match" is not read as "exactly one".
       assert.match(out, /^1: foo\(1\);$/m);
@@ -185,7 +185,7 @@ describe("P10.4 D7, as amended by T168: an ast_grep result is headed by the file
     const dir = tmp("lykos-p104-astgrep-notag-");
     try {
       writeFileSync(join(dir, "a.ts"), "foo(1);\n", "utf8");
-      const out = textOf(await run(buildAstGrepTool({ cwd: dir, walk: piWalk(dir) }), { pattern: "foo($A)" }));
+      const out = textOf(await run(buildAstGrepTool({ cwd: dir, walk: engineWalk(dir) }), { pattern: "foo($A)" }));
       assert.equal(out.split("\n")[0], "[a.ts]");
       assert.doesNotMatch(out, /#[0-9A-F]{4}\]/);
     } finally {
@@ -198,7 +198,7 @@ describe("P10.4 D7, as amended by T168: an ast_grep result is headed by the file
     try {
       const file = join(dir, "target.ts");
       writeFileSync(file, "openLedger(\n  db,\n);\n", "utf8");
-      const out = textOf(await run(buildAstGrepTool({ cwd: dir, walk: piWalk(dir) }), { pattern: "openLedger($$$A)" }));
+      const out = textOf(await run(buildAstGrepTool({ cwd: dir, walk: engineWalk(dir) }), { pattern: "openLedger($$$A)" }));
       assert.match(out, /openLedger\(/);
 
       const edit = buildEditTool({ cwd: dir, gate: new AutoApproveGate() });
@@ -278,7 +278,7 @@ describe("P10.4: ast_grep is a read, and reaches no gate", () => {
       // `AstGrepOpts` has no `gate` field, so there is no approval path to
       // take by accident; this is the behavioural half of that — a full
       // search with nothing to ask and nobody to ask it.
-      const out = textOf(await run(buildAstGrepTool({ cwd: dir, walk: piWalk(dir) }), { pattern: "foo($A)" }));
+      const out = textOf(await run(buildAstGrepTool({ cwd: dir, walk: engineWalk(dir) }), { pattern: "foo($A)" }));
       assert.match(out, /^1 match in 1 file\.$/m);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -305,7 +305,7 @@ describe("P10.4: the walk is injectable only so a test need not shell out", () =
     try {
       mkdirSync(join(dir, "empty"));
       const out = textOf(
-        await run(buildAstGrepTool({ cwd: dir, walk: piWalk(dir) }), { pattern: "foo($A)", path: "empty" }),
+        await run(buildAstGrepTool({ cwd: dir, walk: engineWalk(dir) }), { pattern: "foo($A)", path: "empty" }),
       );
       assert.match(out, /^No matches found\./m);
     } finally {

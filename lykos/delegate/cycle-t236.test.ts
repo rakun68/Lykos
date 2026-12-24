@@ -34,7 +34,8 @@ import { capsOf, cycleViews, evaluate, fixBrief, recheckBrief, renderItem, runCy
 import type { ClaimCheck } from "./claims.js";
 import { findingDecisionsOf } from "./decisions.js";
 import { recordFinding, type FindingInput } from "./findings.js";
-import { createMcpServer, runDelegated, steerElsewhere } from "./mcp-server.js";
+import { createMcpServer, runDelegated } from "./mcp-server.js";
+import { steerElsewhere } from "./owner-views.js";
 import { runReview } from "./review.js";
 import type { SessionOutcome, SessionRequest, SessionRunner } from "./session-protocol.js";
 

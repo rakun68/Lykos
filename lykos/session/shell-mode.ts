@@ -4,6 +4,7 @@
 // `<bash-input>` / `<bash-stdout>` form, so the model sees what the person saw and the transcript keeps it in the
 // prompt's text.
 import type { BashOperations } from "@lykos/coding-agent";
+import { tailOf } from "../text-cut.js";
 
 /** The most output kept for the model, from the end: the end of a command's output is what says how it went. */
 export const SHELL_OUTPUT_MAX = 30_000;
@@ -23,7 +24,7 @@ export async function runShellLine(ops: BashOperations, cwd: string, command: st
   const onData = (data: Buffer): void => {
     output += decoder.decode(data, { stream: true });
     if (output.length > SHELL_OUTPUT_MAX * 2) {
-      output = output.slice(-SHELL_OUTPUT_MAX);
+      output = tailOf(output, SHELL_OUTPUT_MAX);
       truncated = true;
     }
   };
@@ -36,7 +37,7 @@ export async function runShellLine(ops: BashOperations, cwd: string, command: st
   }
   output += decoder.decode();
   if (output.length > SHELL_OUTPUT_MAX) {
-    output = output.slice(-SHELL_OUTPUT_MAX);
+    output = tailOf(output, SHELL_OUTPUT_MAX);
     truncated = true;
   }
   return { output, exitCode, truncated };

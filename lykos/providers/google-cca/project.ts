@@ -5,6 +5,7 @@
 // (a network call at startup). The pinned fallback version is used instead.
 
 import type { FetchLike, GoogleCcaProviderId, OAuthCredentials } from "./types.js";
+import { isRecord } from "../../is-record.js";
 
 /** Control-plane hosts. */
 export const ANTIGRAVITY_CONTROL_PLANE = "https://daily-cloudcode-pa.googleapis.com";
@@ -144,10 +145,6 @@ interface OnboardOperation {
   done?: boolean;
   error?: { code?: number; message?: string } | null;
   response?: { cloudaicompanionProject?: unknown } | null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 async function requestJson(
