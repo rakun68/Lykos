@@ -201,6 +201,31 @@ describe("buildEditOperations (T34.2)", () => {
   });
 });
 
+describe("a file changed while its approval was open", () => {
+  /** Runs `write` on a gate that puts `during` in the file before it allows. */
+  async function race(before: string | undefined, during: string, write: (dir: string, gate: ApprovalGate, path: string) => Promise<void>): Promise<void> {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-race-"));
+    try {
+      const target = join(dir, "a.txt");
+      if (before !== undefined) writeFileSync(target, before, "utf8");
+      const gate: ApprovalGate = {
+        request: async () => {
+          writeFileSync(target, during, "utf8");
+          return "allow";
+        },
+      };
+      await assert.rejects(write(dir, gate, target), /changed after this edit was prepared/);
+      assert.equal(readFileSync(target, "utf8"), during);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("is not overwritten by an edit", () => race("one\n", "one\nmine\n", (dir, gate, path) => buildEditOperations(dir, gate).writeFile(path, "two\n")));
+  it("is not overwritten by a write", () => race("one\n", "one\nmine\n", (dir, gate, path) => buildWriteOperations(dir, gate).writeFile(path, "two\n")));
+  it("is not overwritten by a write of a file that did not exist", () => race(undefined, "mine\n", (dir, gate, path) => buildWriteOperations(dir, gate).writeFile(path, "two\n")));
+});
+
 describe("buildBashOperations (T34.2)", () => {
   it("deny: the command never runs", async () => {
     const dir = mkdtempSync(join(tmpdir(), "lykos-t34-bash-"));

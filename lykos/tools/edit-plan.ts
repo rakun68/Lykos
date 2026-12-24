@@ -174,6 +174,22 @@ function textContent(text: string): [{ type: "text"; text: string }] {
   return [{ type: "text", text }];
 }
 
+/** The refusal for a plan with a file that no longer holds what it was planned on, or undefined when all still do. */
+function refuseStalePlan(plan: StoredEditPlan): { content: ReturnType<typeof textContent>; isError: true; details: undefined } | undefined {
+  const changedFiles = plan.files.flatMap((f) => {
+    if (!existsSync(f.absPath)) return [`${f.path} (missing)`];
+    return sha256Hex(readFileSync(f.absPath)) === f.originalSha256 ? [] : [f.path];
+  });
+  if (changedFiles.length === 0) return undefined;
+  return {
+    content: textContent(
+      `apply_plan: refused — ${changedFiles.length} file${changedFiles.length === 1 ? "" : "s"} changed since plan "${plan.planId}" was created: ${changedFiles.join(", ")}. Nothing was written.`,
+    ),
+    isError: true,
+    details: undefined,
+  };
+}
+
 export function buildEditPlanTools(opts: EditPlanToolsOpts): ToolDefinition[] {
   const store = opts.store ?? new EditPlanStore();
 
@@ -335,26 +351,8 @@ export function buildEditPlanTools(opts: EditPlanToolsOpts): ToolDefinition[] {
       }
 
       // 1. Verify every file still matches its planned SHA-256 hash before asking or writing anything.
-      const changedFiles: string[] = [];
-      for (const f of plan.files) {
-        if (!existsSync(f.absPath)) {
-          changedFiles.push(`${f.path} (missing)`);
-          continue;
-        }
-        const currentHash = sha256Hex(readFileSync(f.absPath));
-        if (currentHash !== f.originalSha256) {
-          changedFiles.push(f.path);
-        }
-      }
-      if (changedFiles.length > 0) {
-        return {
-          content: textContent(
-            `apply_plan: refused — ${changedFiles.length} file${changedFiles.length === 1 ? "" : "s"} changed since plan "${plan.planId}" was created: ${changedFiles.join(", ")}. Nothing was written.`,
-          ),
-          isError: true,
-          details: undefined,
-        };
-      }
+      const stale = refuseStalePlan(plan);
+      if (stale !== undefined) return stale;
 
       // 2. One gate approval showing one diff per group and the script that built the plan (if any).
       const groupSections = plan.groups.map(
@@ -376,6 +374,10 @@ export function buildEditPlanTools(opts: EditPlanToolsOpts): ToolDefinition[] {
           details: undefined,
         };
       }
+
+      // The approval can wait for minutes, and a file changed meanwhile would be overwritten.
+      const staleNow = refuseStalePlan(plan);
+      if (staleNow !== undefined) return staleNow;
 
       // 3. Atomic all-or-nothing write: write all temp files beside targets, then rename; roll back on any failure.
       plan.used = true;

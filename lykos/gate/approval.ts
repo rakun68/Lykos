@@ -29,7 +29,7 @@
 // already left the `read` tool itself untouched (Engine's own default,
 // ungated, same as the container path's hop-0 surface).
 
-import { existsSync, statSync, constants as fsConstants } from "node:fs";
+import { existsSync, readFileSync, statSync, constants as fsConstants } from "node:fs";
 import { access as accessFs, mkdir as mkdirFs, readFile as readFileFs } from "node:fs/promises";
 import { replaceFile } from "../locked-file.js";
 import { homedir } from "node:os";
@@ -672,10 +672,34 @@ export class DenialLog {
   }
 }
 
+/** The file's bytes, or undefined when it cannot be read (there is none yet). */
+export function bytesOf(absolutePath: string): Buffer | undefined {
+  try {
+    return readFileSync(absolutePath);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Refuses a write computed from `before` when the file is no longer that: an approval can wait for minutes, and a change
+ * the person made meanwhile would be overwritten. Call it after the approval and before the first write.
+ */
+export function assertUnchanged(absolutePath: string, before: Uint8Array | string | undefined): void {
+  const now = bytesOf(absolutePath);
+  const same = before === undefined || now === undefined ? before === now : now.equals(Buffer.from(before));
+  if (same) return;
+  throw new Error(
+    `lykos: ${absolutePath} changed after this edit was prepared (while it waited for approval), so nothing was written. ` +
+      `Read the file again and redo the edit on what it holds now.`,
+  );
+}
+
 /** Exported for direct unit testing — the gating logic itself, without needing to fake Engine's tool-dispatch machinery to exercise it. */
 export function buildWriteOperations(cwd: string, gate: ApprovalGate, denials?: DenialLog): WriteOperations {
   return {
     async writeFile(absolutePath, content) {
+      const before = bytesOf(absolutePath);
       await authorize(
         cwd,
         gate,
@@ -683,6 +707,7 @@ export function buildWriteOperations(cwd: string, gate: ApprovalGate, denials?: 
         { isPath: true },
         denials,
       );
+      assertUnchanged(absolutePath, before);
       await mkdirFs(dirname(absolutePath), { recursive: true });
       replaceFile(absolutePath, content);
     },
@@ -981,6 +1006,7 @@ export function buildEditOperations(cwd: string, gate: ApprovalGate, denials?: D
   return {
     readFile: (absolutePath) => readFileFs(absolutePath),
     async writeFile(absolutePath, content) {
+      const before = bytesOf(absolutePath);
       await authorize(
         cwd,
         gate,
@@ -988,6 +1014,7 @@ export function buildEditOperations(cwd: string, gate: ApprovalGate, denials?: D
         { isPath: true },
         denials,
       );
+      assertUnchanged(absolutePath, before);
       replaceFile(absolutePath, content);
     },
     access: (absolutePath) => accessFs(absolutePath, fsConstants.R_OK | fsConstants.W_OK),

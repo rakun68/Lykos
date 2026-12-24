@@ -49,6 +49,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { isInsideWorkspace } from "./workspace-confine.js";
 import { delimiter, dirname, extname, isAbsolute, join, parse as parsePath, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -566,7 +567,8 @@ export class LspClient {
   // `normalizeFsPath`: the server and Node disagree about how to spell a
   // Windows file URL, and keying on the string they disagree about is how a
   // diagnostics wait silently never fires.
-  private readonly openPaths = new Set<string>();
+  /** Every open document, with the text the server was last told and that text's version. */
+  private readonly openPaths = new Map<string, { text: string; version: number }>();
   /** T160: open documents the server has published for — the project-loaded signal. */
   private readonly readyPaths = new Set<string>();
   private readonly diagnostics = new Map<string, Diagnostic[]>();
@@ -702,16 +704,48 @@ export class LspClient {
     this.connection?.sendNotification(method, params);
   }
 
-  /** D8: tell the server about a file before asking about it, once. Returns the URI a request should name. */
+  /**
+   * D8: tell the server about a file before asking about it: opened once, and told the new text when it has changed since.
+   * An open document answers from what the server was told and never from the disk. Returns the URI a request should name.
+   */
   ensureOpen(absolutePath: string, text: string): string {
     const path = normalizeFsPath(absolutePath);
     const uri = uriFor(path);
-    if (this.openPaths.has(path)) return uri;
-    this.openPaths.add(path);
+    const open = this.openPaths.get(path);
+    if (open !== undefined) {
+      if (open.text !== text) {
+        open.text = text;
+        open.version += 1;
+        this.notify("textDocument/didChange", { textDocument: { uri, version: open.version }, contentChanges: [{ text }] });
+      }
+      return uri;
+    }
+    this.openPaths.set(path, { text, version: 1 });
     this.notify("textDocument/didOpen", {
       textDocument: { uri, languageId: languageIdForPath(path), version: 1, text },
     });
     return uri;
+  }
+
+  /** Tells the server what every open document holds on disk now, and forgets one that is gone. */
+  async syncOpen(): Promise<void> {
+    await Promise.all(
+      [...this.openPaths.keys()].map(async (path) => {
+        let text: string;
+        try {
+          text = await readFile(path, "utf8");
+        } catch {
+          this.close(path);
+          return;
+        }
+        if (this.openPaths.has(path)) this.ensureOpen(path, text);
+      }),
+    );
+  }
+
+  /** The text the server was last told an open document holds. */
+  openText(absolutePath: string): string | undefined {
+    return this.openPaths.get(normalizeFsPath(absolutePath))?.text;
   }
 
   /**
@@ -723,7 +757,7 @@ export class LspClient {
    */
   async ensureReady(absolutePath: string, text: string, waitMs = LSP_PROJECT_LOAD_TIMEOUT_MS): Promise<string> {
     const path = normalizeFsPath(absolutePath);
-    if (this.readyPaths.has(path)) return uriFor(path);
+    if (this.readyPaths.has(path)) return this.ensureOpen(path, text);
     // T160: a document left open by an earlier not-ready call counts any
     // publish since it was opened; a fresh one counts only what follows.
     const before = this.openPaths.has(path) ? 0 : this.publishCount(path);
