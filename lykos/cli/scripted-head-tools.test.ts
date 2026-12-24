@@ -16,7 +16,7 @@ import {
   runScriptedSession,
   say,
   SCRIPTED_MODEL,
-  scriptedPiHost,
+  scriptedEngineHost,
   scriptedWorld,
   type ModelContext,
   type ScriptStep,
@@ -103,7 +103,7 @@ describe("the frozen head lists the tools the model actually has (T154)", () => 
 
   it("a tool list that really changes mid-session still triggers the drift warning", async () => {
     // An Engine extension that drops `grep` from the active tools after the first turn.
-    const dir = join(scriptedPiHost(), "npm", "node_modules", "demo-tool-dropper");
+    const dir = join(scriptedEngineHost(), "npm", "node_modules", "demo-tool-dropper");
     mkdirSync(dir, { recursive: true });
     writeFileSync(
       join(dir, "index.js"),

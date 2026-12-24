@@ -13,7 +13,7 @@ import { defaultExtensionVersion } from "../extensions/defaults/index.js";
 import { AutoApproveGate } from "../gate/approval.js";
 import { runInteractiveStandaloneSession, type LineSource } from "../session/interactive.js";
 import { slashCandidates } from "../surface/commands.js";
-import { reply, say, SCRIPTED_MODEL, scriptedPiHost, scriptedWorld } from "./scripted-session.js";
+import { reply, say, SCRIPTED_MODEL, scriptedEngineHost, scriptedWorld } from "./scripted-session.js";
 
 class Lines implements LineSource {
   constructor(private readonly lines: string[]) {}
@@ -26,7 +26,7 @@ class Lines implements LineSource {
 }
 
 function installPackage(name: string, files: Record<string, string>): void {
-  const dir = join(scriptedPiHost(), "npm", "node_modules", name);
+  const dir = join(scriptedEngineHost(), "npm", "node_modules", name);
   mkdirSync(dir, { recursive: true });
   for (const [rel, body] of Object.entries(files)) writeFileSync(join(dir, rel), body);
 }

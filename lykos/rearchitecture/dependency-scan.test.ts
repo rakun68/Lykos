@@ -67,7 +67,7 @@ describe("P0.5 dependency scan against the target map", () => {
   it("catches a camelCase name of Pi, a raw control byte and a second home directory", () => {
     const rules = (file: string, source: string) => scanFile(file, source).map((v) => v.rule);
     assert.deepEqual(rules("session/x.ts", "const piThing = 1;"), ["no-engine-outside-compat"]);
-    assert.deepEqual(rules("providers/cursor/x.ts", "type PiBashResult = 1;"), []);
+    assert.deepEqual(rules("providers/cursor/x.ts", "type EngineBashResult = 1;"), []);
     assert.deepEqual(rules("session/x.ts", "const a = 'pipeName pickPiece';"), []);
     assert.deepEqual(rules("session/x.ts", `const a = "\x01";`), ["no-raw-control-bytes"]);
     assert.deepEqual(rules("session/x.ts", 'join(homedir(), ".lykos")'), ["one-home-directory"]);

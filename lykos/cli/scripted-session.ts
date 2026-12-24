@@ -265,7 +265,7 @@ function isolateHome(): string {
  * runs from — where a test lays down an installed extension package
  * (`<lykos-home>/npm/node_modules/<name>`) before the session boots.
  */
-export function scriptedPiHost(): string {
+export function scriptedEngineHost(): string {
   isolateHome();
   return process.env[LYKOS_HOME_DIR_ENV]!;
 }

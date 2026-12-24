@@ -10,10 +10,10 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { setStderrSink } from "../io-mode.js";
-import { call, lastToolResult, mounted, reply, runScriptedSession, say, scriptedPiHost } from "./scripted-session.js";
+import { call, lastToolResult, mounted, reply, runScriptedSession, say, scriptedEngineHost } from "./scripted-session.js";
 
 function installPackage(name: string, files: Record<string, string>): void {
-  const dir = join(scriptedPiHost(), "npm", "node_modules", name);
+  const dir = join(scriptedEngineHost(), "npm", "node_modules", name);
   mkdirSync(dir, { recursive: true });
   for (const [rel, body] of Object.entries(files)) writeFileSync(join(dir, rel), body);
 }

@@ -285,7 +285,7 @@ export function engineExtensionCommandSpecs(): readonly CommandSpec[] {
 }
 
 /** T163: resolve a typed word to an engine-extension command dispatch reaches, or undefined. */
-export function resolvePiCommandName(word: string): string | undefined {
+export function resolveEngineCommandName(word: string): string | undefined {
   const lower = word.replace(/^\//, "").toLowerCase();
   return reachableEngineCommands().find((c) => c.name === lower)?.name;
 }
@@ -451,7 +451,7 @@ export function isOwnedName(word: string): boolean {
   if (BUILTIN_BY_NAME.has(`/${lower}`)) return true;
   if (resolveSkillName(word) !== undefined) return true;
   if (resolveExtensionCommandName(word) !== undefined) return true;
-  return resolvePiCommandName(word) !== undefined;
+  return resolveEngineCommandName(word) !== undefined;
 }
 
 /**

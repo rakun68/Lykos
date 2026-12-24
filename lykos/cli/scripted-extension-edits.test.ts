@@ -11,7 +11,7 @@ import { AutoApproveGate } from "../gate/approval.js";
 import { LykosExtensionHost } from "../extensions/api.js";
 import { isFileChangingCall, TOOL_CALL_TOOL_NAME } from "../tools/tool-call.js";
 import { setStderrSink } from "../io-mode.js";
-import { call, mounted, reply, runScriptedSession, say, scriptedPiHost } from "./scripted-session.js";
+import { call, mounted, reply, runScriptedSession, say, scriptedEngineHost } from "./scripted-session.js";
 
 // Written only against `LykosExtensionApi`, with Node's own fs — what any author has.
 const EXTENSION = `
@@ -40,7 +40,7 @@ export default {
 `;
 
 function install(): void {
-  const dir = join(scriptedPiHost(), "npm", "node_modules", "demo-edit-ext");
+  const dir = join(scriptedEngineHost(), "npm", "node_modules", "demo-edit-ext");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "demo-edit-ext", version: "1.0.0", type: "module" }));
   writeFileSync(join(dir, "index.js"), EXTENSION);

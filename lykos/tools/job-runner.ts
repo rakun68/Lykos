@@ -47,7 +47,8 @@
 // runner and the verification runner: both spawn through a shell and kill the
 // direct child, which on Windows is the command
 // interpreter, leaving the type-checker or the test runner alive. Both now
-// call `killProcessTree` here. One kill, one implementation — a second one
+// call `killProcessTree` here. One kill, one implementation in Lykos (the engine's
+// own shell tool has its own, which changes only with the engine) — a second one
 // would be a second thing to get wrong, and the wrong one would be the one
 // nobody reads.
 

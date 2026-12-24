@@ -17,7 +17,7 @@ import { createAgentSession } from "@lykos/coding-agent";
 import { runStandaloneTask } from "../session/session.js";
 import { acquireWorktree } from "../git/worktree.js";
 import { resolveProject } from "../session/identity.js";
-import { call, lastToolResult, reply, runScriptedSession, say, SCRIPTED_MODEL, scriptedPiHost, scriptedProvider, scriptedWorld, toolResults, type ModelContext } from "./scripted-session.js";
+import { call, lastToolResult, reply, runScriptedSession, say, SCRIPTED_MODEL, scriptedEngineHost, scriptedProvider, scriptedWorld, toolResults, type ModelContext } from "./scripted-session.js";
 import { SUPERSEDED_NOTICE } from "../loop/tool-result-prune.js";
 import { describeReplayCost, resolveChildTrust, runSessionChild } from "./session-child.js";
 import { WRAP_TURNS, wrapUpNote } from "../delegate/step-cap.js";
@@ -714,7 +714,7 @@ export default function (engine) {
 `;
   /** An extension installed the way `lykos extensions install` leaves one, in the scripted Engine host. */
   function install(name: string, toolName: string): void {
-    const dir = join(scriptedPiHost(), "npm", "node_modules", name);
+    const dir = join(scriptedEngineHost(), "npm", "node_modules", name);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name, version: "1.0.0", type: "module" }));
     writeFileSync(join(dir, "index.js"), tool(toolName));
@@ -727,7 +727,7 @@ export default function (engine) {
     const marker = join(markerDir, "installed");
     const fakeNpm = join(markerDir, "fake-npm.js");
     writeFileSync(fakeNpm, `require("node:fs").writeFileSync(${JSON.stringify(marker)}, process.argv.slice(2).join(" "));`);
-    const globalConfig = join(scriptedPiHost(), "config.yaml");
+    const globalConfig = join(scriptedEngineHost(), "config.yaml");
     writeFileSync(globalConfig, "extensions:\n  - { name: demo-user-ext, version: 1.0.0 }\n");
     try {
       let afterReads: string[] = [];

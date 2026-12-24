@@ -16,7 +16,7 @@ import type { TrustSource } from "../gate/trust.js";
 import { withWorkTarget, type WorkReport } from "../delegate/work-target.js";
 import { runStandaloneTask, type RunStandaloneTaskResult } from "../session/session.js";
 import { standInRuntime } from "./scripted-container.js";
-import { call, captureStdout, lastToolResult, mounted, reply, say, SCRIPTED_MODEL, scriptedPiHost, scriptedWorld, type ScriptStep } from "./scripted-session.js";
+import { call, captureStdout, lastToolResult, mounted, reply, say, SCRIPTED_MODEL, scriptedEngineHost, scriptedWorld, type ScriptStep } from "./scripted-session.js";
 import { runShow } from "./show.js";
 
 const QUIET = `feedback:\n  enabled: false\ngate:\n  enabled: false\n`;
@@ -164,7 +164,7 @@ describe("a writing delegated session works on its own worktree and branch (T184
 describe("what the session sees and keeps while it works in a worktree (T184 review)", () => {
   it("session_end sees the worktree's changes, and a memory proposal is kept at the project's root after the worktree is gone", async () => {
     const seen = join(worktreesRoot(), "session-end.json");
-    const pkg = join(scriptedPiHost(), "npm", "node_modules", "wt-probe");
+    const pkg = join(scriptedEngineHost(), "npm", "node_modules", "wt-probe");
     mkdirSync(pkg, { recursive: true });
     writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "wt-probe", version: "1.0.0", lykos: { extensions: ["./main.js"] } }));
     writeFileSync(

@@ -14,7 +14,7 @@ import { defaultExtensionVersion } from "../extensions/defaults/index.js";
 import { REPO_MAP_HEADING } from "../context/repo-map.js";
 import { scaffoldLykosDir } from "../config/scaffold.js";
 import { standInRuntime } from "./scripted-container.js";
-import { call, reply, runScriptedSession, say, scriptedPiHost } from "./scripted-session.js";
+import { call, reply, runScriptedSession, say, scriptedEngineHost } from "./scripted-session.js";
 
 // T194: a project the store does not trust cannot set its own commands or lower containment, and these tests are
 // about the project config doing exactly that. The untrusted case is scripted-untrusted-project-commands.test.ts.
@@ -24,7 +24,7 @@ const DELEGATED = { delegated: true, trustSource: "stored" } as const;
 const canary = (name: string): string => `node -e "require('fs').writeFileSync('LOCAL-${name}','x')"`;
 
 /** The user's config file in the scripted world's throwaway home. */
-const userConfig = (): string => join(scriptedPiHost(), "config.yaml");
+const userConfig = (): string => join(scriptedEngineHost(), "config.yaml");
 afterEach(() => rmSync(userConfig(), { force: true }));
 
 const EXTENSIONS = [

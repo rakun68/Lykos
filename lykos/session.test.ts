@@ -57,7 +57,7 @@ async function bootWith(
   // ADR-0027: boot asks `lykosHomeDir()`, whose only override is LYKOS_HOME_DIR;
   // LYKOS_CODING_AGENT_DIR is set too because Engine's own defaults still read it.
   const prevAgentDir = process.env.LYKOS_CODING_AGENT_DIR;
-  const prevPiHost = process.env.LYKOS_HOME_DIR;
+  const prevEngineHost = process.env.LYKOS_HOME_DIR;
   process.env.LYKOS_CODING_AGENT_DIR = join(cwd, "engine-agent");
   process.env.LYKOS_HOME_DIR = join(cwd, "engine-agent");
   const captured = {
@@ -110,8 +110,8 @@ async function bootWith(
   } finally {
     if (prevAgentDir === undefined) delete process.env.LYKOS_CODING_AGENT_DIR;
     else process.env.LYKOS_CODING_AGENT_DIR = prevAgentDir;
-    if (prevPiHost === undefined) delete process.env.LYKOS_HOME_DIR;
-    else process.env.LYKOS_HOME_DIR = prevPiHost;
+    if (prevEngineHost === undefined) delete process.env.LYKOS_HOME_DIR;
+    else process.env.LYKOS_HOME_DIR = prevEngineHost;
   }
 }
 

@@ -39,14 +39,14 @@ import { PONYTAIL_HEADING } from "./ponytail-head.js";
 import { resolveLoadedSkills, SKILLS_HEADING } from "./skills.js";
 import { SPECIALIST_HEADING } from "./specialist-head.js";
 import { runPrompt } from "../cli/prompt.js";
-import { reply, runScriptedSession, say, scriptedPiHost } from "../cli/scripted-session.js";
+import { reply, runScriptedSession, say, scriptedEngineHost } from "../cli/scripted-session.js";
 import { resetIoMode } from "../io-mode.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_PATH = join(HERE, "lean-head-t227.fixture.json");
 
 // Isolate the user's home (global config, lykos-home) for every seam in this file.
-scriptedPiHost();
+scriptedEngineHost();
 
 const ALPHA_STEP = "Alpha step one";
 const BETA_STEP = "Beta step one";
