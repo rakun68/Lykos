@@ -56,7 +56,7 @@ export interface LiveSnapshot {
   lastCall: LiveLastCall | null;
   /** T238: model turns ended so far, written at each turn end. Absent when nothing counted them. */
   turns?: number;
-  /** R4: spend incurred on a specific UTC date (YYYY-MM-DD), for sessions that span UTC midnight. */
+  /** R4: spend incurred on one local day (YYYY-MM-DD), for sessions that span midnight. */
   todaySpend?: { date: string; costUsd: number };
 }
 
@@ -82,12 +82,18 @@ export function todayRollupPath(ledgerPath: string): string {
   return join(dirname(ledgerPath), "today.json");
 }
 
-/** Half-open UTC calendar day bounds `[startUtc, endUtc)` for ISO-8601 range queries on indexed timestamp columns. */
-export function utcDayBounds(now: Date = new Date()): { date: string; startUtc: string; endUtc: string } {
-  const startMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  const startUtc = new Date(startMs).toISOString();
-  const endUtc = new Date(startMs + 24 * 60 * 60 * 1000).toISOString();
-  return { date: startUtc.slice(0, 10), startUtc, endUtc };
+/** The calendar day (YYYY-MM-DD) a moment falls on where the person is: what "today" means everywhere spend is shown. */
+export function localDay(at: Date | string | number = new Date()): string {
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${String(d.getFullYear()).padStart(4, "0")}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** That day's bounds `[startUtc, endUtc)` as UTC timestamps, for range queries on indexed timestamp columns. A day the
+ *  clocks change is 23 or 25 hours long. */
+export function localDayBounds(now: Date = new Date()): { date: string; startUtc: string; endUtc: string } {
+  const midnight = (plus: number): string => new Date(now.getFullYear(), now.getMonth(), now.getDate() + plus).toISOString();
+  return { date: localDay(now), startUtc: midnight(0), endUtc: midnight(1) };
 }
 
 /** Directory sibling to `sessions/` holding one empty marker file per open (`endedUtc === null`) session (R3). */
@@ -215,7 +221,7 @@ export function recordLiveUsage(
 }
 
 /**
- * R4: returns the priced spend an open (`endedUtc === null`) snapshot attributes to `todayDate` (YYYY-MM-DD, UTC).
+ * R4: returns the priced spend an open (`endedUtc === null`) snapshot attributes to `todayDate` (YYYY-MM-DD, local).
  * Uses `snap.todaySpend` when present for `todayDate`; falls back to `snap.totals.costUsd` only when the session
  * started on `todayDate` (never guessing today's share for an earlier-day snapshot that lacks `todaySpend`).
  */
@@ -226,7 +232,7 @@ export function liveSnapshotTodaySpend(snap: LiveSnapshot | null, todayDate: str
       ? snap.todaySpend.costUsd
       : 0;
   }
-  if (snap.startedUtc.slice(0, 10) === todayDate) {
+  if (localDay(snap.startedUtc) === todayDate) {
     return typeof snap.totals.costUsd === "number" && Number.isFinite(snap.totals.costUsd) && snap.totals.costUsd > 0
       ? snap.totals.costUsd
       : 0;
@@ -235,7 +241,7 @@ export function liveSnapshotTodaySpend(snap: LiveSnapshot | null, todayDate: str
 }
 
 /**
- * LIVE-4 / R3: sums spend from open (`endedUtc === null`) sessions started today (UTC) via the `running/` index
+ * LIVE-4 / R3: sums spend from open (`endedUtc === null`) sessions started today via the `running/` index
  * and `sessions/<id>/live.json`, excluding `excludeSessionId` (typically the caller's own session, whose spend
  * is added in-process). Stale index entries whose snapshot is missing or ended are dropped safely.
  */
@@ -252,13 +258,13 @@ export function readRunningSessionsSpendToday(
   } catch {
     return { spentUsd: 0, sessions: 0 };
   }
-  const todayDate = (opts?.now ?? new Date()).toISOString().slice(0, 10);
+  const todayDate = localDay(opts?.now);
   let spentUsd = 0;
   let sessions = 0;
   for (const id of entries) {
     if (opts?.excludeSessionId !== undefined && id === opts.excludeSessionId) continue;
     const snap = readLiveSnapshot(ledgerPath, id);
-    const startedToday = snap !== null && snap.startedUtc.slice(0, 10) === todayDate;
+    const startedToday = snap !== null && localDay(snap.startedUtc) === todayDate;
     const todayCost = liveSnapshotTodaySpend(snap, todayDate);
     if (snap === null || snap.endedUtc !== null || (!startedToday && todayCost <= 0)) {
       // An ended session, or one that adds nothing to today, such as a session that crashed on an earlier day and
@@ -285,7 +291,7 @@ export function readTodayWithRunning(
   opts?: { excludeSessionId?: string; now?: Date },
 ): TodayRollup | null {
   const now = opts?.now ?? new Date();
-  const todayDate = now.toISOString().slice(0, 10);
+  const todayDate = localDay(now);
   const base = readTodayRollup(ledgerPath);
   const baseForToday = base !== null && base.date === todayDate ? base : null;
   const running = readRunningSessionsSpendToday(ledgerPath, {
@@ -301,6 +307,16 @@ export function readTodayWithRunning(
     successes: baseForToday?.successes ?? 0,
     updatedUtc: now.toISOString(),
   };
+}
+
+/**
+ * Today with an open session's own spend added, from the rollup without it (`readTodayWithRunning` with that session
+ * excluded). Null when there is nothing to show.
+ */
+export function todayWithOwn(rollup: Pick<TodayRollup, "date" | "spentUsd" | "sessions" | "successes"> | null, todayDate: string, startedUtc: string, ownUsd: number): { date: string; spentUsd: number; sessions: number; successes: number } | null {
+  if (rollup === null) return ownUsd > 0 ? { date: todayDate, spentUsd: ownUsd, sessions: 1, successes: 0 } : null;
+  const counts = localDay(startedUtc) === todayDate || ownUsd > 0;
+  return { date: rollup.date, spentUsd: rollup.spentUsd + ownUsd, sessions: Math.max(rollup.sessions, counts ? 1 : 0), successes: rollup.successes };
 }
 
 /** Removes the per-session cache file. Safe to call on an already-removed one. */

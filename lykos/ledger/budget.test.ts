@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { guardToolCall, isGatedTool, recordBudgetTrip, sessionExceedsRunCap } from "./budget.js";
 import { Ledger } from "./ledger.js";
-import { writeLiveSnapshot, writeTodayRollup } from "./live.js";
+import { localDay, writeLiveSnapshot, writeTodayRollup } from "./live.js";
 import type { BudgetConfig } from "../config/types.js";
 
 function tempLedgerPath(): string {
@@ -37,7 +37,7 @@ describe("guardToolCall", () => {
     const path = tempLedgerPath();
     writeTodayRollup(path, {
       schemaVersion: 1,
-      date: new Date().toISOString().slice(0, 10),
+      date: localDay(),
       spentUsd: 999,
       sessions: 5,
       successes: 5,
@@ -58,7 +58,7 @@ describe("guardToolCall", () => {
     const path = tempLedgerPath();
     writeTodayRollup(path, {
       schemaVersion: 1,
-      date: new Date().toISOString().slice(0, 10),
+      date: localDay(),
       spentUsd: 2.0,
       sessions: 3,
       successes: 2,
@@ -80,7 +80,7 @@ describe("guardToolCall", () => {
     const path = tempLedgerPath();
     writeTodayRollup(path, {
       schemaVersion: 1,
-      date: new Date().toISOString().slice(0, 10),
+      date: localDay(),
       spentUsd: 0.1,
       sessions: 1,
       successes: 1,

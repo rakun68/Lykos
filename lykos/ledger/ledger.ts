@@ -21,7 +21,7 @@ import type { RiskTier } from "../tools.js";
 import {
   LiveWriteThrottle,
   readLiveSnapshot,
-  utcDayBounds,
+  localDayBounds,
   writeLiveSnapshot,
   writeTodayRollup,
   type LiveSnapshot,
@@ -3092,7 +3092,7 @@ export class Ledger {
 
       const nowDate = new Date();
       const now = nowDate.toISOString();
-      const { date: todayDate, startUtc: todayStartUtc, endUtc: tomorrowStartUtc } = utcDayBounds(nowDate);
+      const { date: todayDate, startUtc: todayStartUtc, endUtc: tomorrowStartUtc } = localDayBounds(nowDate);
       let todaySpend: { date: string; costUsd: number } | undefined;
       if (session.ended_utc === null) {
         if (session.started_utc < todayStartUtc) {
@@ -3166,7 +3166,7 @@ export class Ledger {
            FROM sessions WHERE started_utc >= ? AND started_utc < ?`,
         )
         .get(todayStartUtc, tomorrowStartUtc) as { sessions: number; successes: number | null; spent_usd: number };
-      // R4(b): finalized sessions that started before today still contribute calls made today (UTC).
+      // R4(b): finalized sessions that started before today still contribute calls made today.
       const carriedOver = this.db
         .prepare(
           `SELECT

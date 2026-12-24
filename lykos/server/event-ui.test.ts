@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { localDay } from "../ledger/live.js";
 import { createExtensionRuntime, ExtensionRunner, SessionManager } from "@lykos/coding-agent";
 import type { InteractiveSession } from "../session/interactive.js";
 import type { AgentUi, AgentUiOptions, StreamEvent } from "../surface/s0.js";
@@ -457,7 +458,7 @@ describe("the status line during a run", () => {
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const ledgerPath = join(dir, "ledger.db");
     const { writeTodayRollup } = await import("../ledger/live.js");
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localDay();
     writeTodayRollup(ledgerPath, { schemaVersion: 1, date: today, spentUsd: 1.25, sessions: 1, successes: 1, updatedUtc: new Date().toISOString() });
 
     const session = { getContextUsage: () => ({ tokens: 1000, contextWindow: 100_000, percent: 1 }), systemPrompt: "", sessionId: "s1" } as unknown as InteractiveSession;
@@ -520,7 +521,7 @@ describe("the status line during a run", () => {
     const ledgerPath = join(dir, "ledger.db");
     const { writeLiveSnapshot, writeTodayRollup } = await import("../ledger/live.js");
     const nowIso = new Date().toISOString();
-    const today = nowIso.slice(0, 10);
+    const today = localDay(nowIso);
 
     // Finished sessions already in today.json: $1.00
     writeTodayRollup(ledgerPath, { schemaVersion: 1, date: today, spentUsd: 1.0, sessions: 1, successes: 1, updatedUtc: nowIso });
@@ -577,7 +578,7 @@ describe("the status line during a run", () => {
     const ledgerPath = join(dir, "ledger.db");
     const { readLiveSnapshot, readTodayWithRunning, writeLiveSnapshot, writeTodayRollup } = await import("../ledger/live.js");
     const nowIso = new Date().toISOString();
-    const today = nowIso.slice(0, 10);
+    const today = localDay(nowIso);
 
     // Finished sessions in today.json: $1.00 (does NOT include crashed-s, which never ended)
     writeTodayRollup(ledgerPath, { schemaVersion: 1, date: today, spentUsd: 1.0, sessions: 1, successes: 1, updatedUtc: nowIso });
@@ -640,7 +641,7 @@ describe("the status line during a run", () => {
     const { readTodayWithRunning, writeLiveSnapshot, writeTodayRollup } = await import("../ledger/live.js");
     const now = new Date();
     const nowIso = now.toISOString();
-    const today = nowIso.slice(0, 10);
+    const today = localDay(nowIso);
     const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
     const yesterdayIso = yesterday.toISOString();
 
@@ -690,7 +691,7 @@ describe("the status line during a run", () => {
     const ledgerPath = join(dir, "ledger.db");
     const { writeLiveSnapshot, writeTodayRollup } = await import("../ledger/live.js");
     const nowIso = new Date().toISOString();
-    const today = nowIso.slice(0, 10);
+    const today = localDay(nowIso);
 
     // Cleanly ended session's $0.50 is already in today.json, and its live.json has endedUtc set
     writeTodayRollup(ledgerPath, { schemaVersion: 1, date: today, spentUsd: 0.5, sessions: 1, successes: 1, updatedUtc: nowIso });

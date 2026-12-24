@@ -1,7 +1,7 @@
 // What a live session has spent. Its calls reach the ledger when it ends, so the footer, the budget caps and a spawn
 // all read them from here until then.
 
-import type { LiveTotals } from "../ledger/live.js";
+import { localDay, type LiveTotals } from "../ledger/live.js";
 import type { StandaloneSessionState } from "./session.js";
 
 /** LIVE-4: this session's own direct priced spend so far (excludes subagents, which have their own live.json/ledger rows). */
@@ -13,21 +13,9 @@ export function ownRunCostUsd(state: StandaloneSessionState): number {
   return sum;
 }
 
-function callUtcDate(ts: string | number): string | null {
-  if (typeof ts === "number") {
-    return Number.isFinite(ts) ? new Date(ts).toISOString().slice(0, 10) : null;
-  }
-  if (ts.length >= 10 && /^\d{4}-\d{2}-\d{2}/.test(ts)) {
-    const parsed = Date.parse(ts);
-    return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : ts.slice(0, 10);
-  }
-  const parsed = Date.parse(ts);
-  return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : null;
-}
-
 /**
- * R4(b): this process's direct priced spend incurred on `todayDate` (YYYY-MM-DD, UTC).
- * Calls with a timestamp are filtered by their own UTC date so an overnight session counts only today's calls;
+ * R4(b): this process's direct priced spend incurred on `todayDate` (YYYY-MM-DD, local).
+ * Calls with a timestamp are filtered by their own day so an overnight session counts only today's calls;
  * calls without a timestamp fall back to whether the session started on `todayDate`.
  */
 export function ownRunCostUsdForDate(
@@ -35,12 +23,12 @@ export function ownRunCostUsdForDate(
   todayDate: string,
   startedUtc: string,
 ): number {
-  const startedToday = startedUtc.slice(0, 10) === todayDate;
+  const startedToday = localDay(startedUtc) === todayDate;
   let sum = 0;
   for (const c of state.usage.calls) {
     if (typeof c.costUsd !== "number" || !Number.isFinite(c.costUsd)) continue;
     if (c.ts !== undefined) {
-      if (callUtcDate(c.ts) === todayDate) sum += c.costUsd;
+      if (localDay(c.ts) === todayDate) sum += c.costUsd;
     } else if (startedToday) {
       sum += c.costUsd;
     }
@@ -62,13 +50,13 @@ export interface LiveSpend {
   ownUsd: number;
   /** The whole run: its calls before a resume, its own, and its subagents'. What the footer counts for the run. */
   runUsd: number;
-  /** Its own calls of today (UTC), those of a crashed run included. Subagents record theirs themselves. */
+  /** Its own calls of today, those of a crashed run included. Subagents record theirs themselves. */
   todayUsd: number;
 }
 
 export function liveSpend(state: StandaloneSessionState, now: Date = new Date()): LiveSpend {
   const ownUsd = ownRunCostUsd(state);
-  const today = now.toISOString().slice(0, 10);
+  const today = localDay(now);
   return {
     ownUsd,
     runUsd: (state.priorUsage?.costUsd ?? 0) + ownUsd + (state.usage.subagentCostUsd ?? 0),

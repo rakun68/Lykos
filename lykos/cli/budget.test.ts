@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { isBudgetKey, parseBudgetValue, runBudgetSet, runBudgetShow, setBudgetValueInConfig } from "./budget.js";
-import { writeTodayRollup } from "../ledger/live.js";
+import { localDay, writeTodayRollup } from "../ledger/live.js";
 
 const CONFIG_YAML = `version: 1
 
@@ -124,7 +124,7 @@ describe("runBudgetShow", () => {
     const ledgerPath = join(dir, ".lykos", "ledger.db");
     writeTodayRollup(ledgerPath, {
       schemaVersion: 1,
-      date: new Date().toISOString().slice(0, 10),
+      date: localDay(),
       spentUsd: 0.5,
       sessions: 2,
       successes: 1,
@@ -140,7 +140,7 @@ describe("runBudgetShow", () => {
     const ledgerPath = join(dir, ".lykos", "ledger.db");
     writeTodayRollup(ledgerPath, {
       schemaVersion: 1,
-      date: new Date().toISOString().slice(0, 10),
+      date: localDay(),
       spentUsd: 5,
       sessions: 4,
       successes: 4,

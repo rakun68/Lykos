@@ -17,7 +17,7 @@ import type { StandaloneSessionState } from "../session/session.js";
 import { ownRunCostUsdForDate, priorUnrecordedTodayCostUsd } from "../session/spend.js";
 import { collect } from "./collect.js";
 import { derive } from "./derive.js";
-import { liveSnapshotTodaySpend, readLiveSnapshot, readTodayWithRunning } from "../ledger/live.js";
+import { liveSnapshotTodaySpend, localDay, readLiveSnapshot, readTodayWithRunning, todayWithOwn } from "../ledger/live.js";
 import { stdoutWrite } from "../io-mode.js";
 import {
   extractDiff,
@@ -37,7 +37,7 @@ import type { RunLastCall, RunSnapshot, Snapshot, TodaySnapshot, ViewModel } fro
 import type { CacheObservation } from "./cache-gauge.js";
 import type { SemanticToken } from "./theme/types.js";
 import type { ContextBreakdown } from "../session/context-breakdown.js";
-import { closestCommands, isCommandWord, isOwnedName, resolveExtensionCommandName, resolvePiCommandName, resolveSkillName } from "./commands.js";
+import { closestCommands, isCommandWord, isOwnedName, resolveExtensionCommandName, resolveEngineCommandName, resolveSkillName } from "./commands.js";
 
 /** One coloured run of a system line: `writeSystem`'s `parts`. */
 export interface SystemPart {
@@ -215,7 +215,7 @@ export function parseInteractiveInput(line: string, opts?: { continuation?: bool
   }
   // T163: an Engine extension's command is Engine's to run — sent as text, as before
   // it was completable, so Engine's prompt path dispatches it.
-  if (resolvePiCommandName(name) !== undefined) return { kind: "prompt", text: trimmed };
+  if (resolveEngineCommandName(name) !== undefined) return { kind: "prompt", text: trimmed };
   if (!isOwnedName(name)) {
     if (isCommandWord(name)) {
       return { kind: "unknown-command", command: `/${name}`, suggestions: closestCommands(name) };
@@ -396,24 +396,12 @@ export function deriveHud(opts: {
   let todayOverride = opts.todayOverride;
   if (todayOverride === undefined) {
     const now = new Date();
-    const todayDate = now.toISOString().slice(0, 10);
+    const todayDate = localDay(now);
     const rollup = readTodayWithRunning(opts.ledgerPath, { excludeSessionId: opts.sessionId, now });
     const priorLiveToday = liveSnapshotTodaySpend(readLiveSnapshot(opts.ledgerPath, opts.sessionId), todayDate);
     const priorToday = Math.max(priorUnrecordedTodayCostUsd(opts.state, todayDate), priorLiveToday);
     const ownSpend = priorToday + ownRunCostUsdForDate(opts.state, todayDate, opts.startedUtc);
-    const countsSessionToday = opts.startedUtc.slice(0, 10) === todayDate || ownSpend > 0;
-    if (rollup !== null) {
-      todayOverride = {
-        date: rollup.date,
-        spentUsd: rollup.spentUsd + ownSpend,
-        sessions: Math.max(rollup.sessions, countsSessionToday ? 1 : 0),
-        successes: rollup.successes,
-      };
-    } else if (ownSpend > 0) {
-      todayOverride = { date: todayDate, spentUsd: ownSpend, sessions: 1, successes: 0 };
-    } else {
-      todayOverride = null;
-    }
+    todayOverride = todayWithOwn(rollup, todayDate, opts.startedUtc, ownSpend);
   }
   const base = collect({
     ledgerPath: opts.ledgerPath,

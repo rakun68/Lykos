@@ -85,7 +85,7 @@ import { isStoreTrusted, isWorkspaceTrusted } from "../gate/trust.js";
 import { collectPathRules } from "../gate/path-rules.js";
 import { SHIPPED_DEFAULTS } from "../config/defaults.js";
 import type { ResolvedConfig } from "../config/types.js";
-import { recordLiveUsage } from "../ledger/live.js";
+import { localDay, recordLiveUsage } from "../ledger/live.js";
 import { liveSpend, liveTotals, type LiveSpend } from "./spend.js";
 import {
   builtinProviderDecls,
@@ -1849,7 +1849,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
     providers: config.providers,
     onCall: (call) => {
       // Other sessions' caps and footers count this one while it runs.
-      recordLiveUsage(ledgerPath, session.sessionId, liveTotals(state), { todaySpend: { date: new Date().toISOString().slice(0, 10), costUsd: liveSpend(state).todayUsd } });
+      recordLiveUsage(ledgerPath, session.sessionId, liveTotals(state), { todaySpend: { date: localDay(), costUsd: liveSpend(state).todayUsd } });
       input.onChildCall?.({ costUsd: call.costUsd ?? null });
     },
     ...(input.onChildToolStart !== undefined ? { onToolStart: input.onChildToolStart } : {}),

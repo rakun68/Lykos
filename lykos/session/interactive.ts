@@ -84,7 +84,7 @@ export const PLAN_CONTINUE_MANUAL = "yes — continue in Manual, approving each 
 export const PLAN_STAY = "no — keep planning";
 
 import { defaultLedgerPath, openLedger, type Ledger } from "../ledger/use.js";
-import { utcDayBounds } from "../ledger/live.js";
+import { localDayBounds } from "../ledger/live.js";
 import { spendOf, usdSpend } from "../ledger/usd.js";
 import { liveSpend } from "./spend.js";
 
@@ -2475,9 +2475,9 @@ export function loadPriorSessionUsage(ledger: Ledger, sessionId: string, now = n
       }
     | undefined;
   if (!row || row.calls <= 0) return undefined;
-  // R4: compute how much of this session's prior spend for today (UTC) is NOT yet included in `today.json`
+  // R4: compute how much of this session's prior spend for today is NOT yet included in `today.json`
   // (e.g., a crashed session whose journal was swept into `calls` while `sessions.total_cost_usd` is still NULL).
-  const { date: todayDate, startUtc: todayStartUtc, endUtc: tomorrowStartUtc } = utcDayBounds(now);
+  const { date: todayDate, startUtc: todayStartUtc, endUtc: tomorrowStartUtc } = localDayBounds(now);
   const sessionRow = ledger.db
     .prepare(`SELECT started_utc, total_cost_usd FROM sessions WHERE id = ?`)
     .get(sessionId) as { started_utc: string; total_cost_usd: number | null } | undefined;

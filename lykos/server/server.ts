@@ -573,7 +573,7 @@ export class EngineServer {
           if (s.summary.ledgerSessionId !== id) continue;
           await this.closeChild(s);
         }
-        archiveHistorySession(ledgerPath, id);
+        await archiveHistorySession(ledgerPath, id);
         return { ok: true };
       }
       case "session.export": {

@@ -16,7 +16,7 @@ import type { EventData, SessionStatus, UsageData } from "./protocol.js";
 import { headTokens } from "../session/context-breakdown.js";
 import { resolveCompactionEnd } from "../session/live-capture.js";
 import { ReplyClock, replyModel } from "../session/reply-clock.js";
-import { liveSnapshotTodaySpend, readLiveSnapshot, readTodayWithRunning, recordLiveUsage } from "../ledger/live.js";
+import { liveSnapshotTodaySpend, localDay, readLiveSnapshot, readTodayWithRunning, recordLiveUsage, todayWithOwn } from "../ledger/live.js";
 import type { TodaySnapshot } from "../surface/types.js";
 import { headOf, tailOf } from "../text-cut.js";
 
@@ -144,7 +144,7 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
   const usage = (state: Parameters<AgentUi["writeHud"]>[0], sessionId: string): ReturnType<AgentUi["writeHud"]> => {
     const callsNow = callCountOf(state);
     const now = new Date();
-    const todayDate = now.toISOString().slice(0, 10);
+    const todayDate = localDay(now);
     if (priorLiveBaseline === undefined) {
       const existing = readLiveSnapshot(opts.ledgerPath, sessionId);
       const todayCostUsd = liveSnapshotTodaySpend(existing, todayDate);
@@ -180,28 +180,10 @@ export function createEventUi(opts: AgentUiOptions, session: InteractiveSession,
           { todaySpend: { date: todayDate, costUsd: ownSpend } },
         );
       }
-      const rollup = readTodayWithRunning(opts.ledgerPath, { excludeSessionId: sessionId, now });
-      cachedToday = rollup
-        ? {
-            date: rollup.date,
-            spentUsd: rollup.spentUsd,
-            sessions: rollup.sessions,
-            successes: rollup.successes,
-          }
-        : null;
+      cachedToday = readTodayWithRunning(opts.ledgerPath, { excludeSessionId: sessionId, now });
       lastTodayRefreshCalls = callsNow;
     }
-    const countsSessionToday = opts.startedUtc.slice(0, 10) === todayDate || ownSpend > 0;
-    const todayWithCurrent: TodaySnapshot | null =
-      cachedToday !== null
-        ? {
-            ...cachedToday,
-            spentUsd: cachedToday.spentUsd + ownSpend,
-            sessions: Math.max(cachedToday.sessions, countsSessionToday ? 1 : 0),
-          }
-        : ownSpend > 0
-          ? { date: todayDate, spentUsd: ownSpend, sessions: 1, successes: 0 }
-          : null;
+    const todayWithCurrent = todayWithOwn(cachedToday, todayDate, opts.startedUtc, ownSpend);
     const contextUsage = session.getContextUsage?.();
     const model = opts.header.model;
     const vm = deriveHud({

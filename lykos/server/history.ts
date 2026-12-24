@@ -9,7 +9,6 @@ import { defaultLedgerPath } from "../ledger/ledger.js";
 import { withLedgerReadOnlySync, withLedgerSync } from "../ledger/use.js";
 import { hostGit } from "../git/host-git.js";
 import { defaultWorktreesRoot } from "../git/worktree.js";
-import { sweepCallJournals } from "../session/call-journal.js";
 import { sessionMarkdown } from "../session/export-markdown.js";
 import { allProjectSources, gatherSessions, gatherSessionsYielding, type SessionSource } from "../session/sources.js";
 import type { SessionListRow } from "../session/listing.js";
@@ -147,7 +146,9 @@ export function resolveResumeId(ledgerPath: string, idOrPrefix: string): string 
 }
 
 /** OpenCode `session.delete`, as an archive: the row and transcript stay; the TUI's list leaves it out. */
-export function archiveHistorySession(ledgerPath: string, id: string): void {
+export async function archiveHistorySession(ledgerPath: string, id: string): Promise<void> {
+  // Loaded here: it brings the engine's tools with it, which the server's start does without.
+  const { sweepCallJournals } = await import("../session/call-journal.js");
   const archived = withProjectLedger(ledgerPath, (l) => {
     // Archiving ends the row, and the calls of a crashed session are written only to a row that has not ended.
     sweepCallJournals(l, { only: id });
