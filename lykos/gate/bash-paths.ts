@@ -732,10 +732,12 @@ const WRITES: Cmdlet = { first: "write", values: ["encoding", "width", "value", 
 const CMDLETS: ReadonlyMap<string, Cmdlet> = new Map<string, Cmdlet>([
   ...["get-content", "gc", "type", "import-csv", "ipcsv", "import-clixml", "get-item", "gi", "format-hex", "fhx"].map((n) => [n, READS] as const),
   ...["select-string", "sls"].map((n) => [n, { first: "text", second: "read", values: ["pattern", "encoding", "include", "exclude", "context"] } as const] as const),
-  ...["set-content", "sc", "add-content", "ac", "out-file", "clear-content", "clc", "new-item", "ni", "remove-item", "ri", "del", "erase", "rd", "rmdir", "rename-item", "ren", "rni"].map(
+  ...["set-content", "sc", "add-content", "ac", "out-file", "clear-content", "clc", "new-item", "ni", "remove-item", "ri", "del", "erase", "rd", "rmdir"].map(
     (n) => [n, WRITES] as const,
   ),
   ...["copy-item", "copy", "cpi"].map((n) => [n, { first: "read", second: "write", values: ["filter", "include", "exclude"] } as const] as const),
+  // The new name, given by place or by `-NewName`, is a file written.
+  ...["rename-item", "ren", "rni"].map((n) => [n, { first: "write", second: "write", values: [] } as const] as const),
   ...["move-item", "move", "mi"].map((n) => [n, { first: "write", second: "write", values: ["filter", "include", "exclude"] } as const] as const),
 ]);
 
@@ -773,10 +775,10 @@ function cmdletPaths(cmdlet: Cmdlet, args: readonly string[]): ScannedAccess[] {
     if (is(name, "path", "literalpath", "filepath", "pspath")) {
       take(cmdlet.first === "text" ? "second" : "first");
       add(value(), pathAccess);
-    } else if (cmdlet.second === "write" && is(name, "destination")) {
+    } else if (cmdlet.second === "write" && is(name, "destination", "newname")) {
       take("second");
       add(value(), "write");
-    } else if (cmdlet === WRITES && is(name, "name", "newname")) add(value(), "write");
+    } else if (cmdlet === WRITES && is(name, "name")) add(value(), "write");
     else if (is(name, ...cmdlet.values)) {
       if (name === "pattern") take("first");
       value();

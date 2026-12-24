@@ -43,6 +43,8 @@ describe("command forms the gate must see through", () => {
     "gc *",
     "New-Item .git/hooks/x",
     "ni -Path .git/hooks -Name x",
+    "ren x .env",
+    "Rename-Item x -NewName .env",
   ]) {
     it(`the path rules stop: ${command}`, () => assert.notEqual(paths(command), "allow"));
   }
