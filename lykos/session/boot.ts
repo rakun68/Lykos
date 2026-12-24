@@ -1179,12 +1179,8 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
         }
       : {}),
     hooks: { registry: hookRegistry, cwd },
-    onHardStop: (note) => {
-      stderrWrite(`
-${note}
-`);
-      abortHolder.abort?.();
-    },
+    // Why is `harnessObservation.unanswered`, which every kind of run reports as its error.
+    onHardStop: () => abortHolder.abort?.(),
   });
   // P10.5 (ticket 17, D2): the session family's peer bus is created HERE,
   // beside the `SpawnContext`, because this is the one place a family comes

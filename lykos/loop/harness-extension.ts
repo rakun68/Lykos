@@ -98,7 +98,7 @@ export interface HarnessObservation {
   hookDenials: number;
   /** T105: notes hooks appended to what the model reads. */
   hookNotes: number;
-  /** Why the last turn ended with no answer, once asking the model to go on did not help. Cleared by the next prompt. */
+  /** Why the last turn ended with no answer: asking the model to go on did not help, or the stagnation brake stopped it. Cleared by the next prompt. */
   unanswered?: string | undefined;
 }
 
@@ -564,6 +564,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
             if (note === undefined) note = verdict.note;
             if (verdict.action === "stop") {
               obs.stagnationStopped = true;
+              obs.unanswered = verdict.note.replace(/^\[lykos-stagnation\] /, "");
               opts.onHardStop?.(verdict.note);
             }
           }

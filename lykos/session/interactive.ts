@@ -470,7 +470,7 @@ export interface RunInteractiveLoopOpts {
    * `/context` reporting only what the live session knows.
    */
   contextInfo?: () => SessionContextFacts;
-  /** Why the turn that just ended has no answer, when asking the model to go on did not help. */
+  /** Why the turn that just ended has no answer (`HarnessObservation.unanswered`). */
   unanswered?: () => string | undefined;
   /**
    * T191: the compactions `lykos-self-compact` has recorded so far, oldest first. `/compact <method>` reads

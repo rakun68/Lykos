@@ -49,6 +49,15 @@ describe("a reply that ends with nothing to show", () => {
     assert.match(JSON.stringify(run.result), /output limit .*4 times in a row/);
   });
 
+  it("stopped by the stagnation brake: the run ends as an error that says what it repeated, not as done", async () => {
+    const run = await runScriptedSession({
+      files: { "a.txt": "a\n" },
+      script: Array.from({ length: 12 }, () => reply(call("read", { path: "a.txt" }))),
+    });
+    assert.equal(run.result.status, "error", JSON.stringify(run.result));
+    assert.match(JSON.stringify(run.result), /returned the same result 6 times in a row/);
+  });
+
   it("an empty reply is asked once to go on, and a second one is an error", async () => {
     const fine = await runScriptedSession({ script: [reply(think("hm")), reply(say("here it is"))] });
     assert.equal(fine.result.status, "ok", JSON.stringify(fine.result));
