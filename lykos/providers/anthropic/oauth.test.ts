@@ -136,10 +136,15 @@ describe("Anthropic login (ticket 15, D3)", () => {
     const server = await tokenServer({ identity: false });
     try {
       let state = "";
+      let asked = 0;
       const s = scriptedInteraction((p) => {
         if (p.type !== "manual_code") return undefined;
         return waitFor(() => (s.events.some((e) => e.type === "auth_url") ? announcedAuthUrl(s.events) : undefined)).then((u) => {
           state = u.searchParams.get("state")!;
+          // An address with no state, or another login's, is not this login's: it is asked for again.
+          asked += 1;
+          if (asked === 1) return "http://localhost:54545/callback?code=forged";
+          if (asked === 2) return "http://localhost:54545/callback?code=forged&state=other";
           return `http://localhost:54545/callback?code=pasted-code&state=${state}`;
         });
       });

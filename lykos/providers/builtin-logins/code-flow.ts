@@ -199,7 +199,8 @@ export interface CodeFlowOptions {
   loginCommand: string;
 }
 
-async function listen(server: Server, host: string, port: number): Promise<void> {
+/** Binds a login's callback server, or says why it could not. */
+export async function listen(server: Server, host: string, port: number): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const onError = (err: Error): void => {
       server.removeListener("listening", onListening);
@@ -306,7 +307,8 @@ export async function runCodeFlow(opts: CodeFlowOptions): Promise<{ code: string
         });
         const parsed = parseCallbackInput(input);
         if (!parsed.code) continue;
-        if (opts.state !== undefined && parsed.state && parsed.state !== opts.state) continue;
+        // A pasted address always carries the state; only a bare code, which the page shows on its own, has none.
+        if (opts.state !== undefined && parsed.state !== opts.state && (parsed.state !== undefined || input.includes("code="))) continue;
         return opts.state && parsed.state ? `${parsed.code}#${parsed.state}` : parsed.code;
       }
     })();

@@ -8,7 +8,7 @@
 import { randomBytes } from "node:crypto";
 import { createServer, type RequestListener, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { LOOPBACK_BIND_HOST } from "../builtin-logins/code-flow.js";
+import { LOOPBACK_BIND_HOST, listen } from "../builtin-logins/code-flow.js";
 import { generatePkce, redactTokens } from "../oauth-common.js";
 export { redactTokens, generatePkce } from "../oauth-common.js";
 
@@ -121,22 +121,6 @@ interface CallbackServer {
   redirectUri: string;
   code: Promise<string>;
   close(): Promise<void>;
-}
-
-async function listen(server: Server, host: string, port: number): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const onError = (err: Error): void => {
-      server.removeListener("listening", onListening);
-      reject(err);
-    };
-    const onListening = (): void => {
-      server.removeListener("error", onError);
-      resolve();
-    };
-    server.once("error", onError);
-    server.once("listening", onListening);
-    server.listen(port, host);
-  });
 }
 
 async function closeListener(server: Server): Promise<void> {
