@@ -72,7 +72,7 @@ import { Type } from "typebox";
 import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import { ApprovalDeniedError, authorizeNetworkRead, type ApprovalGate, type DenialLog } from "../gate/approval.js";
 import { defaultCredentialDbPath, openCredentialDb } from "../credentials/db.js";
-import { resolveKeySource } from "../credentials/resolve-key.js";
+import { forgetCommandKey, resolveKeySource } from "../credentials/resolve-key.js";
 import type { StoredApiKey } from "../credentials/pool.js";
 
 export const WEB_SEARCH_TOOL_NAME = "web_search";
@@ -763,6 +763,8 @@ export function readPerplexityKeyFromPool(env: NodeJS.ProcessEnv = process.env, 
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
     const stored = parsed as Partial<StoredApiKey>;
     if (typeof stored.key !== "string") return undefined;
+    // Search does not renew a key after a 401, so each session runs the command again instead of taking an old key.
+    forgetCommandKey(stored.key);
     return resolveKeySource(stored.key, env, stored.env);
   } finally {
     db.close();

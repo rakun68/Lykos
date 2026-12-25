@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { isBudgetKey, parseBudgetValue, runBudgetSet, runBudgetShow, setBudgetValueInConfig } from "./budget.js";
+import { parseYaml } from "../config/yaml-file.js";
 import { localDay, writeTodayRollup } from "../ledger/live.js";
 
 const CONFIG_YAML = `version: 1
@@ -78,7 +79,7 @@ describe("parseBudgetValue", () => {
 
 describe("setBudgetValueInConfig", () => {
   it("changes only the target line — every other line byte-identical, including alignment and comments", () => {
-    const updated = setBudgetValueInConfig(CONFIG_YAML, "per_day_usd", "1.5");
+    const updated = setBudgetValueInConfig(CONFIG_YAML, "per_day_usd", 1.5);
     const before = CONFIG_YAML.split("\n");
     const after = updated.split("\n");
     assert.equal(after.length, before.length);
@@ -99,13 +100,48 @@ describe("setBudgetValueInConfig", () => {
 
   it("inserts the key if the budget: block exists but doesn't have it yet", () => {
     const noKey = "budget:\n  per_run_usd: 0.5\n\ntelemetry:\n  hud: true\n";
-    const updated = setBudgetValueInConfig(noKey, "per_day_usd", "2");
+    const updated = setBudgetValueInConfig(noKey, "per_day_usd", 2);
     assert.match(updated, /budget:\n {2}per_day_usd: 2\n {2}per_run_usd: 0\.5/);
   });
 
   it("appends a budget: block if none exists at all", () => {
-    const updated = setBudgetValueInConfig("version: 1\n", "per_day_usd", "2");
+    const updated = setBudgetValueInConfig("version: 1\n", "per_day_usd", 2);
     assert.match(updated, /budget:\n {2}per_day_usd: 2/);
+  });
+});
+
+describe("setBudgetValueInConfig: every way to write the block", () => {
+  const forms: Array<[string, string]> = [
+    ["a flow map", "version: 1\nbudget: { per_run_usd: 1, on_exceed: stop }\n"],
+    ["a flow map without the key", "version: 1\nbudget: { on_exceed: stop }\n"],
+    ["a quoted section name", 'version: 1\n"budget":\n  per_run_usd: 1\n'],
+    ["an anchor", "version: 1\nbudget: &caps\n  on_exceed: stop\n"],
+    ["the key with no value", "version: 1\nbudget:\n  per_run_usd:\n  on_exceed: stop\n"],
+    ["the key with only a comment", "version: 1\nbudget:\n  per_run_usd:   # the cap\n  on_exceed: stop\n"],
+    ["four spaces, without the key", "version: 1\nbudget:\n    on_exceed: stop\n"],
+    ["nothing under it", "version: 1\nbudget:   # caps\ngate:\n  enabled: false\n"],
+    ["the last line, without a newline", "version: 1\nbudget:"],
+    ["an empty file", ""],
+    ["CRLF line endings", "version: 1\r\nbudget:\r\n  on_exceed: stop\r\n"],
+  ];
+  for (const [name, raw] of forms) {
+    it(name, () => {
+      const updated = setBudgetValueInConfig(raw, "per_run_usd", 2.5);
+      const before = (parseYaml(raw) ?? {}) as { budget?: Record<string, unknown> | null };
+      assert.deepEqual(parseYaml(updated), { ...before, budget: { ...before.budget, per_run_usd: 2.5 } });
+      assert.equal(/[^\r]\n/.test(updated), !raw.includes("\r\n"), "line endings are kept");
+      for (const comment of raw.match(/#.*/g) ?? []) assert.ok(updated.includes(comment), updated);
+    });
+  }
+
+  it("a file that is not YAML is left alone", () => {
+    const dir = tempProject();
+    const path = join(dir, ".lykos", "config.yaml");
+    writeFileSync(path, "budget: {\n");
+    const { code, text } = capture("stderr", () => runBudgetSet(dir, "per_run_usd", "2"));
+    assert.equal(code, 1);
+    assert.match(text, /not valid YAML/);
+    assert.equal(readFileSync(path, "utf8"), "budget: {\n");
   });
 });
 

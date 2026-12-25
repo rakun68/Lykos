@@ -664,6 +664,23 @@ describe("Plan 17 D2: Key resolution for Perplexity", () => {
     }
   });
 
+  it("runs a pooled key's command again for the next session", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-perp-command-"));
+    const dbPath = join(dir, "credentials.db");
+    try {
+      const db = openCredentialDb(dbPath, { create: true })!;
+      const script = "process.stdout.write(process.env.ROTATING_KEY)";
+      upsertCredential(db, "perplexity", { type: "api_key", key: `!"${process.execPath}" -e "${script}"` });
+      db.close();
+
+      const read = (key: string): string => resolveSearchApiKey("perplexity", "PERPLEXITY_API_KEY", { ...process.env, ROTATING_KEY: key }, dbPath);
+      assert.equal(read("first"), "first");
+      assert.equal(read("second"), "second");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("falls back to env when pool has no row for perplexity", () => {
     const dir = mkdtempSync(join(tmpdir(), "lykos-perp-empty-"));
     const dbPath = join(dir, "credentials.db");

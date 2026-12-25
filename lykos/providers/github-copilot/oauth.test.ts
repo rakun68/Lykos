@@ -23,7 +23,7 @@ process.env.LYKOS_CREDENTIALS_DB = join(mkdtempSync(join(tmpdir(), "lykos-copilo
 
 const COPILOT_TOKEN = "tid=SECRET;exp=9999999999;proxy-ep=proxy.individual.githubcopilot.com;sku=pro";
 
-async function fakeGitHub(opts: { pending?: number; exchangeStatus?: number } = {}): Promise<FakeAuthServer> {
+async function fakeGitHub(opts: { pending?: number; exchangeStatus?: number; modelsStatus?: number } = {}): Promise<FakeAuthServer> {
   let pending = opts.pending ?? 1;
   return startFakeAuthServer((req) => {
     if (req.path === "/login/device/code" && req.method === "POST") {
@@ -41,6 +41,7 @@ async function fakeGitHub(opts: { pending?: number; exchangeStatus?: number } = 
       return { body: { token: COPILOT_TOKEN, expires_at: 5_000 } };
     }
     if (req.path === "/models" && req.method === "GET") {
+      if (opts.modelsStatus !== undefined) return { status: opts.modelsStatus, body: { message: "unavailable" } };
       return {
         body: {
           data: [
@@ -122,6 +123,18 @@ describe("GitHub Copilot login (ticket 15, D3)", () => {
       );
       assert.equal(server.requests[0]!.headers.authorization, "Bearer gho_SECRET_github_token");
       assert.deepEqual(next, { ...stored, access: COPILOT_TOKEN, expires: 5_000_000 - 300_000, availableModelIds: ["gpt-picker", "claude-policy"] });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("a renewed token is kept with the old model list when the new list cannot be read", async () => {
+    const server = await fakeGitHub({ modelsStatus: 503 });
+    try {
+      const stored = { type: "oauth" as const, access: "old", refresh: "gho_SECRET_github_token", expires: 0, availableModelIds: ["gpt-picker"] };
+      const next = await refreshCopilot(stored, depsFor(server));
+      assert.equal(next.access, COPILOT_TOKEN);
+      assert.deepEqual(next.availableModelIds, ["gpt-picker"]);
     } finally {
       await server.close();
     }

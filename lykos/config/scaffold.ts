@@ -226,8 +226,8 @@ containment:
 # project hooks -- a deterministic policy as a COMMAND
 # rather than as prompt text. Five events: session_start, turn_start,
 # pre_tool, post_tool, session_end. A non-zero exit denies the call (on
-# pre_tool) or annotates it (everywhere else), and whatever the command
-# printed is what the model is told.
+# pre_tool) or annotates it (everywhere else), and what the command printed
+# is what the model is told (on session_end, the person).
 #
 # Two built-in policies are CODE, not config, and are deliberately not listed
 # here: an agent may never write to .lykos/ledger.db or into the session

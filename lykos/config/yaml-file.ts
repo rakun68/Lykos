@@ -9,18 +9,20 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
-let cachedParseYaml: ((input: string) => unknown) | undefined;
+let cachedYaml: typeof import("yaml") | undefined;
 
-function lazyParseYaml(raw: string): unknown {
-  if (!cachedParseYaml) {
-    const req = createRequire(import.meta.url);
-    cachedParseYaml = (req("yaml") as { parse: (input: string) => unknown }).parse;
-  }
-  return cachedParseYaml(raw);
+function lazyYaml(): typeof import("yaml") {
+  cachedYaml ??= createRequire(import.meta.url)("yaml") as typeof import("yaml");
+  return cachedYaml;
 }
 
 export function parseYaml(raw: string): unknown {
-  return lazyParseYaml(raw);
+  return lazyYaml().parse(raw);
+}
+
+/** `value` as YAML text ending in a newline, no line folded. */
+export function stringifyYaml(value: Record<string, unknown>): string {
+  return lazyYaml().stringify(value, { lineWidth: 0 });
 }
 
 /**
@@ -32,7 +34,7 @@ export function readYamlObjectFile(path: string): Record<string, unknown> {
   const raw = readFileSync(path, "utf8");
   let parsed: unknown;
   try {
-    parsed = lazyParseYaml(raw);
+    parsed = parseYaml(raw);
   } catch (err) {
     throw new Error(`lykos: ${path} is not valid YAML: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -41,47 +43,4 @@ export function readYamlObjectFile(path: string): Record<string, unknown> {
     throw new Error(`lykos: ${path} did not parse to an object`);
   }
   return parsed as Record<string, unknown>;
-}
-
-/**
- * Rewrites or inserts one scalar key inside a top-level YAML mapping section
- * (`<section>:\n  <key>: <value>`), touching only that single line so every
- * other line, comment, alignment, and flow collection stays byte-identical.
- */
-export function setSectionScalarInConfig(raw: string, section: string, key: string, value: string): string {
-  const escapedSection = section.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const lines = raw.split(/\r?\n/);
-  const sectionRe = new RegExp(`^${escapedSection}:\\s*(?:#.*)?$`);
-  const blockStart = lines.findIndex((l) => sectionRe.test(l));
-  if (blockStart === -1) {
-    if (raw.length === 0) return `${section}:\n  ${key}: ${value}\n`;
-    const sep = !raw.endsWith("\n") ? "\n" : "";
-    return `${raw}${sep}\n${section}:\n  ${key}: ${value}\n`;
-  }
-
-  let blockEnd = lines.length;
-  for (let i = blockStart + 1; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (line.trim() === "" || /^\s*#/.test(line)) continue;
-    if (/^\S/.test(line)) {
-      blockEnd = i;
-      break;
-    }
-  }
-
-  const keyLineRe = new RegExp(
-    `^(?<indent>\\s+)${escapedKey}:(?<afterColon>\\s*)(?<value>[^#\\s][^#]*?)(?<beforeComment>\\s*)(?<comment>#.*)?$`,
-  );
-  for (let i = blockStart + 1; i < blockEnd; i++) {
-    const m = keyLineRe.exec(lines[i]!);
-    if (m?.groups) {
-      const { indent, afterColon, beforeComment, comment } = m.groups;
-      lines[i] = `${indent}${key}:${afterColon}${value}${beforeComment ?? ""}${comment ?? ""}`;
-      return lines.join("\n");
-    }
-  }
-
-  lines.splice(blockStart + 1, 0, `  ${key}: ${value}`);
-  return lines.join("\n");
 }

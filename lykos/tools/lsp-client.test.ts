@@ -36,6 +36,8 @@ import {
 } from "./lsp-client.js";
 import { processGone, shutdownAndAssertGone, removeWorkspace } from "./lsp-test-workspace.js";
 
+const STUB = readFileSync(join(import.meta.dirname, "lsp-stub-server.fixture.cjs"), "utf8");
+
 function tmp(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
 }
@@ -360,8 +362,6 @@ describe("P10.4 D5: a server that never answers times out and is still killed", 
 // time `lsp` is used. So an untrusted workspace's own binary is refused, by
 // name, and a trusted one starts.
 describe("T171: a workspace-local language server needs a trusted workspace", () => {
-  const STUB = readFileSync(join(import.meta.dirname, "lsp-stub-server.fixture.cjs"), "utf8");
-
   function workspaceWithLocalServer(): { dir: string; script: string } {
     const dir = tmp("lykos-t171-lsp-");
     const pkg = join(dir, "node_modules", "lykos-stub-ls");
@@ -424,5 +424,59 @@ describe("T171: a workspace-local language server needs a trusted workspace", ()
     } finally {
       await shutdownAndAssertGone(pool, dir, elsewhere);
     }
+  });
+});
+
+describe("one running server per language", () => {
+  const stubServers = (dir: string) => {
+    const script = join(dir, "cli.js");
+    writeFileSync(script, STUB);
+    return { stub: { command: process.execPath, args: [script], extensions: [".zz"] } };
+  };
+
+  it("calls made at the same time share one server, and none outlives the session", async () => {
+    const dir = tmp("lykos-lsp-parallel-");
+    const elsewhere = tmp("lykos-lsp-parallel-bin-");
+    const pool = new LspServerPool({ cwd: dir, servers: stubServers(elsewhere) });
+    const got = await Promise.all([1, 2, 3].map(() => pool.clientFor(join(dir, "a.zz"))));
+    const pids = new Set(got.map((g) => (g.ok ? g.client.pid : undefined)));
+    try {
+      assert.equal(pids.size, 1, [...pids].join(", "));
+    } finally {
+      await shutdownAndAssertGone(pool, dir, elsewhere);
+    }
+    for (const pid of pids) assert.equal(processGone(pid!), true, `server ${pid} outlived the session`);
+  });
+
+  it("a server that died is replaced on the next call", async () => {
+    const dir = tmp("lykos-lsp-dead-");
+    const elsewhere = tmp("lykos-lsp-dead-bin-");
+    const pool = new LspServerPool({ cwd: dir, servers: stubServers(elsewhere) });
+    try {
+      const first = await pool.clientFor(join(dir, "a.zz"));
+      assert.ok(first.ok);
+      const pid = first.client.pid!;
+      process.kill(pid);
+      while (first.client.running) await new Promise((r) => setTimeout(r, 20));
+      const second = await pool.clientFor(join(dir, "a.zz"));
+      assert.ok(second.ok, second.ok ? "" : second.reason);
+      assert.notEqual(second.client.pid, pid);
+      assert.equal(second.client.running, true);
+    } finally {
+      await shutdownAndAssertGone(pool, dir, elsewhere);
+    }
+  });
+
+  it("a session that ends while a server starts stops that server too", async () => {
+    const dir = tmp("lykos-lsp-ending-");
+    const elsewhere = tmp("lykos-lsp-ending-bin-");
+    const pool = new LspServerPool({ cwd: dir, servers: stubServers(elsewhere) });
+    const starting = pool.clientFor(join(dir, "a.zz"));
+    await pool.shutdownAll();
+    const got = await starting;
+    assert.equal(got.ok && got.client.running, false);
+    assert.equal((await pool.clientFor(join(dir, "a.zz"))).ok, false, "nothing starts after the end");
+    removeWorkspace(dir);
+    removeWorkspace(elsewhere);
   });
 });

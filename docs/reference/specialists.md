@@ -66,7 +66,7 @@ These five are the fields Engine's own `Preset` shape shares. A specialist's `pr
 
 | Field | Meaning |
 | --- | --- |
-| `read_only` | When `true`, every write and edit is refused and read-only commands run, whatever the permission mode. The permission mode belongs to the user and is not a specialist field |
+| `read_only` | When `true`, every write and edit is refused and read-only commands run, whatever the permission mode. As a subagent it runs no command at all: `bash` is left out of its tools. The permission mode belongs to the user and is not a specialist field |
 | `role` | `primary` (the user switches to it, and Shift+Tab cycles it; omitted from `lykos mcp`), `subagent` (only an agent spawns it, exposed via `lykos mcp` as `lykos_<name>`) or `all`, the default (available to both) |
 | `skills` | Which skills load for this session. A delegated session's head carries the plan-against-skill block only for skills the specialist names in `skills:`. |
 | `feedback` | Whether the post-edit feedback loop runs |
@@ -103,7 +103,7 @@ naming the specialist that disallowed it. Refusals are recorded in the ledger.
   rides in the stream message; in a
   subagent it is a head block. Calls to off-limit tools are refused at dispatch either way.
 - `tools_mode: override`: Disallowed tools are removed from the request entirely, reducing token
-  cost. Calls to disallowed tools remain refused if emitted.
+  cost. The list is exact: Code Mode is there only when the specialist itself says `codemode: on` or `only`. Calls to disallowed tools remain refused if emitted.
 
 The difference between the two is token cost and clarity, never safety: both modes enforce the
 restriction.
@@ -162,7 +162,8 @@ A read-only specialist is read-only twice over: its `tools` list omits the writi
 imposes a ceiling at the approval gate that no interaction mode can lift.
 `decideForMode(mode, action, allowed, { readOnly })` in `gate/modes.ts` is the whole policy — when `readOnly` is true,
 every non-read action is denied outright, and remembered approvals cannot lift it. Reads and read-only commands
-continue to run.
+continue to run. A read-only specialist that runs as a subagent keeps only `read`, `grep` and `glob` of its list, and
+runs no command.
 
 ---
 

@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { VERIFICATION_TIMEOUT_MS } from "../session/verify-outcome.js";
 import { localExecutor, type ProjectExecutor } from "../tools/executor.js";
+import { TREE_KILL_SPAWN_OPTIONS, killExecChild } from "../tools/job-runner.js";
 import type { SealAdapter, SealRedTest } from "./types.js";
 import { failureSignature, isCargoTestCommand, parseCargoTestOutput, type FailureSignature } from "./failing-names.js";
 import { onUtf8 } from "../utf8.js";
@@ -28,6 +30,8 @@ export interface RunSealedTestsOptions {
   template: string;
   mode: "red" | "green";
   env?: NodeJS.ProcessEnv | undefined;
+  /** How long the command may run before it and everything it started is killed. Default: the verification timeout. */
+  timeoutMs?: number | undefined;
 }
 
 export interface RunSealedTestsResult {
@@ -40,6 +44,8 @@ export interface RunSealedTestsResult {
   rawOutput?: string | undefined;
   /** Exit-code mode: the exit code and the hash of the normalised output, stable across runs of one failure. */
   signature?: FailureSignature | undefined;
+  /** The command was killed at its time limit: nothing it reported counts. */
+  timedOut?: true | undefined;
 }
 
 interface VitestAssertion {
@@ -103,6 +109,7 @@ export interface RunRedCheckOptions {
   testCommandTemplate: string;
   env?: NodeJS.ProcessEnv | undefined;
   executor?: ProjectExecutor | undefined;
+  timeoutMs?: number | undefined;
 }
 
 /**
@@ -261,33 +268,82 @@ function validateResults(
   };
 }
 
+/** The run was killed at its time limit. */
+class TestCommandTimedOut extends Error {
+  constructor(
+    timeoutMs: number,
+    readonly output: string,
+  ) {
+    super(`the test command did not finish in ${Math.round(timeoutMs / 1000)}s and was stopped`);
+  }
+}
+
+interface CommandRun {
+  stdout: string;
+  stderr: string;
+  /** Both, in the order they arrived. */
+  merged: string;
+  exitCode: number | null;
+}
+
+/** Runs the test command to its end, or kills it and everything it started at the time limit and throws `TestCommandTimedOut`. */
+function runTestCommand(opts: RunSealedTestsOptions, cmd: string, env: NodeJS.ProcessEnv, containerPaths = false): Promise<CommandRun> {
+  const timeoutMs = opts.timeoutMs ?? VERIFICATION_TIMEOUT_MS;
+  return new Promise((resolve, reject) => {
+    const run: CommandRun = { stdout: "", stderr: "", merged: "", exitCode: null };
+    const child = opts.executor.spawn(cmd, [], {
+      cwd: opts.dir,
+      shell: true,
+      env,
+      ...(containerPaths ? { containerPaths } : {}),
+      ...TREE_KILL_SPAWN_OPTIONS,
+    });
+    onUtf8(child.stdout, (text) => {
+      run.stdout += text;
+      run.merged += text;
+    });
+    onUtf8(child.stderr, (text) => {
+      run.stderr += text;
+      run.merged += text;
+    });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      const stopped = (): void => reject(new TestCommandTimedOut(timeoutMs, run.merged));
+      void killExecChild(child).then(stopped, stopped);
+    }, timeoutMs);
+    child.once("error", (err) => {
+      if (timedOut) return;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once("close", (code) => {
+      if (timedOut) return;
+      clearTimeout(timer);
+      resolve({ ...run, exitCode: code });
+    });
+  });
+}
+
+/**
+ * A file name as one word of a shell line. Double quotes leave `$`, a backtick and `\` to the shell, so a name with one
+ * of those goes in single quotes.
+ */
+function quoteFile(file: string): string {
+  return /[$`"\\]/.test(file) ? `'${file.replaceAll("'", "'\\''")}'` : `"${file}"`;
+}
+
+/** The template with its files in place. A replacer function: `$&` and `$'` mean something in a replacement string. */
+function commandWith(template: string, files: string): string {
+  return template.replace("{files}", () => files);
+}
+
 async function runExitMode(
   opts: RunSealedTestsOptions,
   testEnv: NodeJS.ProcessEnv,
 ): Promise<RunSealedTestsResult> {
-  const quotedFiles = opts.files.map((f) => `"${f}"`).join(" ");
-  const cmd = opts.template.replace("{files}", quotedFiles);
-
-  let stdout = "";
-  let stderr = "";
-
-  const child = opts.executor.spawn(cmd, [], {
-    cwd: opts.dir,
-    shell: true,
-    env: testEnv,
-  });
-
-  onUtf8(child.stdout, (text) => {
-    stdout += text;
-  });
-  onUtf8(child.stderr, (text) => {
-    stderr += text;
-  });
-
-  const exitCode = await new Promise<number | null>((resolve, reject) => {
-    child.once("error", reject);
-    child.once("close", (code) => resolve(code));
-  });
+  const quotedFiles = opts.files.map(quoteFile).join(" ");
+  const { stdout, stderr, exitCode } = await runTestCommand(opts, commandWith(opts.template, quotedFiles), testEnv);
   const signature = failureSignature(exitCode, `${stdout}\n${stderr}`, dirsOf(opts.dir));
 
   if (opts.mode === "red") {
@@ -362,20 +418,8 @@ function dirsOf(dir: string): string[] {
  * read into one buffer in arrival order for that. `{files}` in the template is replaced as in exit-code mode.
  */
 async function runCargoMode(opts: RunSealedTestsOptions, testEnv: NodeJS.ProcessEnv): Promise<RunSealedTestsResult> {
-  const quotedFiles = opts.files.map((f) => `"${f}"`).join(" ");
-  const cmd = opts.template.includes("{files}") ? opts.template.replace("{files}", quotedFiles) : opts.template;
-  let merged = "";
-  const child = opts.executor.spawn(cmd, [], { cwd: opts.dir, shell: true, env: testEnv });
-  onUtf8(child.stdout, (text) => {
-    merged += text;
-  });
-  onUtf8(child.stderr, (text) => {
-    merged += text;
-  });
-  const exitCode = await new Promise<number | null>((resolve, reject) => {
-    child.once("error", reject);
-    child.once("close", (code) => resolve(code));
-  });
+  const quotedFiles = opts.files.map(quoteFile).join(" ");
+  const { merged, exitCode } = await runTestCommand(opts, commandWith(opts.template, quotedFiles), testEnv);
 
   const [workdir, realDir] = [opts.dir, dirsOf(opts.dir).at(-1)!];
   const testsByFile = new Map<string, SealedTestResult[]>();
@@ -397,33 +441,13 @@ async function runVitestMode(
   testEnv: NodeJS.ProcessEnv,
 ): Promise<RunSealedTestsResult> {
   const hasJsonReporter = /(?:^|\s)--reporter(?:=|\s+)json(?:\s|$)/.test(opts.template);
-  const quotedFiles = opts.files.map((f) => `"${f}"`).join(" ");
+  const quotedFiles = opts.files.map(quoteFile).join(" ");
   const reporterArg = hasJsonReporter ? "" : "--reporter=json ";
   const injected = `${reporterArg}${quotedFiles}`;
-  const cmd = opts.template.replace("{files}", injected);
-
-  let stdout = "";
-  let stderr = "";
+  const cmd = commandWith(opts.template, injected);
 
   try {
-    const child = opts.executor.spawn(cmd, [], {
-      cwd: opts.dir,
-      shell: true,
-      env: testEnv,
-      containerPaths: true,
-    });
-
-    onUtf8(child.stdout, (text) => {
-      stdout += text;
-    });
-    onUtf8(child.stderr, (text) => {
-      stderr += text;
-    });
-
-    await new Promise<void>((resolve, reject) => {
-      child.once("error", reject);
-      child.once("close", () => resolve());
-    });
+    const { stdout, stderr } = await runTestCommand(opts, cmd, testEnv, true);
 
     let vitestData: VitestOutput | undefined;
     for (const line of stdout.split("\n")) {
@@ -549,6 +573,14 @@ export interface NodeTestStream {
   parsedAnyEvent: boolean;
 }
 
+/** Whether the event is about the whole file: node:test names it by the file's path, with `\` on Windows. */
+function namesItsFile(data: NodeTestEventData, rawFile: string): boolean {
+  if (!data.name) return false;
+  if (data.name === data.file) return true;
+  const topLevel = data.parentId === 0 || (data.parentId === undefined && data.nesting === 0);
+  return topLevel && rawFile.replace(/\\/g, "/").endsWith(`/${data.name.replace(/\\/g, "/")}`);
+}
+
 /** The one parser of node:test's reporter events (the sealed runner and the baseline both read through it). `mapFile` names a reported file as the caller names it. */
 export function parseNodeTestStream(stdout: string, mapFile: (rawFile: string) => string): NodeTestStream {
   const lines = stdout.split("\n");
@@ -603,12 +635,7 @@ export function parseNodeTestStream(stdout: string, mapFile: (rawFile: string) =
         continue;
       }
 
-      const isFileLevel =
-        data.name === data.file ||
-        ((data.parentId === 0 || (data.parentId === undefined && data.nesting === 0)) &&
-          rawFile &&
-          data.name &&
-          String(rawFile).replace(/\\/g, "/").endsWith(`/${data.name}`));
+      const isFileLevel = namesItsFile(data, rawFile);
 
       if (isFileLevel) {
         const stderrText = (fileStderr.get(file) ?? []).join("");
@@ -647,12 +674,7 @@ export function parseNodeTestStream(stdout: string, mapFile: (rawFile: string) =
     if (event.type === "test:pass") {
       if (data.details?.type === "suite") continue;
 
-      const isFileLevel =
-        data.name === data.file ||
-        ((data.parentId === 0 || (data.parentId === undefined && data.nesting === 0)) &&
-          rawFile &&
-          data.name &&
-          String(rawFile).replace(/\\/g, "/").endsWith(`/${data.name}`));
+      const isFileLevel = namesItsFile(data, rawFile);
       if (isFileLevel) continue;
 
       const describe: string[] = [];
@@ -692,31 +714,10 @@ async function runNodeTestMode(
 
   try {
     // `node --test` reads its arguments as globs: a file named `[id].test.ts` is written so that it matches itself.
-    const quotedFiles = opts.files.map((f) => `"${f.replaceAll("[", "[[]")}"`).join(" ");
+    const quotedFiles = opts.files.map((f) => quoteFile(f.replaceAll("[", "[[]"))).join(" ");
     const injected = `--test-reporter="./${reporterRel}" --test-reporter-destination=stdout ${quotedFiles}`;
-    const cmd = opts.template.replace("{files}", injected);
-
-    let stdout = "";
-    let stderr = "";
-
-    const child = opts.executor.spawn(cmd, [], {
-      cwd: opts.dir,
-      shell: true,
-      env: testEnv,
-      containerPaths: true,
-    });
-
-    onUtf8(child.stdout, (text) => {
-      stdout += text;
-    });
-    onUtf8(child.stderr, (text) => {
-      stderr += text;
-    });
-
-    await new Promise<void>((resolve, reject) => {
-      child.once("error", reject);
-      child.once("close", () => resolve());
-    });
+    const cmd = commandWith(opts.template, injected);
+    const { stdout, stderr } = await runTestCommand(opts, cmd, testEnv, true);
 
     let realDir = opts.dir;
     try {
@@ -749,20 +750,13 @@ export async function runSealedTests(opts: RunSealedTestsOptions): Promise<RunSe
   delete testEnv["VITEST"];
 
   const adapter = detectAdapter(opts.template);
-
-  if (adapter === "exit") {
-    return runExitMode(opts, testEnv);
+  const runMode = { exit: runExitMode, vitest: runVitestMode, cargo: runCargoMode, "node:test": runNodeTestMode }[adapter];
+  try {
+    return await runMode(opts, testEnv);
+  } catch (err) {
+    if (!(err instanceof TestCommandTimedOut)) throw err;
+    return { ok: false, adapter, tests: [], errors: [err.message], fileErrors: new Map(), rawOutput: err.output, timedOut: true };
   }
-
-  if (adapter === "vitest") {
-    return runVitestMode(opts, testEnv);
-  }
-
-  if (adapter === "cargo") {
-    return runCargoMode(opts, testEnv);
-  }
-
-  return runNodeTestMode(opts, testEnv);
 }
 
 export async function runRedCheck(opts: RunRedCheckOptions): Promise<RunRedCheckResult> {
@@ -774,6 +768,7 @@ export async function runRedCheck(opts: RunRedCheckOptions): Promise<RunRedCheck
     template: opts.testCommandTemplate,
     mode: "red",
     env: opts.env,
+    timeoutMs: opts.timeoutMs,
   });
 
   const red: SealRedTest[] = res.tests

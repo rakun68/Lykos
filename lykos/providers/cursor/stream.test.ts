@@ -15,6 +15,8 @@ import { type FakeCursorServer, type FakeRunContext, type FakeRunHandler, startF
 import {
   type AgentClientMessage,
   AgentServerMessageSchema,
+  ConversationStateStructureSchema,
+  ConversationTokenDetailsSchema,
   ExecServerMessageSchema,
   GetBlobArgsSchema,
   InteractionQuerySchema,
@@ -403,6 +405,41 @@ describe("cursor-agent stream (D3, D6.3)", () => {
     const trailer = await collect(streamSimple(model(fake.baseUrl), context("Hi"), { apiKey: "tok" }) as never);
     assert.equal(trailer.result.stopReason, "error");
     assert.equal(trailer.result.errorMessage, "gRPC error 13: post-turn trailer failure");
+  });
+
+  it("shows a trailer message that is not percent-encoded as the server wrote it", async () => {
+    const fake = await serve(async (ctx) => {
+      await ctx.waitFor((m) => m.message.case === "runRequest");
+      ctx.respondOk({ "grpc-status": "8", "grpc-message": "100% of quota used" });
+      ctx.send(textDelta("hello"));
+      ctx.end();
+    });
+    const got = await collect(streamSimple(model(fake.baseUrl), context("Hi"), { apiKey: "tok" }) as never);
+    assert.equal(got.result.errorMessage, "gRPC error 8: 100% of quota used");
+  });
+
+  it("reports the conversation's size from the checkpoint as the total", async () => {
+    const fake = await serve(async (ctx) => {
+      await ctx.waitFor((m) => m.message.case === "runRequest");
+      ctx.send(textDelta("hello"));
+      ctx.send(
+        create(AgentServerMessageSchema, {
+          message: {
+            case: "conversationCheckpointUpdate",
+            value: create(ConversationStateStructureSchema, {
+              tokenDetails: create(ConversationTokenDetailsSchema, { usedTokens: 150_000, maxTokens: 200_000 }),
+            }),
+          },
+        }),
+      );
+      ctx.send(tokenDelta(7));
+      ctx.send(turnEnded());
+      ctx.end();
+    });
+    const got = await collect(streamSimple(model(fake.baseUrl), context("Hi"), { apiKey: "tok" }) as never);
+    assert.equal(got.result.usage.totalTokens, 150_000);
+    assert.equal(got.result.usage.output, 7);
+    assert.equal(got.result.usage.input, 0, "input stays unmeasured");
   });
 
   it("an abort ends a hanging turn as aborted", async () => {

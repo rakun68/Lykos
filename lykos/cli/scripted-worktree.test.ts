@@ -270,7 +270,7 @@ describe("without a repository (T184, stories 77-79)", () => {
     assert.equal(result.status, "ok", JSON.stringify(result));
     assert.deepEqual(work, {});
     const wire = (d.world.sent[0]!.tools ?? []).map((t) => t.name);
-    assert.ok(wire.every((n) => ["read", "grep", "find", "ls"].includes(n)), wire.join(","));
+    assert.ok(wire.every((n) => ["read", "grep", "glob", "find", "ls"].includes(n)), wire.join(","));
     assert.equal(d.starts[0]!.mount, "ro");
     assert.equal(d.starts[0]!.workspace, d.world.workspace);
   });

@@ -907,6 +907,9 @@ export class LspServerPool {
   readonly servers: Readonly<Record<string, LspServerDecl>>;
   private readonly clients = new Map<string, LspClient>();
   private readonly failures = new Map<string, string>();
+  /** Starts under way, so calls made at the same time share one server. */
+  private readonly starting = new Map<string, Promise<LspAvailable | LspUnavailable>>();
+  private closed = false;
 
   constructor(private readonly opts: LspServerPoolOpts) {
     this.servers = opts.servers ?? DEFAULT_LSP_SERVERS;
@@ -942,9 +945,20 @@ export class LspServerPool {
 
   async clientForKey(key: string): Promise<LspAvailable | LspUnavailable> {
     const existing = this.clients.get(key);
-    if (existing !== undefined) return { ok: true, client: existing, key };
+    if (existing?.running === true) return { ok: true, client: existing, key };
     const failed = this.failures.get(key);
     if (failed !== undefined) return { ok: false, reason: failed };
+    if (this.closed) return { ok: false, reason: "This session has ended, so its language servers are stopped." };
+    const underWay = this.starting.get(key);
+    if (underWay !== undefined) return await underWay;
+    // A server that died is replaced: its connection answers nothing any more.
+    this.clients.delete(key);
+    const start = this.startServer(key).finally(() => this.starting.delete(key));
+    this.starting.set(key, start);
+    return await start;
+  }
+
+  private async startServer(key: string): Promise<LspAvailable | LspUnavailable> {
 
     const decl = this.servers[key];
     if (decl === undefined) {
@@ -1023,6 +1037,9 @@ export class LspServerPool {
 
   /** D5: session teardown. Every client, every time, whatever any one of them does. */
   async shutdownAll(): Promise<void> {
+    this.closed = true;
+    // One still starting is waited for, or it would outlive the session.
+    await Promise.allSettled(this.starting.values());
     const clients = [...this.clients.values()];
     this.clients.clear();
     await Promise.all(

@@ -597,6 +597,8 @@ function missingEditedFiles(
   runtime: string | null,
 ): string[] {
   const seen = new Set<string>();
+  // A call that was refused, failed or never ended edited nothing: its file may never have existed.
+  const succeeded = new Set(records.flatMap((r) => (r.kind === "tool_result" && r.state === "ok" && r.tool_call_id !== undefined ? [r.tool_call_id] : [])));
   for (const record of records) {
     // A result that changed files names them, also when the call was too large to keep its arguments.
     if (record.kind === "tool_result") {
@@ -609,6 +611,8 @@ function missingEditedFiles(
     if (record.kind !== "tool_call") continue;
     const name = record.name.toLowerCase();
     if (name !== "write" && name !== "edit") continue;
+    // A transcript from before calls had ids says nothing about the outcome, so there every call still counts.
+    if (record.tool_call_id !== undefined && !succeeded.has(record.tool_call_id)) continue;
     const args = record.args as { path?: unknown; file_path?: unknown } | undefined;
     const path = typeof args?.path === "string" ? args.path : typeof args?.file_path === "string" ? args.file_path : undefined;
     if (!path) continue;

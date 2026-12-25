@@ -1143,6 +1143,8 @@ function migrateCycles(db: Database.Database): void {
       UNIQUE (cycle_id, session_id, question)
     );
   `);
+  const cols = new Set((db.prepare(`PRAGMA table_info(cycles)`).all() as Array<{ name: string }>).map((c) => c.name));
+  if (!cols.has("stop_requested")) db.exec(`ALTER TABLE cycles ADD COLUMN stop_requested INTEGER NOT NULL DEFAULT 0`);
 }
 
 /**

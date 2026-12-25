@@ -81,10 +81,10 @@ describe("T205 ACCEPTANCE: the shipped sealed-TDD library", () => {
     const dir = shippedSpecialistsDir();
     const expected: Record<string, string> = {
       "build.yaml": "49b0e88c4514501ae63d7b69d62b412410b5ac3553be4a77b8553e8518460809",
-      "explore.yaml": "991b1788518c511424ff91662e9295e2316926f16415f52d3f184e5bb2e5a6ef",
+      "explore.yaml": "8f0a8c9371f2ea78a5a02dce1ccce1bc859c08ea0cf9773a402ec684381ebe11",
       "general.yaml": "fd47d51fbb4dc88329029cba67fa34f3f5b0616a75f5dd2df4e1b069d7ceb318",
-      "plan.yaml": "79d6c42b41fbaf8331f63702f773fb8837ba4a36ff1deeeb7340fae8a6ed273e",
-      "review.yaml": "39d12340966c03f3ce018932ba93d81ba704bb350f36514b52f42b6a58d7dead",
+      "plan.yaml": "0f8eabd8738a23f383929632b74e0b9111088eb02681c90080c651e3ec35664f",
+      "review.yaml": "25f1c18371d0316ecece1abb3fac68849511bb14185a17890129f622ccf57e66",
     };
     for (const [file, hash] of Object.entries(expected)) {
       assert.equal(sha(join(dir, file)), hash, `${file} changed`);

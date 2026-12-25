@@ -150,6 +150,11 @@ export function renderOutcome(outcome: EvalOutcome, language: EvalLanguage): str
       `with hub instead.`
     );
   }
+  if (outcome.status === "cancelled") {
+    return outcome.restarted === true
+      ? `The cell was stopped before it finished. The ${language} runtime was restarted, so every variable is gone.`
+      : "The cell was stopped before it started. Nothing ran and no variable changed.";
+  }
   if (outcome.status === "crashed") {
     return (
       `The ${language} runtime died while the cell was running, so its state is gone and a fresh one starts on the ` +
@@ -195,7 +200,7 @@ export function buildEvalTool(opts: EvalToolOpts): ToolDefinition {
       "Reach for this rather than a bash call into `node -e` whenever the next question will build on this answer.",
     ],
     parameters: EVAL_PARAMETERS,
-    async execute(_toolCallId, params): Promise<EvalToolResult> {
+    async execute(_toolCallId, params, signal): Promise<EvalToolResult> {
       const language = String(params.language ?? "").trim();
       if (!isEvalLanguage(language)) {
         const reason =
@@ -258,15 +263,16 @@ export function buildEvalTool(opts: EvalToolOpts): ToolDefinition {
       const outcome = await runtime.evaluate(code, {
         timeoutMs: resolveEvalTimeoutMs(params.timeout as number | undefined),
         ...(params.reset === true ? { reset: true } : {}),
+        ...(signal !== undefined ? { signal } : {}),
       });
 
       return {
         content: text(renderOutcome(outcome, language)),
         // A cell that threw is NOT a failed tool call: the model asked what
-        // this code does and "it throws a TypeError" is the answer. A timeout
-        // and a crash are, because the model's next cell would be written
-        // against state that no longer exists.
-        ...(outcome.status === "timeout" || outcome.status === "crashed" ? { isError: true as const } : {}),
+        // this code does and "it throws a TypeError" is the answer. A timeout,
+        // a crash and a stop are, because the model's next cell would be
+        // written against state that no longer exists.
+        ...(outcome.status === "ok" || outcome.status === "error" ? {} : { isError: true as const }),
         details: {
           language,
           status: outcome.status,

@@ -153,7 +153,7 @@ describe("P24 T311: mounted tools from scripts", () => {
       config: ENABLED,
       files: {
         "a.txt": "x\n",
-        ".lykos/specialists/narrow.yaml": "description: Reads only.\ntools_mode: override\ntools: [read, grep, tool_call]\n",
+        ".lykos/specialists/narrow.yaml": "description: Reads only.\ntools_mode: override\ntools: [read, grep, tool_call]\ncodemode: on\n",
       },
       extra: { specialist: "narrow" },
       script: [
@@ -176,6 +176,22 @@ describe("P24 T311: mounted tools from scripts", () => {
     });
     assert.equal(run.unusedSteps, 0);
     assert.equal(run.session().human_interventions, 2, "one refusal recorded per call");
+  });
+
+  it("an overriding tool list has Code Mode only where the specialist asks for it", async () => {
+    for (const [codemode, expected] of [["", false], ["codemode: on\n", true]] as const) {
+      const run = await runScriptedSession({
+        files: {
+          "a.txt": "x\n",
+          ".lykos/specialists/narrow.yaml": `description: Reads only.\ntools_mode: override\ntools: [read, grep]\n${codemode}`,
+        },
+        extra: { specialist: "narrow" },
+        script: [reply(say("done"))],
+      });
+      const names = (run.sent[0]!.tools ?? []).map((t) => t.name);
+      const listed = names.filter((n) => n !== "context_usage" && n !== "self_compact");
+      assert.deepEqual(listed, expected ? ["read", "grep", "codemode"] : ["read", "grep"]);
+    }
   });
 
   it("LSP rename from a script in a read-only specialist is refused by the gate, and the script catches and continues", async () => {

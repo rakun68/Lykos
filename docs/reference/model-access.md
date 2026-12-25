@@ -45,8 +45,8 @@ The ledger attributes cost basis per call to avoid corrupting financial reportin
   - **Location:** a user-level SQLite database under the home `.lykos` directory, never inside a workspace.
   - **Protection:** plaintext, mode 0600 where the platform honours it.
   - **How Engine reaches it:** injected into Engine as its `CredentialStore`. Engine no longer reads `~/.lykos/auth.json`.
-- **Pools and rotation.** A provider's credentials form a **credential pool**. **Rotation** spreads sessions across it and **cooldown** rests a credential that hit a limit: for every model, or, when only one model family's own limit ran out (Claude's weekly Opus limit), for that family. A subscription pool falls back to metered API keys only when `providers.<id>.fallbackToApiKey` is set.
-- **Key sources.** A stored API key is a literal, `$ENV_VAR`, or `!command`. `config.yaml` rejects literals.
+- **Pools and rotation.** A provider's credentials form a **credential pool**. **Rotation** spreads sessions across it and **cooldown** rests a credential that hit a limit: for every model, or, when only one model family's own limit ran out (Claude's weekly Opus limit), for that family. A refusal (403, or a plan that lacks the model) rests the credential for that model only. Signing in to the same account again ends its rest. A subscription pool falls back to metered API keys only when `providers.<id>.fallbackToApiKey` is set.
+- **Key sources.** A stored API key is a literal, `$ENV_VAR`, or `!command`. A command runs once per process, and again after the provider refuses its key (401). For web search it runs at each session start. `config.yaml` rejects literals.
 - **Where secrets never go.** No token or secret is persisted to a workspace `.lykos/`, written to `transcript.jsonl`, or recorded in the ledger. The ledger records a credential's non-secret label in `calls.credential_label`.
 - **Redaction.** `redact.ts` scrubs credentials before any persistence occurs.
 - **Extensions.** An extension sees only the credential the session is using, never the pool.

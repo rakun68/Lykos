@@ -362,3 +362,43 @@ describe("P10.6 D5: the pool is the session's, and everything dies with it", () 
     assert.deepEqual([...EVAL_LANGUAGES], ["js", "py"]);
   });
 });
+
+describe("output that shares the frame's line, and a cell the person stops", () => {
+  it("a child program's output with no newline does not hide the result", async () => {
+    await withRuntime(async (runtime) => {
+      const outcome = await runtime.evaluate(
+        `const kept = 7; require("node:child_process").spawnSync(process.execPath, ["-e", "process.stdout.write('no newline')"], { stdio: "inherit" }); kept`,
+        { timeoutMs: 20_000 },
+      );
+      assert.equal(outcome.status, "ok", outcome.error);
+      assert.equal(outcome.value, "7");
+      assert.equal((await runtime.evaluate("kept")).value, "7", "the variables are still there");
+    });
+  });
+
+  it("a stop ends the cell at once and kills its process", async () => {
+    await withRuntime(async (runtime) => {
+      await runtime.evaluate("1");
+      const pid = runtime.pid!;
+      const controller = new AbortController();
+      const startedAt = Date.now();
+      setTimeout(() => controller.abort(), 200);
+      const outcome = await runtime.evaluate("for (;;) {}", { timeoutMs: 60_000, signal: controller.signal });
+      assert.equal(outcome.status, "cancelled");
+      assert.equal(outcome.restarted, true);
+      assert.ok(Date.now() - startedAt < 30_000);
+      assert.equal(await waitForOsProcess(pid, false), false);
+      assert.equal((await runtime.evaluate("2 + 2")).value, "4", "the next cell runs on a fresh runtime");
+    });
+  });
+
+  it("a cell stopped before its turn runs nothing and costs nothing", async () => {
+    await withRuntime(async (runtime) => {
+      await runtime.evaluate("const kept = 3");
+      const outcome = await runtime.evaluate("globalThis.ran = true", { signal: AbortSignal.abort() });
+      assert.equal(outcome.status, "cancelled");
+      assert.equal(outcome.restarted, undefined);
+      assert.equal((await runtime.evaluate("kept + String(typeof ran)")).value, "'3undefined'");
+    });
+  });
+});

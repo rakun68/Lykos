@@ -434,6 +434,8 @@ describe("P10.6 D3: pr_* reach the gate as writes, and the summary says what bec
     assert.match(push, /feature\/x/);
     assert.match(push, /origin \(https:\/\/github\.com\/acme\/widgets\.git\)/);
     assert.match(push, /visible/);
+    const onto = writeSummaryFor("pr_push", { branch: "main" }, undefined, undefined, { from: "feature/x", commits: ["abc1234 Fix the clamp"] });
+    assert.match(onto, /push feature\/x to main on origin \(abc1234 Fix the clamp\)/, "what is checked out, where it goes, and what goes with it");
     assert.match(writeSummaryFor("pr_checkout", { repo: "acme/widgets", pr: "7" }, undefined), /7/);
     // With no `repo` given, it says whose repository it is rather than making
     // a network call to find out before the human has said yes.
@@ -534,6 +536,20 @@ describe("P10.6: what github refuses locally, before spawning anything", () => {
       const watch = h.runner.calls.find((c) => c.args[1] === "watch");
       assert.ok(watch);
       assert.deepEqual(watch.args, ["run", "watch", "987654", "--exit-status"]);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it("run_watch with no branch watches the branch checked out, not the repository's newest run", async () => {
+    const h = harness((inv) => (inv.args[0] === "rev-parse" ? ok("feature/x\n") : inv.args[1] === "list" ? ok("42\n") : ok("run succeeded")));
+    try {
+      await call(h, { op: "run_watch" });
+      const list = h.runner.calls.find((c) => c.args[1] === "list")!;
+      assert.equal(list.args[list.args.indexOf("--branch") + 1], "feature/x");
+      h.runner.calls.length = 0;
+      await call(h, { op: "run_watch", repo: "acme/other" });
+      assert.equal(h.runner.calls.some((c) => c.args.includes("--branch")), false, "this checkout's branch says nothing about another repository");
     } finally {
       h.dispose();
     }

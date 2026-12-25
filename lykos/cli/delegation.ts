@@ -6,15 +6,15 @@
 
 import { resolve } from "node:path";
 import { stderrWrite } from "../io-mode.js";
-import { cycleViews, isCycleId, recoverCycle, runCycle } from "../delegate/cycle.js";
+import { cycleViews, isCycleId, recoverCycle, runCycle, stopCycle, type CycleView } from "../delegate/cycle.js";
 import { runDelegated } from "../delegate/mcp-server.js";
-import { ledgerViews, waitForQuestions, waitForSessions } from "../delegate/views.js";
-import { steerElsewhere, stopElsewhere } from "../delegate/owner-views.js";
+import { ledgerQuestions, ledgerViews } from "../delegate/views.js";
+import { pollViews, steerElsewhere, stopElsewhere } from "../delegate/owner-views.js";
 import { ensureWorkspaceTrust, WorkspaceTrustError, type TrustDecision } from "../gate/trust.js";
 import { loadConfig } from "../config/load.js";
 import { noBashMessage, resolveHostBash } from "../process/host-bash.js";
 import { readProcessStdin } from "./brief.js";
-import type { SessionView } from "../delegate/ownership.js";
+import { settled, type OpenQuestion, type SessionView } from "../delegate/ownership.js";
 import { CAUSE_LIST, decideAt, type DecisionKind } from "../delegate/decisions.js";
 import { defaultLedgerPath } from "../ledger/use.js";
 import { stdoutWrite } from "../io-mode.js";
@@ -68,9 +68,23 @@ export function nextOf(views: readonly SessionView[]): string {
   return views.find((v) => v.next !== undefined)?.next ?? "review_or_accept";
 }
 
+/** The same for sessions and review cycles together; null when there is neither. */
+function nextOfAll(views: readonly SessionView[], cycles: readonly CycleView[]): string | null {
+  if (views.length === 0 && cycles.length === 0) return null;
+  if (cycles.some((c) => c.next === "recover")) return "recover";
+  if (views.length === 0) return cycles.find((c) => c.state === "running")?.next ?? cycles.at(-1)!.next;
+  // A cycle asking a question asks it whatever the sessions beside it say, as a session's own question does.
+  return nextOf([
+    ...views,
+    ...cycles
+      .filter((c) => c.state === "running" || c.next === "answer_question")
+      .map((c) => ({ state: c.state === "running" ? "running" : "stopped", next: c.next }) as SessionView),
+  ]);
+}
+
 export const STATUS_USAGE = "usage: lykos status <session-id>... | --all    the sessions' state, owner and result, from the project ledger";
 export const WAIT_USAGE =
-  "usage: lykos wait <session-id>... [--any] [--questions] [--timeout <seconds>]    block until the sessions end (or one, with --any; or one asks a question nobody answered, with --questions)";
+  "usage: lykos wait <session-id|cycle-id>... [--any] [--questions] [--timeout <seconds>]    block until the sessions and review cycles end (or one, with --any; or one asks a question nobody answered, with --questions)";
 export const STEER_USAGE = "usage: lykos steer <session-id> -m <message|->    send a live session a message; it answers the session's open question";
 export const CONTINUE_USAGE =
   "usage: lykos continue <session-id> -m <message|-> [--max-steps n] [--request-id id] [--reseal <commit>] [--trust-workspace]    resume an ended session on its branch with a new message; --reseal seals its branch again at the commit that corrects a sealed test";
@@ -80,7 +94,7 @@ export const CYCLE_USAGE =
   "usage: lykos cycle <session-id|cycle-id> [--task <file>] [-m <note|->] [--base <ref>] [--max-steps n] [--add <text>] [--forward <finding-id,...>] [--drop <finding-id,...>] [--trust-workspace]    review a session's change, have it fixed and rechecked until nothing is open; a session id starts a cycle, a cycle id resumes one that stopped, and every option works at both. It stops with `next`: approve, answer_spec, triage, answer_question, decide, fix_environment or recover. The caps are delegation.cycle_max_rounds, cycle_max_fixes and cycle_stall_after";
 export const REVIEW_USAGE =
   "usage: lykos review <session-id|branch> [--task <file>] [-m <note|->] [--base <ref>] [--max-steps n] [--request-id id] [--trust-workspace]    one reviewer reads the change against the base the session started from; each finding comes back as a claim the harness has checked";
-export const STOP_USAGE = "usage: lykos stop <session-id>    ask the session's owner to stop it, and wait up to 10 s for it to end";
+export const STOP_USAGE = "usage: lykos stop <session-id|cycle-id>    ask the owner of the session or review cycle to stop it, and wait up to 10 s for it to end";
 
 function usage(line: string): number {
   stdoutWrite(`${line}\n`);
@@ -114,17 +128,33 @@ export function runStatus(cwd: string, args: readonly string[]): number {
     print({ outcome: "error", message: `unknown session id: ${unknown.join(", ")}`, sessions: views, ...(cycles.length > 0 ? { cycles } : {}), next: "fix_environment" });
     return 1;
   }
-  const next =
-    views.length === 0 && cycles.length === 0
-      ? null
-      : cycles.some((c) => c.next === "recover")
-        ? "recover"
-        : views.length === 0
-          ? (cycles.find((c) => c.state === "running")?.next ?? cycles.at(-1)!.next)
-          : // A cycle asking a question asks it whatever the sessions beside it say, as a session's own question does.
-            nextOf([...views, ...cycles.filter((c) => c.state === "running" || c.next === "answer_question").map((c) => ({ state: c.state === "running" ? "running" : "stopped", next: c.next }) as SessionView)]);
-  print({ sessions: views, ...(cycles.length > 0 ? { cycles } : {}), next });
+  print({ sessions: views, ...(cycles.length > 0 ? { cycles } : {}), next: nextOfAll(views, cycles) });
   return 0;
+}
+
+/**
+ * Waits, through the ledger, until these sessions and review cycles have ended (with `any`, one of them), or the timeout
+ * passes. T244 (G8): with `questions`, a question nobody answered also ends the wait, and one end alone does not.
+ */
+export async function waitForEnd(
+  cwd: string,
+  ids: { sessions: readonly string[]; cycles?: readonly string[] },
+  opts: { questions?: boolean; any?: boolean; timeoutMs?: number | undefined } = {},
+): Promise<{ questions: OpenQuestion[]; sessions: SessionView[]; cycles: CycleView[] }> {
+  const { sessions, cycles = [] } = ids;
+  return pollViews(
+    () => ({
+      questions: opts.questions === true ? ledgerQuestions(cwd, sessions) : [],
+      sessions: ledgerViews(cwd, sessions),
+      cycles: cycleViews(cwd, cycles),
+    }),
+    (now) => {
+      if (now.questions.length > 0) return true;
+      const ended = now.sessions.filter(settled).length + now.cycles.filter((c) => c.state !== "running").length;
+      return opts.any === true && opts.questions !== true ? ended > 0 : ended === sessions.length + cycles.length;
+    },
+    opts.timeoutMs,
+  );
 }
 
 export async function runWait(cwd: string, args: readonly string[]): Promise<number> {
@@ -145,19 +175,21 @@ export async function runWait(cwd: string, args: readonly string[]): Promise<num
     }
     timeoutMs = seconds * 1000;
   }
-  const unknown = missing(parsed.ids, ledgerViews(cwd, parsed.ids));
+  const cycleIds = parsed.ids.filter((id) => isCycleId(cwd, id));
+  const sessionIds = parsed.ids.filter((id) => !cycleIds.includes(id));
+  const unknown = missing(sessionIds, ledgerViews(cwd, sessionIds));
   if (unknown.length > 0) {
     print({ outcome: "error", message: `unknown session id: ${unknown.join(", ")}`, next: "fix_environment" });
     return 1;
   }
-  if (parsed.flags.has("questions")) {
-    // T244 (G8): only a question nobody answered wakes it.
-    const { questions, sessions } = await waitForQuestions(cwd, parsed.ids, timeoutMs);
-    print({ questions, sessions, next: questions.length > 0 ? "answer_question" : nextOf(sessions) });
-    return 0;
-  }
-  const views = await waitForSessions(cwd, parsed.ids, parsed.flags.has("any"), timeoutMs);
-  print({ sessions: views, next: nextOf(views) });
+  const forQuestions = parsed.flags.has("questions");
+  const { questions, sessions, cycles } = await waitForEnd(cwd, { sessions: sessionIds, cycles: cycleIds }, { questions: forQuestions, any: parsed.flags.has("any"), timeoutMs });
+  print({
+    ...(forQuestions ? { questions } : {}),
+    sessions,
+    ...(cycles.length > 0 ? { cycles } : {}),
+    next: questions.length > 0 ? "answer_question" : nextOfAll(sessions, cycles),
+  });
   return 0;
 }
 
@@ -313,6 +345,12 @@ export async function runStop(cwd: string, args: readonly string[]): Promise<num
   }
   if (parsed.ids.length !== 1) return usage(STOP_USAGE);
   const id = parsed.ids[0]!;
+  const cycle = await stopCycle(cwd, id);
+  if (cycle !== undefined) {
+    // A cycle that was stopped on purpose waits for nothing but to be resumed.
+    print({ cycle_id: id, state: cycle.state, ...(cycle.step !== undefined ? { step: cycle.step } : {}), next: cycle.state === "stopped" ? "resume" : cycle.next });
+    return 0;
+  }
   const stopped = await stopElsewhere(cwd, id);
   if (stopped === undefined) {
     print({ outcome: "error", message: `unknown session id: ${id}`, next: "fix_environment" });

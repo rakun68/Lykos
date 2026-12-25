@@ -44,7 +44,8 @@
 //   advertised, because Lykos serves none of them natively (D4).
 // - Cost: zero (rule 5). Cursor's wire carries output tokens (`tokenDelta`) and
 //   the context size (`ConversationTokenDetails.usedTokens`), not input or cache
-//   tokens, so input and cache stay 0: unmeasured, not estimated (rule 4).
+//   tokens, so input and cache stay 0: unmeasured, not estimated (rule 4). The
+//   context size goes into `totalTokens`, which Engine reads to decide compaction.
 //
 // Errors: a Connect end-stream error reads `Connect error <code>: <message>`.
 // A non-200 HTTP response reads `Cursor API error: <status> <body>`. For ticket
@@ -1703,6 +1704,15 @@ function emptyUsage(): AssistantMessage["usage"] {
   return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 }
 
+/** gRPC percent-encodes `grpc-message`. A server that sends plain text with a `%` in it is shown as it wrote. */
+function decodeGrpcMessage(message: string): string {
+  try {
+    return decodeURIComponent(message);
+  } catch {
+    return message;
+  }
+}
+
 async function run(
   stream: CcaEventStream,
   model: EngineModel,
@@ -1772,6 +1782,7 @@ async function run(
 
     let settled = false;
     let sawTurnEnded = false;
+    let contextTokens: number | undefined;
     let endStreamError: Error | null = null;
     let httpStatus: number | undefined;
     const errorBody: Buffer[] = [];
@@ -1845,6 +1856,8 @@ async function run(
           handleInteractionQuery(m.value, request);
         } else if (m.case === "conversationCheckpointUpdate") {
           conversationStateCache.set(conversationId, m.value);
+          const used = m.value.tokenDetails?.usedTokens ?? 0;
+          if (used > 0) contextTokens = used;
         }
       }
     });
@@ -1853,7 +1866,7 @@ async function run(
       const status = trailers["grpc-status"];
       const msg = trailers["grpc-message"];
       if (status && status !== "0" && !endStreamError) {
-        endStreamError = new Error(`gRPC error ${String(status)}: ${decodeURIComponent(String(msg || ""))}`);
+        endStreamError = new Error(`gRPC error ${String(status)}: ${decodeGrpcMessage(String(msg || ""))}`);
       }
     });
     request.on("end", () => settle());
@@ -1879,6 +1892,7 @@ async function run(
     heartbeat = setInterval(sendHeartbeat, deps.heartbeatMs ?? HEARTBEAT_INTERVAL_MS);
 
     await done;
+    if (contextTokens !== undefined) output.usage.totalTokens = Math.max(contextTokens, output.usage.totalTokens);
 
     endCurrentTextBlock(state);
     endCurrentThinkingBlock(state);

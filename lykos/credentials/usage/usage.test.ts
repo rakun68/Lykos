@@ -521,9 +521,12 @@ describe("usage-limit cooldown follows the usage report (D2, D5.2)", () => {
     await store.settleUsageFetches();
     assert.equal(pick("claude-opus-5-6"), undefined);
     assert.equal(store.reachableCount("anthropic", Date.now(), "claude-opus-5-6"), 0);
-    assert.equal(store.nextCooldownEnd("anthropic", Date.now(), "claude-opus-5-6"), reset);
+    assert.deepEqual(
+      store.whyNoneMayServe("anthropic", Date.now(), "claude-opus-5-6").resting.map(({ untilMs, scope }) => ({ untilMs, scope })),
+      [{ untilMs: reset, scope: "opus" }],
+    );
     assert.equal(pick("claude-sonnet-5-6"), id);
-    assert.equal(store.nextCooldownEnd("anthropic", Date.now(), "claude-sonnet-5-6"), undefined);
+    assert.deepEqual(store.whyNoneMayServe("anthropic", Date.now(), "claude-sonnet-5-6").resting, []);
     const [entry] = describeSessionPool({ dbPath, sessionId: "s1", provider: "anthropic" });
     assert.match(formatSessionPool("anthropic", [entry!]), /ready, opus cooling until /);
   });

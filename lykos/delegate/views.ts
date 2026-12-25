@@ -9,7 +9,7 @@ import { judgedClaimsOf } from "./claims.js";
 import { contextPackSummary } from "./context-pack.js";
 import { decisionsOf, findingDecisionsOf } from "./decisions.js";
 import { openQuestions, ownerLiveness, ownerRow, ownerRows, settled, viewOf, type LivenessOf, type OpenQuestion, type SessionView } from "./ownership.js";
-import { LEDGER_POLL_MS, pollViews } from "./owner-views.js";
+import { pollViews } from "./owner-views.js";
 import { specCheckOf } from "./spec-check.js";
 
 /** What the ledger says of these sessions now. */
@@ -62,19 +62,4 @@ export function ledgerQuestions(workspace: string, ids: readonly string[]): Open
   const ledgerPath = defaultLedgerPath(workspace);
   if (!existsSync(ledgerPath)) return [];
   return withLedgerSync(ledgerPath, (ledger) => openQuestions(ledger, ids));
-}
-
-/**
- * T244: waits until one of these sessions has a question nobody answered (never one already answered, G8), or all
- * of them have settled. Returns the open questions, empty when they settled or the timeout passed.
- */
-export async function waitForQuestions(workspace: string, ids: readonly string[], timeoutMs?: number): Promise<{ questions: OpenQuestion[]; sessions: SessionView[] }> {
-  const until = timeoutMs !== undefined ? Date.now() + timeoutMs : undefined;
-  for (;;) {
-    const questions = ledgerQuestions(workspace, ids);
-    const sessions = ledgerViews(workspace, ids);
-    if (questions.length > 0 || sessions.every(settled)) return { questions, sessions };
-    if (until !== undefined && Date.now() >= until) return { questions, sessions };
-    await new Promise((r) => setTimeout(r, LEDGER_POLL_MS));
-  }
 }

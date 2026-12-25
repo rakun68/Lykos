@@ -376,6 +376,12 @@ function applyLayer(current: ResolvedConfig, layer: ConfigFile): ResolvedConfig 
     mode: layer.mode ?? current.mode,
     readOnly: layer.readOnly ?? current.readOnly,
     description: layer.description ?? current.description,
+    ...(layer.prompt_mode !== undefined || current.prompt_mode !== undefined
+      ? { prompt_mode: layer.prompt_mode ?? current.prompt_mode! }
+      : {}),
+    ...(layer.tools_mode !== undefined || current.tools_mode !== undefined
+      ? { tools_mode: layer.tools_mode ?? current.tools_mode! }
+      : {}),
   };
 }
 

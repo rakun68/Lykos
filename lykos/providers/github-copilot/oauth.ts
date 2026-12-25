@@ -444,11 +444,15 @@ export async function loginCopilot(interaction: LoginInteraction, deps: CopilotO
 
 /**
  * Refresh: re-exchange the stored GitHub token for a fresh Copilot token and re-read the
- * account's model list, as Engine's `refreshGitHubCopilotToken` does. Every stored field is kept.
+ * account's model list, as Engine's `refreshGitHubCopilotToken` does. Every stored field is kept,
+ * the model list too when the new one cannot be read: the new token works without it.
  */
 export async function refreshCopilot(credential: OAuthCredential, deps: CopilotOAuthDeps = {}, signal?: AbortSignal): Promise<OAuthCredential> {
   const enterpriseDomain = storedEnterpriseDomain(credential);
   const fresh = await exchangeForCopilotToken(credential.refresh, enterpriseDomain, deps, signal);
-  const { availableModelIds } = await fetchCopilotModels(fresh.access, enterpriseDomain, deps, signal, { maxRetries: 0, maxElapsedMs: 0 });
-  return { ...credential, ...fresh, availableModelIds, type: "oauth" };
+  const models = await fetchCopilotModels(fresh.access, enterpriseDomain, deps, signal, { maxRetries: 0, maxElapsedMs: 0 }).catch((err: unknown) => {
+    if (signal?.aborted) throw err;
+    return undefined;
+  });
+  return { ...credential, ...fresh, ...(models !== undefined ? { availableModelIds: models.availableModelIds } : {}), type: "oauth" };
 }

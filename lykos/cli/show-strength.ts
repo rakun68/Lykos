@@ -385,7 +385,11 @@ function writeReviewer(r: StrengthRecord["reviewer"]): void {
   const models = [...new Set(r.reviews.map((v) => v.model ?? "?"))].join(", ") || "(no child session recorded)";
   stdoutWrite(
     ` reviewer   ran ${runs} time(s) on ${models} — ` +
-      (findings !== undefined ? `${findings} finding(s), advisory` : "no findings recorded") +
+      (findings !== undefined
+        ? `${findings} finding(s), advisory`
+        : (r.counters.unreadable ?? 0) > 0
+          ? "its answer names no finding and does not say there is none"
+          : "no findings recorded") +
       (failures > 0 ? `; ${failures} run(s) did not complete` : "") +
       "\n",
   );

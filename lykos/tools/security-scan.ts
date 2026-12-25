@@ -166,8 +166,6 @@ export interface ContentRule {
   title: string;
   severity: SecuritySeverity;
   pattern: RegExp;
-  /** True for `secret.*`: the matched span is replaced by its length wherever it would be shown or stored (D4). */
-  redact: boolean;
 }
 
 /**
@@ -180,13 +178,12 @@ export const SECRET_RULES: readonly ContentRule[] = SECRET_PATTERNS.map((row) =>
   title: row.name,
   severity: "critical" as const,
   pattern: row.pattern,
-  redact: true,
 }));
 
 /**
  * The nine catastrophic shell shapes, from `gate/critical-commands.ts`.
  *
- * NOT redacted: the point of one of these findings is that a human reads the
+ * The command itself is NOT redacted: the point of one of these findings is that a human reads the
  * line and sees the fork bomb. The rows were chosen upstream precisely for
  * being shapes that are never legitimate, so there is no secret in them to
  * hide — and ticket 11 already records the one false positive this table has.
@@ -196,7 +193,6 @@ export const COMMAND_RULES: readonly ContentRule[] = CRITICAL_COMMAND_PATTERNS.m
   title: row.label,
   severity: "critical" as const,
   pattern: row.pattern,
-  redact: false,
 }));
 
 export const CONTENT_RULES: readonly ContentRule[] = [...SECRET_RULES, ...COMMAND_RULES];
@@ -269,6 +265,34 @@ export function redactSpan(length: number): string {
   return `<redacted:${length} chars>`;
 }
 
+/** Every match of `pattern` in `line`, not only the first. */
+function matchesIn(pattern: RegExp, line: string): RegExpMatchArray[] {
+  return [...line.matchAll(new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`))];
+}
+
+/**
+ * The line without any credential in it, whichever rule each one matches: a finding shows its whole line, so it would
+ * otherwise print the secret standing next to its own. Overlapping matches are replaced as one.
+ */
+export function redactSecrets(line: string): string {
+  const spans = SECRET_RULES.flatMap((rule) =>
+    matchesIn(rule.pattern, line).map((m) => ({ from: m.index ?? 0, to: (m.index ?? 0) + m[0].length })),
+  ).sort((a, b) => a.from - b.from);
+  let out = "";
+  let at = 0;
+  for (let i = 0; i < spans.length; i += 1) {
+    const from = spans[i]!.from;
+    let to = spans[i]!.to;
+    while (i + 1 < spans.length && spans[i + 1]!.from < to) {
+      i += 1;
+      to = Math.max(to, spans[i]!.to);
+    }
+    out += line.slice(at, from) + redactSpan(to - from);
+    at = to;
+  }
+  return out + line.slice(at);
+}
+
 export function flattenExcerpt(text: string): string {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > SECURITY_EXCERPT_WIDTH ? `${flat.slice(0, SECURITY_EXCERPT_WIDTH - 1)}…` : flat;
@@ -302,28 +326,24 @@ export function scanText(path: string, text: string): SecurityFinding[] {
     const line = lines[index] ?? "";
     if (line.length === 0) continue;
     for (const rule of CONTENT_RULES) {
-      const match = rule.pattern.exec(line);
-      if (match === null) continue;
-      const matched = match[0];
-      const fingerprint = fingerprintOf(rule.id, path, matched);
-      const existing = byFingerprint.get(fingerprint);
-      if (existing !== undefined) {
-        existing.occurrences += 1;
-        continue;
+      for (const [matched] of matchesIn(rule.pattern, line)) {
+        const fingerprint = fingerprintOf(rule.id, path, matched);
+        const existing = byFingerprint.get(fingerprint);
+        if (existing !== undefined) {
+          existing.occurrences += 1;
+          continue;
+        }
+        byFingerprint.set(fingerprint, {
+          rule: rule.id,
+          title: rule.title,
+          severity: rule.severity,
+          path,
+          line: index + 1,
+          excerpt: flattenExcerpt(redactSecrets(line)),
+          fingerprint,
+          occurrences: 1,
+        });
       }
-      const shown = rule.redact
-        ? `${line.slice(0, match.index)}${redactSpan(matched.length)}${line.slice(match.index + matched.length)}`
-        : line;
-      byFingerprint.set(fingerprint, {
-        rule: rule.id,
-        title: rule.title,
-        severity: rule.severity,
-        path,
-        line: index + 1,
-        excerpt: flattenExcerpt(shown),
-        fingerprint,
-        occurrences: 1,
-      });
     }
   }
   return [...byFingerprint.values()];
@@ -523,7 +543,8 @@ export function renderScan(r: ScanRender): string {
     const repeats = finding.occurrences > 1 ? `  (${finding.occurrences} places in this file)` : "";
     body.push(`[${finding.severity}] ${finding.rule}  ${where}${state}${repeats}`);
     body.push(`    ${finding.title}`);
-    body.push(`    ${finding.excerpt}`);
+    // Again here: a record written before every secret of a line was redacted may still hold one.
+    body.push(`    ${redactSecrets(finding.excerpt)}`);
   }
 
   const footer: string[] = [];
@@ -541,11 +562,15 @@ export function renderScan(r: ScanRender): string {
   }
   if (r.mode === "scan") {
     if (r.previousId !== undefined) {
-      const fresh = r.shown.filter((f) => r.newFingerprints.has(f.fingerprint)).length;
+      // Counted over the whole record: a new finding the limit or `min_severity` left out is still new.
+      const fresh = r.record.findings.filter((f) => r.newFingerprints.has(f.fingerprint)).length;
+      const freshShown = r.shown.filter((f) => r.newFingerprints.has(f.fingerprint)).length;
       footer.push(
         fresh === 0
-          ? `Nothing new since ${r.previousId}: every finding here was already in the previous scan of this scope.`
-          : `${fresh} of these ${fresh === 1 ? "is" : "are"} new since ${r.previousId}.`,
+          ? `Nothing new since ${r.previousId}: every finding was already in the previous scan of this scope.`
+          : fresh === freshShown
+            ? `${fresh} of these ${fresh === 1 ? "is" : "are"} new since ${r.previousId}.`
+            : `${fresh} new since ${r.previousId}, ${freshShown} of them printed here.`,
       );
     } else {
       footer.push(
@@ -790,7 +815,9 @@ export function buildSecurityScanTool(opts: SecurityScanOpts): ToolDefinition {
       store.write(opts.stateRoot ?? opts.cwd, record);
 
       const matched = record.findings.filter(keep);
-      const shown = matched.slice(0, limit);
+      // New ones first, so the limit cuts what the last scan already reported.
+      const isNew = (f: SecurityFinding): boolean => previous !== undefined && newFingerprints.has(f.fingerprint);
+      const shown = [...matched.filter(isNew), ...matched.filter((f) => !isNew(f))].slice(0, limit);
       return {
         content: text(
           renderScan({

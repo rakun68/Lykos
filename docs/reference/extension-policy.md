@@ -244,7 +244,8 @@ and written only against `session_end`, `runChildSession`, `recordCounter` and
 from Lykos's session, gate or ledger. On `session_end` for a session that finished and edited
 files, it runs one read-only child session whose whole input is the diff, the task list and the
 gate's verdict (never the parent's transcript), counts the `FINDING:` lines it returns, and records
-`invocations`, `findings` and `failures`; when it declines to run it records why
+`invocations`, `findings` (or `unreadable`, for an answer that names no finding and does not say there is
+none) and `failures`; when it declines to run it records why
 (`skipped_no_edits`, `skipped_no_diff`, `skipped_unfinished`). It is advisory: it runs after the
 gate, and the API has no way to write an outcome. `lykos show <session>` prints whether it ran, on
 which model, and the child's findings. At the session's end, right after the gate's verdict, it

@@ -888,7 +888,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     name: "wait",
-    help: ["  wait      `lykos wait <id>... [--any] [--questions] [--timeout s]`: block until delegated sessions end, from any process (JSON with `next`)"],
+    help: ["  wait      `lykos wait <id>... [--any] [--questions] [--timeout s]`: block until delegated sessions or review cycles end, from any process (JSON with `next`)"],
     run: async (rest, { cwd }) => {
       const { runWait } = await import("./delegation.js");
       return runWait(cwd, rest);
@@ -896,7 +896,7 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     name: "stop",
-    help: ["  stop      `lykos stop <id>`: ask a delegated session's owner to stop it (JSON with `next`)"],
+    help: ["  stop      `lykos stop <id>`: ask the owner of a delegated session or review cycle to stop it (JSON with `next`)"],
     run: async (rest, { cwd }) => {
       const { runStop } = await import("./delegation.js");
       return runStop(cwd, rest);

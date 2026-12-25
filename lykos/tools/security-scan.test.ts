@@ -244,16 +244,12 @@ describe("P10.8 D2: the rule set is imported, not restated", () => {
       assert.equal(rule.id, `secret.${ruleSlug(row.name)}`);
       assert.equal(rule.pattern, row.pattern, "the rule uses the imported RegExp object itself");
       assert.equal(rule.severity, "critical");
-      assert.equal(rule.redact, true);
     }
     for (const [index, row] of CRITICAL_COMMAND_PATTERNS.entries()) {
       const rule = COMMAND_RULES[index]!;
       assert.equal(rule.id, `critical-command.${ruleSlug(row.label)}`);
       assert.equal(rule.pattern, row.pattern);
       assert.equal(rule.severity, "critical");
-      // Not redacted: the point of one of these findings is that a human reads
-      // the line and sees the fork bomb.
-      assert.equal(rule.redact, false);
     }
   });
 
@@ -290,6 +286,14 @@ describe("P10.8 D2: credentials in a file's contents", () => {
       assert.equal(hit.excerpt.includes(redactSpan(value.length)), true);
     });
   }
+
+  it("no secret of a line is shown, whichever finding shows the line", () => {
+    const second = AWS_KEY.slice(0, -1) + (AWS_KEY.endsWith("A") ? "B" : "A");
+    const found = scanText("config.ts", `a = "${AWS_KEY}", b = "${second}", c = "${GITHUB_TOKEN}"; rm --no-preserve-root -rf /\n`);
+    assert.equal(found.filter((f) => f.rule === "secret.aws-access-key-id").length, 2, "each key is its own finding");
+    assert.ok(found.some((f) => f.rule.startsWith("critical-command.")), "the command beside them is still found");
+    for (const f of found) for (const value of [AWS_KEY, second, GITHUB_TOKEN]) assert.equal(f.excerpt.includes(value), false, f.rule);
+  });
 
   it("collapses the same credential on many lines into one finding and counts the places", () => {
     const found = scanText("config.ts", `a = "${AWS_KEY}"\nb = "${AWS_KEY}"\nc = "${AWS_KEY}"\n`);
@@ -581,6 +585,24 @@ describe("P10.8 D5: a repeat scan says what is new", () => {
       assert.match(third.text, /1 of these is new since scan-/);
       assert.match(third.text, /secret\.github-token {2}src\/config\.ts:3 {2}\(new\)/);
       assert.match(third.text, /secret\.aws-access-key-id {2}src\/config\.ts:2 {2}\(carried over\)/);
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a new finding past the limit is counted and printed first", async () => {
+    const f = fixture(Object.fromEntries(Array.from({ length: 55 }, (_, i) => [`src/old-${String(i).padStart(2, "0")}.ts`, `const k = "${AWS_KEY}";\n`])));
+    try {
+      await call(f.tool, {});
+      writeFileSync(join(f.dir, "src", "zz-new.ts"), `const t = "${GITHUB_TOKEN}";\n`);
+      const again = await call(f.tool, {});
+      assert.equal(again.details.newFindings, 1);
+      assert.match(again.text, /^\[critical\] secret\.github-token {2}src\/zz-new\.ts:1 {2}\(new\)/);
+      assert.match(again.text, /1 of these is new since scan-/);
+
+      writeFileSync(join(f.dir, ".env"), "X=1\n");
+      const hidden = await call(f.tool, { min_severity: "critical" });
+      assert.match(hidden.text, /1 new since scan-\S+, 0 of them printed here\./);
     } finally {
       rmSync(f.dir, { recursive: true, force: true });
     }

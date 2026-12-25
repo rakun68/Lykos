@@ -1,11 +1,14 @@
 # Orientation in an unfamiliar codebase. `read_only: true` forbids every write and
-# edit; the surface is read plus bash for search. Feedback and gate are off —
+# edit; the surface is read and search, plus bash in a session of its own (a
+# read-only subagent runs no command). Feedback and gate are off —
 # nothing is edited, so there is nothing for either to verify.
 description: Explore an unfamiliar codebase — search and read, touch nothing.
 role: subagent
 read_only: true
 tools:
   - read
+  - grep
+  - glob
   - bash
 feedback:
   enabled: false

@@ -22,7 +22,7 @@ import type { ModelRuntime } from "@lykos/coding-agent";
 import { formatAuthenticationFailure } from "./auth-failure.js";
 import { classifyFailure, type FailureKind } from "./classify.js";
 import { credentialContext } from "./context.js";
-import type { LykosCredentialStore, PoolRowRef } from "./engine-store.js";
+import type { LykosCredentialStore, NoneMayServe, PoolRowRef } from "./engine-store.js";
 
 type StreamSimple = ModelRuntime["streamSimple"];
 type EngineModel = Parameters<StreamSimple>[0];
@@ -232,12 +232,46 @@ async function runAttempt(
   return { kind: "committed" };
 }
 
-function describeCooling(provider: string, untilMs: number | undefined): string {
-  const when = untilMs !== undefined ? ` until ${new Date(untilMs).toISOString()}` : "";
-  return (
-    `No usable credential for ${provider}: every credential that may serve it is cooling or already failed${when}. ` +
-    `API-key credentials are used for a provider with OAuth credentials only when providers.${provider}.fallbackToApiKey is true.`
-  );
+/** A time as the user's own clock shows it, with the day when it is not today. */
+function localTime(atMs: number, nowMs: number): string {
+  const at = new Date(atMs);
+  const sameDay = at.toDateString() === new Date(nowMs).toDateString();
+  return at.toLocaleString("en-US", {
+    ...(sameDay ? {} : { weekday: "short", month: "short", day: "numeric" }),
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+}
+
+function whyItRests(reason: string | null, scope: string): string {
+  switch (reason) {
+    case "usage_limit":
+      return scope === "" ? "usage limit reached" : `${scope} usage limit reached`;
+    case "auth_401":
+      return "sign-in refused";
+    case "refresh_failed":
+      return "sign-in could not be renewed";
+    case "forbidden":
+    case "policy":
+      return scope === "" ? "request refused" : `${scope} refused`;
+    default:
+      return "resting";
+  }
+}
+
+/** What to tell the user when no stored credential may serve: what stopped each one, until when, and what they can do. */
+function describeNoneMayServe(provider: string, why: NoneMayServe, nowMs: number): string {
+  const each = why.resting.map((r) => `${r.label} (${whyItRests(r.reason, r.scope)}, until ${localTime(r.untilMs, nowMs)})`);
+  const signIn = why.resting.some((r) => r.reason === "auth_401" || r.reason === "refresh_failed");
+  return [
+    `No usable credential for ${provider}${each.length > 0 ? `: ${each.join(", ")}` : ""}.`,
+    ...(signIn ? [`Sign in again with /login ${provider}.`] : []),
+    ...(each.length > 0 ? ["/credential <label> uses one anyway, /model picks another model."] : []),
+    ...(why.apiKeyLeftOut
+      ? [`An API key for ${provider} is stored but not used: set providers.${provider}.fallbackToApiKey to true to allow it.`]
+      : []),
+  ].join(" ");
 }
 
 /**
@@ -312,7 +346,7 @@ async function rotate(
   if (row === undefined) {
     // The pool exists but nothing in it may serve (ADR-0026): never let Engine
     // fall through to an ambient key.
-    const message = errorMessage(model, describeCooling(provider, store.nextCooldownEnd(provider, now(), model.id)));
+    const message = errorMessage(model, describeNoneMayServe(provider, store.whyNoneMayServe(provider, now(), model.id), now()));
     out.push({ type: "error", reason: "error", error: message } as AssistantMessageEvent);
     out.end(message);
     return;
@@ -354,11 +388,12 @@ async function rotate(
     failureVerdicts.push(verdict.kind);
     first ??= { events: outcome.events, error: failure, row };
 
-    if (verdict.kind === "auth_401" && row.type === "oauth" && !refreshed.has(row.id)) {
-      // Same row, once: an expired token is renewed rather than abandoned.
+    if (verdict.kind === "auth_401" && !refreshed.has(row.id)) {
+      // Same row, once: an expired token is renewed rather than abandoned, and
+      // a key a command prints is read again.
       // The refresh replay does not count against the cap: the cap bounds rows.
       refreshed.add(row.id);
-      if (await store.expireAccessToken(row.id, options?.signal)) {
+      if (row.type === "oauth" ? await store.expireAccessToken(row.id, options?.signal) : store.renewCommandKey(row.id)) {
         attempts -= 1;
         continue;
       }
@@ -374,7 +409,9 @@ async function rotate(
         verdict.kind === "usage_limit" && verdict.resetAtMs !== undefined && verdict.resetAtMs > at
           ? verdict.resetAtMs
           : at + DEFAULT_COOLDOWN_MS;
-      store.recordCooldown(row.id, until, verdict.kind);
+      // A refusal is about the model that was asked for: the account's other models go on.
+      const refusedModel = verdict.kind === "forbidden" || verdict.kind === "policy" ? model.id : undefined;
+      store.recordCooldown(row.id, until, verdict.kind, refusedModel);
       // Ticket 09, plan D2: the cooldown above is recorded first; the usage
       // report may then extend it to the exhausted window's reset. The replay
       // below does not wait for that fetch.

@@ -216,6 +216,26 @@ describe("T56 resume preflight", () => {
     ledger.close();
   });
 
+  it("does not count a write that was refused or failed: its file may never have existed", () => {
+    const { ledger, ledgerPath, dir } = realLedger();
+    const writer = new TranscriptWriter(ledgerPath, "refused");
+    writer.append({ kind: "user_message", text: "write it" });
+    writer.append({ kind: "tool_call", name: "write", state: "running", tool_call_id: "c1", args: { path: "new.txt" } });
+    writer.append({ kind: "tool_result", name: "write", state: "error", tool_call_id: "c1" });
+    writer.append({ kind: "tool_call", name: "edit", state: "running", tool_call_id: "c2", args: { path: "ghost.txt" } });
+    writer.append({ kind: "tool_result", name: "edit", state: "error", tool_call_id: "c2" });
+    writer.append({ kind: "tool_call", name: "write", state: "running", tool_call_id: "c3", args: { path: "killed.txt" } });
+    writer.append({ kind: "tool_call", name: "write", state: "running", tool_call_id: "c4", args: { path: "gone.txt" } });
+    writer.append({ kind: "tool_result", name: "write", state: "ok", tool_call_id: "c4", changes_files: true, path: "gone.txt" });
+    const fin = writer.finalize();
+    ledger.startSession({ id: "refused", captureMode: "stream", model: "deepseek/deepseek-v4-flash" });
+    ledger.endSession({ id: "refused", transcriptPath: fin.path, transcriptSha256: fin.sha256, transcriptBytes: fin.bytes });
+    const { checks } = preflightResume({ ledger, sessionId: "refused", workspace: dir });
+    const missing = checks.find((c) => c.message.includes("no longer exist"));
+    assert.match(missing?.message ?? "", /^1 file\(s\) .*: gone\.txt/);
+    ledger.close();
+  });
+
   it("names a missing file from the result of a call too large to keep its arguments", () => {
     const { ledger, ledgerPath, dir } = realLedger();
     const writer = new TranscriptWriter(ledgerPath, "big");

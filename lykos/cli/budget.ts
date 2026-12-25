@@ -8,7 +8,7 @@
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { loadConfig, projectConfigPath } from "../config/load.js";
-import { setSectionScalarInConfig } from "../config/yaml-file.js";
+import { applyConfigYamlOps } from "../config/yaml-edit.js";
 import { defaultLedgerPath } from "../ledger/ledger.js";
 import { readTodayWithRunning } from "../ledger/live.js";
 import { stdoutWrite } from "../io-mode.js";
@@ -23,7 +23,7 @@ export function isBudgetKey(key: string): key is BudgetKey {
 }
 
 export type ParsedBudgetValue =
-  | { ok: true; value: BudgetConfig[BudgetKey] }
+  | { ok: true; value: number | OnExceed }
   | { ok: false; error: string };
 
 /**
@@ -57,18 +57,9 @@ export function parseBudgetValue(key: BudgetKey, raw: string): ParsedBudgetValue
   return { ok: true, value: n };
 }
 
-/**
- * Rewrites one scalar value inside `config.yaml`'s `budget:` block, touching
- * only that single line rather than a full parse-then-restringify. Spiked
- * with the `yaml` package's own `Document.setIn()` first and found it
- * reformats the WHOLE file on every write (alignment spacing collapsed,
- * `[project, global]` becomes `[ project, global ]`) — that would make every
- * `budget set` produce unrelated diff noise in a file `05-cli-and-config.md`
- * §1 documents as committed project knowledge. Same reasoning T10 already
- * applied to agent frontmatter: a targeted edit, not a round trip.
- */
-export function setBudgetValueInConfig(raw: string, key: BudgetKey, value: string): string {
-  return setSectionScalarInConfig(raw, "budget", key, value);
+/** Rewrites one value of `config.yaml`'s `budget:` block and leaves the rest of the file as it is. */
+export function setBudgetValueInConfig(raw: string, key: BudgetKey, value: number | OnExceed): string {
+  return applyConfigYamlOps(raw, [{ path: ["budget", key], value }]);
 }
 
 export function runBudgetShow(cwd: string): number {
@@ -122,7 +113,13 @@ export function runBudgetSet(cwd: string, key: string, rawValue: string | undefi
   }
 
   const raw = readFileSync(path, "utf8");
-  const updated = setBudgetValueInConfig(raw, key, String(parsed.value));
+  let updated: string;
+  try {
+    updated = setBudgetValueInConfig(raw, key, parsed.value);
+  } catch (err) {
+    process.stderr.write(`lykos budget set: ${path} is not valid YAML: ${err instanceof Error ? err.message : String(err)} — nothing written\n`);
+    return 1;
+  }
   writeFileSync(path, updated, "utf8");
 
   stdoutWrite(`${key} set to ${parsed.value} in ${path}\n`);

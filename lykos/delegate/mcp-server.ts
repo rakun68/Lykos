@@ -93,7 +93,7 @@ const BRANCH_NOTE =
   "and a continuation (session_id) adds commits to the same branch. In a folder that is not a git repository it refuses, unless write_in_place is set, " +
   "which writes in your folder with no commits.";
 const READ_ONLY_NOTE =
-  "Its tools are read-only (read, grep, find, ls): it cannot edit, write, run commands or commit, its mount is read-only, and it needs no worktree or git repository.";
+  "Its tools are read-only (read, grep, glob): it cannot edit, write, run commands or commit, its mount is read-only, and it needs no worktree or git repository.";
 
 const TOOL_DEFS: ToolDef[] = [
   {

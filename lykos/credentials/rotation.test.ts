@@ -21,7 +21,7 @@ import type { ModelRuntime } from "@lykos/coding-agent";
 import type { ProvidersConfig } from "../config/types.js";
 import { createLykosModelRuntime, type ProviderConfigInput } from "../session/model-runtime.js";
 import { classifyFailure, extractHttpStatus } from "./classify.js";
-import { activeCooldowns, openCredentialDb, upsertCooldown } from "./db.js";
+import { type Cooldown, activeCooldowns, openCredentialDb, upsertCooldown } from "./db.js";
 import { LykosCredentialStore } from "./engine-store.js";
 import { listCredentials, readCredentialById, upsertCredential } from "./pool.js";
 import { lastServedCredential, type RotationEvent } from "./rotate.js";
@@ -288,7 +288,7 @@ function sessionStartingAt(index: number, n: number, tag: string): string {
   }
 }
 
-function cooldownOf(pool: Pool, id: number): { untilMs: number; reason: string | null } | undefined {
+function cooldownOf(pool: Pool, id: number): Cooldown | undefined {
   return withDb(pool, (db) => activeCooldowns(db, 0).find((c) => c.credentialId === id));
 }
 
@@ -630,6 +630,82 @@ describe("rotation against the fake server (D6)", () => {
     const got = await ask(await runtimeFor(pool), PROVIDER, sid);
     assert.equal(got.text, "hello from key-b");
     assert.deepEqual(seen, ["key-b"], "the cooling row was never tried");
+  });
+
+  it("a refusal rests the model it was about, not the account's other models", async () => {
+    const pool = newPool();
+    const a = addKey(pool, PROVIDER, "key-a");
+    script.set("key-a", [
+      { kind: "status", status: 403, body: anthropicError("permission_error", "Your account does not have access to this model") },
+      { kind: "ok" },
+    ]);
+    const store = new LykosCredentialStore({ dbPath: pool.dbPath });
+    const got = await ask(await runtimeFor(pool), PROVIDER, "refused");
+    assert.equal(got.stopReason, "error");
+    const rest = cooldownOf(pool, a)!;
+    assert.equal(rest.reason, "forbidden");
+    assert.notEqual(rest.scope, "", "one model, not the account");
+    assert.equal(store.selectForRequest(PROVIDER, "s", new Set(), Date.now(), rest.scope), undefined, "the refused model rests");
+    assert.equal(store.selectForRequest(PROVIDER, "s", new Set(), Date.now(), "another-model")?.id, a, "another model goes on");
+    store.close();
+  });
+
+  it("signing in again ends the account's rest", () => {
+    const pool = newPool();
+    const id = addOAuth(pool, OAUTH_PROVIDER, "tok-old", "o@example.com");
+    withDb(pool, (db) => {
+      upsertCooldown(db, id, Date.now() + 3_600_000, { reason: "usage_limit" });
+      upsertCooldown(db, id, Date.now() + 3_600_000, { scope: "one-model", reason: "forbidden" });
+    });
+    assert.ok(cooldownOf(pool, id));
+    assert.equal(addOAuth(pool, OAUTH_PROVIDER, "tok-new", "o@example.com"), id, "the same account, the same row");
+    assert.equal(cooldownOf(pool, id), undefined);
+  });
+
+  it("a resting account's message says why, until when on the user's clock, and what to do", async () => {
+    const pool = newPool();
+    const id = addOAuth(pool, OAUTH_PROVIDER, "tok-o", "o@example.com");
+    const until = Date.now() + 3 * 86_400_000;
+    withDb(pool, (db) => upsertCooldown(db, id, until, { reason: "usage_limit" }));
+    const runtime = await runtimeFor(pool, { providers: { [OAUTH_PROVIDER]: oauthProvider(async (c) => c) } });
+    const said = (await ask(runtime, OAUTH_PROVIDER, "why")).errorMessage ?? "";
+    const time = new Date(until);
+    const clock = `${String(time.getHours()).padStart(2, "0")}:${String(time.getMinutes()).padStart(2, "0")}`;
+    assert.match(said, /o@example\.com \(usage limit reached, until \w{3}, \w{3} \d+, /);
+    assert.ok(said.includes(clock), said);
+    assert.match(said, /\/credential <label>/);
+    assert.doesNotMatch(said, /fallbackToApiKey/, "no API key is stored, so the setting would not help");
+    assert.doesNotMatch(said, /\/login/, "signing in does not lift a usage limit");
+
+    withDb(pool, (db) => upsertCooldown(db, id, until + 1, { reason: "refresh_failed" }));
+    const signIn = (await ask(runtime, OAUTH_PROVIDER, "why")).errorMessage ?? "";
+    assert.match(signIn, /sign-in could not be renewed/);
+    assert.match(signIn, new RegExp(`/login ${OAUTH_PROVIDER}`));
+  });
+
+  it("a key a command prints is read once, and again after a 401", async () => {
+    const pool = newPool();
+    const counter = join(tmp(), "runs");
+    const helper = join(tmp(), "key.cjs");
+    writeFileSync(
+      helper,
+      `const fs = require("fs"); const f = ${JSON.stringify(counter)};
+       const n = (fs.existsSync(f) ? Number(fs.readFileSync(f, "utf8")) : 0) + 1; fs.writeFileSync(f, String(n)); console.log("cmd-key-" + n);`,
+    );
+    const runs = () => Number(readFileSync(counter, "utf8"));
+    addKey(pool, PROVIDER, `!"${process.execPath}" "${helper}"`);
+    script.set("cmd-key-1", [
+      { kind: "ok" },
+      { kind: "ok" },
+      { kind: "status", status: 401, body: anthropicError("authentication_error", "expired") },
+    ]);
+    script.set("cmd-key-2", [{ kind: "ok" }]);
+    const runtime = await runtimeFor(pool);
+    assert.equal((await ask(runtime, PROVIDER, "cmd")).text, "hello from cmd-key-1");
+    assert.equal((await ask(runtime, PROVIDER, "cmd")).text, "hello from cmd-key-1");
+    assert.equal(runs(), 1, "one run for two requests");
+    assert.equal((await ask(runtime, PROVIDER, "cmd")).text, "hello from cmd-key-2", "the refused key is replaced and the request sent again");
+    assert.equal(runs(), 2);
   });
 
   it("9. a cooling OAuth pool never reaches an API key unless fallbackToApiKey is set", async () => {

@@ -12,7 +12,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "./mcp-server.js";
-import { ledgerViews, waitForQuestions } from "./views.js";
+import { waitForEnd } from "../cli/delegation.js";
+import { ledgerViews } from "./views.js";
 import type { SessionRunner } from "./session-protocol.js";
 
 const saved: Record<string, string | undefined> = {};
@@ -104,7 +105,7 @@ describe("T244: questions", () => {
     const s = asking("Round half up or half even?");
     const client = await mcp(ws, s.run);
     const id = json(await client.callTool({ name: "lykos_start", arguments: { specialist: "general", brief: "x" } })).session_id as string;
-    const open = await waitForQuestions(ws, [id], 10_000);
+    const open = await waitForEnd(ws, { sessions: [id] }, { questions: true, timeoutMs: 10_000 });
     assert.equal(open.questions.length, 1);
     assert.equal(open.questions[0]!.question, "Round half up or half even?");
 
@@ -113,7 +114,7 @@ describe("T244: questions", () => {
     assert.equal(steer.status, 0, steer.stderr);
     await waitFor(() => (s.steers.length > 0 ? true : undefined));
     assert.deepEqual(s.steers, ["half even"]);
-    const answered = await waitForQuestions(ws, [id], 1_500);
+    const answered = await waitForEnd(ws, { sessions: [id] }, { questions: true, timeoutMs: 1_500 });
     assert.equal(answered.questions.length, 0, "an answered question does not wake it");
     const cliWait = lykos(ws, "wait", id, "--questions", "--timeout", "2");
     assert.equal(cliWait.status, 0, cliWait.stderr);

@@ -8,6 +8,8 @@ role: primary
 read_only: true
 tools:
   - read
+  - grep
+  - glob
   - bash
 gate:
   enabled: false

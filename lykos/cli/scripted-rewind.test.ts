@@ -194,9 +194,10 @@ describe("summarize from here (T265)", () => {
     const sent = JSON.stringify(next!.messages);
     const said = userTexts(next!);
     assert.ok(said.some((t) => t.includes("first: change a")), "turn one is sent verbatim");
-    assert.match(sent, /a1/, "with its tool call");
+    // The whole written text: a tool call's id is random and can hold `c3`.
+    assert.match(sent, /"a1\\n"/, "with its tool call");
     assert.ok(!said.some((t) => t.includes("second: change b") || t.includes("third: change c")), JSON.stringify(said));
-    assert.doesNotMatch(sent, /echo b2|c3/, "nor are their tool calls");
+    assert.doesNotMatch(sent, /echo b2|"c3\\n"/, "nor are their tool calls");
     assert.equal(said.filter((t) => t.includes("SUMMARY: b and c were changed")).length, 1, "turns two onward are one summary");
     assert.ok(said.some((t) => t.includes("fourth: something else")));
 

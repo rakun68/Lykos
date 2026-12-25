@@ -687,6 +687,8 @@ export function resolveSpecialist(
     const cm: unknown = file.codemode;
     if (cm !== "on" && cm !== "only" && cm !== "off") fail(name, path, `codemode "${String(cm)}" is not one of: on, only, off`);
     value.engine = { codemode: cm === "off" ? { enabled: false } : { enabled: true, mode: cm } };
+    // An overriding list is exact, and Code Mode has no name a person could put in `tools:`. Its own key asks for it.
+    if (cm !== "off" && value.tools !== undefined && value.tools_mode === "override") value.tools = [...value.tools, "codemode"];
   }
 
   // --- inert: rules / memory (accepted, validated, never merged into ResolvedConfig) ---

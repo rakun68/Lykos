@@ -115,7 +115,7 @@ export function buildNewContextTool(opts: NewContextToolOpts): ToolDefinition {
     description: NEW_CONTEXT_DESCRIPTION,
     promptSnippet: "Explore in a fresh context and get back only the conclusion",
     parameters: NEW_CONTEXT_PARAMETERS,
-    async execute(_id, params): Promise<NewContextResult> {
+    async execute(_id, params, signal): Promise<NewContextResult> {
       const task = String(params.task ?? "").trim();
       if (task === "") {
         return {
@@ -133,7 +133,12 @@ export function buildNewContextTool(opts: NewContextToolOpts): ToolDefinition {
 
       const label = String(params.label ?? "").trim() || "sub-context";
       const role = String(params.specialist ?? "").trim() || NEW_CONTEXT_DEFAULT_SPECIALIST;
-      const outcome = await run(opts.spawn, { prompt: task, description: label, role });
+      const outcome = await run(opts.spawn, {
+        prompt: task,
+        description: label,
+        role,
+        ...(signal !== undefined ? { signal } : {}),
+      });
       if (outcome.status !== "finished") {
         return { content: text(outcome.message), isError: true, details: { started: false, ...outcome.details } };
       }
