@@ -39,7 +39,7 @@ describe("a top-level read-only session (T181)", () => {
       script: [
         (ctx) => {
           const names = (ctx.tools ?? []).map((t) => t.name);
-          assert.ok(names.includes("read") && names.every((n) => ["read", "grep", "find", "ls"].includes(n)), names.join(","));
+          assert.ok(names.includes("read") && names.every((n) => ["read", "grep", "glob", "find", "ls"].includes(n)), names.join(","));
           return reply(call("read", { path: "notes.txt" }));
         },
         (ctx) => {

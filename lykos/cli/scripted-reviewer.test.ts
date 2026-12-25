@@ -42,7 +42,7 @@ const EDIT_THEN_REVIEW: ScriptStep[] = [
     assert.doesNotMatch(prompt, /Do the scripted task/, "the parent's transcript never reaches it");
     const tools = (context.tools ?? []).map((t) => t.name);
     assert.ok(tools.includes("read"), tools.join(","));
-    for (const t of tools) assert.ok(["read", "grep", "find", "ls"].includes(t), `a read-only surface, not ${t}`);
+    for (const t of tools) assert.ok(["read", "grep", "glob", "find", "ls"].includes(t), `a read-only surface, not ${t}`);
     return reply(call("write", { path: "src/sum.ts", content: "tampered\n" }));
   },
   (context) => {

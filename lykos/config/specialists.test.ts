@@ -612,9 +612,9 @@ describe("the shipped specialist library (ticket 07)", () => {
   it("each restrictive specialist's surface is read/search only, with a read-only mode as the enforcement", () => {
     const { cwd, globalDir } = emptyWorkspace();
     const expected = {
-      plan: { readOnly: true, tools: ["read", "bash"] },
-      review: { readOnly: true, tools: ["read", "bash"] },
-      explore: { readOnly: true, tools: ["read", "bash"] },
+      plan: { readOnly: true, tools: ["read", "grep", "glob", "bash"] },
+      review: { readOnly: true, tools: ["read", "grep", "glob", "bash"] },
+      explore: { readOnly: true, tools: ["read", "grep", "glob", "bash"] },
     } as const;
     for (const [name, want] of Object.entries(expected)) {
       const layer = resolveSpecialistLayer(name, cwd, globalDir);
