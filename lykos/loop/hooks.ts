@@ -50,6 +50,7 @@
 import { localExecutor, type ProjectExecutor } from "../tools/executor.js";
 import { TREE_KILL_SPAWN_OPTIONS, killExecChild } from "../tools/job-runner.js";
 import { splitShellSegments, tokenizeSegment } from "./exploration.js";
+import { capToolResultText } from "./prompt-diet.js";
 import { onUtf8 } from "../utf8.js";
 
 export type HookEvent = "session_start" | "turn_start" | "pre_tool" | "post_tool" | "session_end";
@@ -57,14 +58,14 @@ export type HookEvent = "session_start" | "turn_start" | "pre_tool" | "post_tool
 export interface HookContext {
   event: HookEvent;
   cwd: string;
-  /** Present on `pre_tool` and `post_tool`. */
+  /** Present on `pre_tool` and `post_tool`: the tool that runs, also when `tool_call` carries the call. */
   toolName?: string;
+  /** The name the model called when that is another one: `tool_call`. A hook may name either. */
+  calledAs?: string;
   /** The tool's arguments, as the model supplied them. */
   input?: Record<string, unknown>;
   /** `post_tool` only: whether the call failed. */
   isError?: boolean;
-  /** `turn_start` only. */
-  turnIndex?: number;
   /** The turn's: Esc stops a hook command. */
   signal?: AbortSignal;
 }
@@ -179,7 +180,7 @@ export class HookRegistry {
     const result: HookRun = { notes: [] };
     for (const hook of this.hooks) {
       if (hook.event !== event) continue;
-      if (hook.tools !== undefined && (ctx.toolName === undefined || !hook.tools.includes(ctx.toolName))) {
+      if (hook.tools !== undefined && ![ctx.toolName, ctx.calledAs].some((n) => n !== undefined && hook.tools!.includes(n))) {
         continue;
       }
       this.counters.runs[hook.name] = (this.counters.runs[hook.name] ?? 0) + 1;
@@ -417,6 +418,9 @@ export interface HookDecl {
   blocking?: boolean;
 }
 
+/** The most of a hook command's output the model is given: the beginning and the end, with the cut said between them. */
+export const HOOK_OUTPUT_MAX_BYTES = 4000;
+
 export interface HookCommandRun {
   exitCode: number | null;
   output: string;
@@ -562,15 +566,16 @@ export function resolveHookDecls(
           return { action: "note", note: `lykos: hook command failed to run (${result.problem})` };
         }
         if (result.exitCode === 0) return { action: "continue" };
+        const output = capToolResultText(result.output, HOOK_OUTPUT_MAX_BYTES, "both").text;
         if (ctx.event === "pre_tool" && blocking) {
           return {
             action: "deny",
-            reason: result.output.length > 0 ? result.output : `a project hook refused this ${ctx.toolName} call`,
+            reason: output.length > 0 ? output : `a project hook refused this ${ctx.toolName} call`,
           };
         }
         return {
           action: "note",
-          note: result.output.length > 0 ? result.output : `lykos: a project hook exited ${result.exitCode}`,
+          note: output.length > 0 ? output : `lykos: a project hook exited ${result.exitCode}`,
         };
       },
     });

@@ -681,10 +681,10 @@ export interface BootConfig {
 
 /**
  * P4 T149: the whole surface of a read-only child. Engine's own read-only agent
- * (`examples/extensions/subagent/agents/planner.md`) carries exactly these
- * four; its reviewer adds `bash`, which can write, so Lykos's does not.
+ * (`examples/extensions/subagent/agents/planner.md`) carries these without
+ * `glob`; its reviewer adds `bash`, which can write, so Lykos's does not.
  */
-export const READ_ONLY_CHILD_TOOLS: readonly string[] = ["read", "grep", "find", "ls"];
+export const READ_ONLY_CHILD_TOOLS: readonly string[] = ["read", "grep", "glob", "find", "ls"];
 
 function readOnlyTools(names: readonly string[]): string[] {
   return names.filter((n) => READ_ONLY_CHILD_TOOLS.includes(canonicalToolName(n)));
@@ -815,6 +815,8 @@ interface AssembleOpts {
   specialistContext?: SpecialistContext;
   /** P4 T149: see `BootConfig.readOnly`. */
   readOnly?: boolean;
+  /** See `BootConfig.isChild`. */
+  isChild?: boolean;
   /** T213: when the tool list was given explicitly, resident extension tools only join if named. */
   explicitToolNames?: readonly string[];
   /** T161: tests only — see `ReadOnlyChildTestOverride`. */
@@ -1156,7 +1158,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
           },
         }
       : {}),
-    hooks: { registry: hookRegistry, cwd },
+    hooks: { registry: hookRegistry, cwd, ...(opts.isChild === true ? { isChild: true } : {}) },
     // Why is `harnessObservation.unanswered`, which every kind of run reports as its error.
     onHardStop: () => abortHolder.abort?.(),
   });
@@ -1283,7 +1285,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
       ? new Set(opts.explicitToolNames.map(canonicalToolName))
       : (opts.readOnly === true ? new Set(readOnlyTools(activeToolNames).map(canonicalToolName)) : undefined);
   // P24 (T310, T313, T326): Code Mode, decided once here from the resolved config (a specialist's `codemode:` is a layer of it).
-  // A read-only child has its four read tools and nothing else, so it never loads. An explicit tool list (`--tools` or
+  // A read-only child has its read tools and nothing else, so it never loads. An explicit tool list (`--tools` or
   // `tools_mode: override` with `tools: [...]`) is exact (T213), so Code Mode only loads there if explicitly named or in `only` mode.
   const codemodeAllowedByExplicit =
     explicitToolSet === undefined || explicitToolSet.has("codemode") || codemodeSettings.mode === "only";
@@ -1925,6 +1927,7 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
     ...(explicitToolNames !== undefined ? { explicitToolNames } : {}),
     ...(input.withheldTools !== undefined ? { withheldTools: input.withheldTools } : {}),
     ...(readOnly ? { readOnly: true } : {}),
+    ...(isChild ? { isChild: true } : {}),
     ...(readOnlyChildTest !== undefined ? { readOnlyChildTest } : {}),
     reviewer: { enabled: config.reviewer.enabled, model: config.reviewer.model.trim() },
     ...(outputStyleText !== undefined ? { outputStyleText } : {}),

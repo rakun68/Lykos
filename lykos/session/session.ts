@@ -777,6 +777,7 @@ export function subscribeStandaloneUsage(
             cacheWrite?: number;
             cacheWrite1h?: number;
             reasoning?: number;
+            totalTokens?: number;
             cost?: { total?: number };
           };
           provider?: string;
@@ -799,7 +800,10 @@ export function subscribeStandaloneUsage(
           // uncached input plus what came from and went into cache. Assigned, not summed:
           // it is a level, not a total, and summing it across turns would
           // report a number many times the window.
-          booted.harnessObservation.contextTokens = (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
+          booted.harnessObservation.contextTokens =
+            (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0) ||
+            // Cursor counts no input, only the size of the whole conversation.
+            Math.max(0, (u.totalTokens ?? 0) - (u.output ?? 0));
           state.usage.input += u.input ?? 0;
           state.usage.output += u.output ?? 0;
           state.usage.cacheRead += u.cacheRead ?? 0;
@@ -1287,7 +1291,7 @@ export function bindExtensionChildSessions(
  * task, the gate's own rule) but its counters are still written.
  */
 export async function endExtensionSession(
-  booted: Pick<BootedStandaloneSession, "extensionHost" | "bootArtifacts" | "taskList" | "selfCompactRecords" | "commits">,
+  booted: Pick<BootedStandaloneSession, "extensionHost" | "hooks" | "bootArtifacts" | "taskList" | "selfCompactRecords" | "commits">,
   opts: {
     cwd: string;
     ledgerPath: string;
@@ -1327,6 +1331,11 @@ export async function endExtensionSession(
       taskList: booted.taskList.items.length > 0 ? renderTaskList(booted.taskList) : "",
     };
     await host.emitAndWait("session_end", payload);
+  }
+  // The project's `session_end` hooks, on the same terms. No model reads what they say, so the person does.
+  if (!opts.isChild && opts.handedOn !== true && booted.hooks.has("session_end")) {
+    const run = await booted.hooks.run("session_end", { cwd: opts.cwd });
+    for (const n of run.notes) (opts.report ?? ((text: string) => stderrWrite(`${text}\n`)))(`${n.hook}: ${n.note}`);
   }
   // T162: what the extensions asked to show the person, straight after the
   // gate's verdict and before anything is written to the ledger.

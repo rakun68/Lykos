@@ -35,6 +35,7 @@ import {
   type ContextBudgetState,
 } from "./context-budget.js";
 import { observeSkillCall, observeSkillRead, type SkillInvocationState, type SkillLike } from "../session/skills.js";
+import { isRecord } from "../is-record.js";
 import { SKILL_TOOL_NAME } from "../tools/skill-tools.js";
 import { resolveActualToolArgs, resolveActualToolName, tierForToolCall } from "../tools/tool-call-name.js";
 import { createCheckpoint, type CheckpointDeps } from "./checkpoint.js";
@@ -185,7 +186,12 @@ export interface HarnessExtensionOpts {
    * `gate/approval.ts` deliberately does not shadow) and `post_tool` runs
    * here, after the clamp, so a hook's note is text the model will see.
    */
-  hooks?: { registry: HookRegistry; cwd: string };
+  hooks?: {
+    registry: HookRegistry;
+    cwd: string;
+    /** A child session: `session_start` belongs to the session a person started, as `session_end` does. */
+    isChild?: boolean;
+  };
   /**
    * P10.9 (ticket 21, D2): the session's Lykos extension sink.
    *
@@ -318,6 +324,26 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
       // T150: the T109 continuation threshold watch that lived here is now the
       // `lykos-continuation` default extension (`extensions/defaults/`).
 
+      // `session_start` runs before the first prompt goes out and its notes stand beside it. A note no tool result
+      // took with it (a `turn_start` hook on a turn that called no tool) goes with the next prompt.
+      if (opts.hooks !== undefined) {
+        const { registry, cwd, isChild } = opts.hooks;
+        let started = isChild === true || !registry.has("session_start");
+        if (!started || registry.has("turn_start")) {
+          engine.on("before_agent_start", async (_event, ctx) => {
+            if (!started) {
+              started = true;
+              const run = await registry.run("session_start", { cwd, ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}) });
+              for (const n of run.notes) pendingPreToolNotes.push(n.note);
+            }
+            if (pendingPreToolNotes.length === 0) return undefined;
+            obs.hookNotes += pendingPreToolNotes.length;
+            const text = pendingPreToolNotes.splice(0).join("\n");
+            return { message: { customType: HOOK_NOTE_TYPE, content: [{ type: "text" as const, text }], display: true } };
+          });
+        }
+      }
+
       // T104: the checkpoint is taken at TURN START, not after an edit. The
       // state worth returning to is the one before the model touched
       // anything this turn, and a checkpoint written after the damage is a
@@ -360,6 +386,15 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
         // T263: no checkpoints, but the turns are still counted the same way.
         const told = opts.onTurnStart;
         engine.on("turn_start", () => told(checkpointTurns.next++, undefined));
+      }
+
+      // After the checkpoint, so what a `turn_start` hook changes can be rewound.
+      if (opts.hooks?.registry.has("turn_start") === true) {
+        const { registry, cwd } = opts.hooks;
+        engine.on("turn_start", async (_event, ctx) => {
+          const run = await registry.run("turn_start", { cwd, ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}) });
+          for (const n of run.notes) if (!pendingPreToolNotes.includes(n.note)) pendingPreToolNotes.push(n.note);
+        });
       }
 
       // P4 T149: a read-only child refuses anything that is not a read,
@@ -422,12 +457,10 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
         const { registry, cwd } = opts.hooks;
         if (registry.has("pre_tool")) {
           engine.on("tool_call", async (event, ctx) => {
-            const e = event as { toolName?: string; input?: Record<string, unknown> };
             const result = await registry.run("pre_tool", {
               cwd,
               ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
-              ...(e.toolName !== undefined ? { toolName: e.toolName } : {}),
-              ...(e.input !== undefined ? { input: e.input } : {}),
+              ...hookCall(event as { toolName?: string; input?: unknown }),
             });
             if (result.denied !== undefined) {
               obs.hookDenials += 1;
@@ -460,12 +493,11 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
         // T105: the PostToolUse half, run before the note chain so a project
         // hook's output competes on the same terms as the built-in notices.
         if (opts.hooks !== undefined && opts.hooks.registry.has("post_tool")) {
-          const e = event as { toolName?: string; input?: Record<string, unknown>; isError?: boolean };
+          const e = event as { toolName?: string; input?: unknown; isError?: boolean };
           const run = await opts.hooks.registry.run("post_tool", {
             cwd: opts.hooks.cwd,
             ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
-            ...(e.toolName !== undefined ? { toolName: e.toolName } : {}),
-            ...(e.input !== undefined ? { input: e.input } : {}),
+            ...hookCall(e),
             ...(e.isError !== undefined ? { isError: e.isError } : {}),
           });
           // P10.9 (ticket 21, D3): counted ONCE, at the drain below, not here
@@ -630,6 +662,20 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
         };
       });
     },
+  };
+}
+
+/** The custom message that carries hook notes on a prompt. */
+export const HOOK_NOTE_TYPE = "lykos-hook";
+
+/** What a hook is told about a call: the tool that really runs and its arguments, not the `tool_call` around them. */
+function hookCall(e: { toolName?: string; input?: unknown }): { toolName?: string; calledAs?: string; input?: Record<string, unknown> } {
+  const toolName = resolveActualToolName(e.toolName, e.input);
+  const input = resolveActualToolArgs(e.toolName, e.input);
+  return {
+    ...(toolName !== undefined ? { toolName } : {}),
+    ...(e.toolName !== undefined && e.toolName !== toolName ? { calledAs: e.toolName } : {}),
+    ...(isRecord(input) ? { input } : {}),
   };
 }
 
