@@ -137,6 +137,18 @@ describe("P10.6 D3: new_context returns a conclusion, not a transcript", () => {
     ]);
   });
 
+  it("hands the turn's signal to the child, so a stop reaches it", async () => {
+    const seen: ChildRunRequest[] = [];
+    const run = async (_ctx: SpawnContext, req: ChildRunRequest): Promise<ChildRunOutcome> => {
+      seen.push(req);
+      return { status: "finished", sessionId: "c", role: req.role, text: "done" };
+    };
+    const tool = buildNewContextTool({ spawn: makeCtx(process.cwd()), run });
+    const { signal } = new AbortController();
+    await (tool.execute as unknown as (id: string, params: unknown, signal: AbortSignal) => Promise<unknown>)("c1", { task: "a" }, signal);
+    assert.equal(seen[0]!.signal, signal);
+  });
+
   it("says a finished-with-nothing child finished with nothing rather than inventing an answer", async () => {
     const run = async (): Promise<ChildRunOutcome> => ({ status: "finished", sessionId: "c", role: "scout", text: undefined });
     const tool = buildNewContextTool({ spawn: makeCtx(process.cwd()), run });

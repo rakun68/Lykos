@@ -178,7 +178,8 @@ const sandbox = {
 let context = vm.createContext(sandbox);
 
 function send(frame) {
-  fs.writeSync(1, PREFIX + JSON.stringify(frame) + "\n");
+  // The newline in front ends whatever a child program or a timer left on the line: a frame must start its own.
+  fs.writeSync(1, "\n" + PREFIX + JSON.stringify(frame) + "\n");
 }
 
 function describe(value) {
@@ -313,8 +314,10 @@ export interface EvalOutcome {
    * which is a normal thing for code to do. `timeout` means the cell was
    * abandoned and the runtime restarted (D8). `crashed` means the child died
    * on its own, which is the same loss of state by a different route.
+   * `cancelled` means the person stopped it; `restarted` says whether that
+   * cost the runtime its state.
    */
-  status: "ok" | "error" | "timeout" | "crashed";
+  status: "ok" | "error" | "timeout" | "crashed" | "cancelled";
   /** `util.inspect` of the completion value. Absent when the cell evaluated to `undefined`. */
   value?: string;
   /** Everything the cell printed, capped (D9). */
@@ -328,6 +331,13 @@ export interface EvalOutcome {
   /** Set when the cell used top-level `await` or a bare `return` and therefore ran inside an async wrapper. */
   wrappedForAwait?: boolean;
   durationMs: number;
+}
+
+export interface EvaluateOpts {
+  timeoutMs?: number;
+  reset?: boolean;
+  /** The turn's: Esc stops the cell, and the process with it. */
+  signal?: AbortSignal;
 }
 
 export interface EvalRuntimeOpts {
@@ -450,7 +460,7 @@ export class EvalRuntime {
    * concurrently, and the failure mode there is two half-evaluated cells
    * sharing a global lexical scope.
    */
-  async evaluate(code: string, opts: { timeoutMs?: number; reset?: boolean } = {}): Promise<EvalOutcome> {
+  async evaluate(code: string, opts: EvaluateOpts = {}): Promise<EvalOutcome> {
     const run = this.queue.then(() => this.evaluateOne(code, opts));
     this.queue = run.then(
       () => undefined,
@@ -459,9 +469,12 @@ export class EvalRuntime {
     return run;
   }
 
-  private async evaluateOne(code: string, opts: { timeoutMs?: number; reset?: boolean }): Promise<EvalOutcome> {
+  private async evaluateOne(code: string, opts: EvaluateOpts): Promise<EvalOutcome> {
     const startedAt = Date.now();
     let restarted = false;
+    // Stopped while it waited for the cell before it: nothing ran, so nothing is lost.
+    const stopped = (): boolean => opts.signal?.aborted === true;
+    if (stopped()) return { status: "cancelled", output: "", truncated: false, durationMs: 0 };
     if (opts.reset === true) {
       // D7: a reset kills the child and starts a new one BEFORE evaluating,
       // so the cell that asked for a clean slate runs on one.
@@ -472,18 +485,23 @@ export class EvalRuntime {
     const id = ++this.seq;
     const frame = await new Promise<ResponseFrame | undefined>((resolve) => {
       let settled = false;
-      const timer = setTimeout(() => {
+      const timer = setTimeout(() => giveUp(), opts.timeoutMs ?? EVAL_DEFAULT_TIMEOUT_SECONDS * 1000);
+      const giveUp = (): void => {
         if (settled) return;
         settled = true;
+        clearTimeout(timer);
+        opts.signal?.removeEventListener("abort", giveUp);
         this.waiting = undefined;
         resolve(undefined);
-      }, opts.timeoutMs ?? EVAL_DEFAULT_TIMEOUT_SECONDS * 1000);
+      };
       const done = (f: ResponseFrame): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        opts.signal?.removeEventListener("abort", giveUp);
         resolve(f);
       };
+      opts.signal?.addEventListener("abort", giveUp, { once: true });
       this.waiting = { id, resolve: done };
       try {
         child.stdin?.write(`${JSON.stringify({ id, code })}\n`);
@@ -497,7 +515,7 @@ export class EvalRuntime {
       // the process tree goes. The next call starts a fresh child.
       await this.dispose();
       return {
-        status: "timeout",
+        status: stopped() ? "cancelled" : "timeout",
         output: "",
         truncated: false,
         restarted: true,
