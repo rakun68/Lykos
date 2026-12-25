@@ -771,7 +771,8 @@ quality rules and traps; the `GLOSSARY.md` entries whose term the task or its fi
 file's line count at the base, or `new` when the base lacks it; the docs under `docs/` that name a file
 (at most 8 each); each file's last three commits; the test files beside a file that carry its name, and
 the task's own test files; and the verification command. Every path is absolute and rooted at the
-session's own tree, its worktree (W8). Each quotation is cut at 3,000 characters and the pack at 24,000.
+session's own tree, its worktree (W8). A rule file whose text at the base is the one the session's head
+already carries is named, not quoted again; one that differs is quoted. Each quotation is cut at 3,000 characters and the pack at 24,000.
 After them, outside that cap, the task's files are pasted whole as the base has them, in the order the task
 names them: a file over 24,000 characters, a binary one, or one past 48,000 in all is not pasted (Boxie's
 `PASTE_MAX` and `PASTE_TOTAL`; a pasted file saves the session a read).

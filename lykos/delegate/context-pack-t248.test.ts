@@ -215,6 +215,26 @@ describe("T248: a new session is given the pack, recorded before the model runs"
     assert.ok(text !== undefined && task.prompt.endsWith(text), "what was recorded is what the model got");
   });
 
+  it("does not repeat a rule file the session's head carries from its worktree", async () => {
+    const { repo, base } = project();
+    const { seen } = await drive(repo, { base, context: { files: ["src/widget.ts"] } });
+    assert.doesNotMatch(seen[0]!.prompt, /Read the base|BASE-TRAP/);
+    assert.match(seen[0]!.prompt, /BASE-WIDGET/, "the rest of the pack is still there");
+  });
+
+  it("quotes the rules when LYKOS_PROMPT_DIET=0 leaves the head's rule files to the engine", async () => {
+    const { repo, base } = project();
+    const before = process.env.LYKOS_PROMPT_DIET;
+    process.env.LYKOS_PROMPT_DIET = "0";
+    try {
+      const { seen } = await drive(repo, { base, context: { files: ["src/widget.ts"] } });
+      assert.match(seen[0]!.prompt, /BASE-TRAP/);
+    } finally {
+      if (before === undefined) delete process.env.LYKOS_PROMPT_DIET;
+      else process.env.LYKOS_PROMPT_DIET = before;
+    }
+  });
+
   it("gives no pack to a task with no files and no command", async () => {
     const { repo } = project();
     const bare = await drive(repo, {});
@@ -256,6 +276,24 @@ describe("T248 review: a project that does not use this repository's rule headin
     const { repo, base } = bare({});
     const pack = buildContextPack({ root: repo, repo, base, files: ["src/a.ts"] });
     assert.match(pack.text, /## Project rules\nNo AGENTS\.md or CLAUDE\.md at the base commit/);
+  });
+});
+
+describe("a rule file the session's head already carries is named in the pack, not quoted", () => {
+  it("names it once and quotes none of it, whatever its line endings", () => {
+    const { repo, base } = project();
+    const head = [AGENTS.replace(/\n/g, "\r\n")];
+    const pack = buildContextPack({ root: repo, repo, base, files: ["src/widget.ts"], headFiles: head });
+    const rules = pack.entries.filter((e) => e.kind === "rules" || e.kind === "traps");
+    assert.deepEqual(rules.map((e) => [e.kind, e.path]), [["rules", join(repo, "AGENTS.md")]]);
+    assert.doesNotMatch(pack.text, /Read the base|BASE-TRAP|No AGENTS\.md or CLAUDE\.md/);
+  });
+
+  it("quotes the base's rules when the head carries another version of the file", () => {
+    const { repo, base } = project();
+    const pack = buildContextPack({ root: repo, repo, base, files: ["src/widget.ts"], headFiles: [`${AGENTS}\nEdited since.\n`] });
+    assert.match(pack.text, /Read the base/);
+    assert.match(pack.text, /BASE-TRAP/);
   });
 });
 

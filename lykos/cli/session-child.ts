@@ -41,6 +41,7 @@ import { getBranchOrNull, resolveRef } from "../seal/git.js";
 import { resealAt, sealFromSpec } from "../seal/spec.js";
 import { baselineKey, ensureBaseline, recordSessionBaseline } from "../delegate/baseline.js";
 import { buildContextPack, recordContextPack } from "../delegate/context-pack.js";
+import { dietEnabledFromEnv, ingestContextFiles } from "../loop/prompt-diet.js";
 import { findSealedPathMatch } from "../extensions/defaults/lykos-seal.js";
 import { commandPathAccesses } from "../gate/bash-paths.js";
 import type { BootDeps } from "../session/boot.js";
@@ -424,6 +425,8 @@ async function withContextPack(
     files: request.context.files,
     task: request.prompt,
     ...(request.context.test !== undefined ? { test: request.context.test } : {}),
+    // What the boot puts in the head from this same tree (`session/boot.ts`); with the diet off the engine picks the files.
+    headFiles: dietEnabledFromEnv() ? ingestContextFiles({ cwd: root }).map((f) => f.content) : [],
   });
   await withLedger(ledgerPath, async (ledger) => recordContextPack(ledger, sessionId, pack));
   progress(`context pack: ${pack.entries.length} entries from ${pack.base.slice(0, 12)}`);
