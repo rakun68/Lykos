@@ -49,6 +49,8 @@ export interface ContextPackInput {
   task?: string;
   /** The verification command the session may run. */
   test?: string;
+  /** The text of every rule file the session's head carries. One that is the same at the base is named, not quoted. */
+  headFiles?: readonly string[];
 }
 
 export interface ContextPackSummary {
@@ -82,6 +84,11 @@ function atBase(input: { repo: string; base: string }, rel: string): string | un
 function clip(text: string, cap = QUOTE_CAP): string {
   const t = text.trim();
   return t.length <= cap ? t : `${t.slice(0, cap).trimEnd()}\n[... cut at ${cap} characters]`;
+}
+
+/** A rule file's text for comparing a checkout's copy with git's: line endings and a BOM are the checkout's own. */
+function sameText(text: string): string {
+  return text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
 }
 
 /** `## Heading` sections of a markdown document, by heading text. */
@@ -149,12 +156,18 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
 
   // Rules and traps: the project's rule files at the base. The sections this project of Lykos titles "The rules",
   // "Code quality" and "Traps" are quoted alone; a file with none of them is another project's convention and is taken
-  // whole, within the same cap. A project with no rule file is told so rather than left to look unruled.
+  // whole, within the same cap. A project with no rule file is told so rather than left to look unruled. A file the
+  // session's head carries word for word is only named: quoting it again would pay for the same text twice.
+  const inHead = new Set((input.headFiles ?? []).map(sameText));
   let ruleFiles = 0;
   for (const file of RULE_FILES) {
     const text = at(file);
     if (text === undefined || text.trim() === "") continue;
     ruleFiles += 1;
+    if (inHead.has(sameText(text))) {
+      entries.push({ kind: "rules", path: abs(file), text: "The same at the base as in your instructions above; not repeated here." });
+      continue;
+    }
     const sections = sectionsOf(text);
     let quoted = 0;
     for (const [kind, heading] of [["rules", "The rules"], ["rules", "Code quality"], ["traps", "Traps"]] as const) {
