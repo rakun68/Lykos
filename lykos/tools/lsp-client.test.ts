@@ -362,7 +362,6 @@ describe("P10.4 D5: a server that never answers times out and is still killed", 
 // time `lsp` is used. So an untrusted workspace's own binary is refused, by
 // name, and a trusted one starts.
 describe("T171: a workspace-local language server needs a trusted workspace", () => {
-
   function workspaceWithLocalServer(): { dir: string; script: string } {
     const dir = tmp("lykos-t171-lsp-");
     const pkg = join(dir, "node_modules", "lykos-stub-ls");

@@ -706,6 +706,19 @@ export function writeSummaryFor(op: GithubOp, params: GithubParams, branch: stri
   }
 }
 
+/** The branch checked out; undefined on a detached HEAD. A local read. */
+async function currentBranch(
+  opts: GithubToolOpts,
+  runner: GhRunner,
+  op: GithubOp,
+  signal: AbortSignal | undefined,
+): Promise<{ ok: true; branch: string | undefined } | { ok: false; out: ToolOut }> {
+  const head = await invoke(opts, runner, op, "git", ["rev-parse", "--abbrev-ref", "HEAD"], signal);
+  if (!head.ok) return head;
+  const name = head.stdout.trim();
+  return { ok: true, branch: name !== "" && name !== "HEAD" ? name : undefined };
+}
+
 export function buildGithubTool(opts: GithubToolOpts): ToolDefinition {
   const runner = opts.runner ?? LOCAL_GH_RUNNER;
   return defineTool({
@@ -773,11 +786,8 @@ export function buildGithubTool(opts: GithubToolOpts): ToolDefinition {
       // rev-parse` reads `.git/HEAD`. Doing them before the gate is therefore
       // not a request made ahead of approval.
       if ((op === "pr_push" || op === "pr_create") && (raw.branch?.trim() ?? "") === "") {
-        const head = await invoke(opts, runner, op, "git", ["rev-parse", "--abbrev-ref", "HEAD"], signal);
-        if (head.ok) {
-          const name = head.stdout.trim();
-          if (name !== "" && name !== "HEAD") resolved.branch = name;
-        }
+        const head = await currentBranch(opts, runner, op, signal);
+        if (head.ok && head.branch !== undefined) resolved.branch = head.branch;
         // A failure here is not fatal for pr_create (git will not be asked
         // again) but it is for pr_push, which has nothing to push.
         if (!head.ok && op === "pr_push") return head.out;
@@ -796,9 +806,8 @@ export function buildGithubTool(opts: GithubToolOpts): ToolDefinition {
         const target = resolved.branch ?? raw.branch!.trim();
         let from = resolved.branch;
         if (from === undefined) {
-          const head = await invoke(opts, runner, op, "git", ["rev-parse", "--abbrev-ref", "HEAD"], signal);
-          const name = head.ok ? head.stdout.trim() : "";
-          from = name !== "" && name !== "HEAD" ? name : "the commit checked out";
+          const head = await currentBranch(opts, runner, op, signal);
+          from = (head.ok ? head.branch : undefined) ?? "the commit checked out";
         }
         const range = `refs/remotes/origin/${target}..HEAD`;
         const log = await invoke(opts, runner, op, "git", ["log", "--format=%h %s", `--max-count=${PUSH_COMMITS_SHOWN + 1}`, range, "--"], signal);
@@ -846,9 +855,8 @@ export function buildGithubTool(opts: GithubToolOpts): ToolDefinition {
       if (op === "run_watch" && (raw.run?.trim() ?? "") === "") {
         let branch = raw.branch?.trim();
         if (!branch && !raw.repo?.trim()) {
-          const head = await invoke(opts, runner, op, "git", ["rev-parse", "--abbrev-ref", "HEAD"], signal);
-          const name = head.ok ? head.stdout.trim() : "";
-          if (name !== "" && name !== "HEAD") branch = name;
+          const head = await currentBranch(opts, runner, op, signal);
+          if (head.ok) branch = head.branch;
         }
         const listed = await invoke(
           opts,
