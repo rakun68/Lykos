@@ -1286,7 +1286,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
       : (opts.readOnly === true ? new Set(readOnlyTools(activeToolNames).map(canonicalToolName)) : undefined);
   // P24 (T310, T313, T326): Code Mode, decided once here from the resolved config (a specialist's `codemode:` is a layer of it).
   // A read-only child has its read tools and nothing else, so it never loads. An explicit tool list (`--tools` or
-  // `tools_mode: override` with `tools: [...]`) is exact (T213), so Code Mode only loads there if explicitly named or in `only` mode.
+  // `tools_mode: override` with `tools: [...]`) is exact (T213), so Code Mode only loads there if asked for or in `only` mode.
   const codemodeAllowedByExplicit =
     explicitToolSet === undefined || explicitToolSet.has("codemode") || codemodeSettings.mode === "only";
   const codemodeBackgroundSink: { record?: (rec: BackgroundScriptCompletionRecord) => void } = {};

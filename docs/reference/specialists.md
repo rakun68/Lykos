@@ -103,7 +103,7 @@ naming the specialist that disallowed it. Refusals are recorded in the ledger.
   rides in the stream message; in a
   subagent it is a head block. Calls to off-limit tools are refused at dispatch either way.
 - `tools_mode: override`: Disallowed tools are removed from the request entirely, reducing token
-  cost. Calls to disallowed tools remain refused if emitted.
+  cost. The list is exact: Code Mode is there only when the specialist itself says `codemode: on` or `only`. Calls to disallowed tools remain refused if emitted.
 
 The difference between the two is token cost and clarity, never safety: both modes enforce the
 restriction.
