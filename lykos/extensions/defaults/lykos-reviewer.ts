@@ -24,7 +24,8 @@
 //
 // **What it records** (story 34). Per session, under `lykos-reviewer`:
 // `invocations` (a child session was run), `findings` (how many FINDING lines
-// it returned), `failures` (the child did not complete), and — when it chose
+// it returned), `unreadable` (it answered, but named no finding and did not
+// say there was none), `failures` (the child did not complete), and — when it chose
 // not to run — `skipped_no_edits`, `skipped_no_diff` or `skipped_unfinished`,
 // so `lykos show` can say why it did not run rather than print nothing. The
 // model is the child session's own ledger row; the findings are its final
@@ -92,15 +93,25 @@ export function buildReviewerPrompt(end: SessionEndEvent): string {
   ].join("\n");
 }
 
-/** The findings in a review: every `FINDING:` line, or the items under a Findings heading. */
-export function parseReviewerFindings(text: string): string[] {
+/** `FINDING: x` in the markup models put around it: a list item, a heading, bold, a number after the word. */
+const FINDING_LINE = /^(?:[-*+>]\s+|\d+[.)]\s+|#{1,6}\s+|[*_`])*FINDING(?:\s*#?\d+)?[*_`]*\s*:\s*[*_`]*\s*(.+)$/i;
+
+/** A line that says there is nothing, whatever stands around it. */
+const NOTHING_FOUND = /\bNO_FINDINGS\b|^[\s#>*_`-]*(?:FINDINGS?\s*:\s*)?(?:no (?:findings|issues)(?: found)?|none)[\s.*_`]*$/im;
+
+/**
+ * The findings in a review: every `FINDING:` line, or the items under a Findings heading.
+ * `undefined` when the answer has neither and does not say there is nothing: that is no clean review.
+ */
+export function parseReviewerFindings(text: string): string[] | undefined {
   const findings: string[] = [];
   const lines = text.split("\n");
   for (const line of lines) {
-    const m = line.trim().match(/^(?:[-*]\s*)?FINDING:\s*(.+)$/i);
-    if (m?.[1] !== undefined && m[1].trim().length > 0) findings.push(m[1].trim());
+    const found = line.trim().match(FINDING_LINE)?.[1]?.trim();
+    if (found !== undefined && found.length > 0 && !NOTHING_FOUND.test(found)) findings.push(found);
   }
-  if (findings.length > 0 || /\bNO_FINDINGS\b/i.test(text)) return findings;
+  if (findings.length > 0) return findings;
+  if (/\bNO_FINDINGS\b/i.test(text)) return [];
   // A model that ignored the format but wrote a Findings list is still read.
   let inSection = false;
   for (const line of lines) {
@@ -116,14 +127,17 @@ export function parseReviewerFindings(text: string): string[] {
       findings.push(item);
     }
   }
-  return findings;
+  return findings.length > 0 || NOTHING_FOUND.test(text) ? findings : undefined;
 }
 
 /** T162: how many findings the end-of-session report lists before pointing at `lykos show`. */
 export const TOP_FINDINGS = 3;
 
 /** T162: the end-of-session report for a review that ran. The full text stays in `lykos show`. */
-export function renderReviewReport(findings: readonly string[], model: string, sessionId: string): string {
+export function renderReviewReport(findings: readonly string[] | undefined, model: string, sessionId: string): string {
+  if (findings === undefined) {
+    return `ran on ${model}, but its answer names no finding and does not say there is none. Read it: \`lykos show ${sessionId}\``;
+  }
   if (findings.length === 0) return `found nothing (on ${model})`;
   const shown = findings.slice(0, TOP_FINDINGS);
   const more = findings.length - shown.length;
@@ -183,7 +197,8 @@ const reviewer: LykosExtension = {
         return;
       }
       const findings = parseReviewerFindings(result.text);
-      api.recordCounter("findings", findings.length);
+      if (findings === undefined) api.recordCounter("unreadable");
+      else api.recordCounter("findings", findings.length);
       api.reportAtSessionEnd(renderReviewReport(findings, model, end.sessionId));
     });
   },
