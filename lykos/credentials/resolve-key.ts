@@ -21,7 +21,7 @@ const commandKeys = new Map<string, { key: string | undefined; at: number }>();
 
 /** Run this source's command again at its next use. */
 export function forgetCommandKey(source: string): void {
-  commandKeys.delete(source.slice(1));
+  if (source.startsWith("!")) commandKeys.delete(source.slice(1));
 }
 
 function commandKey(command: string, env: NodeJS.ProcessEnv): string | undefined {
