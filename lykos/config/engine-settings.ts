@@ -20,7 +20,8 @@ import {
 } from "@lykos/coding-agent";
 import { lockSync } from "proper-lockfile";
 import { isAlias, isMap, isScalar, parseDocument, stringify } from "yaml";
-import { parseYaml, setSectionScalarInConfig } from "./yaml-file.js";
+import { applyConfigYamlOps, type YamlPatchOp } from "./yaml-edit.js";
+import { parseYaml } from "./yaml-file.js";
 import { isRecord } from "../is-record.js";
 
 function asString(v: unknown): string | undefined {
@@ -378,24 +379,6 @@ export function applyEngineSettingsToConfigYaml(
   return out;
 }
 
-export interface YamlPatchOp {
-  path: readonly string[];
-  value: unknown;
-}
-
-function isSimpleInlineScalar(value: unknown): value is string | number | boolean {
-  if (typeof value === "boolean") return true;
-  if (typeof value === "number") return Number.isFinite(value);
-  if (typeof value === "string") {
-    return (
-      value.length > 0 &&
-      /^[A-Za-z0-9_./:-]+$/.test(value) &&
-      !/^(true|false|null|yes|no|on|off|~)$/i.test(value)
-    );
-  }
-  return false;
-}
-
 function collectYamlDiffOps(prev: Settings, next: Settings): YamlPatchOp[] {
   const ops: YamlPatchOp[] = [];
   const pushIfChanged = (path: readonly string[], before: unknown, after: unknown): void => {
@@ -553,45 +536,6 @@ function collectYamlDiffOps(prev: Settings, next: Settings): YamlPatchOp[] {
  */
 export function applyEngineSettingsToConfigYamlText(rawText: string, prev: Settings, next: Settings): string {
   return applyConfigYamlOps(rawText, collectYamlDiffOps(prev, next));
-}
-
-/**
- * Set or delete (`value: undefined`) each path in raw `config.yaml` text, keeping comments and untouched lines.
- * The one YAML writer for a nested key (P24's `/codemode` writes `engine.codemode.*` through it).
- */
-export function applyConfigYamlOps(rawText: string, ops: readonly YamlPatchOp[]): string {
-  if (ops.length === 0) return rawText;
-  let text = rawText;
-  const lineEnding = rawText.includes("\r\n") ? "\r\n" : "\n";
-  for (const op of ops) {
-    const doc = parseDocument(text);
-    if (doc.errors.length > 0) throw doc.errors[0];
-    const scalar = isSimpleInlineScalar(op.value) ? stringify(op.value, { schema: doc.schema }).trimEnd() : undefined;
-    const node = doc.getIn(op.path, true);
-    if (scalar !== undefined && isScalar(node) && node.range && !text.slice(node.range[0], node.range[1]).includes("\n")) {
-      text = text.slice(0, node.range[0]) + scalar + text.slice(node.range[1]);
-      continue;
-    }
-    if (scalar !== undefined && op.path.length === 2 && !doc.has(op.path[0]) && (doc.contents === null || (isMap(doc.contents) && !doc.contents.flow))) {
-      text = setSectionScalarInConfig(text, op.path[0]!, op.path[1]!, scalar).replace(/\r?\n/g, lineEnding);
-      continue;
-    }
-    // Editing through an alias must not change its anchor or other references.
-    for (let depth = 1; depth < op.path.length; depth++) {
-      const parentPath = op.path.slice(0, depth);
-      const parent = doc.getIn(parentPath, true);
-      if (isAlias(parent)) {
-        const resolved = parentPath.reduce<unknown>((value, key) => isRecord(value) ? value[key] : undefined, doc.toJS());
-        doc.setIn(parentPath, doc.createNode(isRecord(resolved) ? resolved : {}));
-      } else if (isScalar(parent) && parent.value === null && op.value !== undefined) {
-        doc.setIn(parentPath, doc.createNode({}));
-      }
-    }
-    if (op.value === undefined) doc.deleteIn(op.path);
-    else doc.setIn(op.path, op.value);
-    text = doc.toString().replace(/\n/g, lineEnding);
-  }
-  return text;
 }
 
 export interface ConfigYamlSettingsStorageOptions {

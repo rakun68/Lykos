@@ -5,7 +5,7 @@
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { applyConfigYamlOps } from "../config/engine-settings.js";
+import { applyConfigYamlOps } from "../config/yaml-edit.js";
 import { globalConfigPath, loadConfig, projectConfigPath } from "../config/load.js";
 import type { ConfigLayer, ResolvedConfig } from "../config/types.js";
 
