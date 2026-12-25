@@ -25,7 +25,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { runCycleCommand, CYCLE_USAGE } from "../cli/delegation.js";
+import { runCycleCommand, runStop, runWait, CYCLE_USAGE } from "../cli/delegation.js";
 import { SHIPPED_DEFAULTS } from "../config/defaults.js";
 import { loadConfig } from "../config/load.js";
 import { defaultLedgerPath, openLedgerSync, withLedgerSync } from "../ledger/use.js";
@@ -320,6 +320,15 @@ describe("T236 ACCEPTANCE: the planted bug is found in round 1, fixed, rechecked
     assert.match(fix!.prompt, /test\/cycle-repro\.test\.js/);
     // The recheck was given the fix's diff.
     assert.match(recheck!.prompt, /Math\.min\(100,/);
+  });
+
+  it("a fixer that keeps the reproduction and edits it leaves the proof to the text the reviewer proved", async () => {
+    const kept = { [REPRO.kind === "reproduction" ? REPRO.file : ""]: `// kept as a test\n${REPRO_TEST}` };
+    const r = await rig({ reviews: [{ findings: [finding()] }, { findings: [] }, { findings: [] }], fixes: [{ files: kept }, { files: FIXED_CLAMP }] });
+    const res = await cycle(r, r.implementer);
+    assert.equal(res.stop, "approve", JSON.stringify(res));
+    assert.equal(res.fixes, 2, "the edited test alone did not pass for a fix");
+    assert.equal(kinds(res).includes("proof:error"), false);
   });
 
   it("every step is written before it acts, and a session step carries request_id = cycle id + step id", async () => {
@@ -922,6 +931,31 @@ describe("T236: `lykos cycle` the command", () => {
     assert.equal(resumed.next, "wait");
     release();
     assert.equal((await first).stop, "approve");
+  });
+});
+
+describe("wait and stop take a review cycle's id", () => {
+  it("wait blocks until the cycle ends; stop ends it, and a resume runs the step it was in again", async () => {
+    const r = await rig({ reviews: [{ findings: [finding()] }, { findings: [] }], fixes: [{ unanswered: "which way?" }, { files: FIXED_CLAMP }] });
+    const running = cycle(r, r.implementer);
+    const { id } = await waitFor(() => ledgerRows<{ id: string }>(r.ws, "SELECT id FROM cycles WHERE state = 'running'")[0]);
+    await waitFor(() => (r.calls.some((c) => c.sessionId === r.implementer) ? true : undefined));
+
+    const waited = await captured(() => runWait(r.ws, [id, "--timeout", "1"]));
+    assert.equal(waited.code, 0, waited.err);
+    assert.equal((JSON.parse(waited.out) as CycleResult).next, "wait", "the timeout passed and it still runs");
+
+    const stopped = await captured(() => runStop(r.ws, [id]));
+    assert.equal(stopped.code, 0, stopped.err);
+    const said = JSON.parse(stopped.out) as CycleResult & { state: string };
+    assert.equal(said.state, "stopped", stopped.out);
+    assert.equal(said.next, "resume");
+    assert.match(String((await running).message), /stopped by request/);
+
+    const after = await captured(() => runWait(r.ws, [id]));
+    assert.equal((JSON.parse(after.out) as { cycles: Array<{ state: string }> }).cycles[0]!.state, "stopped");
+    const resumed = await cycle(r, id);
+    assert.equal(resumed.stop, "approve", JSON.stringify(resumed));
   });
 });
 

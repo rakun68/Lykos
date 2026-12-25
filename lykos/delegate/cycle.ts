@@ -49,6 +49,7 @@ import {
   type LivenessOf,
   type OwnerRow,
 } from "./ownership.js";
+import { pollViews } from "./owner-views.js";
 import { recoverSession } from "./recover.js";
 import { MAX_BRIEF_DIFF_CHARS, REVIEW_ROLE, changeOf, flagsOfChange, judgeFindings, planReview } from "./review.js";
 import { commitOf, sessionModelPath } from "./session-base.js";
@@ -430,6 +431,8 @@ interface Ctx {
   session: string;
   branch: string;
   base: string;
+  /** Aborted when another process asked for the cycle to stop. */
+  stopAsked?: AbortSignal;
 }
 
 const progress = (ctx: Ctx, message: string): void => ctx.opts.onProgress?.(`cycle ${ctx.cycleId}: ${message}`);
@@ -675,6 +678,7 @@ async function stepProof(ctx: Ctx, step: Step, steps: readonly Step[]): Promise<
       sessionId: session,
       claims: claims.map((f) => ({ id: f.id, session_id: f.session_id, ts: f.ts, text: f.text, check: f.check! })),
       head,
+      besideChanged: true,
       trust: ctx.opts.trustSource,
       containment: containmentOf(ctx),
       testCommand: ctx.config.seal.test_command,
@@ -875,7 +879,9 @@ function taskOf(ctx: Ctx): { scope: string[]; files: string[]; text: string } {
 }
 
 /** Ends the cycle with a stop: the row says why, and the result is what the coordinator reads. */
-function finish(ctx: Ctx, stop: CycleStop, message: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+function finish(ctx: Ctx, stop: CycleStop, reason: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  // What a step said when it was cut off is not why the cycle ended.
+  const message = ctx.stopAsked?.aborted === true && stop === "fix_environment" ? `stopped by request; \`lykos cycle ${ctx.cycleId}\` goes on from the step it was in` : reason;
   const steps = withLedgerSync(ctx.ledgerPath, (l) => stepsOf(l, ctx.cycleId));
   const flags = stop === "approve" || stop === "decide" ? changeFlags(ctx, steps) : [];
   const result: Record<string, unknown> = {
@@ -919,11 +925,43 @@ async function execute(ctx: Ctx, step: Step, steps: readonly Step[]): Promise<St
  * message, so its row is never left `running` under a live process. The steps written so far stay for a resume.
  */
 async function drive(ctx: Ctx): Promise<Record<string, unknown>> {
+  // `lykos stop <cycle>` reaches this process through the ledger, and the step it is in through the signal.
+  const stop = new AbortController();
+  const stopPoll = setInterval(() => {
+    try {
+      if (withLedgerSync(ctx.ledgerPath, (l) => stopAsked(l, ctx.cycleId))) stop.abort();
+    } catch {
+      // A busy ledger is read again at the next poll.
+    }
+  }, STOP_POLL_MS);
+  stopPoll.unref();
+  const signal = ctx.opts.signal !== undefined ? AbortSignal.any([ctx.opts.signal, stop.signal]) : stop.signal;
   try {
-    return await loop(ctx);
+    return await loop({ ...ctx, opts: { ...ctx.opts, signal }, stopAsked: stop.signal });
   } catch (err) {
     return finish(ctx, "fix_environment", `the cycle failed: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    clearInterval(stopPoll);
   }
+}
+
+/** How often a running cycle looks whether it was asked to stop. */
+const STOP_POLL_MS = 500;
+
+function stopAsked(ledger: Ledger, cycleId: string): boolean {
+  const row = ledger.db.prepare("SELECT stop_requested FROM cycles WHERE id = ?").get(cycleId) as { stop_requested: number } | undefined;
+  return row?.stop_requested === 1;
+}
+
+/**
+ * `lykos stop <cycle>`: asks the cycle's owner to stop it, and waits up to 10 s for it to end. The step it was in ends
+ * with it and runs again at a resume. Undefined when there is no such cycle.
+ */
+export async function stopCycle(workspace: string, cycleId: string): Promise<CycleView | undefined> {
+  if (!isCycleId(workspace, cycleId)) return undefined;
+  withLedgerSync(defaultLedgerPath(workspace), (l) => l.db.prepare("UPDATE cycles SET stop_requested = 1 WHERE id = ? AND state = 'running'").run(cycleId));
+  const [view] = await pollViews(() => cycleViews(workspace, [cycleId]), (views) => views.every((v) => v.state !== "running"), 10_000);
+  return view;
 }
 
 /** The loop itself: from the steps it has written until it stops. The same loop starts, resumes and recovers a cycle. */
@@ -1247,7 +1285,7 @@ async function resume(workspace: string, ledgerPath: string, config: ResolvedCon
     ledgerPath,
     (l) =>
       l.db
-        .prepare("UPDATE cycles SET state = 'running', stop = NULL, ended_at = NULL, result_json = NULL, owner_pid = ?, owner_recorded_at_ms = ?, base_commit = COALESCE(?, base_commit) WHERE id = ? AND state IN ('stopped', 'done')")
+        .prepare("UPDATE cycles SET state = 'running', stop = NULL, stop_requested = 0, ended_at = NULL, result_json = NULL, owner_pid = ?, owner_recorded_at_ms = ?, base_commit = COALESCE(?, base_commit) WHERE id = ? AND state IN ('stopped', 'done')")
         .run(me.pid, me.recordedAt, opts.base !== undefined ? (commitOf(workspace, opts.base) ?? null) : null, cycleId).changes,
   );
   if (taken !== 1) return errorResult(`lykos cycle: cycle ${cycleId} changed while it was being resumed; read it again`, { cycle_id: cycleId, next: "wait" });
@@ -1335,7 +1373,7 @@ export async function recoverCycle(workspace: string, cycleId: string, opts: Rec
         // Stopped, not taken: the result says what the stopped cycle says, never to wait for it.
         return { ok: false, message, next: "fix_environment" };
       }
-      l.db.prepare("UPDATE cycles SET owner_pid = ?, owner_recorded_at_ms = ?, crashes = crashes + 1 WHERE id = ?").run(me.pid, me.recordedAt, cycleId);
+      l.db.prepare("UPDATE cycles SET owner_pid = ?, owner_recorded_at_ms = ?, stop_requested = 0, crashes = crashes + 1 WHERE id = ?").run(me.pid, me.recordedAt, cycleId);
       return { ok: true, crashes: current.crashes + 1 };
     }).immediate(),
   );

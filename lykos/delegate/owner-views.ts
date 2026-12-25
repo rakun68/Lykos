@@ -18,7 +18,7 @@ export function ownerViews(workspace: string, ids?: readonly string[], livenessO
 }
 
 /** Reads the views until `done` says so or the timeout passes, and returns the last ones. */
-export async function pollViews(read: () => SessionView[], done: (views: SessionView[]) => boolean, timeoutMs?: number): Promise<SessionView[]> {
+export async function pollViews<V>(read: () => V, done: (views: V) => boolean, timeoutMs?: number): Promise<V> {
   const until = timeoutMs !== undefined ? Date.now() + timeoutMs : undefined;
   for (;;) {
     const views = read();

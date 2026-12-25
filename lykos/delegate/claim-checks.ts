@@ -21,7 +21,7 @@
 // never `failed`: `failed` is reserved for a check that ran and found the claim false.
 
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { dirname, join, posix, sep } from "node:path";
 import { Worker } from "node:worker_threads";
 import { loadConfig } from "../config/load.js";
 import type { Containment } from "../containment/containment.js";
@@ -70,6 +70,8 @@ export interface CheckClaimsInput {
   env?: NodeJS.ProcessEnv | undefined;
   /** `delegation.shell_path`. */
   shellPath?: string | undefined;
+  /** Runs a reproduction beside a file that took its name with other text, instead of leaving the claim unchecked. */
+  besideChanged?: boolean | undefined;
   deps?: ClaimCheckDeps | undefined;
 }
 
@@ -324,19 +326,6 @@ class CheckContext {
     return notStopped;
   }
 
-  /** A check's time limit: the body races it, and the loser's processes are killed by `execute`. */
-  private async withinLimit<T>(body: Promise<T>): Promise<{ value: T } | { timedOut: true }> {
-    let timer: NodeJS.Timeout | undefined;
-    const limit = new Promise<{ timedOut: true }>((resolve) => {
-      timer = setTimeout(() => resolve({ timedOut: true }), this.timeoutMs);
-    });
-    try {
-      return await Promise.race([body.then((value) => ({ value })), limit]);
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-    }
-  }
-
   private async command(claim: StoredClaim, c: Extract<ClaimCheck, { kind: "command" }>): Promise<Checked> {
     const ran = await this.execute(claim, this.head, "head", ({ dir, executor }) => runVerificationCommand(c.command, dir, this.timeoutMs, executor));
     if (!ran.ran) return unchecked(ran.reason);
@@ -393,18 +382,25 @@ class CheckContext {
   /** Writes the reproduction into a worktree of `commit`, runs it, and compares the named tests with what failed. */
   private async reproduce(claim: StoredClaim, c: Extract<ClaimCheck, { kind: "reproduction" }>, commit: string, label: string): Promise<Reproduced> {
     const ran = await this.execute(claim, commit, label, async ({ dir, executor }) => {
-      const target = join(dir, c.file);
+      let file = c.file;
+      // The cycle's fixer kept the reproduction and edited it: what the reviewer proved is still asked, beside the edited one.
+      if (this.input.besideChanged === true && holdsOtherText(join(dir, file), c.content)) {
+        file = posix.join(posix.dirname(file), `lykos_repro_${posix.basename(file)}`);
+      }
+      const target = join(dir, file);
       // A tracked link or the install's junction on the way would put the file, and its run, outside the worktree.
       if (!landsInside(dir, target)) return { outside: true as const };
       // A reproduction the fixer kept as a test, unchanged, is run as it stands; any other file there is never replaced.
       if (existsSync(target)) {
-        if (!sameText(readFileSync(target, "utf8"), c.content)) return { exists: true as const };
+        if (holdsOtherText(target, c.content)) return { exists: true as const };
       } else {
         mkdirSync(dirname(target), { recursive: true });
         writeFileSync(target, c.content, "utf8");
       }
-      const out = await this.withinLimit(runSealedTests({ executor, dir, files: [c.file], template: this.input.testCommand, mode: "green", env: this.env }));
-      return "timedOut" in out ? { timedOut: true as const } : { result: out.value };
+      const result = await runSealedTests({ executor, dir, files: [file], template: this.input.testCommand, mode: "green", env: this.env, timeoutMs: this.timeoutMs });
+      if (result.timedOut === true) return { timedOut: true as const };
+      // The claim names its tests by the reproduction's own file.
+      return { result: file === c.file ? result : { ...result, tests: result.tests.map((t) => (t.file === file ? { ...t, file: c.file } : t)) } };
     });
     if (!ran.ran) return { kind: "refused", reason: ran.reason };
     const mark = { uncontained: ran.uncontained };
@@ -491,6 +487,11 @@ function countMatches(pattern: string, texts: ReadonlyArray<[string, string]>, t
       reject(err);
     });
   });
+}
+
+/** Whether a file is there that is not this text. */
+function holdsOtherText(path: string, text: string): boolean {
+  return existsSync(path) && !isLink(path) && statSync(path).isFile() && !sameText(readFileSync(path, "utf8"), text);
 }
 
 /** Two texts equal but for line endings. */
