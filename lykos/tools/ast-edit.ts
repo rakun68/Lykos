@@ -59,7 +59,7 @@ import {
   type EditToolDetails,
   type ToolDefinition,
 } from "@lykos/coding-agent";
-import { ApprovalDeniedError, authorizeEditBody, type ApprovalGate, type DenialLog } from "../gate/approval.js";
+import { ApprovalDeniedError, assertUnchanged, authorizeEditBody, type ApprovalGate, type DenialLog } from "../gate/approval.js";
 import {
   AST_SUPPORTED_EXTENSIONS,
   AstPatternError,
@@ -129,6 +129,8 @@ export interface AstEditRule {
 export interface StagedFile {
   absolutePath: string;
   display: string;
+  /** The text the rewrite was computed from. */
+  before: string;
   /** What actually goes to disk: `after` with the file's own line ending restored. */
   content: string;
   replacements: number;
@@ -270,6 +272,7 @@ export function buildAstEditTool(opts: AstEditOpts): ToolDefinition {
         staged.push({
           absolutePath,
           display,
+          before: raw,
           content,
           replacements: plan.edits.length,
           diff,
@@ -323,6 +326,7 @@ export function buildAstEditTool(opts: AstEditOpts): ToolDefinition {
       }
 
       // ---- Only now does anything reach the disk ----
+      for (const file of staged) assertUnchanged(file.absolutePath, file.before);
       const lines: string[] = [];
       let total = 0;
       for (const file of staged) {

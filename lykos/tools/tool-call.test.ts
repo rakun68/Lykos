@@ -108,7 +108,7 @@ describe("P10.2 tool_call transport", () => {
 
   it("tool marked off in registry is refused through tool_call and recorded in DenialLog", async () => {
     const denials = new DenialLog();
-    const toolCall = buildToolCallTool({ denials, specialistName: "default" });
+    const toolCall = buildToolCallTool({ denials, restriction: { specialistName: "default" } });
 
     const res = await call(toolCall, {
       name: "subagent_workflow",
@@ -128,8 +128,7 @@ describe("P10.2 tool_call transport", () => {
     const todoTool = buildTaskListTool({ state });
     const toolCall = buildToolCallTool({
       tools: [todoTool],
-      offLimitTools: ["todo"],
-      specialistName: "reviewer",
+      restriction: { offLimitTools: ["todo"], specialistName: "reviewer" },
       denials,
     });
 

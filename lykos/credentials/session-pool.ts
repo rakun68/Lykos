@@ -16,6 +16,8 @@ export interface SessionPoolEntry {
   type: "oauth" | "api_key";
   /** Epoch ms the row's cooldown ends; absent when it is not cooling. */
   coolingUntil?: number;
+  /** Model families that rest on this account while its other models are usable. */
+  coolingFamilies?: Array<{ family: string; until: number }>;
   /** The row serving this session: the pin, else the last row that served, else what selection would pick now. */
   serving: boolean;
   pinned: boolean;
@@ -38,8 +40,10 @@ export function describeSessionPool(input: SessionPoolInput): SessionPoolEntry[]
     const now = input.now ?? Date.now();
     const rows = listEnabled(db, input.provider);
     const cooling = new Map<number, number>();
+    const families = new Map<number, Array<{ family: string; until: number }>>();
     for (const c of activeCooldowns(db, now)) {
-      cooling.set(c.credentialId, Math.max(cooling.get(c.credentialId) ?? 0, c.untilMs));
+      if (c.scope === "") cooling.set(c.credentialId, c.untilMs);
+      else families.set(c.credentialId, [...(families.get(c.credentialId) ?? []), { family: c.scope, until: c.untilMs }]);
     }
     const pinned = pinnedCredentialId(db, input.sessionId, input.provider);
     const servingId =
@@ -57,6 +61,7 @@ export function describeSessionPool(input: SessionPoolInput): SessionPoolEntry[]
       label: r.label,
       type: r.type,
       ...(cooling.has(r.id) ? { coolingUntil: cooling.get(r.id)! } : {}),
+      ...(families.has(r.id) ? { coolingFamilies: families.get(r.id)! } : {}),
       serving: r.id === servingId,
       pinned: r.id === pinned,
     }));
@@ -73,7 +78,8 @@ export function formatSessionPool(provider: string, entries: readonly SessionPoo
   const lines = [`credentials for ${provider} (* serves this session)`];
   for (const e of entries) {
     const state = e.coolingUntil !== undefined ? `cooling until ${new Date(e.coolingUntil).toISOString()}` : "ready";
-    lines.push(`  ${e.serving ? "*" : " "} ${e.label}  ${e.type}  ${state}${e.pinned ? "  pinned" : ""}`);
+    const families = (e.coolingFamilies ?? []).map((f) => `, ${f.family} cooling until ${new Date(f.until).toISOString()}`).join("");
+    lines.push(`  ${e.serving ? "*" : " "} ${e.label}  ${e.type}  ${state}${families}${e.pinned ? "  pinned" : ""}`);
   }
   lines.push("  /credential <label> pins one to this session; /credential auto returns to automatic selection");
   return lines.join("\n");

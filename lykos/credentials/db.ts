@@ -122,6 +122,7 @@ export function openCredentialDb(path: string, opts: { create: boolean }): Crede
 
 export interface Cooldown {
   credentialId: number;
+  /** The model family that rests (`meteredFamily`), or empty for the whole account. */
   scope: string;
   untilMs: number;
   reason: string | null;
@@ -140,6 +141,11 @@ export function upsertCooldown(
        until_ms = max(cooldowns.until_ms, excluded.until_ms),
        reason = CASE WHEN excluded.until_ms >= cooldowns.until_ms THEN excluded.reason ELSE cooldowns.reason END`,
   ).run(credentialId, opts.scope ?? "", untilMs, opts.reason ?? null);
+}
+
+/** End a credential's cooldown for the whole account, if `reason` is why it rests. Those of one model family stay. */
+export function clearAccountCooldown(db: CredentialDb, credentialId: number, reason: string): void {
+  db.prepare("DELETE FROM cooldowns WHERE credential_id = ? AND scope = '' AND reason = ?").run(credentialId, reason);
 }
 
 /** Cooldowns still in force at `nowMs`, ordered by credential id then scope. */

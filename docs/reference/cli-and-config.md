@@ -216,7 +216,7 @@ models:
   default: "deepseek/deepseek-flash"
   roles:
     scout: "deepseek/deepseek-flash"
-    worker: "deepseek/deepseek-v4-pro"   # a session whose specialist has no role of its own
+    worker: "deepseek/deepseek-v4-pro"   # a session whose specialist has no role of its own; left out, it runs on `default`
     # T239: a role named after a specialist is that specialist's model, below --model and the
     # specialist file's own provider/model. The P18 roles default to Boxie's models (boxie.conf,
     # Boxie 5e8561c), reached through an `omniroute` provider (and `opencode` for the free lane)
@@ -857,7 +857,8 @@ In delegated and standalone sessions, `SealAllowanceGate` allows test execution 
 ### 4.1 Config Layer Overrides (`envLayer`)
 These environment variables participate in the standard config precedence hierarchy. A number that is not one, or a
 switch that is not `1`, `0`, `true`, `false`, `yes`, `no`, `on` or `off`, stops the start with the variable named:
-- `LYKOS_MODEL_DEFAULT`: Sets `models.default`.
+- `LYKOS_MODEL_DEFAULT`: Sets `models.default`, the model of a session whose specialist names none and has no role in
+  `models.roles` (a `models.roles.worker` you set comes first).
 - `LYKOS_BUDGET_PER_RUN_USD`: Sets `budget.per_run_usd`.
 - `LYKOS_BUDGET_PER_DAY_USD`: Sets `budget.per_day_usd`.
 - `LYKOS_LEDGER_PATH`: Sets `telemetry.ledger`.

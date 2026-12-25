@@ -52,7 +52,7 @@ import {
   type ToolDefinition,
 } from "@lykos/coding-agent";
 import { USELESS_DETAILS } from "../loop/tool-result-prune.js";
-import { ApprovalDeniedError, authorizeEditBody, type ApprovalGate, type DenialLog } from "../gate/approval.js";
+import { ApprovalDeniedError, assertUnchanged, authorizeEditBody, type ApprovalGate, type DenialLog } from "../gate/approval.js";
 import {
   LspPositionError,
   LspNotReadyError,
@@ -308,6 +308,8 @@ export function buildLspTool(opts: LspToolOpts): ToolDefinition {
     // model sees and can retry, never an answer given anyway.
     let uri: string;
     try {
+      // The answer can depend on any open document, so each is brought up to date first.
+      await got.client.syncOpen();
       uri = await got.client.ensureReady(absolutePath, raw, ...(readyWaitMs === undefined ? [] : ([readyWaitMs] as const)));
     } catch (err) {
       if (err instanceof LspNotReadyError) throw new Error(`lykos lsp: ${err.message}`);
@@ -711,6 +713,24 @@ interface StagedRename {
   firstChangedLine: number | undefined;
 }
 
+/** How often a rename is asked again after files it named were opened. */
+const RENAME_REASK_MAX = 3;
+
+/** Opens each of these files the server has not been told about, with its text on disk. True when any was. */
+async function openUnopened(client: LspClient, paths: Iterable<string>): Promise<boolean> {
+  let opened = false;
+  for (const path of paths) {
+    if (client.isOpen(path)) continue;
+    try {
+      client.ensureOpen(path, await readFile(path, "utf8"));
+      opened = true;
+    } catch {
+      // Not readable: the rename names it as a failure when it stages the file.
+    }
+  }
+  return opened;
+}
+
 async function runRename(
   opts: LspToolOpts,
   t: Target,
@@ -729,12 +749,23 @@ async function runRename(
     );
   }
   const position = positionFor(t.raw, line, symbol);
-  const result = await t.client.request<RawWorkspaceEdit | null>(
-    "textDocument/rename",
-    { textDocument: { uri: t.uri }, position, newName: newName.trim() },
-    timeoutMs,
-  );
-  const byFile = collectWorkspaceEdits(result);
+  const ask = async (): Promise<Map<string, LspTextEdit[]>> =>
+    collectWorkspaceEdits(
+      await t.client.request<RawWorkspaceEdit | null>(
+        "textDocument/rename",
+        { textDocument: { uri: t.uri }, position, newName: newName.trim() },
+        timeoutMs,
+      ),
+    );
+  // The edits are positions in the server's text. For a file it has not opened that is its own copy, which can be behind
+  // the disk, so such a file is opened with what it holds now and the rename asked again.
+  let byFile = await ask();
+  for (let round = 1; await openUnopened(t.client, byFile.keys()); round += 1) {
+    if (round > RENAME_REASK_MAX) {
+      throw new Error("lykos lsp: the server named more files each time the rename was asked, so nothing was written. Ask again.");
+    }
+    byFile = await ask();
+  }
   if (byFile.size === 0) {
     return {
       content: [
@@ -768,6 +799,10 @@ async function runRename(
       );
       continue;
     }
+    if (before !== t.client.openText(absolutePath)) {
+      failures.push(`${displayPath(opts.cwd, absolutePath)}: changed while the rename was being worked out. Ask again.`);
+      continue;
+    }
     const after = applyLspTextEdits(before, edits);
     if (after === before) continue;
     const display = displayPath(opts.cwd, absolutePath);
@@ -788,8 +823,8 @@ async function runRename(
   }
   if (failures.length > 0) {
     throw new Error(
-      `lykos lsp: the rename touches ${failures.length} file${failures.length === 1 ? "" : "s"} this session ` +
-        `cannot read, so nothing was written anywhere.\n${failures.map((f) => `  - ${f}`).join("\n")}`,
+      `lykos lsp: the rename touches ${failures.length} file${failures.length === 1 ? "" : "s"} it ` +
+        `cannot rewrite, so nothing was written anywhere.\n${failures.map((f) => `  - ${f}`).join("\n")}`,
     );
   }
   if (staged.length === 0) {
@@ -817,6 +852,7 @@ async function runRename(
 
   // ---- Only now does anything reach the disk, and not after a cancel ----
   signal?.throwIfAborted();
+  for (const file of staged) assertUnchanged(file.absolutePath, file.before);
   const lines: string[] = [];
   let total = 0;
   for (const file of staged) {

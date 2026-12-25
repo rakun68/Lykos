@@ -135,7 +135,7 @@ export const SHIPPED_DEFAULTS: ResolvedConfig = {
   models: {
     default: "deepseek-flash",
     roles: {
-      worker: "deepseek-flash",
+      // No `worker`: a session whose specialist has no role of its own runs on `default`, until a user names one here.
       scout: "deepseek-flash",
       watcher: "deepseek-flash",
       // T239: the P18 roles on Boxie's models (boxie.conf ROLE_*, read 2026-11-06 at Boxie 5e8561c). Each

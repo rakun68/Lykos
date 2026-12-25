@@ -52,7 +52,7 @@
 
 import { randomUUID } from "node:crypto";
 import { renameSync, rmSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, posix } from "node:path";
 import { GITIGNORE_LINES } from "../config/scaffold.js";
 import type { LykosEventSink } from "../extensions/api.js";
 import { spawnGit, type GitRun, type GitRunner } from "../git/host-git.js";
@@ -62,10 +62,18 @@ const CHECKPOINT_INDEX = "lykos-checkpoint-index";
 const RESTORE_INDEX = "lykos-restore-index";
 
 const runtimePaths = GITIGNORE_LINES.map((line) => line.replace(/\/$/, ""));
-/** Lykos's runtime state, as pathspecs from the repository's root. */
-const RUNTIME_STATE = runtimePaths.map((path) => `:(top)${path}`);
+/**
+ * Lykos's runtime state in any folder of the repository, as pathspecs: a session started in a subfolder keeps its own
+ * there. Each path twice, because a glob names a file or folder and not what the folder holds.
+ */
+const runtimeGlobs = runtimePaths.flatMap((path) => [`**/${path}`, `**/${path}/**`]);
+const RUNTIME_STATE = runtimeGlobs.map((glob) => `:(top,glob)${glob}`);
 /** The whole working tree except the runtime state. */
-const PROJECT_FILES = [":/", ...runtimePaths.map((path) => `:(top,exclude)${path}`)];
+const PROJECT_FILES = [":/", ...runtimeGlobs.map((glob) => `:(top,exclude,glob)${glob}`)];
+
+function isRuntimePath(file: string): boolean {
+  return runtimePaths.some((path) => `/${file}/`.includes(`/${path}/`));
+}
 
 /**
  * Stages the working tree into a scratch index, without Lykos's runtime state. The scratch index
@@ -471,7 +479,11 @@ export function restoreCheckpointByHash(deps: CheckpointDeps, prefix: string): R
 function restoreCheckpointEntry(deps: CheckpointDeps, target: CheckpointEntry): RestoreResult {
   const git = deps.git ?? spawnGit;
   const dir = gitDir(deps);
-  if (dir === undefined) return { status: "error", message: "not a git repository" };
+  const top = git(["rev-parse", "--show-toplevel"], deps.cwd);
+  if (dir === undefined || !top.ok) return { status: "error", message: "not a git repository" };
+  // A checkpoint is of the whole repository, and git writes and lists only what is under the folder it runs in.
+  const root = top.stdout;
+  const prefix = git(["rev-parse", "--show-prefix"], deps.cwd).stdout;
 
   const safety = createCheckpoint(deps, `before rewind to ${target.commit.slice(0, 8)}`);
   if (safety.status === "skipped") {
@@ -479,27 +491,31 @@ function restoreCheckpointEntry(deps: CheckpointDeps, target: CheckpointEntry): 
   }
   const safetyCommit = safety.status === "created" ? safety.commit : undefined;
 
-  const inCheckpoint = new Set(filesInTree(deps, target.commit));
-  const inWorkingTree = filesInWorkingTree(deps);
+  const inCheckpoint = new Set(filesInTree(git, root, target.commit));
+  const inWorkingTree = filesInWorkingTree(git, root);
 
   const indexEnv = { GIT_INDEX_FILE: join(dir, RESTORE_INDEX) };
-  const read = git(["read-tree", target.commit], deps.cwd, indexEnv);
+  const read = git(["read-tree", target.commit], root, indexEnv);
   if (!read.ok) return { status: "error", message: `git read-tree failed: ${read.stderr}` };
-  const dropped = dropRuntimeState(git, deps.cwd, indexEnv);
+  const dropped = dropRuntimeState(git, root, indexEnv);
   if (!dropped.ok) return { status: "error", message: `git rm --cached failed: ${dropped.stderr}` };
-  const checkout = git(["checkout-index", "-a", "-f"], deps.cwd, indexEnv);
+  const checkout = git(["checkout-index", "-a", "-f"], root, indexEnv);
   if (!checkout.ok) return { status: "error", message: `git checkout-index failed: ${checkout.stderr}` };
 
-  const extras = inWorkingTree.filter((f) => !inCheckpoint.has(f)).sort();
+  const extras = inWorkingTree
+    .filter((f) => !inCheckpoint.has(f))
+    // As the person would type it where the session runs.
+    .map((f) => posix.relative(prefix, f))
+    .sort();
   return { status: "restored", commit: target.commit, label: target.label, extras, safetyCommit };
 }
 
-function filesInTree(deps: CheckpointDeps, commit: string): string[] {
-  const git = deps.git ?? spawnGit;
-  const result = git(["ls-tree", "-r", "--name-only", commit], deps.cwd);
+function filesInTree(git: GitRunner, root: string, commit: string): string[] {
+  // `-z`: git quotes a name outside ASCII without it.
+  const result = git(["ls-tree", "-r", "-z", "--name-only", commit], root);
   // `ls-tree` takes no pathspec magic, so the runtime state is filtered here.
-  const files = result.ok && result.stdout.length > 0 ? result.stdout.split("\n") : [];
-  return files.filter((file) => !runtimePaths.some((path) => file === path || file.startsWith(`${path}/`)));
+  const files = result.ok ? result.stdout.split("\0").filter((file) => file !== "") : [];
+  return files.filter((file) => !isRuntimePath(file));
 }
 
 /**
@@ -509,10 +525,9 @@ function filesInTree(deps: CheckpointDeps, commit: string): string[] {
  * rather than an approximation, and an ignored file can never appear as an
  * extra to delete.
  */
-function filesInWorkingTree(deps: CheckpointDeps): string[] {
-  const git = deps.git ?? spawnGit;
-  const result = git(["ls-files", "--cached", "--others", "--exclude-standard", "--", ...PROJECT_FILES], deps.cwd);
-  return result.ok && result.stdout.length > 0 ? result.stdout.split("\n") : [];
+function filesInWorkingTree(git: GitRunner, root: string): string[] {
+  const result = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...PROJECT_FILES], root);
+  return result.ok ? result.stdout.split("\0").filter((file) => file !== "") : [];
 }
 
 /** What `lykos rewind` prints for a restore. Rendering only — no git here. */

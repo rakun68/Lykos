@@ -262,6 +262,11 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
       // ledger has not measured, so it stays off until a measurement decides it (ADR-0065, decision 9).
       engine.on("cache_warming_decision", () => ({ action: "stop" }));
 
+      // Runs after every extension loaded from a file, so it reads the messages with their prunes and shakes applied.
+      engine.on("context", (event) => {
+        diet.forgetUnseen(event.messages);
+      });
+
       // PR 88 finding 30: a turn that ran no tool has no result to carry T86's notice, so a context filled by long
       // replies was never announced. The next prompt carries a band crossed since, as a message beside it.
       if (noticeOn) {
@@ -444,7 +449,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
         // module actually uses, not a widening of the SDK's type.
         // The repeat brake compares what the tool returned, read before the diet stubs a re-read or clamps the middle
         // out: the shortened text differs between identical calls and matches between different ones (PR 90 re-review).
-        const returned = resultFingerprint((event as { content?: unknown }).content);
+        const returned = resultFingerprint((event as { content?: unknown }).content, (event as { isError?: boolean }).isError === true);
         const applied = diet.apply(event as unknown as ToolResultEvent);
         obs.bytesOffered += applied.originalBytes;
         if (applied.truncated) {
@@ -548,10 +553,11 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
         // T85: the brake reads the SAME event, after the clamp, so the note
         // it quotes is the text the model will actually see.
         if (brakeOn) {
-          const e = event as { toolName: string; input?: unknown; isError?: boolean };
+          const e = event as { toolName: string; input?: unknown; isError?: boolean; details?: unknown };
+          const changedFiles = e.isError !== true && isMutatingTool(e.toolName, e.input, { details: e.details });
           const verdict = observeToolCall(
             stagnation,
-            { toolName: e.toolName, input: e.input, isError: e.isError, result: returned },
+            { toolName: e.toolName, input: e.input, isError: e.isError, result: returned, changedFiles },
             errorTextOf(applied.content),
             threshold,
           );
@@ -647,10 +653,19 @@ function errorTextOf(content: unknown): string | undefined {
 
 /** The whole text a call returned, for the brake's repeat check; unlike `errorTextOf`, never cut. */
 /** A digest of a tool's whole result, images included, so two results compare without either being kept. */
-function resultFingerprint(content: unknown): string {
+function resultFingerprint(content: unknown, failed: boolean): string {
+  const text = typeof content === "string" ? content : (JSON.stringify(content) ?? "");
   return createHash("sha256")
-    .update(typeof content === "string" ? content : (JSON.stringify(content) ?? ""))
+    .update(failed ? withoutTimes(text) : text)
     .digest("base64");
+}
+
+/** A failure's text without its clock times and durations, which differ on every run of one failing command. */
+function withoutTimes(text: string): string {
+  return text
+    .replace(/\b\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?/g, "#")
+    .replace(/\b\d+(?:\.\d+)?\s?(?:ms|s|secs?|seconds?|mins?|minutes?)\b/g, "#")
+    .replace(/\b(duration\w*\W{0,3})\d+(?:\.\d+)?/gi, "$1#");
 }
 
 /** Append a note preserving whichever content shape the tool produced. */

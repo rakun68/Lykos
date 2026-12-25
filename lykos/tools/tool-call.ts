@@ -5,16 +5,7 @@ import { Value } from "typebox/value";
 import { Type, type TSchema } from "typebox";
 import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import type { ApprovalGate, DenialLog } from "../gate/approval.js";
-import {
-  SPECIALIST_NAME_ENV,
-  SPECIALIST_OFF_LIMITS_ENV,
-  SPECIALIST_ALLOWED_ENV,
-  REGISTRY_OFF_TOOLS_ENV,
-  decodeSpecialistOffLimitsEnv,
-  decodeRegistryOffToolsEnv,
-  DEFAULT_REGISTRY_OFF_TOOLS,
-} from "../config/extensions.js";
-import { buildSpecialistRefusal, getGuardDenialLog } from "./specialist-guard-extension.js";
+import { refuseOffLimits, type SpecialistRestriction } from "./specialist-guard-extension.js";
 import { TOOL_REGISTRY } from "./tool-surface.js";
 
 export { TOOL_CALL_TOOL_NAME, resolveActualToolName, resolveActualToolArgs, isFileChangingCall, tierForToolCall } from "./tool-call-name.js";
@@ -296,10 +287,8 @@ export interface ToolCallToolOpts {
   tools?: readonly ToolDefinition[] | (() => readonly ToolDefinition[]);
   gate?: ApprovalGate;
   denials?: DenialLog;
-  specialistName?: string;
-  offLimitTools?: readonly string[];
+  restriction?: SpecialistRestriction;
   registryOffTools?: readonly string[];
-  allowedTools?: readonly string[];
 }
 
 type MountedExecute = ToolDefinition["execute"];
@@ -321,18 +310,8 @@ export async function dispatchMountedTool(
   ctx: Parameters<MountedExecute>[4],
 ): Promise<MountedResult> {
   const text = (s: string) => [{ type: "text" as const, text: s }];
-  const specialistOffLimits = opts.offLimitTools ?? decodeSpecialistOffLimitsEnv(process.env[SPECIALIST_OFF_LIMITS_ENV]) ?? [];
-  const registryOff = opts.registryOffTools ?? decodeRegistryOffToolsEnv(process.env[REGISTRY_OFF_TOOLS_ENV]) ?? DEFAULT_REGISTRY_OFF_TOOLS;
-
-  const allOff = new Set([...specialistOffLimits, ...registryOff]);
-  if (allOff.has(targetName)) {
-    const specialist = opts.specialistName ?? process.env[SPECIALIST_NAME_ENV] ?? "unnamed";
-    const denials = opts.denials ?? getGuardDenialLog();
-    denials?.record("specialist_restricted", targetName, specialist);
-    const allowed = opts.allowedTools ?? decodeSpecialistOffLimitsEnv(process.env[SPECIALIST_ALLOWED_ENV]) ?? [];
-    const reason = buildSpecialistRefusal(specialist, targetName, allowed);
-    return { content: text(reason), isError: true, details: { refused: true, reason } };
-  }
+  const reason = refuseOffLimits(targetName, opts);
+  if (reason !== undefined) return { content: text(reason), isError: true, details: { refused: true, reason } };
 
   const toolList = typeof opts.tools === "function" ? opts.tools() : (opts.tools ?? []);
   const mountedTool = toolList.find((t) => t.name === targetName);

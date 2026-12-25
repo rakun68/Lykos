@@ -32,12 +32,6 @@ import { discoverSpecialists, shippedSpecialistsDir, type SpecialistLocation } f
 import { specialistModelSpec } from "../config/providers.js";
 import { applyToolDeltas, resolveStandaloneTools } from "../tools.js";
 import { applySpecialist, type SpecialistApplication, type SpecialistFields } from "./specialist-apply.js";
-import {
-  SPECIALIST_NAME_ENV,
-  SPECIALIST_OFF_LIMITS_ENV,
-  SPECIALIST_ALLOWED_ENV,
-  encodeSpecialistOffLimitsEnv,
-} from "../config/extensions.js";
 
 export interface SpecialistChangeLine {
   field: "model" | "tools" | "instructions" | "thinkingLevel" | "mode" | "skills" | "read_only";
@@ -333,22 +327,6 @@ export function formatSpecialistChangeReport(name: string, changed: readonly Spe
     for (const notice of notices) out.push(`  notice: ${notice}`);
   }
   return out.join("\n");
-}
-
-export function applySpecialistGuardEnv(
-  name: string,
-  offLimitToolNames: readonly string[],
-  allowedToolNames: readonly string[],
-): void {
-  if (offLimitToolNames.length > 0) {
-    process.env[SPECIALIST_NAME_ENV] = name;
-    process.env[SPECIALIST_OFF_LIMITS_ENV] = encodeSpecialistOffLimitsEnv(offLimitToolNames);
-    process.env[SPECIALIST_ALLOWED_ENV] = encodeSpecialistOffLimitsEnv(allowedToolNames);
-  } else {
-    delete process.env[SPECIALIST_NAME_ENV];
-    delete process.env[SPECIALIST_OFF_LIMITS_ENV];
-    delete process.env[SPECIALIST_ALLOWED_ENV];
-  }
 }
 
 /**

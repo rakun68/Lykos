@@ -179,7 +179,7 @@ describe("T258: import", () => {
       defaultToolNames: defaults,
       specialistToolNames: applyToolDeltas(defaults, resolved.tools_add, resolved.tools_remove),
     });
-    const guard = createSpecialistGuardHandler({ offLimitTools: app.offLimitToolNames, registryOffTools: [] });
+    const guard = createSpecialistGuardHandler({ restriction: { offLimitTools: app.offLimitToolNames }, registryOffTools: [] });
     for (const name of BENCH_WEB_TOOLS) {
       const verdict = guard({ type: "tool_call", toolCallId: "c1", toolName: name, input: {} } as ToolCallEvent);
       assert.equal(verdict?.block, true, `${name} is refused`);

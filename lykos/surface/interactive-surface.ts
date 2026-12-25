@@ -6,13 +6,13 @@ import { globalConfigPath, projectConfigPath } from "../config/load.js";
 import { runProviderAdd } from "../config/provider-add.js";
 import { BUILTIN_PROVIDERS } from "../config/provider-table.js";
 import {
-  applySpecialistGuardEnv,
   formatSpecialistChangeReport,
   formatSpecialistList,
   specialistNamesFor,
   resolveSpecialistSwitch,
 } from "../session/specialist-switch.js";
 import { specialistStreamMessage } from "../session/specialist-stream.js";
+import type { SpecialistRestriction } from "../tools/specialist-guard-extension.js";
 import { sessionOptions, type SessionOptions } from "../session/session-options.js";
 import { compactionRecordsOf } from "../loop/self-compact.js";
 import { stdoutWrite, stderrWrite } from "../io-mode.js";
@@ -126,6 +126,8 @@ export function createSpecialistSwitcher(opts: {
   events?: LykosEventSink;
   /** T214 (ADR-0043, Ruling 3): live read-only posture to lift/tighten on switch. */
   readOnlyPosture?: ReadOnlyPosture | undefined;
+  /** The session's tool restriction, changed in place by a switch. */
+  restriction?: SpecialistRestriction | undefined;
   /** T215 (ADR-0044): initial specialist stream message queued on boot. */
   initialSpecialistMessage?: string | undefined;
   /** T215: current permission mode query for specialist stream message format. */
@@ -184,7 +186,9 @@ export function createSpecialistSwitcher(opts: {
       }
 
       // D5: The restrictions bite immediately on the turn right after the switch.
-      applySpecialistGuardEnv(name, result.offLimitToolNames, result.allowedToolNames);
+      if (opts.restriction !== undefined) {
+        Object.assign(opts.restriction, { specialistName: name, offLimitTools: result.offLimitToolNames, allowedTools: result.allowedToolNames } satisfies SpecialistRestriction);
+      }
 
       opts.state.specialistSwitches = (opts.state.specialistSwitches ?? 0) + 1;
       opts.state.specialistPath = opts.state.specialistPath
@@ -480,6 +484,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     state,
     events: booted.extensionHost.sink,
     readOnlyPosture: booted.readOnlyPosture,
+    restriction: booted.restriction,
     initialSpecialistMessage,
   });
   // P14.6 ticket 06: `/login`, `/credential`, and the one-line rotation notice.

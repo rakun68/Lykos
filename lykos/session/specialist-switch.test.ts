@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it, afterEach } from "node:test";
+import { describe, it } from "node:test";
 import { loadConfig } from "../config/load.js";
 import { globalSpecialistsDir, projectSpecialistsDir } from "../config/specialists.js";
 import {
@@ -14,8 +14,7 @@ import {
   specialistNamesFor,
   resolveSpecialistSwitch,
 } from "./specialist-switch.js";
-import { createSpecialistGuardHandler } from "../tools/specialist-guard-extension.js";
-import { SPECIALIST_NAME_ENV, SPECIALIST_OFF_LIMITS_ENV, SPECIALIST_ALLOWED_ENV } from "../config/extensions.js";
+import { createSpecialistGuardHandler, type SpecialistRestriction } from "../tools/specialist-guard-extension.js";
 import { createSpecialistSwitcher } from "../surface/interactive-surface.js";
 import { applySpecialist } from "./specialist-apply.js";
 import { AutoApproveGate, PostureGate, type ApprovalRequest, type ReadOnlyPosture } from "../gate/approval.js";
@@ -54,19 +53,6 @@ function makeState(model = "test/model"): StandaloneSessionState {
 }
 
 describe("resolveSpecialistSwitch", () => {
-  const origEnvName = process.env[SPECIALIST_NAME_ENV];
-  const origEnvOffLimits = process.env[SPECIALIST_OFF_LIMITS_ENV];
-  const origEnvAllowed = process.env[SPECIALIST_ALLOWED_ENV];
-
-  afterEach(() => {
-    if (origEnvName !== undefined) process.env[SPECIALIST_NAME_ENV] = origEnvName;
-    else delete process.env[SPECIALIST_NAME_ENV];
-    if (origEnvOffLimits !== undefined) process.env[SPECIALIST_OFF_LIMITS_ENV] = origEnvOffLimits;
-    else delete process.env[SPECIALIST_OFF_LIMITS_ENV];
-    if (origEnvAllowed !== undefined) process.env[SPECIALIST_ALLOWED_ENV] = origEnvAllowed;
-    else delete process.env[SPECIALIST_ALLOWED_ENV];
-  });
-
   it("switching to a nonexistent specialist fails and names the ones that exist, changing nothing", () => {
     const cwd = tmp();
     const globalDir = tmp();
@@ -368,8 +354,9 @@ describe("resolveSpecialistSwitch", () => {
     writeSpecialist(projectSpecialistsDir(cwd), "reviewer", "tools: [read, grep]\n");
     const { resolved: initialConfig } = loadConfig({ cwd, env: {} });
     const session = { async setModel() {}, setActiveToolsByName() {} };
-    const switcher = createSpecialistSwitcher({ cwd, session, modelRuntime: {} as unknown as ModelRuntime, initialConfig, initialSpecialistName: undefined, toolsOverride: undefined, state: makeState() });
-    const guard = createSpecialistGuardHandler();
+    const restriction: SpecialistRestriction = {};
+    const switcher = createSpecialistSwitcher({ cwd, session, modelRuntime: {} as unknown as ModelRuntime, initialConfig, initialSpecialistName: undefined, toolsOverride: undefined, state: makeState(), restriction });
+    const guard = createSpecialistGuardHandler({ restriction });
     assert.equal(guard(fakeCall("write")), undefined);
     const res = await switcher.switchSpecialist("reviewer");
     assert.equal(res.ok, true);

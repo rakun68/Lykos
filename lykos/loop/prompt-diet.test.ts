@@ -274,6 +274,27 @@ describe("ToolResultDiet (T21.1 unchanged file + T21.2 cap)", () => {
     assert.equal(text.includes("file body"), false);
   });
 
+  it("sends the file again once the earlier read left the conversation", () => {
+    const diet = new ToolResultDiet(10_000);
+    const read = (toolCallId: string) => ({ toolName: "read", toolCallId, input: { path: "a.ts" }, content: "file body" });
+    const message = (toolCallId: string, text: string) => ({ role: "toolResult", toolCallId, content: [{ type: "text", text }] });
+    diet.apply(read("1"));
+    diet.forgetUnseen([message("1", "file body")]);
+    assert.equal(diet.apply(read("2")).unchanged, true, "the first read is still there");
+    diet.forgetUnseen([message("1", "[pruned]"), message("2", unchangedMarker("a.ts"))]);
+    assert.equal(diet.apply(read("3")).unchanged, false, "pruned: a stub would point at nothing");
+    diet.forgetUnseen([]);
+    assert.equal(diet.apply(read("4")).unchanged, false, "compacted or rewound");
+  });
+
+  it("neither stubs nor remembers a read a script made, whose result the model does not see", () => {
+    const diet = new ToolResultDiet(10_000);
+    const nested = { toolName: "read", toolCallId: "n", parentToolCallId: "p", input: { path: "a.ts" }, content: "file body" };
+    assert.equal(diet.apply(nested).unchanged, false);
+    assert.equal(diet.apply(nested).unchanged, false);
+    assert.equal(diet.apply({ toolName: "read", toolCallId: "1", input: { path: "a.ts" }, content: "file body" }).unchanged, false);
+  });
+
   it("keeps a later read of the same path when the bytes changed", () => {
     const diet = new ToolResultDiet(10_000);
     diet.apply({ toolName: "read", input: { path: "a.ts" }, content: "v1" });

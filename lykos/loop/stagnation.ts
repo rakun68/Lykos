@@ -27,8 +27,10 @@ export interface StagnationToolCall {
   toolName: string;
   input?: unknown | undefined;
   isError?: boolean | undefined;
-  /** The full text the call returned. A success compares it with the last one to tell a repeat from progress. */
+  /** What the call returned, or a digest of it. Compared with the last one to tell a repeat from progress. */
   result?: string | undefined;
+  /** The call succeeded and changed a file: whatever failed before may pass now. */
+  changedFiles?: boolean | undefined;
 }
 
 /**
@@ -78,8 +80,10 @@ export type StagnationVerdict =
   | { action: "stop"; key: string; failures: number; note: string };
 
 export interface StagnationState {
-  /** Consecutive failures per target, reset by any success on that target. */
+  /** Consecutive failures per target with one result, reset by another result, a success on that target, or a changed file. */
   failures: Map<string, number>;
+  /** What each target's last failure returned. */
+  lastResult: Map<string, string>;
   /** Last error text seen per target, quoted back in the note. */
   lastError: Map<string, string>;
   /** Targets already warned about, so one target warns once and then stops. */
@@ -91,7 +95,7 @@ export interface StagnationState {
 }
 
 export function newStagnationState(): StagnationState {
-  return { failures: new Map(), lastError: new Map(), warned: new Set(), trips: 0, stopped: false };
+  return { failures: new Map(), lastResult: new Map(), lastError: new Map(), warned: new Set(), trips: 0, stopped: false };
 }
 
 /** A repeat's key: the whole call, so a read of one file with two offsets is two calls. */
@@ -137,7 +141,7 @@ function buildNote(key: string, failures: number, error: string | undefined, sto
     );
   }
   return (
-    `[lykos-stagnation] \`${what}\` has failed ${failures} times in a row with no change between attempts.${quoted}\n` +
+    `[lykos-stagnation] \`${what}\` has failed ${failures} times in a row with the same result.${quoted}\n` +
     `A bare retry is not available. Change something first: re-read the file to get the current text, ` +
     `try a different approach, or say plainly that you are stuck and why.`
   );
@@ -148,7 +152,9 @@ function buildNote(key: string, failures: number, error: string | undefined, sto
  *
  * A success on a target clears its counter completely — an agent that fails
  * twice and then succeeds has recovered, and carrying that history forward
- * would make an unrelated later failure trip early.
+ * would make an unrelated later failure trip early. A changed file, or a failure
+ * that returned something else, starts the count over too: fixing one failing
+ * test at a time runs one command many times, and every run is progress.
  */
 export function observeToolCall(
   state: StagnationState,
@@ -161,6 +167,10 @@ export function observeToolCall(
   if (key === undefined) return { action: "none" };
 
   if (call.isError !== true) {
+    if (call.changedFiles === true) {
+      state.failures.clear();
+      state.warned.clear();
+    }
     state.failures.delete(key);
     state.lastError.delete(key);
     state.warned.delete(key);
@@ -169,6 +179,12 @@ export function observeToolCall(
   if (state.repeat !== undefined) state.warned.delete(state.repeat.key);
   delete state.repeat;
 
+  const result = call.result ?? "";
+  if (state.lastResult.get(key) !== result) {
+    state.failures.delete(key);
+    state.warned.delete(key);
+  }
+  state.lastResult.set(key, result);
   const failures = (state.failures.get(key) ?? 0) + 1;
   state.failures.set(key, failures);
   if (errorText !== undefined && errorText.length > 0) state.lastError.set(key, errorText);

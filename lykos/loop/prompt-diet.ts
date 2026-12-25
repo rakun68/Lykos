@@ -102,6 +102,9 @@ export interface DietPolicy {
 
 export interface ToolResultEvent {
   toolName: string;
+  toolCallId?: string;
+  /** Set for a call another tool made (a script's): the model never sees its result. */
+  parentToolCallId?: string;
   input?: unknown;
   content?: unknown;
   details?: unknown;
@@ -268,6 +271,9 @@ function contentHash(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
+/** How much of a read's text is kept to recognise it in a later request. */
+const SEEN_HEAD = 200;
+
 /**
  * Session-local diet for live tool results (T21.1 unchanged-file + T21.2 cap).
  * Applied once as the result is produced, so the truncated form is what
@@ -275,7 +281,8 @@ function contentHash(text: string): string {
  */
 export class ToolResultDiet {
   private readonly maxBytes: number;
-  private readonly seenReads = new Map<string, string>();
+  /** The last full read of each path: its digest, the call it came from, and how the text the model was given starts. */
+  private readonly seenReads = new Map<string, { hash: string; toolCallId: string | undefined; head: string; length: number }>();
   truncatedResults = 0;
   unchangedStubs = 0;
 
@@ -286,11 +293,10 @@ export class ToolResultDiet {
   apply(event: ToolResultEvent): DietToolResult {
     const original = toolResultText(event);
     const originalBytes = utf8ByteLength(original);
-    const path = event.toolName === "read" ? readPathFromInput(event.input) : undefined;
-    if (path && originalBytes > 0) {
-      const hash = contentHash(original);
-      const prev = this.seenReads.get(path);
-      if (prev === hash) {
+    const path = event.toolName === "read" && event.parentToolCallId === undefined ? readPathFromInput(event.input) : undefined;
+    const hash = path && originalBytes > 0 ? contentHash(original) : undefined;
+    if (path && hash !== undefined) {
+      if (this.seenReads.get(path)?.hash === hash) {
         const stub = unchangedMarker(path);
         this.unchangedStubs += 1;
         const patched = setToolResultText(event, stub);
@@ -303,9 +309,11 @@ export class ToolResultDiet {
           keptBytes: utf8ByteLength(stub),
         };
       }
-      this.seenReads.set(path, hash);
     }
     const capped = capToolResultText(original, this.maxBytes, truncKind(event.toolName));
+    if (path && hash !== undefined) {
+      this.seenReads.set(path, { hash, toolCallId: event.toolCallId, head: capped.text.slice(0, SEEN_HEAD), length: capped.text.length });
+    }
     if (capped.truncated) this.truncatedResults += 1;
     const patched = setToolResultText(event, capped.text);
     return {
@@ -316,6 +324,23 @@ export class ToolResultDiet {
       originalBytes: capped.originalBytes,
       keptBytes: capped.keptBytes,
     };
+  }
+
+  /**
+   * Forget each read whose text is not in `messages`, the ones the next request carries. A compaction, a prune, a shake or
+   * a rewind takes a read away, and a stub that points at it would leave the model with no way to see the file.
+   */
+  forgetUnseen(messages: ReadonlyArray<object>): void {
+    if (this.seenReads.size === 0) return;
+    const results = new Map<string, { content?: unknown }>();
+    for (const m of messages as ReadonlyArray<{ role?: string; toolCallId?: string; content?: unknown }>) {
+      if (m.role === "toolResult" && m.toolCallId !== undefined) results.set(m.toolCallId, m);
+    }
+    for (const [path, seen] of this.seenReads) {
+      const result = seen.toolCallId !== undefined ? results.get(seen.toolCallId) : undefined;
+      const text = result !== undefined ? toolResultText({ toolName: "read", content: result.content }) : "";
+      if (text.length < seen.length || !text.startsWith(seen.head)) this.seenReads.delete(path);
+    }
   }
 }
 

@@ -122,6 +122,25 @@ describe("P10.4 D3: the gate is the apply", () => {
     }
   });
 
+  it("writes nothing when a file changed while the approvals were open", async () => {
+    const dir = tmp("lykos-astedit-race-");
+    try {
+      const [a, b] = [join(dir, "a.ts"), join(dir, "b.ts")];
+      writeFileSync(a, "foo(1);\n");
+      writeFileSync(b, "foo(2);\n");
+      const gate = new RecordingGate((_req, i) => {
+        if (i === 1) writeFileSync(b, "foo(2);\nmine();\n");
+        return "allow";
+      });
+      const tool = buildAstEditTool({ cwd: dir, gate, walk: engineWalk(dir) });
+      await assert.rejects(run(tool, { rules: [{ pattern: "foo($A)", replacement: "bar($A)" }], paths: ["."] }), /changed after this edit was prepared/);
+      assert.equal(readFileSync(a, "utf8"), "foo(1);\n");
+      assert.equal(readFileSync(b, "utf8"), "foo(2);\nmine();\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("shows the human a unified diff and writes only after they approve", async () => {
     const dir = tmp("lykos-p104-astedit-gate-");
     try {

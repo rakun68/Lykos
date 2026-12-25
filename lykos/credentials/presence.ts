@@ -30,7 +30,7 @@ export function poolSummary(
     const rows = listCredentials(db);
     if (rows.length === 0) return map;
     const cooldowns = activeCooldowns(db, now);
-    const coolingIds = new Set(cooldowns.map((c) => c.credentialId));
+    const coolingIds = new Set(cooldowns.filter((c) => c.scope === "").map((c) => c.credentialId));
 
     for (const row of rows) {
       let entry = map.get(row.provider);

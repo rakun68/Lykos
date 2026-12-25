@@ -406,6 +406,43 @@ describe("P10.4 D7: rename is one approval for the whole workspace edit", () => 
     }
   });
 
+  it("renames on what the files hold now, not on what the server was first told", async () => {
+    const h = harness();
+    try {
+      // Both are open in the server before they change.
+      await run(h.tool, { action: "symbols", file: "a.ts" });
+      await run(h.tool, { action: "symbols", file: "b.ts" });
+      const a = `// a new first line\n${A_TEXT}`;
+      const b = `import "node:fs";\n${B_TEXT}`;
+      writeFileSync(h.files.a, a, "utf8");
+      writeFileSync(h.files.b, b, "utf8");
+      await run(h.tool, { action: "rename", file: "a.ts", line: 2, symbol: "greet", new_name: "salute" });
+      assert.equal(readFileSync(h.files.a, "utf8"), a.replaceAll("greet", "salute"));
+      assert.equal(readFileSync(h.files.b, "utf8"), b.replaceAll("greet", "salute"));
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it("writes nothing when a file changed while its approval was open", async () => {
+    let file = "";
+    const h = harness((_req, i) => {
+      if (i === 1) writeFileSync(file, "// typed during the prompt\n", "utf8");
+      return "allow";
+    });
+    file = h.files.a;
+    try {
+      await assert.rejects(
+        () => run(h.tool, { action: "rename", file: "a.ts", line: 1, symbol: "greet", new_name: "salute" }),
+        /changed after this edit was prepared/,
+      );
+      assert.equal(readFileSync(h.files.a, "utf8"), "// typed during the prompt\n");
+      assert.equal(readFileSync(h.files.b, "utf8"), B_TEXT);
+    } finally {
+      await h.dispose();
+    }
+  });
+
   it("a refusal writes nothing, and the denial is recorded as a human intervention", async () => {
     const h = harness(() => "deny");
     try {
@@ -663,6 +700,7 @@ describe("PR 88 audit: cancelling an LSP call (finding 34)", () => {
     const dir = tmp("lykos-lsp-abort-");
     writeFileSync(join(dir, "a.ts"), "export const a = 1;\n", "utf8");
     const silent = {
+      syncOpen: async () => {},
       ensureReady: async () => "file:///a.ts",
       request: () => new Promise<never>(() => {}),
       close: () => {},

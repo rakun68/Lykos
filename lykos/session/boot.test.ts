@@ -14,7 +14,6 @@ import { describe, it } from "node:test";
 import {
   boot,
   buildAppendSystemPromptOverride,
-  specialistGuardExtensionPath,
   startLiveCapture,
   type BootConfig,
   type BootedStandaloneSession,
@@ -549,10 +548,6 @@ describe("startLiveCapture writes a prune's ledger row when the prune is made (T
 });
 
 describe("boot tools_mode and specialist guard enforcement (ticket 02)", () => {
-  it("specialistGuardExtensionPath resolves to an existing file", () => {
-    const p = specialistGuardExtensionPath();
-    assert.ok(p.endsWith("specialist-guard-extension.ts") || p.endsWith("specialist-guard-extension.js"));
-  });
   it("tools_mode: override removes disallowed tools from active tools (criterion 4)", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "lykos-boot-override-"));
     let captured: string[] = [];
@@ -597,7 +592,7 @@ describe("boot tools_mode and specialist guard enforcement (ticket 02)", () => {
       { createSession: stub },
     );
     assert.ok(captured.includes("bash"), "bash must remain in active tools under append");
-    const guard = createSpecialistGuardHandler({ denials: booted.denials });
+    const guard = createSpecialistGuardHandler({ restriction: booted.restriction, denials: booted.denials });
     const blocked = guard({ toolName: "bash" } as unknown as ToolCallEvent);
     assert.ok(blocked?.block);
     assert.match(blocked?.reason ?? "", /reviewer/);

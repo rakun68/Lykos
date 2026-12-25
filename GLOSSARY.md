@@ -540,7 +540,7 @@ Switching a session's active credential to another in the same pool after the ac
 _Avoid_: failover, key cycling, fallback (unqualified)
 
 **Cooldown**:
-A span during which a credential is skipped, set when it hits a rate or usage limit.
+A span during which a credential is skipped, for every model or for one model family, set when it hits a rate or usage limit.
 _Avoid_: block, ban, backoff
 
 ### The engine server

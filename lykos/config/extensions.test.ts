@@ -13,13 +13,6 @@ import {
   isExactVersion,
   isPackageName,
   resolveExtensions,
-  encodeSpecialistOffLimitsEnv,
-  decodeSpecialistOffLimitsEnv,
-  SPECIALIST_NAME_ENV,
-  SPECIALIST_OFF_LIMITS_ENV,
-  REGISTRY_OFF_TOOLS_ENV,
-  encodeRegistryOffToolsEnv,
-  decodeRegistryOffToolsEnv,
   DEFAULT_REGISTRY_OFF_TOOLS,
 } from "./extensions.js";
 import {
@@ -151,27 +144,6 @@ describe("extensionSetKey / label", () => {
   });
 });
 
-describe("specialist off-limits env helpers (D2)", () => {
-  it("round-trips a list of off-limit tool names", () => {
-    const tools = ["write", "edit", "bash"];
-    const encoded = encodeSpecialistOffLimitsEnv(tools);
-    assert.deepEqual(decodeSpecialistOffLimitsEnv(encoded), tools);
-  });
-
-  it("returns null on undefined, empty, or malformed input", () => {
-    assert.equal(decodeSpecialistOffLimitsEnv(undefined), null);
-    assert.equal(decodeSpecialistOffLimitsEnv(""), null);
-    assert.equal(decodeSpecialistOffLimitsEnv("not-json"), null);
-    assert.equal(decodeSpecialistOffLimitsEnv('{"tool":"write"}'), null);
-    assert.equal(decodeSpecialistOffLimitsEnv("[123]"), null);
-  });
-
-  it("exports the agreed environment variable names", () => {
-    assert.equal(SPECIALIST_NAME_ENV, "LYKOS_SPECIALIST_NAME");
-    assert.equal(SPECIALIST_OFF_LIMITS_ENV, "LYKOS_SPECIALIST_OFF_LIMITS");
-  });
-});
-
 describe("config layer", () => {
   it("ships the cache optimizer, lykos-continuation, lykos-self-compact and lykos-prune as the default declarations, not special cases", () => {
     const { resolved } = loadConfig({ cwd: repoFile("does", "not", "exist"), globalDir: repoFile("nope"), env: {} });
@@ -232,19 +204,7 @@ describe("config layer", () => {
   });
 });
 
-describe("registry off tools env encoding / decoding", () => {
-  it("round-trips tool name lists", () => {
-    const tools = ["subagent_workflow", "eval"];
-    const encoded = encodeRegistryOffToolsEnv(tools);
-    assert.deepEqual(decodeRegistryOffToolsEnv(encoded), tools);
-  });
-
-  it("returns null for absent, empty, or invalid env values", () => {
-    assert.equal(decodeRegistryOffToolsEnv(undefined), null);
-    assert.equal(decodeRegistryOffToolsEnv(""), null);
-    assert.equal(decodeRegistryOffToolsEnv("not json"), null);
-  });
-
+describe("registry off tools", () => {
   it("DEFAULT_REGISTRY_OFF_TOOLS is the registry off set, not a second list", () => {
     assert.deepEqual([...DEFAULT_REGISTRY_OFF_TOOLS], [...REGISTRY_OFF_TOOLS]);
   });

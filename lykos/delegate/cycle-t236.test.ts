@@ -457,6 +457,28 @@ describe("T236 ACCEPTANCE: caps come from config only (G11, W3)", () => {
     assert.equal(res.items?.[0]?.check?.kind, "reproduction");
   });
 
+  it("a fix made by hand after a decide stop is proven and rechecked on resume, and the cycle approves", async () => {
+    const r = await rig({ reviews: [{ findings: [finding()] }, { findings: [] }, { findings: [] }, { findings: [] }], fixes: [{}, {}] });
+    const first = await cycle(r, r.implementer);
+    assert.equal(first.stop, "decide", JSON.stringify(first));
+    const same = await cycle(r, first.cycle_id!);
+    assert.equal(same.stop, "decide", "with nothing new on the branch the stop stands");
+    assert.equal(same.steps?.length, first.steps?.length);
+    commitOnBranch(r.ws, r.implementer, FIXED_CLAMP, "by hand");
+    const second = await cycle(r, first.cycle_id!);
+    assert.equal(second.stop, "approve", JSON.stringify(second));
+    assert.deepEqual(kinds(second).slice(-3), ["proof:done", "recheck:done", "judge:done"]);
+  });
+
+  it("a hand commit that does not fix it leaves the proven finding open", async () => {
+    const r = await rig({ reviews: [{ findings: [finding()] }, { findings: [] }, { findings: [] }, { findings: [] }], fixes: [{}, {}] });
+    const first = await cycle(r, r.implementer);
+    commitOnBranch(r.ws, r.implementer, { "src/late.js": "export const late = 1;\n" }, "by hand");
+    const second = await cycle(r, first.cycle_id!);
+    assert.equal(second.stop, "decide", JSON.stringify(second));
+    assert.equal(second.items?.length, 1);
+  });
+
   it("delegation.cycle_max_fixes caps the fixes", async () => {
     const ws = repo(BASE_CONFIG.replace("delegation:\n", "delegation:\n  cycle_max_fixes: 1\n  cycle_stall_after: 9\n  cycle_max_rounds: 9\n"));
     const r = await rig({ reviews: [{ findings: [finding()] }, { findings: [] }, { findings: [] }], fixes: [{}, {}] }, ws);
@@ -592,6 +614,32 @@ describe("T236 ACCEPTANCE: triage stops the cycle, and the coordinator decides o
     const rows = withLedgerSync(defaultLedgerPath(r.ws), (l) => findingDecisionsOf(l, r.implementer));
     assert.deepEqual(rows.map((d) => [d.action, d.finding_id, d.cycle_id]), [["dropped", id, first.cycle_id]]);
     assert.equal(r.calls.length, 1, "nothing was fixed");
+  });
+
+  it("a commit that landed after the review is rechecked before the cycle approves", async () => {
+    const r = await rig({ reviews: [{ findings: [finding({ severity: "high", text: "the error message is misleading", check: null })] }, { findings: [] }] });
+    const first = await cycle(r, r.implementer);
+    assert.equal(first.stop, "triage", JSON.stringify(first));
+    commitOnBranch(r.ws, r.implementer, { "src/late.js": "export const late = 1;\n" }, "by hand");
+    const second = await cycle(r, first.cycle_id!, { drop: [first.triage![0]!.finding_id] });
+    assert.equal(second.stop, "approve", JSON.stringify(second));
+    assert.deepEqual(kinds(second), ["review:done", "judge:done", "triage:done", "recheck:done", "judge:done"]);
+    const recheck = r.calls.at(-1)!;
+    assert.equal(recheck.review, true);
+    assert.match(recheck.prompt, /commits you have not reviewed/);
+    assert.match(recheck.prompt, /src\/late\.js/, "the reviewer reads the new commit's diff");
+  });
+
+  it("a defect the recheck finds in that commit goes to the fixer", async () => {
+    const r = await rig({
+      reviews: [{ findings: [finding({ severity: "high", text: "the error message is misleading", check: null })] }, { findings: [finding()] }, { findings: [] }],
+      fixes: [{ files: FIXED_CLAMP }],
+    });
+    const first = await cycle(r, r.implementer);
+    commitOnBranch(r.ws, r.implementer, { "src/late.js": "export const late = 1;\n" }, "by hand");
+    const second = await cycle(r, first.cycle_id!, { drop: [first.triage![0]!.finding_id] });
+    assert.equal(second.stop, "approve", JSON.stringify(second));
+    assert.deepEqual(kinds(second).slice(3), ["recheck:done", "judge:done", "fix:done", "proof:done", "recheck:done", "judge:done"]);
   });
 
   it("--forward hands the finding to the fixer, and a finding the coordinator never ruled on keeps the cycle at triage", async () => {

@@ -11,7 +11,7 @@ import { resolveStandaloneTools } from "../tools.js";
 import { buildAgentTool, ensureParentSessionForSpawn, type SpawnContext } from "./spawn.js";
 import { AutoApproveGate } from "../gate/approval.js";
 import { PONYTAIL_RULESET_TEXT } from "../session/ponytail-head.js";
-import { createSpecialistGuardHandler } from "./specialist-guard-extension.js";
+import type { createSpecialistGuardHandler } from "./specialist-guard-extension.js";
 import type {
   createAgentSession,
   CreateAgentSessionOptions,
@@ -499,7 +499,8 @@ describe("spawning a subagent under a specialist (ticket 04)", () => {
     try {
       const tool = buildAgentTool(makeCtx(dir, join(dir, "ledger.db"), makeStub((opts) => {
         assert.ok(opts.tools?.includes("bash"), "bash must remain in request under append");
-        const guard = createSpecialistGuardHandler();
+        const loaded = opts.resourceLoader!.getExtensions().extensions.find((e) => e.path.includes("lykos-specialist-guard"));
+        const guard = loaded!.handlers.get("tool_call")![0] as unknown as ReturnType<typeof createSpecialistGuardHandler>;
         refusal = guard({ toolName: "bash" } as ToolCallEvent);
         allowed = guard({ toolName: "read" } as ToolCallEvent);
       })));

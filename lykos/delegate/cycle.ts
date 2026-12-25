@@ -261,6 +261,19 @@ function itemOf(f: StoredFinding, source: Item["source"] = "finding"): Item {
   };
 }
 
+/** What is open after a judged round: its own open items, and those the coordinator gave that nobody has been handed yet. */
+function openItems(steps: readonly Step[], judge: JudgeResult): Item[] {
+  // The coordinator's inputs are handed once: to a fix, or to the recheck of commits made without one.
+  const handed = Math.max(0, ...[...done(steps, "fix"), ...done(steps, "recheck").filter((s) => s.input["outside"] === true)].map((s) => s.seq));
+  const given: Item[] = [];
+  for (const s of steps) {
+    if (s.seq <= handed) continue;
+    if (s.kind === "add") given.push(s.input["item"] as Item);
+    else if (s.kind === "triage") given.push(...((s.input["forward"] as Item[] | undefined) ?? []));
+  }
+  return dedupe([...judge.open, ...given]);
+}
+
 /**
  * What the cycle does next, from the steps alone. Pure: a recovered or resumed cycle reads its steps and arrives at
  * the same answer the dead process would have.
@@ -282,15 +295,7 @@ export function evaluate(steps: readonly Step[], caps: Caps): Evaluation {
     return { kind: "stop", token: "triage", message: `${pending.length} finding${pending.length === 1 ? "" : "s"} without a reproduction need your ruling: resume with --forward <id> to hand one to the fixer or --drop <id> to set it aside`, triage: pending };
   }
 
-  // Inputs the coordinator gave since the last fix are the fixer's next, once: forwarded triage and added items.
-  const lastFix = done(steps, "fix").at(-1)?.seq ?? 0;
-  const given: Item[] = [];
-  for (const s of steps) {
-    if (s.seq <= lastFix) continue;
-    if (s.kind === "add") given.push(s.input["item"] as Item);
-    else if (s.kind === "triage") given.push(...((s.input["forward"] as Item[] | undefined) ?? []));
-  }
-  const items = dedupe([...judge.open, ...given]);
+  const items = openItems(steps, judge);
   if (items.length === 0) return { kind: "approve" };
 
   const rounds = judges.length;
@@ -356,16 +361,18 @@ export function fixBrief(items: readonly Item[], rulings: ReadonlyArray<{ point:
     .join("\n\n");
 }
 
-export function recheckBrief(opts: { task?: string; items: readonly Item[]; rulings: ReadonlyArray<{ point: string; ruling: string }>; from: string; to: string; stat: string; diff: string; note: string | undefined }): string {
+export function recheckBrief(opts: { outside?: boolean; task?: string; items: readonly Item[]; rulings: ReadonlyArray<{ point: string; ruling: string }>; from: string; to: string; stat: string; diff: string; note: string | undefined }): string {
   const truncated = opts.diff.length > MAX_BRIEF_DIFF_CHARS;
   return [
-    `The implementer changed the branch since your last review, to fix what you and the coordinator found. Recheck the fix: the diff below is what it changed (${opts.from.slice(0, 12)}..${opts.to.slice(0, 12)}).`,
+    opts.outside === true
+      ? `The branch has commits you have not reviewed, made since your last review. Review them, and recheck what was open: the diff below is what they changed (${opts.from.slice(0, 12)}..${opts.to.slice(0, 12)}).`
+      : `The implementer changed the branch since your last review, to fix what you and the coordinator found. Recheck the fix: the diff below is what it changed (${opts.from.slice(0, 12)}..${opts.to.slice(0, 12)}).`,
     opts.task !== undefined && opts.task.trim() !== "" ? `## The task the change was made for
 
 ${opts.task.trim()}` : "",
     opts.note !== undefined && opts.note.trim() !== "" ? `From the coordinator:\n${opts.note.trim()}` : "",
     renderRulings(opts.rulings),
-    "## What was handed to the fixer",
+    opts.items.length === 0 ? "" : opts.outside === true ? "## What was open" : "## What was handed to the fixer",
     opts.items.map((item, i) => renderItem(item, i + 1)).join("\n\n"),
     "## How to report",
     [
@@ -374,7 +381,7 @@ ${opts.task.trim()}` : "",
       "- Judge the fix against the task and the tests, not only against the findings: a fix that special-cases a test's input is a finding.",
       "- Do not edit anything.",
     ].join("\n"),
-    "## The fix",
+    opts.outside === true ? "## The new commits" : "## The fix",
     opts.stat === "" ? "(no file changes)" : opts.stat,
     "```diff",
     truncated ? opts.diff.slice(0, MAX_BRIEF_DIFF_CHARS) : opts.diff,
@@ -731,8 +738,9 @@ async function stepJudge(ctx: Ctx, step: Step, steps: readonly Step[]): Promise<
   const triage: Item[] = judged.filter((j) => j.disposition === "triage").map((j) => itemOf(byId.get(j.finding_id)!, "triage"));
 
   // Proofs from earlier rounds that still fail at this head are open, whether or not the reviewer repeated them.
+  const previousJudge = done(steps, "judge").at(-1);
   const lastFix = done(steps, "fix").at(-1);
-  const lastProof = lastFix !== undefined ? done(steps, "proof").filter((s) => s.seq > lastFix.seq).at(-1) : undefined;
+  const lastProof = done(steps, "proof").filter((s) => s.seq > (previousJudge?.seq ?? 0)).at(-1);
   const holding = (lastProof?.result?.["holding"] as string[] | undefined) ?? [];
   if (holding.length > 0) {
     const sessions = reviewerSessions(steps);
@@ -756,7 +764,7 @@ async function stepJudge(ctx: Ctx, step: Step, steps: readonly Step[]): Promise<
 
   // The forwarded triage items the last fix was given are cleared by that fix's recheck: retired. The reviewer reports
   // again, as a new finding, any it finds still wrong.
-  if (lastFix !== undefined) {
+  if (lastFix !== undefined && lastFix.seq > (previousJudge?.seq ?? 0)) {
     const handed = steps.filter((s) => s.kind === "triage" && s.seq < lastFix.seq).flatMap((s) => (s.input["forward"] as Item[] | undefined) ?? []);
     withLedgerSync(ctx.ledgerPath, (l) => {
       for (const item of handed) {
@@ -765,7 +773,7 @@ async function stepJudge(ctx: Ctx, step: Step, steps: readonly Step[]): Promise<
     });
   }
 
-  const previous = done(steps, "judge").at(-1)?.result as JudgeResult | undefined;
+  const previous = previousJudge?.result as JudgeResult | undefined;
   const stall = previous === undefined ? 0 : items.length >= previous.open_count ? previous.stall + 1 : 0;
   const counts = { blocks: 0, triage: 0, dropped: 0 };
   for (const j of judged) counts[j.disposition] += 1;
@@ -804,8 +812,25 @@ function beginReview(ctx: Ctx, round: number, continuing?: { session: string; me
   return { step: withLedgerSync(ctx.ledgerPath, (l) => beginStep(l, ctx.cycleId, "review", round, input)) };
 }
 
+/** The commit the reviewer read last. A judged round's own head can be later: a commit can land while the reviewer works. */
 function lastReviewedHead(steps: readonly Step[]): string | undefined {
-  return (done(steps, "judge").at(-1)?.result as JudgeResult | undefined)?.head;
+  const last = steps.filter((s) => (s.kind === "review" || s.kind === "recheck") && s.state === "done").at(-1);
+  const read = last?.input[last.kind === "review" ? "head" : "fixed_to"] as string | undefined;
+  return read ?? (done(steps, "judge").at(-1)?.result as JudgeResult | undefined)?.head;
+}
+
+/** Whether the branch holds commits the reviewer never read: the coordinator's, or the session's after its review. */
+function hasUnreviewedCommits(ctx: Ctx, steps: readonly Step[]): boolean {
+  const head = tip(ctx);
+  const reviewed = lastReviewedHead(steps);
+  return head !== undefined && reviewed !== undefined && head !== reviewed;
+}
+
+/** What checks a changed branch: the proof suite first when there is one, then the reviewer's recheck. */
+function beginCheck(ctx: Ctx, steps: readonly Step[], round: number): Step {
+  const suite = withLedgerSync(ctx.ledgerPath, (l) => proofSuite(l, reviewerSessions(steps)));
+  const [kind, input] = suite.length > 0 ? (["proof", {}] as const) : (["recheck", recheckInput(ctx, steps, round)] as const);
+  return withLedgerSync(ctx.ledgerPath, (l) => beginStep(l, ctx.cycleId, kind, round, input));
 }
 
 // ---------------------------------------------------------------------------
@@ -932,19 +957,24 @@ async function loop(ctx: Ctx): Promise<Record<string, unknown>> {
       next = withLedgerSync(ctx.ledgerPath, (l) => beginStep(l, ctx.cycleId, "judge", last.round, { reviewer, from }));
     } else if (last.kind === "judge") {
       const verdict = evaluate(steps, capsOf(ctx.config));
-      if (verdict.kind === "approve") return finish(ctx, "approve", "nothing is left open");
-      if (verdict.kind === "stop") {
+      // Both end on what the reviewer read, so commits it never read are checked first. A fix is followed by a check anyway.
+      const checkFirst = (verdict.kind === "approve" || (verdict.kind === "stop" && verdict.token === "decide")) && hasUnreviewedCommits(ctx, steps);
+      if (verdict.kind === "approve" && !checkFirst) return finish(ctx, "approve", "nothing is left open");
+      if (verdict.kind === "stop" && !checkFirst) {
         return finish(ctx, verdict.token, verdict.message, {
           ...(verdict.items !== undefined ? { items: verdict.items } : {}),
           ...(verdict.triage !== undefined ? { triage: verdict.triage.map(describeItem) } : {}),
         });
       }
       const round = last.round;
-      const rulings = withLedgerSync(ctx.ledgerPath, (l) => cycleRulings(l, ctx.cycleId));
-      next = withLedgerSync(ctx.ledgerPath, (l) => beginStep(l, ctx.cycleId, "fix", round, { brief: fixBrief(verdict.items, rulings, round, ctx.stored.note), items: verdict.items }));
+      if (verdict.kind === "fix") {
+        const rulings = withLedgerSync(ctx.ledgerPath, (l) => cycleRulings(l, ctx.cycleId));
+        next = withLedgerSync(ctx.ledgerPath, (l) => beginStep(l, ctx.cycleId, "fix", round, { brief: fixBrief(verdict.items, rulings, round, ctx.stored.note), items: verdict.items }));
+      } else {
+        next = beginCheck(ctx, steps, round);
+      }
     } else if (last.kind === "fix") {
-      const suite = withLedgerSync(ctx.ledgerPath, (l) => proofSuite(l, reviewerSessions(steps)));
-      next = withLedgerSync(ctx.ledgerPath, (l) => beginStep(l, ctx.cycleId, suite.length > 0 ? "proof" : "recheck", last.round, suite.length > 0 ? {} : recheckInput(ctx, steps, last.round)));
+      next = beginCheck(ctx, steps, last.round);
     } else if (last.kind === "proof") {
       next = withLedgerSync(ctx.ledgerPath, (l) => beginStep(l, ctx.cycleId, "recheck", last.round, recheckInput(ctx, steps, last.round)));
     } else {
@@ -960,13 +990,16 @@ function describeItem(item: Item): Record<string, unknown> {
   return { finding_id: item.finding_id, severity: item.severity, text: item.text, basis: item.basis, ...(item.check !== undefined ? { check_kind: item.check.kind } : {}) };
 }
 
-/** What a recheck needs written before it runs: the reviewer, the fix's diff, and what the fixer was handed. */
+/** What a recheck needs written before it runs: the reviewer, the diff it has not read, and what the fixer was handed or, with no fix since the last judged round, what is open. */
 function recheckInput(ctx: Ctx, steps: readonly Step[], fixRound: number): Record<string, unknown> {
   const reviewer = reviewerSession(steps);
   const from = lastReviewedHead(steps) ?? ctx.base;
   const to = tip(ctx) ?? from;
   const facts = changeOf(ctx.workspace, from, to);
-  const items = (done(steps, "fix").at(-1)?.input["items"] as Item[] | undefined) ?? [];
+  const fix = done(steps, "fix").at(-1);
+  const judge = done(steps, "judge").at(-1);
+  const outside = judge !== undefined && (fix?.seq ?? 0) < judge.seq;
+  const items = outside ? openItems(steps, judge.result as unknown as JudgeResult) : ((fix?.input["items"] as Item[] | undefined) ?? []);
   const rulings = withLedgerSync(ctx.ledgerPath, (l) => cycleRulings(l, ctx.cycleId));
   const findingsFrom = reviewer !== undefined ? withLedgerSync(ctx.ledgerPath, (l) => latestMax(l, reviewer)) : 0;
   const reviewStep = done(steps, "review").at(-1);
@@ -977,7 +1010,8 @@ function recheckInput(ctx: Ctx, steps: readonly Step[], fixRound: number): Recor
     fixed_from: from,
     fixed_to: to,
     round: fixRound + 1,
-    brief: recheckBrief({ task: taskOf(ctx).text, items, rulings, from, to, stat: facts.stat, diff: facts.diff, note: ctx.stored.note }),
+    ...(outside ? { outside } : {}),
+    brief: recheckBrief({ outside, task: taskOf(ctx).text, items, rulings, from, to, stat: facts.stat, diff: facts.diff, note: ctx.stored.note }),
   };
 }
 

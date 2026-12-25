@@ -214,6 +214,24 @@ describe("devin-agent stream (D3, D6.2)", () => {
     assert.deepEqual(result.content, [{ type: "text", text: "zipped text" }]);
   });
 
+  const cutWrite = () =>
+    chatFrame({ deltaToolCalls: [create(ChatToolCallSchema, { id: "c1", name: "write", argumentsJson: '{"path":"a.ts","content":"half' })] });
+
+  it("reports a tool call cut by the token limit as length, so the engine does not run it", async () => {
+    const fake = await serve(simpleDevinHandler([cutWrite(), chatFrame({ stopReason: StopReason.MAX_TOKENS }), endStreamFrame()]));
+    const { result } = await collect(streamSimple(model(fake.baseUrl), hi(), { apiKey: "t" }));
+    assert.equal(result.stopReason, "length");
+  });
+
+  for (const [what, frame] of [["a tool call", cutWrite()], ["text", chatFrame({ deltaText: "The answer is" })]] as const) {
+    it(`fails a stream that drops inside ${what}, before a stop reason or the end frame`, async () => {
+      const fake = await serve(simpleDevinHandler([frame]));
+      const { result } = await collect(streamSimple(model(fake.baseUrl), hi(), { apiKey: "t" }));
+      assert.equal(result.stopReason, "error");
+      assert.match(result.errorMessage ?? "", /ended without its end frame/);
+    });
+  }
+
   it("maps MAX_TOKENS to length", async () => {
     const fake = await serve(simpleDevinHandler([chatFrame({ deltaText: "cut", stopReason: StopReason.MAX_TOKENS })]));
     const { result } = await collect(streamSimple(model(fake.baseUrl), hi(), { apiKey: "t" }));
@@ -342,7 +360,7 @@ describe("devin-agent stream (D3, D6.2)", () => {
   });
 
   it("replays history on the USER / SYSTEM / TOOL channels", async () => {
-    const fake = await serve(simpleDevinHandler([chatFrame({ deltaText: "ok" })]));
+    const fake = await serve(simpleDevinHandler([chatFrame({ deltaText: "ok" }), endStreamFrame()]));
     const context: EngineContext = {
       messages: [
         { role: "user", content: "read it", timestamp: 1 },

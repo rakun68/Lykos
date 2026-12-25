@@ -11,7 +11,7 @@
 import { randomUUID } from "node:crypto";
 import type { CredentialStore } from "../session/model-runtime.js";
 import { credentialContext } from "./context.js";
-import { type CredentialDb, defaultCredentialDbPath, openCredentialDb, upsertCooldown } from "./db.js";
+import { type CredentialDb, clearAccountCooldown, defaultCredentialDbPath, openCredentialDb, upsertCooldown } from "./db.js";
 import { oauthIdentityKey } from "./identity.js";
 import {
   type Credential,
@@ -25,10 +25,10 @@ import {
   upsertCredential,
 } from "./pool.js";
 import { resolveKeySource } from "./resolve-key.js";
-import { coolingIds, reachableRows, selectCredential } from "./select.js";
+import { coolingUntil, reachableRows, selectCredential } from "./select.js";
 import { readFreshReport, storeReport } from "./usage/cache.js";
 import { usageProviderFor } from "./usage/index.js";
-import { usageLimitResetAt } from "./usage/rank.js";
+import { meteredFamily, usageLimitResets } from "./usage/rank.js";
 import type { UsageProvider, UsageReport } from "./usage/types.js";
 
 /** A pool row as rotation sees it: never the secret. */
@@ -253,9 +253,15 @@ export class LykosCredentialStore implements CredentialStore {
   }
 
   /** How many rows a request starting now could reach (plan D4: the attempt cap). */
-  reachableCount(providerId: string, now: number = Date.now()): number {
+  reachableCount(providerId: string, now: number = Date.now(), modelId?: string): number {
     return this.withDb(
-      (db) => reachableRows(db, { provider: providerId, now, fallbackToApiKey: this.fallbackToApiKey(providerId) }).length,
+      (db) =>
+        reachableRows(db, {
+          provider: providerId,
+          now,
+          fallbackToApiKey: this.fallbackToApiKey(providerId),
+          ...(modelId !== undefined ? { modelId } : {}),
+        }).length,
       0,
     );
   }
@@ -291,20 +297,12 @@ export class LykosCredentialStore implements CredentialStore {
     this.withDb((db) => disableCredential(db, credentialId, cause), false);
   }
 
-  /** The earliest time an enabled, cooling row of the provider becomes usable again. */
-  nextCooldownEnd(providerId: string, now: number = Date.now()): number | undefined {
+  /** The earliest time an enabled row of the provider that rests for this model becomes usable again. */
+  nextCooldownEnd(providerId: string, now: number = Date.now(), modelId?: string): number | undefined {
     return this.withDb((db) => {
-      const ids = new Set(listEnabled(db, providerId).map((r) => r.id));
-      const cooling = coolingIds(db, now);
-      let soonest: number | undefined;
-      for (const id of ids) {
-        if (!cooling.has(id)) continue;
-        const until = db.prepare("SELECT max(until_ms) AS u FROM cooldowns WHERE credential_id = ?").get(id) as {
-          u: number;
-        };
-        if (soonest === undefined || until.u < soonest) soonest = until.u;
-      }
-      return soonest;
+      const cooling = coolingUntil(db, now, meteredFamily(providerId, modelId));
+      const ends = listEnabled(db, providerId).flatMap((r) => cooling.get(r.id) ?? []);
+      return ends.length > 0 ? Math.min(...ends) : undefined;
     }, undefined);
   }
 
@@ -312,7 +310,9 @@ export class LykosCredentialStore implements CredentialStore {
    * Plan D2 (ticket 09): after a usage limit on an OAuth row, read the row's
    * usage report (a fresh cached one, else one fetch bounded by
    * `USAGE_FETCH_TIMEOUT_MS`) and, when the windows the request uses are
-   * exhausted, extend the row's cooldown to when they have all reset. The caller has already recorded
+   * exhausted, extend the row's cooldown to when they have all reset. When only
+   * the model family's own window is (a weekly Opus limit), the family rests and
+   * the account serves every other model again. The caller has already recorded
    * the parsed-or-default cooldown and does not wait: the replay on the next
    * row runs while this settles. A failed or timed-out fetch, a report with
    * nothing exhausted, or an earlier reset leaves that cooldown as it is
@@ -372,9 +372,14 @@ export class LykosCredentialStore implements CredentialStore {
       this.withDb((db) => storeReport(db, credentialId, fetched), undefined);
     }
 
-    const resetAt = usageLimitResetAt(provider, report, Date.now(), request.modelId);
-    if (resetAt === undefined) return;
-    this.withDb((db) => upsertCooldown(db, credentialId, resetAt, { reason: "usage_limit" }), undefined);
+    const { account, family } = usageLimitResets(provider, report, Date.now(), request.modelId);
+    this.withDb((db) => {
+      if (family !== undefined) {
+        upsertCooldown(db, credentialId, family.at, { scope: family.name, reason: "usage_limit" });
+        if (account === undefined) clearAccountCooldown(db, credentialId, "usage_limit");
+      }
+      if (account !== undefined) upsertCooldown(db, credentialId, account, { reason: "usage_limit" });
+    }, undefined);
   }
 
   /**

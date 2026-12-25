@@ -693,6 +693,7 @@ async function run(
   let activeToolCallId: string | undefined;
   let latestStopReason: StopReason = StopReason.UNSPECIFIED;
   let sawOutput = false;
+  let sawEnd = false;
   const signal = options?.signal;
 
   const endTextBlock = (): void => {
@@ -820,6 +821,7 @@ async function run(
               }
               throw new Error(message);
             }
+            sawEnd = true;
             continue;
           }
 
@@ -906,6 +908,12 @@ async function run(
       reader.cancel().catch(() => {});
     }
 
+    // A finished reply says why it stopped, and Connect ends every stream with an end frame. With neither, the connection
+    // dropped part way, and what came is a cut answer or a tool call cut in the middle.
+    if (!sawEnd && latestStopReason === StopReason.UNSPECIFIED) {
+      throw new Error("Devin API error: the stream ended without its end frame");
+    }
+
     endTextBlock();
     endThinkingBlock();
     for (const [id, block] of toolBlocks) {
@@ -914,7 +922,8 @@ async function run(
     }
 
     const doneReason: "stop" | "length" | "toolUse" =
-      toolBlocks.size > 0 ? "toolUse" : latestStopReason === StopReason.MAX_TOKENS ? "length" : "stop";
+      // First: the engine refuses the tool calls of a cut reply, whose last one may be half its arguments.
+      latestStopReason === StopReason.MAX_TOKENS ? "length" : toolBlocks.size > 0 ? "toolUse" : "stop";
     output.stopReason = doneReason;
     stream.push({ type: "done", reason: doneReason, message: output });
     stream.end();

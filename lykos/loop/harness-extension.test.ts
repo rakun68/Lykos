@@ -153,6 +153,19 @@ describe("T85 stagnation brake inside the harness extension", () => {
     assert.equal(observation.stagnationTrips, 0);
   });
 
+  it("counts one failing command with nothing changed between, whatever its run times", async () => {
+    const { observation, fire } = driveBrake("3");
+    const run = (seconds: string) => ({ toolName: "bash", input: { command: "npm test" }, isError: true, content: `1 failing (${seconds}s)\nduration_ms ${seconds}7\nat 10:0${seconds[0]}:12` });
+    const edit = { toolName: "edit", input: { path: "a.ts" }, isError: false, content: "ok" };
+    for (const s of ["1.2", "2.5", "3.1", "4.4"]) {
+      await fire(run(s));
+      await fire(edit);
+    }
+    assert.equal(observation.stagnationTrips, 0, "an edit between two runs is a change");
+    for (const s of ["1.2", "2.5", "3.1"]) await fire(run(s));
+    assert.equal(observation.stagnationTrips, 1);
+  });
+
   it("asks for a hard stop exactly once, at twice the threshold", async () => {
     const { observation, stops, fire } = driveBrake("3");
     for (let i = 0; i < 12; i++) fire(failEdit);
