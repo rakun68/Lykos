@@ -662,6 +662,16 @@ function renderIssueView(stdout: string): string {
   return body === "" ? lines.join("\n") : `${lines.join("\n")}\n\n${body}`;
 }
 
+/** What `pr_push` would publish, read from this checkout. */
+export interface PushFacts {
+  /** The branch checked out, or the commit when there is none. */
+  from: string;
+  /** Hash and subject of each commit the remote branch lacks, as of the last fetch, one more than is shown. Empty when unknown. */
+  commits: string[];
+}
+
+const PUSH_COMMITS_SHOWN = 5;
+
 /**
  * D3's approval summary: what other people will be able to see.
  *
@@ -670,7 +680,7 @@ function renderIssueView(stdout: string): string {
  * calling out to the network BEFORE the human said yes, which would be a
  * request made in order to describe a request that has not been approved.
  */
-export function writeSummaryFor(op: GithubOp, params: GithubParams, branch: string | undefined, origin?: string): string {
+export function writeSummaryFor(op: GithubOp, params: GithubParams, branch: string | undefined, origin?: string, push?: PushFacts): string {
   const repo = params.repo?.trim() ? params.repo.trim() : "the current checkout's repository";
   switch (op) {
     case "pr_create": {
@@ -684,7 +694,12 @@ export function writeSummaryFor(op: GithubOp, params: GithubParams, branch: stri
     }
     case "pr_push": {
       const target = branch || params.branch?.trim() || "the current branch";
-      return `push ${target} to ${origin !== undefined ? `origin (${origin})` : "origin"}${params.force_with_lease === true ? " with --force-with-lease" : ""} — the commits become visible to everyone who can see that repository`;
+      const remote = origin !== undefined ? `origin (${origin})` : "origin";
+      // The command pushes what is checked out, whatever branch it is pushed to.
+      const what = push === undefined || push.from === target ? `push ${target} to ${remote}` : `push ${push.from} to ${target} on ${remote}`;
+      const commits = push?.commits ?? [];
+      const listed = commits.length > 0 ? ` (${commits.slice(0, PUSH_COMMITS_SHOWN).join("; ")}${commits.length > PUSH_COMMITS_SHOWN ? "; and more" : ""})` : "";
+      return `${what}${params.force_with_lease === true ? " with --force-with-lease" : ""}${listed} — the commits become visible to everyone who can see that repository`;
     }
     default:
       return `run github ${op}`;
@@ -750,6 +765,7 @@ export function buildGithubTool(opts: GithubToolOpts): ToolDefinition {
 
       const resolved: { repo?: string; branch?: string; run?: string } = {};
       let origin: string | undefined;
+      let push: PushFacts | undefined;
 
       // ---- the two things that have to be asked before the argv exists ----
       //
@@ -777,6 +793,16 @@ export function buildGithubTool(opts: GithubToolOpts): ToolDefinition {
         const url = await invoke(opts, runner, op, "git", ["remote", "get-url", "--push", "origin"], signal);
         // The address as the person knows it, without a token someone put in it.
         if (url.ok && url.stdout.trim() !== "") origin = url.stdout.trim().replace(/^(\w+:\/\/)[^@/]*@/, "$1");
+        const target = resolved.branch ?? raw.branch!.trim();
+        let from = resolved.branch;
+        if (from === undefined) {
+          const head = await invoke(opts, runner, op, "git", ["rev-parse", "--abbrev-ref", "HEAD"], signal);
+          const name = head.ok ? head.stdout.trim() : "";
+          from = name !== "" && name !== "HEAD" ? name : "the commit checked out";
+        }
+        const range = `refs/remotes/origin/${target}..HEAD`;
+        const log = await invoke(opts, runner, op, "git", ["log", "--format=%h %s", `--max-count=${PUSH_COMMITS_SHOWN + 1}`, range, "--"], signal);
+        push = { from, commits: log.ok ? log.stdout.split("\n").map((l) => l.trim()).filter((l) => l !== "") : [] };
       }
 
       // ---- D3: the gate ----
@@ -786,7 +812,7 @@ export function buildGithubTool(opts: GithubToolOpts): ToolDefinition {
             opts.cwd,
             opts.gate,
             "write",
-            writeSummaryFor(op, raw, resolved.branch, origin),
+            writeSummaryFor(op, raw, resolved.branch, origin, push),
             `github ${op}`,
             opts.denials,
           );
@@ -818,7 +844,12 @@ export function buildGithubTool(opts: GithubToolOpts): ToolDefinition {
 
       // ---- run_watch with no run id: the newest one on this branch ----
       if (op === "run_watch" && (raw.run?.trim() ?? "") === "") {
-        const branch = raw.branch?.trim();
+        let branch = raw.branch?.trim();
+        if (!branch && !raw.repo?.trim()) {
+          const head = await invoke(opts, runner, op, "git", ["rev-parse", "--abbrev-ref", "HEAD"], signal);
+          const name = head.ok ? head.stdout.trim() : "";
+          if (name !== "" && name !== "HEAD") branch = name;
+        }
         const listed = await invoke(
           opts,
           runner,
