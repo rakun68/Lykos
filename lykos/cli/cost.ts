@@ -370,11 +370,12 @@ function writeLatencyAndCacheHitRatio(ledger: Ledger, fromIso: string, toIso: st
 
   const cacheRow = ledger.db
     .prepare(
-      `SELECT SUM(cache_read_tokens) AS cache_read, SUM(input_tokens) AS input
+      `SELECT SUM(cache_read_tokens) AS cache_read, SUM(cache_write_tokens) AS cache_write, SUM(input_tokens) AS input
        FROM calls WHERE ts_utc >= ? AND ts_utc < ?`,
     )
-    .get(fromIso, toIso) as { cache_read: number | null; input: number | null };
-  const promptTotal = (cacheRow.cache_read ?? 0) + (cacheRow.input ?? 0);
+    .get(fromIso, toIso) as { cache_read: number | null; cache_write: number | null; input: number | null };
+  // A token written to the cache was sent and paid for like any other input.
+  const promptTotal = (cacheRow.cache_read ?? 0) + (cacheRow.cache_write ?? 0) + (cacheRow.input ?? 0);
   const hitRatio = promptTotal > 0 ? formatShare((cacheRow.cache_read ?? 0) / promptTotal) : "n/a";
 
   stdoutWrite(
@@ -514,7 +515,7 @@ function runSinceReport(ledger: Ledger, since: string): number {
   if (current.sessions > 0) {
     const tokenRow = ledger.db
       .prepare(
-        `SELECT SUM(c.input_tokens + c.output_tokens + c.cache_read_tokens) AS tokens
+        `SELECT SUM(c.input_tokens + c.output_tokens + c.cache_read_tokens + COALESCE(c.cache_write_tokens, 0)) AS tokens
          FROM calls c JOIN sessions s ON s.id = c.session_id
          WHERE s.started_utc >= ? AND s.started_utc < ?`,
       )

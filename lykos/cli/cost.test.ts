@@ -534,6 +534,27 @@ describe("runCost", () => {
     assert.match(out, /call latency\s+p50 .* p95 .*\(3 call\(s\) measured\)/);
   });
 
+  it("counts what was written to the cache as input", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-cost-"));
+    const ledgerPath = join(dir, "ledger.db");
+    const ledger = Ledger.open(ledgerPath);
+    const sessionId = ledger.startSession({ brief: "cache writes", harnessCommit: "abc123" });
+    ledger.recordCall({
+      sessionId,
+      agent: "worker",
+      provider: "deepseek",
+      model: "deepseek-v4-flash",
+      tokens: { input: 200, output: 20, cacheRead: 900, cacheWrite: 9000 },
+      ts: new Date(),
+    });
+    ledger.endSession({ id: sessionId, outcome: "success", outcomeSource: "verification_command" });
+    ledger.close();
+
+    const { out } = captureStdout(() => runCost(ledgerPath, { since: "7d" }));
+    assert.match(out, /cache hit ratio\s+8\.9%/);
+    assert.match(out, /tokens per task\s+10120/);
+  });
+
   it("T26.4: reports 'not yet measured' for latency and 'n/a' for wall-clock when nothing recorded either", () => {
     const dir = mkdtempSync(join(tmpdir(), "lykos-cost-"));
     const ledgerPath = join(dir, "ledger.db");

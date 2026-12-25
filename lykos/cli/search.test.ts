@@ -13,7 +13,7 @@ import { describe, it } from "node:test";
 import { Ledger } from "../ledger/ledger.js";
 import { TranscriptWriter } from "../session/transcript.js";
 import { archiveSessions } from "./archive.js";
-import { matchesFilters, parseWhen, runSearch, searchSessions, searchableText } from "./search.js";
+import { aroundMatch, matchesFilters, parseWhen, runSearch, searchSessions, searchableText } from "./search.js";
 import type { SessionSource } from "./sessions.js";
 import type { SessionListRow } from "../session/listing.js";
 
@@ -227,6 +227,14 @@ describe("T59 what it counts rather than hides", () => {
     // match every event in the archive.
     assert.deepEqual(searchableText({ kind: "user_message", text: "hello" }), ["hello"]);
     assert.deepEqual(searchableText({ kind: "usage", input: 5 }), []);
+    // A path and a quote read as they are written, not as JSON escapes them.
+    const [call] = searchableText({ kind: "tool_call", name: "edit", args: { path: "C:\\repo\\a.ts", edits: [{ newText: 'say "hi"' }] } });
+    assert.ok(call!.includes("C:\\repo\\a.ts"), call);
+    assert.ok(call!.includes('say "hi"'), call);
+    // A long line is cut around the match.
+    const shown = aroundMatch(`${"x".repeat(5_000)} the needle ${"y".repeat(5_000)}`, "needle");
+    assert.ok(shown.includes("the needle"), shown);
+    assert.ok(shown.length <= 100, String(shown.length));
   });
 });
 

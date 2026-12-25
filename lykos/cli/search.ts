@@ -98,6 +98,14 @@ export function matchesFilters(row: SessionListRow, filters: SearchFilters, now:
   return true;
 }
 
+/** Every value a person could search for in a tool's arguments or result, as it reads: JSON would escape a path or a quote. */
+function textValues(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (typeof value === "number" || typeof value === "boolean") return [String(value)];
+  if (value === null || typeof value !== "object") return [];
+  return Object.values(value).flatMap(textValues);
+}
+
 /**
  * The text a transcript event contributes to the search.
  *
@@ -116,9 +124,9 @@ export function searchableText(event: Record<string, unknown>): string[] {
     case "answer":
       return [str(event.question), str(event.answer)];
     case "tool_call":
-      return [`${str(event.name)} ${str(event.args)}`];
+      return [`${str(event.name)} ${textValues(event.args).join("\n")}`];
     case "tool_result":
-      return [`${str(event.name)} ${str(event.result)}`];
+      return [`${str(event.name)} ${textValues(event.result).join("\n")}`];
     case "error":
       return [str(event.message ?? event.text)];
     case "intervention":
@@ -263,6 +271,16 @@ export function matchingLine(text: string, needle: string): string {
   return (found ?? lines[0] ?? "").trim();
 }
 
+const LINE_WIDTH = 100;
+
+/** The part of a line that shows the match. */
+export function aroundMatch(line: string, needle: string, width = LINE_WIDTH): string {
+  const at = line.toLowerCase().indexOf(needle);
+  if (line.length <= width || at + needle.length < width) return truncate(line, width);
+  const from = Math.max(0, at - Math.floor(Math.max(0, width - needle.length) / 2));
+  return `…${truncate(line.slice(from), width - 1)}`;
+}
+
 export interface RunSearchOpts extends SearchOpts {
   sources: readonly SessionSource[];
   json?: boolean;
@@ -294,7 +312,7 @@ export function runSearch(query: string, opts: RunSearchOpts): number {
   for (const hit of result.hits) {
     // A hit with no turn behind it says so instead of borrowing turn 0.
     const where = hit.turnIndex < 0 ? "—" : `turn ${hit.turnIndex}`;
-    write(`${hit.sessionId.slice(0, 8)}  ${where.padEnd(9)} ${hit.kind.padEnd(17)} ${hit.tsUtc}  ${truncate(hit.line, 100)}\n`);
+    write(`${hit.sessionId.slice(0, 8)}  ${where.padEnd(9)} ${hit.kind.padEnd(17)} ${hit.tsUtc}  ${aroundMatch(hit.line, query.trim().toLowerCase())}\n`);
   }
   write(
     `\n${result.hits.length} hit${result.hits.length === 1 ? "" : "s"} across ${result.sessionsSearched} searched` +
