@@ -54,11 +54,12 @@
 // (D9), reached through `tool_call`. The measured numbers are asserted in
 // `skill-tools.test.ts`.
 
-import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Type } from "typebox";
 import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import { ApprovalDeniedError, authorizeEditBody, buildWriteOperations, type ApprovalGate, type DenialLog } from "../gate/approval.js";
+import { stringifyYaml } from "../config/yaml-file.js";
 import { discoverSkills, lykosSkillsDir, type SkillLike } from "../session/skills.js";
 import { realpathOfNearest } from "../real-path.js";
 
@@ -132,7 +133,24 @@ export function sanitizeSkillDescription(raw: string): string {
 
 /** The file as it lands on disk. Frontmatter is GENERATED, never taken from `body` — the reference's rule, for the reason above. */
 export function renderSkillFile(name: string, description: string, body: string): string {
-  return `---\nname: ${name}\ndescription: ${description}\n---\n\n${body.trim()}\n`;
+  // Written by the YAML library: `Use when releasing: run the list` is not a plain YAML value.
+  return `---\n${stringifyYaml({ name, description })}---\n\n${body.trim()}\n`;
+}
+
+/** Where a deleted skill's folder goes. Nothing is ever deleted, so it is moved out of the skills location. */
+export function skillArchiveDirectory(cwd: string, name: string, now: Date): string {
+  return join(cwd, ".lykos", "archive", "skills", `${name}-${now.toISOString().replace(/[:.]/g, "-")}`);
+}
+
+/** Every file in the skill's folder, relative to it, `SKILL.md` first. A link is named and not followed. */
+export function skillFiles(cwd: string, name: string): string[] {
+  const root = skillDirectory(cwd, name);
+  const walk = (dir: string, prefix: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(join(dir, e.name), `${prefix}${e.name}/`) : [`${prefix}${e.name}`],
+    );
+  const files = walk(root, "").sort();
+  return [...files.filter((f) => f === SKILL_FILE), ...files.filter((f) => f !== SKILL_FILE)];
 }
 
 /**
@@ -247,26 +265,38 @@ export function buildManageSkillTool(opts: SkillToolsOpts): ToolDefinition {
           );
         }
         const current = readFileSync(path, "utf8");
+        const files = skillFiles(opts.cwd, name);
+        const archived = skillArchiveDirectory(opts.cwd, name, new Date());
         try {
           await authorizeEditBody(
             opts.cwd,
             opts.gate,
             path,
             `delete the skill "${name}" — no later session is offered it`,
-            current,
+            `Moves ${files.length} file${files.length === 1 ? "" : "s"} to ${archived}:\n` +
+              `${files.map((f) => `- ${f}`).join("\n")}\n\n${SKILL_FILE}:\n${current}`,
             opts.denials,
           );
         } catch (err) {
           if (err instanceof ApprovalDeniedError) return refuse(err.message, { error: err.message, action, name });
           throw err;
         }
-        rmSync(skillDirectory(opts.cwd, name), { recursive: true, force: true });
+        try {
+          mkdirSync(dirnameOf(archived), { recursive: true });
+          renameSync(skillDirectory(opts.cwd, name), archived);
+        } catch (err) {
+          return refuse(
+            `lykos manage_skill: ${skillDirectory(opts.cwd, name)} could not be moved to ${archived} ` +
+              `(${err instanceof Error ? err.message : String(err)}). The skill is still there.`,
+            { error: "not_moved", action, name, path },
+          );
+        }
         return {
           content: text(
-            `Deleted the skill "${name}" (${path}). No later session is offered it. Its contents are not kept ` +
-              "anywhere by this tool — if the procedure still matters, it belongs in a document under docs/.",
+            `Deleted the skill "${name}" (${path}). No later session is offered it. ` +
+              `Its ${files.length === 1 ? "file is" : `${files.length} files are`} kept in ${archived}.`,
           ),
-          details: { action, name, path, deleted: true },
+          details: { action, name, path, deleted: true, archived, files },
         };
       }
 
@@ -324,6 +354,15 @@ export function buildManageSkillTool(opts: SkillToolsOpts): ToolDefinition {
       } catch (err) {
         if (err instanceof ApprovalDeniedError) return refuse(err.message, { error: err.message, action, name });
         throw err;
+      }
+
+      // Asked of the loader a session uses, so "Later sessions are offered it" is what it says and not a hope.
+      if (!discoverSkills(opts.cwd).some((s) => resolve(s.filePath) === resolve(path))) {
+        return refuse(
+          `lykos manage_skill: ${path} was written, but the skill loader does not find it, so no session is offered it. ` +
+            "Read the file, correct what is wrong with `update`, or remove it with `delete`.",
+          { error: "not_loaded", action, name, path },
+        );
       }
 
       return {

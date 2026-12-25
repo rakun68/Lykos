@@ -169,6 +169,42 @@ describe("P10.6 D4: manage_skill writes into .lykos/skills and nowhere else", ()
     }
   });
 
+  it("a description that is not plain YAML still makes a skill that loads", async () => {
+    const { cwd, cleanup } = workspace();
+    try {
+      const tool = buildManageSkillTool({ cwd, gate: new RecordingGate() });
+      const descriptions = ["Use when releasing: run the checklist", "[release] checklist", "'Release' steps", "# hash first", "true", "x ".repeat(100) + "end"];
+      for (const [i, description] of descriptions.entries()) {
+        const made = await call(tool, { action: "create", name: `s${i}`, description, body: "b" });
+        assert.equal(made.isError, false, made.text);
+      }
+      assert.deepEqual(discoverSkills(cwd).map((s) => s.description).sort(), [...descriptions].sort());
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("delete names every file it takes and keeps them in the archive", async () => {
+    const { cwd, cleanup } = workspace();
+    try {
+      const gate = new RecordingGate();
+      const tool = buildManageSkillTool({ cwd, gate });
+      await call(tool, { action: "create", name: "one", description: "d", body: "b" });
+      mkdirSync(join(lykosSkillsDir(cwd), "one", "scripts"));
+      writeFileSync(join(lykosSkillsDir(cwd), "one", "scripts", "run.sh"), "echo hi\n");
+      const deleted = await call(tool, { action: "delete", name: "one" });
+      assert.equal(deleted.isError, false, deleted.text);
+      assert.deepEqual(deleted.details.files, ["SKILL.md", "scripts/run.sh"]);
+      assert.match(gate.seen.at(-1)!.body!, /- scripts\/run\.sh/);
+      const archived = deleted.details.archived as string;
+      assert.ok(archived.startsWith(join(cwd, ".lykos", "archive")));
+      assert.equal(readFileSync(join(archived, "scripts", "run.sh"), "utf8"), "echo hi\n");
+      assert.equal(existsSync(join(lykosSkillsDir(cwd), "one")), false);
+    } finally {
+      cleanup();
+    }
+  });
+
   it("a declined approval writes nothing and deletes nothing", async () => {
     const { cwd, cleanup } = workspace();
     try {
