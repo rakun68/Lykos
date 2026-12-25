@@ -41,7 +41,10 @@ test("never ends", () => new Promise(() => setInterval(() => {}, 1000)));
     assert.equal(res.ok, false);
     assert.equal(res.timedOut, true);
     assert.match(res.errors.join("\n"), /did not finish in 4s and was stopped/);
-    assert.equal(processGone(Number(readFileSync(join(dir, "pid"), "utf8"))), true, "the test's own process is gone too");
+    // The kill is a signal on Linux and macOS: the process is gone a moment after it was sent.
+    const pid = Number(readFileSync(join(dir, "pid"), "utf8"));
+    for (const until = Date.now() + 10_000; !processGone(pid) && Date.now() < until; ) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(processGone(pid), true, "the test's own process is gone too");
   });
 
   for (const name of ["test/$id.test.js", "test/$(touch PWNED).test.js", "test/it's `x`.test.js"]) {

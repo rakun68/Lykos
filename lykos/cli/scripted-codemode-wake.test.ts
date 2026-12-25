@@ -17,7 +17,7 @@ import { readTranscript, type UserMessageEvent } from "../session/transcript.js"
 import type { AgentUi } from "../surface/s0.js";
 import { buildCheckpointTools, newCheckpointProposalState } from "../tools/checkpoint-tools.js";
 import { JobRegistry } from "../tools/job-runner.js";
-import { call, lastToolResult, reply, runScriptedSession, say } from "./scripted-session.js";
+import { call, lastToolResult, reply, runScriptedSession, say, type ModelContext } from "./scripted-session.js";
 
 function bgConfig(bgAfterMs: number): string {
   return [
@@ -206,6 +206,7 @@ describe("P24 T319: job wake, headless waits, rewind stops jobs", () => {
   });
 
   it("D13 mid-turn: a background job finishing during a turn rides the next tool result", async () => {
+    const NOTICE = /exited with code 0; `hub logs job-/;
     let sawNoticeOnToolResult = "";
     const run = await runScriptedSession({
       config: bgConfig(0),
@@ -213,23 +214,18 @@ describe("P24 T319: job wake, headless waits, rewind stops jobs", () => {
       script: [
         // Start a fast shell job via hub start.
         reply(call("tool_call", { name: "hub", arguments: { op: "start", command: `node -e "setTimeout(() => console.log('midturn'), 150)"` } })),
-        // Bash polls until the job's process is gone (reaped by the session), then waits a little for its close to
-        // land, so the job ends inside this turn however slow the machine (fixed sleeps lost the race on CI).
-        (ctx) => {
-          const pid = /pid (\d+)/.exec(lastToolResult(ctx).text)?.[1];
-          assert.ok(pid !== undefined, "hub start reports the job's pid");
-          return reply(call("bash", { command: `node -e "const t = setInterval(() => { try { process.kill(${pid}, 0) } catch { clearInterval(t); setTimeout(() => console.log('wait'), 500) } }, 20)"` }));
-        },
-        // The next tool result carries the job completion notice
-        (ctx) => {
-          sawNoticeOnToolResult = lastToolResult(ctx).text;
+        // The turn goes on with short commands until a tool result carries the job's notice, so the job ends inside it
+        // however slow the machine: a fixed wait lost the race on CI.
+        ...Array.from({ length: 40 }, () => (ctx: ModelContext) => {
+          const { text } = lastToolResult(ctx);
+          if (!NOTICE.test(text)) return reply(call("bash", { command: `node -e "setTimeout(() => console.log('wait'), 200)"` }));
+          sawNoticeOnToolResult = text;
           return reply(say("done"));
-        },
+        }),
       ],
     });
-    assert.equal(run.unusedSteps, 0);
     assert.equal(run.result.status, "ok", JSON.stringify(run.result));
-    assert.match(sawNoticeOnToolResult, /exited with code 0; `hub logs job-/);
+    assert.match(sawNoticeOnToolResult, NOTICE);
     assert.equal(run.session().automatic_turns, 0, "mid-turn notice rode tool result without starting an automatic turn");
   });
 
