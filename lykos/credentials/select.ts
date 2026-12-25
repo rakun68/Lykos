@@ -81,15 +81,32 @@ function writeSticky(db: CredentialDb, sessionId: string, provider: string, cred
   ).run(sessionId, provider, credentialId, now);
 }
 
+/** Why and until when a credential rests: the cooldown that ends last. */
+export interface RestingState {
+  untilMs: number;
+  reason: string | null;
+  /** The model family or model id that rests, or empty for the whole account. */
+  scope: string;
+}
+
 /**
- * Every credential that rests at `now` for a request in `family` (`meteredFamily`), with when it is usable again. A
- * cooldown of another model family does not count.
+ * Every credential that rests at `now` for a request of `modelId`. A cooldown of another model or model family does
+ * not count.
  */
-export function coolingUntil(db: CredentialDb, now: number, family: string | undefined): Map<number, number> {
+export function restingFor(
+  db: CredentialDb,
+  now: number,
+  provider: string,
+  modelId: string | undefined,
+): Map<number, RestingState> {
+  // SQLite takes the bare columns from the row that holds the max().
   const rows = db
-    .prepare("SELECT credential_id AS id, max(until_ms) AS until FROM cooldowns WHERE until_ms > ? AND scope IN ('', ?) GROUP BY credential_id")
-    .all(now, family ?? "") as Array<{ id: number; until: number }>;
-  return new Map(rows.map((r) => [r.id, r.until]));
+    .prepare(
+      `SELECT credential_id AS id, scope, reason, max(until_ms) AS untilMs FROM cooldowns
+       WHERE until_ms > ? AND scope IN ('', ?, ?) GROUP BY credential_id`,
+    )
+    .all(now, meteredFamily(provider, modelId) ?? "", modelId ?? "") as Array<RestingState & { id: number }>;
+  return new Map(rows.map(({ id, ...state }) => [id, state]));
 }
 
 /**
@@ -101,7 +118,7 @@ export function coolingUntil(db: CredentialDb, now: number, family: string | und
 export function reachableRows(db: CredentialDb, input: SelectCredentialInput): CredentialRowWithData[] {
   const now = input.now ?? Date.now();
   const enabled = listEnabledWithData(db, input.provider);
-  const cooling = coolingUntil(db, now, meteredFamily(input.provider, input.modelId));
+  const cooling = restingFor(db, now, input.provider, input.modelId);
   const usable = enabled.filter((r) => !cooling.has(r.id) && !(input.exclude?.has(r.id) ?? false));
   const oauthUsable = usable.filter((r) => r.type === "oauth");
   const hasOAuth = enabled.some((r) => r.type === "oauth");

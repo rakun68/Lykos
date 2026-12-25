@@ -5,7 +5,7 @@
 // the `data` column.
 
 import type { ApiKeyCredential, Credential, OAuthCredential } from "@lykos/ai";
-import type { CredentialDb } from "./db.js";
+import { type CredentialDb, clearCooldowns } from "./db.js";
 import { apiKeyIdentityKey, oauthDisplayEmail, oauthIdentityKey } from "./identity.js";
 export { poolSummary, summaryPoolSizes, type PoolCounts } from "./presence.js";
 export type { ApiKeyCredential, Credential, OAuthCredential };
@@ -121,6 +121,8 @@ export function upsertCredential(
 
     if (existing !== undefined) {
       db.prepare("UPDATE credentials SET data = ?, updated_at = ? WHERE id = ?").run(data, now, existing.id);
+      // Signing in again is the user's answer to a resting account, so it is tried at once.
+      clearCooldowns(db, existing.id);
       // An OAuth row keyed by account id may learn its email on a later login.
       if (credential.type === "oauth" && existing.label.startsWith("oauth#")) {
         const email = oauthDisplayEmail(credential);

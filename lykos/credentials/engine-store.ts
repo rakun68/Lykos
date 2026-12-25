@@ -11,7 +11,7 @@
 import { randomUUID } from "node:crypto";
 import type { CredentialStore } from "../session/model-runtime.js";
 import { credentialContext } from "./context.js";
-import { type CredentialDb, clearAccountCooldown, defaultCredentialDbPath, openCredentialDb, upsertCooldown } from "./db.js";
+import { type CredentialDb, clearAccountCooldown, clearCooldowns, defaultCredentialDbPath, openCredentialDb, upsertCooldown } from "./db.js";
 import { oauthIdentityKey } from "./identity.js";
 import {
   type Credential,
@@ -24,11 +24,11 @@ import {
   serializeCredentialData,
   upsertCredential,
 } from "./pool.js";
-import { resolveKeySource } from "./resolve-key.js";
-import { coolingUntil, reachableRows, selectCredential } from "./select.js";
+import { forgetCommandKey, resolveKeySource } from "./resolve-key.js";
+import { type RestingState, reachableRows, restingFor, selectCredential } from "./select.js";
 import { readFreshReport, storeReport } from "./usage/cache.js";
 import { usageProviderFor } from "./usage/index.js";
-import { meteredFamily, usageLimitResets } from "./usage/rank.js";
+import { usageLimitResets } from "./usage/rank.js";
 import type { UsageProvider, UsageReport } from "./usage/types.js";
 
 /** A pool row as rotation sees it: never the secret. */
@@ -36,6 +36,12 @@ export interface PoolRowRef {
   id: number;
   label: string;
   type: CredentialType;
+}
+
+/** What `whyNoneMayServe` found. */
+export interface NoneMayServe {
+  resting: Array<RestingState & { label: string }>;
+  apiKeyLeftOut: boolean;
 }
 
 function toRef(row: { id: number; label: string; type: CredentialType }): PoolRowRef {
@@ -288,8 +294,8 @@ export class LykosCredentialStore implements CredentialStore {
   }
 
   /** Persist a cooldown; the db keeps the later of two. Shared with every process on the same file. */
-  recordCooldown(credentialId: number, untilMs: number, reason: string): void {
-    this.withDb((db) => upsertCooldown(db, credentialId, untilMs, { reason }), undefined);
+  recordCooldown(credentialId: number, untilMs: number, reason: string, scope?: string): void {
+    this.withDb((db) => upsertCooldown(db, credentialId, untilMs, { reason, ...(scope !== undefined ? { scope } : {}) }), undefined);
   }
 
   /** Soft-disable a row. Nothing in rotation deletes one. */
@@ -297,13 +303,40 @@ export class LykosCredentialStore implements CredentialStore {
     this.withDb((db) => disableCredential(db, credentialId, cause), false);
   }
 
-  /** The earliest time an enabled row of the provider that rests for this model becomes usable again. */
-  nextCooldownEnd(providerId: string, now: number = Date.now(), modelId?: string): number | undefined {
+  /**
+   * Why no row of the provider may serve this model now: each row that could and rests, and whether a usable API key
+   * is left out because `fallbackToApiKey` is off.
+   */
+  whyNoneMayServe(providerId: string, now: number = Date.now(), modelId?: string): NoneMayServe {
+    return this.withDb<NoneMayServe>((db) => {
+      const resting = restingFor(db, now, providerId, modelId);
+      const rows = listEnabled(db, providerId);
+      const keysLeftOut = rows.some((r) => r.type === "oauth") && !this.fallbackToApiKey(providerId);
+      return {
+        resting: rows.flatMap((r) => {
+          const state = resting.get(r.id);
+          return state === undefined || (keysLeftOut && r.type === "api_key") ? [] : [{ label: r.label, ...state }];
+        }),
+        apiKeyLeftOut: keysLeftOut && rows.some((r) => r.type === "api_key" && !resting.has(r.id)),
+      };
+    }, { resting: [], apiKeyLeftOut: false });
+  }
+
+  /**
+   * After a 401 on a stored key that a command prints: run the command again. Returns whether it now prints another
+   * key, so the request is worth sending once more.
+   */
+  renewCommandKey(credentialId: number): boolean {
     return this.withDb((db) => {
-      const cooling = coolingUntil(db, now, meteredFamily(providerId, modelId));
-      const ends = listEnabled(db, providerId).flatMap((r) => cooling.get(r.id) ?? []);
-      return ends.length > 0 ? Math.min(...ends) : undefined;
-    }, undefined);
+      const row = readCredentialById(db, credentialId);
+      if (row === undefined || row.type !== "api_key" || row.disabledCause !== null) return false;
+      const { key, env } = JSON.parse(row.data) as StoredApiKey;
+      if (!key.startsWith("!")) return false;
+      const refused = resolveKeySource(key, this.env, env);
+      forgetCommandKey(key);
+      const fresh = resolveKeySource(key, this.env, env);
+      return fresh !== undefined && fresh !== refused;
+    }, false);
   }
 
   /**
@@ -523,6 +556,7 @@ export class LykosCredentialStore implements CredentialStore {
         db.prepare(
           "UPDATE credentials SET data = ?, identity_key = coalesce(identity_key, ?), updated_at = ? WHERE id = ?",
         ).run(serializeCredentialData(next), nextIdentity, now, row.id);
+        clearCooldowns(db, row.id, ["refresh_failed", "auth_401"]);
         return;
       }
     }
