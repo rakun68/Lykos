@@ -530,7 +530,9 @@ describe("spawning a subagent under a specialist (ticket 04)", () => {
         prompt: "investigate",
         description: "unknown test",
         subagent_type: "general-purpose",
-      }) as { content: Array<{ type: string; text: string }>; details: { error: string } };
+      }) as { content: Array<{ type: string; text: string }>; isError?: boolean; details: { error: string } };
+
+      assert.equal(res.isError, true, "a refused spawn is a failed call, so a script's await rejects");
 
       assert.match(res.details.error, /lykos: no specialist named "general-purpose"/);
       assert.match(res.details.error, /available specialists:.*explore/);
@@ -559,7 +561,9 @@ describe("spawning a subagent under a specialist (ticket 04)", () => {
         prompt: "investigate",
         description: "solo test",
         subagent_type: "solo",
-      }) as { content: Array<{ type: string; text: string }>; details: { error: string } };
+      }) as { content: Array<{ type: string; text: string }>; isError?: boolean; details: { error: string } };
+
+      assert.equal(res.isError, true, "a refused spawn is a failed call, so a script's await rejects");
 
       assert.match(
         res.details.error,

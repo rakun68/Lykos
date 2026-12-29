@@ -1179,6 +1179,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
           parentSessionId: opts.spawn.parentSessionId ?? "",
           allowSpawn: true,
           bus: mailbox.bus,
+          ...(opts.coordinator?.specCheck !== undefined && opts.readOnly !== true ? { specCheck: opts.coordinator.specCheck } : {}),
         }
       : undefined;
 

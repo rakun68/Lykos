@@ -26,6 +26,7 @@ import type { BootDeps } from "../session/boot.js";
 import { openLedger, openLedgerSync, type Ledger } from "../ledger/use.js";
 import { resolveProject } from "../session/identity.js";
 import { admit, finish } from "../delegate/ownership.js";
+import { specCheckSpawnRefusal, type SpecCheckGate } from "../delegate/spec-check.js";
 import {
   guardToolCall,
   type BudgetVerdict,
@@ -48,31 +49,62 @@ import type { WorkTree } from "../session/session.js";
 
 /**
  * P24 T324 (D10): per-project in-process FIFO semaphore bounding concurrent child sessions to
- * `delegation.max_sessions`. Calls past the cap queue in arrival order; slots held by other processes
- * are enforced separately by `delegate/ownership.ts` `admit`.
+ * `delegation.max_sessions`. Calls past the cap queue in arrival order. The project's other sessions, this
+ * child's own parent among them, hold slots only `delegate/ownership.ts` `admit` can see, so a child past
+ * `acquire` may still find the ledger full. It then waits for a sibling to finish (`waitForSibling`).
  */
 class ProjectChildSemaphore {
+  /** Children past `acquire`. */
   private active = 0;
+  /** Those of them that were admitted and have not finished: each will free a slot. */
+  private running = 0;
   private readonly waiters: Array<{ cap: number; grant: () => void }> = [];
+  /** Children past `acquire` that found the ledger full. They go before `waiters`. */
+  private readonly full: Array<() => void> = [];
 
   acquire(cap: number): Promise<void> {
     const limit = Math.max(1, cap);
-    if (this.active < limit && this.waiters.length === 0) {
+    if (this.active < limit && this.waiters.length === 0 && this.full.length === 0) {
       this.active += 1;
       return Promise.resolve();
     }
     return new Promise<void>((resolve) => {
       this.waiters.push({ cap: limit, grant: resolve });
-      this.drain();
+      this.next();
     });
   }
 
-  release(): void {
-    this.active = Math.max(0, this.active - 1);
-    this.drain();
+  /** The child is admitted: it runs until its `release`. */
+  admitted(): void {
+    this.running += 1;
+    this.next();
   }
 
-  private drain(): void {
+  /**
+   * Settles when it is this child's turn to ask the ledger again. Undefined when no sibling is running: nothing in
+   * this process will free a slot, so the caller refuses. Call it in the same tick as the refused `admit`, or a
+   * sibling's release in between is missed.
+   */
+  waitForSibling(waitedBefore: boolean): Promise<void> | undefined {
+    if (this.running === 0) return undefined;
+    return new Promise<void>((resolve) => {
+      if (waitedBefore) this.full.unshift(resolve);
+      else this.full.push(resolve);
+    });
+  }
+
+  release(wasAdmitted: boolean): void {
+    this.active = Math.max(0, this.active - 1);
+    if (wasAdmitted) this.running = Math.max(0, this.running - 1);
+    this.next();
+  }
+
+  private next(): void {
+    const first = this.full.shift();
+    if (first !== undefined) {
+      first();
+      return;
+    }
     while (this.waiters.length > 0 && this.active < this.waiters[0]!.cap) {
       const next = this.waiters.shift()!;
       this.active += 1;
@@ -140,6 +172,8 @@ export interface SpawnContext {
   nativeProviders?: readonly Provider[];
   /** T194: the parent is a delegated session; its children are too, so the untrusted-project narrowing applies to them. */
   delegated?: boolean;
+  /** T259: the parent's spec check. Until it is recorded, a specialist that can write is not spawned. */
+  specCheck?: Pick<SpecCheckGate, "recorded">;
   /** T194: how the parent crossed the trust boundary, handed to every child. */
   trustSource?: TrustSource;
   /** Environment the child's credential check reads. Omitted = `process.env`. Tests only. */
@@ -255,6 +289,12 @@ export type ChildRunOutcome =
   | { status: "error"; message: string; details: Record<string, unknown> }
   | { status: "finished"; sessionId: string; role: string; text: string | undefined; peer?: string };
 
+/** What asking for a slot gave: the child's ids, a turn to ask again, or the outcome that ends the run. */
+type ChildEntry =
+  | { kind: "admitted"; taskId: string; projectId: string }
+  | { kind: "full"; turn: Promise<void> }
+  | { kind: "stopped"; outcome: ChildRunOutcome };
+
 /**
  * Runs one child session to completion: specialist resolution, the budget
  * checks, the ledger rows, the family's bus seat and the recursive
@@ -280,6 +320,13 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
 
   if (resolvedSpecialist.file.delegate === false) {
     const msg = `lykos: specialist "${role}" declines to configure a delegated agent`;
+    return { status: "refused", message: msg, details: { error: msg } };
+  }
+
+  // T259: the child writes in the parent's tree and has no `spec_checked` of its own, so the parent's gate holds here.
+  const specialistReadOnly = resolvedSpecialist.file.read_only === true;
+  if (!specialistReadOnly && ctx.specCheck !== undefined && !ctx.specCheck.recorded()) {
+    const msg = specCheckSpawnRefusal(role);
     return { status: "refused", message: msg, details: { error: msg } };
   }
 
@@ -339,64 +386,86 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
   await sem.acquire(projectCap);
 
   const childSessionId = randomUUID();
-  let admittedInLedger = false;
+  let admitted = false;
   let finalOwnerState: "done" | "error" | "stopped" = "error";
   let childMailbox: ReturnType<PeerBus["join"]> | undefined;
 
   try {
-    const ledger = await openLedger(ctx.ledgerPath);
-    let taskId: string;
-    let projectId: string;
-    try {
-      ({ taskId, projectId } = ensureParentSessionForSpawn(ledger, ctx));
+    let warned = false;
+    const enter = async (waitedBefore: boolean): Promise<ChildEntry> => {
+      const ledger = await openLedger(ctx.ledgerPath);
+      try {
+        const ids = ensureParentSessionForSpawn(ledger, ctx);
 
-      // T39.4: the budget applies to the tree. The ledger holds finished sessions; the live parent adds its own calls,
-      // and its count of its children's calls holds those of a child still running.
-      const live = ctx.liveSpend?.();
-      const recordedUsd = ledger.taskCallTotals(ctx.parentSessionId).costUsd ?? 0;
-      const preflight: BudgetVerdict = guardToolCall({
-        toolName: "spawn",
-        args: { prompt: req.prompt, model: app.model ?? ctx.modelSpec },
-        ledgerPath: ctx.ledgerPath,
-        budget: ctx.config.budget,
-        defaultModel: ctx.modelSpec,
-        trippedSessions: new Set(),
-        taskSpentUsd: Math.max(recordedUsd + (live?.ownUsd ?? 0), live?.runUsd ?? 0),
-        ...(live !== undefined ? { unrecordedSpentUsd: live.todayUsd, liveSessionId: ctx.parentSessionId } : {}),
-      });
-      if (!preflight.tripped && preflight.warning !== undefined) stderrWrite(`lykos: warning: ${preflight.warning}\n`);
-      if (preflight.tripped) {
-        return {
-          status: "blocked",
-          message: `lykos: blocked — ${preflight.reason}`,
-          details: { blocked: true, capKind: preflight.capKind },
-        };
-      }
-
-      // P24 T324 (D10): cross-process ledger admission against `delegation.max_sessions`.
-      if (ctx.ledgerPath !== ":memory:") {
-        const admission = admit(ledger, {
-          sessionId: childSessionId,
-          owner: "run",
-          specialist: role,
-          projectCap,
+        // T39.4: the budget applies to the tree. The ledger holds finished sessions; the live parent adds its own calls,
+        // and its count of its children's calls holds those of a child still running.
+        const live = ctx.liveSpend?.();
+        const recordedUsd = ledger.taskCallTotals(ctx.parentSessionId).costUsd ?? 0;
+        const preflight: BudgetVerdict = guardToolCall({
+          toolName: "spawn",
+          args: { prompt: req.prompt, model: app.model ?? ctx.modelSpec },
+          ledgerPath: ctx.ledgerPath,
+          budget: ctx.config.budget,
+          defaultModel: ctx.modelSpec,
+          trippedSessions: new Set(),
+          taskSpentUsd: Math.max(recordedUsd + (live?.ownUsd ?? 0), live?.runUsd ?? 0),
+          ...(live !== undefined ? { unrecordedSpentUsd: live.todayUsd, liveSessionId: ctx.parentSessionId } : {}),
         });
-        if (!admission.ok) {
-          const reason =
-            admission.kind === "duplicate"
-              ? `session ${admission.sessionId} already admitted`
-              : admission.reason;
+        if (!preflight.tripped && preflight.warning !== undefined && !warned) {
+          warned = true;
+          stderrWrite(`lykos: warning: ${preflight.warning}\n`);
+        }
+        if (preflight.tripped) {
           return {
-            status: "refused",
-            message: `lykos: delegation refused — ${reason}`,
-            details: { error: reason },
+            kind: "stopped",
+            outcome: {
+              status: "blocked",
+              message: `lykos: blocked — ${preflight.reason}`,
+              details: { blocked: true, capKind: preflight.capKind },
+            },
           };
         }
-        admittedInLedger = true;
+
+        // P24 T324 (D10): cross-process ledger admission against `delegation.max_sessions`.
+        if (ctx.ledgerPath !== ":memory:") {
+          const admission = admit(ledger, {
+            sessionId: childSessionId,
+            owner: "run",
+            specialist: role,
+            projectCap,
+          });
+          if (!admission.ok) {
+            const turn = admission.kind === "cap" ? sem.waitForSibling(waitedBefore) : undefined;
+            if (turn !== undefined) return { kind: "full", turn };
+            const reason =
+              admission.kind === "duplicate"
+                ? `session ${admission.sessionId} already admitted`
+                : admission.reason;
+            return {
+              kind: "stopped",
+              outcome: {
+                status: "refused",
+                message: `lykos: delegation refused — ${reason}`,
+                details: { error: reason },
+              },
+            };
+          }
+        }
+        admitted = true;
+        sem.admitted();
+        return { kind: "admitted", ...ids };
+      } finally {
+        ledger.close();
       }
-    } finally {
-      ledger.close();
+    };
+
+    let entry = await enter(false);
+    while (entry.kind === "full") {
+      await entry.turn;
+      entry = await enter(true);
     }
+    if (entry.kind === "stopped") return entry.outcome;
+    const { taskId, projectId } = entry;
 
     // P10.5 (ticket 17, D2): the child joins the family's bus under its
     // specialist's name before it boots, so the parent can address it and it
@@ -443,7 +512,6 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
         }
       }
     }
-    const specialistReadOnly = resolvedSpecialist.file.read_only === true;
 
     const inherited = inheritPermissions(
       { mode: parentMode, rules: parentRules, ctx: parentPathCtx },
@@ -532,7 +600,7 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
     // teardown: a child that threw on its way up must still come off the
     // roster, or every later `send` to that name fails against a ghost.
     childMailbox?.leave();
-    if (admittedInLedger && ctx.ledgerPath !== ":memory:") {
+    if (admitted && ctx.ledgerPath !== ":memory:") {
       try {
         const ledger = await openLedger(ctx.ledgerPath);
         try {
@@ -544,7 +612,7 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
         // Best-effort ledger release; semaphore still releases below.
       }
     }
-    sem.release();
+    sem.release(admitted);
   }
 }
 
@@ -608,7 +676,7 @@ export function buildAgentTool(ctx: SpawnContext): ToolDefinition {
       });
 
       if (outcome.status !== "finished") {
-        return { content: text(outcome.message), details: outcome.details };
+        return { content: text(outcome.message), isError: true, details: outcome.details };
       }
 
       let disputeSummary = "";

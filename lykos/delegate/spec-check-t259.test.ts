@@ -264,6 +264,35 @@ describe("T259 ACCEPTANCE: an edit before spec_checked is refused with the reaso
     assert.equal(seen[1]!.isError, false, JSON.stringify(seen[1]));
   });
 
+  it("a subagent that can write is refused until the check, and a read-only one is not", { timeout: 120_000 }, async () => {
+    const seen: Array<{ tool: string; text: string; isError: boolean }> = [];
+    const spawn = (subagent_type: string) =>
+      reply(call("codemode", { code: `return await tools.agent({ subagent_type: "${subagent_type}", description: "one child", prompt: "do your part" });` }));
+    const world = await scriptedWorld({
+      config: `${QUIET}engine:\n  codemode:\n    enabled: true\nmodels:\n  delegate: parent\n`,
+      files: { "a.txt": "one\n" },
+      script: [
+        spawn("general"),
+        seeing(seen, spawn("explore")),
+        reply(say("looked")),
+        seeing(seen, reply(call("spec_checked", { undecided: [] }))),
+        seeing(seen, spawn("general")),
+        reply(call("write", { path: "b.txt", content: "from the child\n" })),
+        reply(say("wrote")),
+        seeing(seen, reply(say("done"))),
+      ],
+    });
+    const run = await drive(world, { cli: { subagents: true } });
+    world.check();
+    assert.equal(world.unusedSteps(), 0);
+
+    assert.equal(seen[0]!.isError, true, JSON.stringify(seen[0]));
+    assert.match(seen[0]!.text, /general.*is refused: you have not recorded your spec check/, seen[0]!.text);
+    assert.match(seen[1]!.text, /looked/, "the read-only child ran before the check");
+    assert.match(seen[3]!.text, /wrote/, "the writing child ran after it");
+    assert.equal(branchFile(world, run.sessionId, "b.txt"), "from the child\n");
+  });
+
   it("a model that says it checked, without the tool, is still refused (R5)", { timeout: 120_000 }, async () => {
     const seen: Array<{ tool: string; text: string; isError: boolean }> = [];
     const world = await scriptedWorld({

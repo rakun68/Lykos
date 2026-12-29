@@ -642,7 +642,7 @@ delegation:
                               # then bash on PATH). `lykos doctor` names the one that resolves; `lykos run`
                               # refuses with the fix when none does.
   powershell: false           # T247: give a delegated session the `powershell` tool. Off: one shell.
-  max_sessions: 4             # T243: delegated sessions this project runs at once (owners not `dead`);
+  max_sessions: 4             # T243: delegated sessions and subagents this project runs at once (owners not `dead`);
                               # `mcp.max_sessions` caps one server too; the smallest wins.
   spec_check: true            # T259 (ADR-0061): a writable delegated session records `spec_checked` before its first
                               # edit, write or shell write, and asks the points it cannot decide; the harness refuses
@@ -798,9 +798,10 @@ decides.
 **The spec check (T259, ADR-0061, Boxie lesson `spec_vague`).** A writable delegated session starts with the `spec_checked`
 tool ([mcp.md](mcp.md#delegated-session-tools-t224) has its contract), not with a separate spec-check session: it lists the
 points it cannot decide alone (`[]` when none), each is asked of the coordinator as a question, and the answers are
-rulings. Until it has recorded the check the harness refuses every edit, write and shell write with the reason; reading
-and searching run. The check is filed in the ledger under the session's id, so `lykos continue` is not gated again, and
-the result and `lykos status` show it as `spec_check`. A ruling binds the session and every later reviewer:
+rulings. Until it has recorded the check the harness refuses every edit, write and shell write with the reason, and any
+subagent that can write; reading and searching run. The check is filed in the ledger under the session's id, so
+`lykos continue` is not gated again, and the result and `lykos status` show it as `spec_check`. A ruling binds the
+session and every later reviewer:
 `lykos run --rulings-from <implementer id>` (or `rulings_from` on an MCP start) puts them after the new session's brief.
 `delegation.spec_check: false` (default `true`) turns the gate and the tool off, for the project or for the user.
 

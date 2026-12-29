@@ -111,6 +111,18 @@ export function renderRulings(rulings: ReadonlyArray<{ point: string; ruling: st
 const OTHER_WRITERS: ReadonlySet<string> = new Set(["commit", "eval", "rewind"]);
 const SHELLS: ReadonlySet<string> = new Set(["bash", "powershell"]);
 
+function refusal(what: string): string {
+  return (
+    `lykos: ${what} is refused: you have not recorded your spec check. Read the task, then call ${SPEC_CHECKED_TOOL_NAME} with {"undecided": []} when nothing is unclear, ` +
+    `or list each point you cannot decide alone (a missing acceptance criterion, unclear scope, no test command, a sealed test that contradicts the task); the coordinator rules on each. Reading and searching are not refused.`
+  );
+}
+
+/** The reason a session that has not recorded its check may not spawn a specialist that can write. */
+export function specCheckSpawnRefusal(role: string): string {
+  return refusal(`a ${role} subagent (it can change the repository)`);
+}
+
 /**
  * The reason a call is refused before the check is recorded, or undefined when it may run. An edit or a write, any
  * call the registry says changes files, a commit, and a shell command that is not provably a read are refused: a
@@ -119,9 +131,6 @@ const SHELLS: ReadonlySet<string> = new Set(["bash", "powershell"]);
 export function specCheckRefusal(wireToolName: string | undefined, input: unknown): string | undefined {
   const name = resolveActualToolName(wireToolName, input) ?? wireToolName ?? "?";
   const args = resolveActualToolArgs(wireToolName, input);
-  const refusal = (what: string): string =>
-    `lykos: ${what} is refused: you have not recorded your spec check. Read the task, then call ${SPEC_CHECKED_TOOL_NAME} with {"undecided": []} when nothing is unclear, ` +
-    `or list each point you cannot decide alone (a missing acceptance criterion, unclear scope, no test command, a sealed test that contradicts the task); the coordinator rules on each. Reading and searching are not refused.`;
   if (SHELLS.has(name)) {
     const rec = args !== null && typeof args === "object" ? (args as Record<string, unknown>) : {};
     const command = typeof rec.command === "string" ? rec.command : typeof rec.cmd === "string" ? rec.cmd : "";
