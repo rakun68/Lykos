@@ -32,6 +32,9 @@ It runs three ways:
   protected out of the box.
 - **Specialists.** Named bundles of model, tools, skills, prompt and permissions: `plan`, `build`,
   `explore`, `general`, `review`, `test-writer`, `implementer`, or your own in YAML. Switch mid-session.
+- **Subagents.** Any session can hand parts of its work to subagents, two levels deep, or run a script that
+  starts many in parallel. Each is a session of its own in the ledger. `--no-subagents` switches them off.
+  See [multi-agent work](docs/reference/multi-agent.md).
 - **A full tool set.** Hash-anchored `edit`, `grep`, `glob`, `ast_grep` / `ast_edit`, an `lsp`
   client, background jobs (`hub`), `web_search` (keyless by default) and `web_fetch`, `github`,
   `eval`, memory tools and `security_scan`. Rarely used tools stay out of the prompt until searched.

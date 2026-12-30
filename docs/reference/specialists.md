@@ -180,14 +180,15 @@ On in every session, to `delegation.subagent_depth` levels (default 2) and with 
 | `schema`, `retries` | The answer must be JSON that matches this JSON Schema. A wrong one is sent back to the same subagent, `retries` times (default 2). A script gets the value itself |
 | `containment` | The containment level the subagent runs at |
 
+A call that is refused, blocked or fails is an error, and throws inside a script
+([ADR-0068](../adr/0068-a-subagent-that-fails-is-an-error-and-a-stopped-script-goes-on.md)). How to run many: [multi-agent.md](multi-agent.md).
+
 ---
 
 ## 3. The shipped library
 
 Ten specialists, discoverable by name with no configuration
 .
-
-Running several at once: [multi-agent work](multi-agent.md).
 
 | Name | Role | Shape |
 | --- | --- | --- |

@@ -12,7 +12,9 @@ which is not published here, and [ADR-0066](0066-code-mode-loads-the-engine-runt
 own, and those may not. `agent` called at the limit answers with the limit's name. The level is kept across a resume.
 
 **3. No cap.** `mcp.max_sessions` and `delegation.max_sessions` limit nothing unless they are set. What still bounds a
-tree is its budget: `budget.per_run_usd` counts the calls of every level against the session at its root.
+tree is its budget: `budget.per_run_usd` counts the calls of every level against the session at its root. It counts known
+prices only, so nothing bounds a tree on a model without one
+([ADR-0068](0068-a-subagent-that-fails-is-an-error-and-a-stopped-script-goes-on.md) decision 5).
 
 **4. A set cap never hangs.** A subagent over the cap waits its turn, first come first served. When every running
 subagent waits for one of its own, no turn can come, so the first of those is refused and says why.

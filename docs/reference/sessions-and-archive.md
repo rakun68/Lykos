@@ -281,9 +281,9 @@ for remote execution. Lykos uses these operations as safety boundaries:
 1. **Scope Clamp:** The operations wrapper checks that all file paths resolve under the project root
    directory (`isWithinRoot`). Out-of-root accesses are rejected immediately without prompting.
 2. **Approval Gate:** In-root mutations and shell commands route to `ApprovalGate.request()`,
-   evaluating permissions against the active interaction mode (Auto, Manual, Plan, Ask).
+   evaluating permissions against the permission mode (`manual`, `accept-edits`, `auto`, `full-access`).
 
 ### 3.3 First-Class Subagents
-Standalone subagents are spawned in-process by invoking `createAgentSession` recursively. Each child
-receives its own dedicated `session_id`, transcript file, and ledger row, inheriting the child's
-declared tool surface and ensuring complete transparency and resumption.
+A subagent runs in its caller's process, as a Lykos session of its own (`runStandaloneTask`, called by
+`lykos/tools/spawn.ts`): its own `session_id`, transcript and ledger row, linked by `parent_session_id`. It has its
+specialist's tools and is resumable like any session. See [multi-agent.md](multi-agent.md).
