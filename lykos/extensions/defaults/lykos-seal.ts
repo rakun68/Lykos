@@ -25,7 +25,7 @@ import { localExecutor } from "../../tools/executor.js";
 import { scanWeakening } from "../../seal/weakening.js";
 import { sealCreate } from "../../seal/create.js";
 import { enforceForDeprecation, sealEnforced } from "../../seal/enforce.js";
-import { restoreSealed } from "../../seal/guard.js";
+import { LITERAL, restoreSealed } from "../../seal/guard.js";
 import { stderrWrite } from "../../io-mode.js";
 
 export const SEAL_EXTENSION = "lykos-seal";
@@ -396,9 +396,9 @@ export function register(api: LykosExtensionApi): void {
       if (activeSeal?.sealCommit) {
         let differsFromSeal = "";
         try {
-          differsFromSeal = gitExec(["diff", "--name-only", activeSeal.sealCommit, "--", normFile], cwd);
+          differsFromSeal = gitExec([LITERAL, "diff", "--name-only", activeSeal.sealCommit, "--", normFile], cwd);
           if (!differsFromSeal.trim()) {
-            differsFromSeal = gitExec(["diff", "--name-only", activeSeal.sealCommit, "HEAD", "--", normFile], cwd);
+            differsFromSeal = gitExec([LITERAL, "diff", "--name-only", activeSeal.sealCommit, "HEAD", "--", normFile], cwd);
           }
         } catch {}
         if (differsFromSeal.trim().length > 0) {

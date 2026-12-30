@@ -11,6 +11,7 @@
 
 import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { StringDecoder } from "node:string_decoder";
 import { runResume } from "./resume.js";
 import { sessionInput } from "./run.js";
 import { defaultLedgerPath, openLedger, withLedger, withLedgerSync } from "../ledger/use.js";
@@ -85,6 +86,8 @@ function readInputStream(
 ): Promise<string | undefined> {
   return new Promise((resolve) => {
     let buffer = "";
+    // A chunk can end inside a character: the decoder keeps its first bytes for the next one.
+    const decoder = new StringDecoder("utf8");
     let requestResolved = false;
     let parentGoneFired = false;
 
@@ -124,7 +127,7 @@ function readInputStream(
     };
 
     const onData = (chunk: Buffer | string): void => {
-      buffer += String(chunk);
+      buffer += typeof chunk === "string" ? chunk : decoder.write(chunk);
       processBuffer();
     };
 
@@ -273,8 +276,9 @@ export async function runSessionChild(deps: SessionChildDeps): Promise<number> {
         pendingAskResolver = finish;
         const onAbort = () => finish(ASK_TIMEOUT_NOTICE);
         if (signal) {
-          if (signal.aborted) onAbort();
-          else signal.addEventListener("abort", onAbort, { once: true });
+          // Stopped already: nobody is asked.
+          if (signal.aborted) return onAbort();
+          signal.addEventListener("abort", onAbort, { once: true });
         }
         send({ type: "question", question });
       });
@@ -874,9 +878,13 @@ async function outcomeOf(
 
   const record = (result.status === "ok" || result.status === "error") ? result.containment : undefined;
 
+  // On a branch of its own, git says what is on it. Writing in place, the commits are the ones the session made through `commit`.
+  const commits = work.branch !== undefined ? (work.commits ?? []) : (id !== undefined ? await commitsOf(ledgerPath, id) : []);
   // A call that did not finish still names its branch, its commits and its note: the work is there to find.
   const found = {
     ...workFields(work),
+    ...(commits.length > 0 ? { commits } : {}),
+    ...(work.inPlace === true ? { write_in_place: true as const } : {}),
     ...(result.status !== "ok" && result.skippedExtensions !== undefined ? { skipped_extensions: result.skippedExtensions } : {}),
     ...(disputes && disputes.length > 0 ? { disputes } : {}),
   };
@@ -893,8 +901,6 @@ async function outcomeOf(
       ...(result.denied && result.denied.length > 0 ? { denied: result.denied } : {}),
     };
   }
-  // On a branch of its own, git says what is on it. Writing in place, the commits are the ones the session made through `commit`.
-  const commits = work.branch !== undefined ? (work.commits ?? []) : (id !== undefined ? await commitsOf(ledgerPath, id) : []);
   if (givenUpQuestion !== undefined) {
     return {
       outcome: "needs_answer",

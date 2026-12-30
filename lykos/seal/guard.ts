@@ -32,7 +32,7 @@ export interface SealRestore {
 }
 
 const GLOB_CHARS = /[*?[\]{}]/;
-const LITERAL = "--literal-pathspecs";
+export const LITERAL = "--literal-pathspecs";
 
 function normalize(p: string): string {
   return p.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");

@@ -743,7 +743,7 @@ async function buildSessionOutcomeResult(
         hasNewCommits = preTip !== undefined ? resolveRef(effectiveBranch, workspace) !== preTip : (outcome?.commits !== undefined && outcome.commits.length > 0);
       } else {
         hasNewCommits = resolveRef(effectiveBranch, workspace)
-          ? branchHasNewCommits(workspace, effectiveBranch, request.base)
+          ? branchHasNewCommits(workspace, effectiveBranch, diffBase ?? request.base)
           : (outcome?.commits !== undefined && outcome.commits.length > 0);
       }
     }
@@ -972,7 +972,7 @@ async function buildSessionOutcomeResult(
       if (baseForDiff) {
         try {
           const gitArgs = outcome?.branch
-            ? ["diff", "--shortstat", `${baseForDiff}..${outcome.branch}`]
+            ? ["diff", "--shortstat", `${baseForDiff}..${writerTipSha ?? outcome.branch}`]
             : ["diff", "--shortstat", baseForDiff];
           const statOut = gitExec(gitArgs, workspace).trim();
           if (statOut) {

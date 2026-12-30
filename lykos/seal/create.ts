@@ -138,7 +138,8 @@ export async function sealCreate(opts: SealCreateOptions): Promise<SealCreateRes
       };
     }
   }
-  const writerTestFiles = explicit ?? getCommitChangedFiles(writerCommit, cwd, env).filter((f) => matchAnyGlob(f, config.seal.test_globs));
+  const changedFiles = getCommitChangedFiles(writerCommit, cwd, env);
+  const writerTestFiles = explicit ?? changedFiles.filter((f) => matchAnyGlob(f, config.seal.test_globs));
   const alwaysSealedFiles = allTracked.filter((f) => matchAnyGlob(f, config.seal.always_sealed));
 
   const sealRelPath = `.lykos/seals/${branch}.json`;
@@ -192,7 +193,11 @@ export async function sealCreate(opts: SealCreateOptions): Promise<SealCreateRes
   // Previously sealed tests the writer did not touch stay sealed but are not required to fail.
   // Reseal with no added/changed test runs all sealed tests matching run_globs.
   // Named paths are the tests the coordinator means to run, whatever `run_globs` says.
-  const writerRunTests = explicit ?? writerTestFiles.filter((f) => matchAnyGlob(f, config.seal.run_globs));
+  // A sealed file that matches no glob was named by an earlier seal, so a change to it is run too.
+  const namedBefore = changedFiles.filter(
+    (f) => previousSealedPaths.includes(f) && !f.startsWith(".lykos/") && !matchAnyGlob(f, config.seal.test_globs) && !matchAnyGlob(f, config.seal.always_sealed),
+  );
+  const writerRunTests = explicit ?? [...writerTestFiles.filter((f) => matchAnyGlob(f, config.seal.run_globs)), ...namedBefore];
   const testFiles = writerRunTests.length > 0
     ? writerRunTests
     : sealedPaths.filter((f) => matchAnyGlob(f, config.seal.run_globs));

@@ -714,6 +714,23 @@ function finishProof(ctx: Ctx, step: Step, stop: "fix_environment", message: str
   return { stop, message };
 }
 
+/** Whether the verification command passes at `head`. One that could not run has not passed. */
+async function passesNow(ctx: Ctx, command: string | null, head: string): Promise<boolean> {
+  if (command === null) return false;
+  const [result] = await checkClaims({
+    repo: ctx.workspace,
+    ledgerPath: ctx.ledgerPath,
+    sessionId: ctx.session,
+    claims: [{ id: 0, session_id: ctx.session, ts: new Date().toISOString(), text: "the verification command passes", check: { kind: "command", command, exit: 0 } }],
+    head,
+    trust: ctx.opts.trustSource,
+    containment: containmentOf(ctx),
+    testCommand: ctx.config.seal.test_command,
+    shellPath: ctx.config.delegation.shell_path,
+  });
+  return result?.verdict === "verified";
+}
+
 async function stepJudge(ctx: Ctx, step: Step, steps: readonly Step[]): Promise<StepOutcome> {
   const input = step.input as { from: number; reviewer: string };
   const head = tip(ctx);
@@ -752,7 +769,11 @@ async function stepJudge(ctx: Ctx, step: Step, steps: readonly Step[]): Promise<
     for (const f of suite) if (holding.includes(findingKey(f))) open.push(itemOf(f));
   }
   const failed = lastFix?.result?.["verification_failed"] as { command: string | null; tail: string } | undefined;
-  if (failed !== undefined) {
+  const judgedHead = (previousJudge?.result as JudgeResult | undefined)?.head;
+  // Judged once already, and commits came since with no fix of the cycle's: the command says whether they mended it.
+  const mended =
+    failed !== undefined && lastFix!.seq < (previousJudge?.seq ?? 0) && judgedHead !== head && (await passesNow(ctx, failed.command, head));
+  if (failed !== undefined && !mended) {
     open.push({
       key: "verification",
       source: "verification",
@@ -834,7 +855,8 @@ function hasUnreviewedCommits(ctx: Ctx, steps: readonly Step[]): boolean {
 function beginCheck(ctx: Ctx, steps: readonly Step[], round: number): Step {
   const suite = withLedgerSync(ctx.ledgerPath, (l) => proofSuite(l, reviewerSessions(steps)));
   const [kind, input] = suite.length > 0 ? (["proof", {}] as const) : (["recheck", recheckInput(ctx, steps, round)] as const);
-  return withLedgerSync(ctx.ledgerPath, (l) => beginStep(l, ctx.cycleId, kind, round, input));
+  // A recheck begins the next round; the proof before it ends this one.
+  return withLedgerSync(ctx.ledgerPath, (l) => beginStep(l, ctx.cycleId, kind, kind === "recheck" ? round + 1 : round, input));
 }
 
 // ---------------------------------------------------------------------------
@@ -1014,7 +1036,7 @@ async function loop(ctx: Ctx): Promise<Record<string, unknown>> {
     } else if (last.kind === "fix") {
       next = beginCheck(ctx, steps, last.round);
     } else if (last.kind === "proof") {
-      next = withLedgerSync(ctx.ledgerPath, (l) => beginStep(l, ctx.cycleId, "recheck", last.round, recheckInput(ctx, steps, last.round)));
+      next = withLedgerSync(ctx.ledgerPath, (l) => beginStep(l, ctx.cycleId, "recheck", last.round + 1, recheckInput(ctx, steps, last.round)));
     } else {
       return finish(ctx, "fix_environment", `the cycle does not know what follows a ${last.kind} step`);
     }
@@ -1074,7 +1096,7 @@ function retry(ctx: Ctx, failed: Step, steps: readonly Step[]): { step: Step } |
     }
   } else if (failed.kind === "recheck") {
     // The findings the failed attempt already recorded stay this recheck's: its window starts where the first began.
-    input = { ...recheckInput(ctx, steps, failed.round), from: failed.input["from"] };
+    input = { ...recheckInput(ctx, steps, failed.round - 1), from: failed.input["from"] };
   }
   return { step: withLedgerSync(ctx.ledgerPath, (l) => beginStep(l, ctx.cycleId, failed.kind, failed.round, input)) };
 }
