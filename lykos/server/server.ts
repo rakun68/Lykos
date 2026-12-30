@@ -626,7 +626,12 @@ export class EngineServer {
           s.held = undefined;
           s.moving = false;
           if (gone) s.reopen();
-          for (const msg of held) this.toChild(s, msg);
+          if (s.child.connected || s.held !== undefined) for (const msg of held) this.toChild(s, msg);
+          else {
+            // Killed and still not gone: nothing answers here any more.
+            for (const settle of s.asides.values()) settle({ kind: "aside", id: "", error: "the session ended" });
+            s.asides.clear();
+          }
           throw err;
         }
       }

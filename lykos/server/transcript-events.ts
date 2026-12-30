@@ -4,7 +4,7 @@
  */
 import type { TranscriptRecord } from "../session/replay.js";
 import { activeBranch, lastAnsweredModel } from "../session/active-branch.js";
-import { INTERRUPTED_OUTCOME, interruptedToolCalls, resumedSettings } from "../session/replay.js";
+import { INTERRUPTED_OUTCOME, interruptedToolCalls, resumedSettings, spillPointer } from "../session/replay.js";
 import { readSessionMeta, readTranscript, readTranscriptYielding, transcriptFilePath } from "../session/transcript.js";
 import { toolSummary } from "../surface/tool-line.js";
 import { toolEndData } from "./event-ui.js";
@@ -185,15 +185,17 @@ export class TranscriptEvents {
         const toolId = r.tool_call_id ?? `tool-${++this.toolSeq}`;
         // One that only started has no result, or had its large arguments spilled where a result goes.
         if (r.tool_call_id === undefined && (r.result === undefined || r.state === "running")) this.unnamed.push({ toolId, name: r.name });
-        this.args.set(toolId, r.args);
+        // Arguments kept in a file of their own are not shown: the pointer to it is not what the call was given.
+        const args = spillPointer(r.args) === undefined ? r.args : undefined;
+        this.args.set(toolId, args);
         const at = Date.parse(r.ts_utc);
         this.starts.set(toolId, { at: Number.isNaN(at) ? undefined : at, parentId: r.parent_tool_call_id });
         this.emit({
           type: "tool.start",
           toolId,
           name: r.name,
-          summary: toolSummary(r.name, r.args),
-          args: r.args ?? null,
+          summary: toolSummary(r.name, args),
+          args: args ?? null,
           ...(r.parent_tool_call_id !== undefined ? { parentId: r.parent_tool_call_id } : {}),
         });
         return;

@@ -72,7 +72,7 @@ export function artifactReader(root: string): (artifact: string) => { args?: unk
 }
 
 /** The pointer a transcript writes in place of an oversized call: `{ truncated, bytes, artifact }`. */
-function spillPointer(result: unknown): { bytes: number; artifact: string } | undefined {
+export function spillPointer(result: unknown): { bytes: number; artifact: string } | undefined {
   if (result === null || typeof result !== "object") return undefined;
   const r = result as { truncated?: unknown; bytes?: unknown; artifact?: unknown };
   return r.truncated === true && typeof r.artifact === "string" && typeof r.bytes === "number" ? { bytes: r.bytes, artifact: r.artifact } : undefined;

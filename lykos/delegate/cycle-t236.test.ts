@@ -159,6 +159,8 @@ interface FixerStep {
   files?: Record<string, string>;
   /** The verification command that fails after the fix. */
   verificationFails?: string;
+  /** Someone commits these files on the branch once the fixer is done, before the cycle reads its result. */
+  landsAfter?: Record<string, string>;
   fail?: string;
   /** Resolves when the fixer may finish. */
   until?: Promise<void>;
@@ -246,7 +248,9 @@ async function rig(script: Script = {}, ws = repo(), files: Record<string, strin
         ledger.close();
       }
     }
-    return { outcome: "ok", answer: "fixed", sessionId: req.sessionId, branch: `lykos/${req.sessionId}` } as SessionOutcome;
+    const sha = git(ws, "rev-parse", `lykos/${req.sessionId}`);
+    if (step.landsAfter !== undefined) commitOnBranch(ws, req.sessionId!, step.landsAfter, "by hand");
+    return { outcome: "ok", answer: "fixed", commits: [{ sha, subject: "fix" }], sessionId: req.sessionId, branch: `lykos/${req.sessionId}` } as SessionOutcome;
   };
   // The implementer: its change, on a branch of its own, and a ledger row with the model it ran on.
   const r = await runDelegated(
@@ -496,6 +500,14 @@ describe("T236 ACCEPTANCE: caps come from config only (G11, W3)", () => {
   it("a commit that lands during the recheck and makes the failing verification pass closes it", async () => {
     const lands = { "src/late.js": "export const late = 1;\n" };
     const r = await rig({ reviews: [{ findings: [finding()] }, { lands }, {}], fixes: [{ files: FIXED_CLAMP, verificationFails: CHECK }] });
+    const res = await cycle(r, r.implementer);
+    assert.equal(res.stop, "approve", JSON.stringify(res));
+    assert.equal(res.fixes, 1);
+  });
+
+  it("so does one that lands before the cycle reads the fixer's result", async () => {
+    const landsAfter = { "src/late.js": "export const late = 1;\n" };
+    const r = await rig({ reviews: [{ findings: [finding()] }, {}, {}], fixes: [{ files: FIXED_CLAMP, verificationFails: CHECK, landsAfter }] });
     const res = await cycle(r, r.implementer);
     assert.equal(res.stop, "approve", JSON.stringify(res));
     assert.equal(res.fixes, 1);

@@ -18,6 +18,8 @@ export interface SealFile {
   test_command: string;
   adapter: SealAdapter;
   red: SealRedTest[];
+  /** The tests the coordinator named, whatever `run_globs` says: a reseal runs those it changed. */
+  named?: string[] | undefined;
   /** T254: `skipped` when the task said `red: false`: no red check ran, and the seal says so. */
   red_check?: "skipped" | undefined;
   /** Exit-code mode only: the red run's exit code and the hash of its normalised output (T251). */

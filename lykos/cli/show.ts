@@ -568,7 +568,7 @@ function oneLine(value: unknown, max = 200): string {
   return json.length > max ? `${json.slice(0, max)}…` : json;
 }
 
-/** The T9.4 spill stub `capOversized()` writes in place of an oversized result. */
+/** The T9.4 spill stub `capOversized()` writes in place of an oversized result, or of the arguments of a call that only started. */
 function isSpillStub(result: unknown): result is { truncated: true; bytes: number; artifact: string } {
   if (typeof result !== "object" || result === null) return false;
   const r = result as Record<string, unknown>;
@@ -602,7 +602,8 @@ function formatEventBlock(
       const ms = record.ms !== undefined ? `  ms=${record.ms}` : "";
       const state = opts?.interrupted === true ? "unknown" : record.state;
       lines.push(`${head}  ${record.name}  state=${state}${ms}${repeat}`);
-      if (record.args !== undefined) lines.push(`    args:   ${opts?.full ? JSON.stringify(record.args) : oneLine(record.args)}`);
+      if (isSpillStub(record.args)) lines.push(`    args:   (spilled ${record.args.bytes} bytes) -> ${record.args.artifact}`);
+      else if (record.args !== undefined) lines.push(`    args:   ${opts?.full ? JSON.stringify(record.args) : oneLine(record.args)}`);
       if (record.result !== undefined) {
         if (opts?.full) {
           lines.push(...formatFullResult(record.result));

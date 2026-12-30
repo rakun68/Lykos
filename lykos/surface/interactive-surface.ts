@@ -481,7 +481,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
     modelRuntime,
     initialConfig: config,
     initialSpecialistName: booted.specialistName,
-    toolsOverride: input.tools,
+    toolsOverride: input.tools ?? input.resume?.tools,
     state,
     events: booted.extensionHost.sink,
     readOnlyPosture: booted.readOnlyPosture,

@@ -53,7 +53,7 @@ import { pollViews } from "./owner-views.js";
 import { recoverSession } from "./recover.js";
 import { MAX_BRIEF_DIFF_CHARS, REVIEW_ROLE, changeOf, flagsOfChange, judgeFindings, planReview } from "./review.js";
 import { commitOf, sessionModelPath } from "./session-base.js";
-import type { ContainmentChoice, SessionFlag, SessionRunner } from "./session-protocol.js";
+import type { CommitSummary, ContainmentChoice, SessionFlag, SessionRunner } from "./session-protocol.js";
 import { renderRulings } from "./spec-check.js";
 
 /** Where a cycle can stop and ask for the coordinator (spec decision 13). */
@@ -514,13 +514,21 @@ function latestMax(ledger: Ledger, sessionId: string): number {
   return (ledger.db.prepare("SELECT COALESCE(MAX(id), 0) AS n FROM findings WHERE session_id = ?").get(sessionId) as { n: number }).n;
 }
 
+/** The commit a session left its work at. A result read back after a crash names it: the branch may have moved since. */
+function leftAt(ctx: Ctx, result: Record<string, unknown>): string | undefined {
+  const commits = Array.isArray(result["commits"]) ? (result["commits"] as CommitSummary[]) : [];
+  // A branch lists its newest commit first; the commits made in place come oldest first.
+  const last = typeof result["branch"] === "string" ? commits[0] : commits.at(-1);
+  return (last !== undefined ? commitOf(ctx.workspace, last.sha) : undefined) ?? tip(ctx);
+}
+
 /** The end of a session step: its result recorded, rulings collected, and the stop it asks for, if any. */
 function finishSessionStep(ctx: Ctx, step: Step, result: Record<string, unknown>): { classified: Classified; sessionId: string | undefined } {
   const sessionId = typeof result["sessionId"] === "string" ? result["sessionId"] : typeof result["session_id"] === "string" ? result["session_id"] : undefined;
   const classified = classify(ctx, result, sessionId);
   withLedgerSync(ctx.ledgerPath, (l) => {
     if (sessionId !== undefined) collectRulings(l, ctx.cycleId, sessionId);
-    endStep(l, step, classified.kind === "ok" ? "done" : "error", { ...result, classified: classified.kind, ...(classified.kind === "ok" && classified.verificationFailed !== undefined ? { verification_failed: classified.verificationFailed, verification_head: tip(ctx) } : {}) }, sessionId);
+    endStep(l, step, classified.kind === "ok" ? "done" : "error", { ...result, classified: classified.kind, ...(classified.kind === "ok" && classified.verificationFailed !== undefined ? { verification_failed: classified.verificationFailed, verification_head: leftAt(ctx, result) } : {}) }, sessionId);
   });
   return { classified, sessionId };
 }

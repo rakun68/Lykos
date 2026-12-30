@@ -93,6 +93,17 @@ describe("a transcript from before calls had ids", () => {
   });
 });
 
+describe("a call whose large arguments are kept in a file", () => {
+  it("shows its name, not the pointer to the file", () => {
+    const out: EventData[] = [];
+    const events = new TranscriptEvents((d) => out.push(d));
+    const args = { truncated: true, bytes: 90_000, artifact: "artifacts/0001-write.json" };
+    events.record({ ...at, kind: "tool_call", name: "write", state: "running", tool_call_id: "c", args } as TranscriptRecord);
+    const start = out.find((e) => e.type === "tool.start") as { summary: string; args: unknown };
+    assert.deepEqual([start.summary, start.args], ["write", null]);
+  });
+});
+
 describe("a transcript from before calls had ids, with large arguments", () => {
   it("ends the call whose arguments were spilled with its own result", () => {
     const out: EventData[] = [];

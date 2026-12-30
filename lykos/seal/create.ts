@@ -148,7 +148,7 @@ export async function sealCreate(opts: SealCreateOptions): Promise<SealCreateRes
   // - the same branch's seal, or
   // - a parent seal whose sealed tests differ between sealCommit and writerCommit (the upheld-dispute case)
   const previousSealedPaths: string[] = [];
-  const ranBefore = new Set<string>();
+  const namedBefore = new Set<string>();
   const supersededSealPaths = new Set<string>();
   const activeAtWriter = activeSeals({ cwd, env, base: baseBranch, commit: writerCommit });
 
@@ -171,7 +171,7 @@ export async function sealCreate(opts: SealCreateOptions): Promise<SealCreateRes
       if (!isSameBranch) {
         supersededSealPaths.add(prev.relPath);
       }
-      for (const t of Array.isArray(prev.seal.red) ? prev.seal.red : []) ranBefore.add(t.file.replace(/\\/g, "/"));
+      for (const f of Array.isArray(prev.seal.named) ? prev.seal.named : []) namedBefore.add(f);
       if (Array.isArray(prev.seal.sealed_paths)) {
         for (const p of prev.seal.sealed_paths) {
           if (typeof p === "string") {
@@ -195,16 +195,17 @@ export async function sealCreate(opts: SealCreateOptions): Promise<SealCreateRes
   // Previously sealed tests the writer did not touch stay sealed but are not required to fail.
   // Reseal with no added/changed test runs all sealed tests matching run_globs.
   // Named paths are the tests the coordinator means to run, whatever `run_globs` says.
-  // An earlier seal ran the tests it was named, whatever the globs say, so a change to one is run too. A sealed file
-  // that matches no glob was named as well, also when that seal kept no list of its tests.
+  // A test an earlier seal was named is run when it changed, whatever the globs say. A sealed file that matches no
+  // glob was named as well, by a seal that kept no list of them. One the writer deleted is no test to run.
+  const tracked = new Set(allTracked);
   const named = (f: string): boolean =>
+    tracked.has(f) &&
     previousSealedPaths.includes(f) &&
     !f.startsWith(".lykos/") &&
-    (ranBefore.has(f) || (!matchAnyGlob(f, config.seal.test_globs) && !matchAnyGlob(f, config.seal.always_sealed)));
+    (namedBefore.has(f) || (!matchAnyGlob(f, config.seal.test_globs) && !matchAnyGlob(f, config.seal.always_sealed)));
   const toRun = (f: string): boolean => matchAnyGlob(f, config.seal.run_globs) || named(f);
   const writerRunTests = explicit ?? [...new Set([...writerTestFiles, ...changedFiles.filter(named)])].filter(toRun);
-  const tracked = new Set(allTracked);
-  const testFiles = writerRunTests.length > 0 ? writerRunTests : sealedPaths.filter((f) => matchAnyGlob(f, config.seal.run_globs) || (named(f) && tracked.has(f)));
+  const testFiles = writerRunTests.length > 0 ? writerRunTests : sealedPaths.filter((f) => matchAnyGlob(f, config.seal.run_globs) || named(f));
 
   if (testFiles.length === 0) {
     return {
@@ -292,6 +293,8 @@ export async function sealCreate(opts: SealCreateOptions): Promise<SealCreateRes
     }
   }
 
+  const namedTests = [...new Set([...namedBefore, ...(explicit ?? [])])].filter((f) => tracked.has(f)).sort();
+
   // Build seal payload
   const sealPayload: Omit<SealFile, "signature"> = {
     version: 1,
@@ -304,6 +307,7 @@ export async function sealCreate(opts: SealCreateOptions): Promise<SealCreateRes
     test_command: config.seal.test_command,
     adapter,
     red: redTests,
+    ...(namedTests.length > 0 ? { named: namedTests } : {}),
     ...(redOutcome === "skipped" ? { red_check: "skipped" as const } : {}),
     ...(adapter === "exit" && redSignature !== undefined ? { red_signature: redSignature } : {}),
     created_at: new Date().toISOString(),
