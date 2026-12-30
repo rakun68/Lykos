@@ -1,7 +1,7 @@
 // P24 T325 (#84, D11): `lykos_script` MCP tool on the real path.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -182,6 +182,30 @@ describe("P24 T325: lykos_script over MCP", () => {
       assert.equal(res.outcome, "error", JSON.stringify(res));
       assert.match(String(res.message), /returned the same result 6 times in a row/);
     } finally {
+      await client.close();
+      await server.close();
+      cleanup();
+    }
+  });
+
+  it("a dead script asked for again under its request id is given back, not held by this process", async () => {
+    const { ws, trustPath, cleanup } = await makeTempRepo({ "a.txt": "one\n" });
+    const server = createMcpServer({ workspace: ws, version: "0.0.1", trustPath });
+    const client = new Client({ name: "t325-back", version: "0.0.1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    let db: Database.Database | undefined;
+    try {
+      const first = parseToolJson(await client.callTool({ name: "lykos_script", arguments: { code: "return 1;", request_id: "again" } }));
+      const id = String(first.sessionId ?? first.session_id);
+      db = new Database(defaultLedgerPath(ws));
+      const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+      db.prepare("UPDATE owners SET state = 'running', ended_at = NULL, result_json = NULL, owner_pid = ?, crashes = 0 WHERE session_id = ?").run(gone, id);
+      db.prepare("UPDATE process_records SET pid = ? WHERE session_id = ?").run(gone, id);
+      await client.callTool({ name: "lykos_script", arguments: { session_id: id, request_id: "again" } }, undefined, { timeout: 20_000 });
+      assert.deepEqual(db.prepare("SELECT owner_pid, crashes FROM owners WHERE session_id = ?").get(id), { owner_pid: gone, crashes: 0 });
+    } finally {
+      db?.close();
       await client.close();
       await server.close();
       cleanup();

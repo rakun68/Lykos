@@ -58,6 +58,7 @@ import {
   ownerLiveness,
   ownerRow,
   stopRequested,
+  giveBack,
   takeOver,
   takeInbox,
   type Admission,
@@ -2025,7 +2026,7 @@ function sessionExists(ledgerPath: string, sessionId: string): boolean {
 }
 
 /** Frees a script's session from the dead process that ran it, once all it started is confirmed gone. */
-async function takeOverScript(ledgerPath: string, sessionId: string): Promise<{ adopted: boolean; refused?: string }> {
+async function takeOverScript(ledgerPath: string, sessionId: string): Promise<{ adopted: boolean; refused?: string; undo?: () => void }> {
   const ledger = openLedgerSync(ledgerPath);
   try {
     const row = ownerRow(ledger, sessionId);
@@ -2036,7 +2037,7 @@ async function takeOverScript(ledgerPath: string, sessionId: string): Promise<{ 
     const taken = takeOver(ledger, row);
     if (!taken.ok) return { adopted: false, refused: taken.reason };
     breakDeadClaim(ledgerPath, sessionId);
-    return { adopted: true };
+    return { adopted: true, undo: () => void withLedgerSync(ledgerPath, (l) => giveBack(l, row, taken.crashes)) };
   } finally {
     ledger.close();
   }
@@ -2086,10 +2087,12 @@ async function handleScript(
   }
   const specialist = args.specialist?.trim() || earlier?.specialist || "general";
   let adopted = false;
+  // A script refused before it started stays its dead owner's, to be gone on with later.
+  let undo: (() => void) | undefined;
   if (earlier !== undefined) {
     const freed = await takeOverScript(ledgerPath, targetSessionId);
     if (freed.refused !== undefined) return toResult({ outcome: "error", message: freed.refused });
-    adopted = freed.adopted;
+    ({ adopted, undo } = freed);
   }
   let admission: Admission;
   try {
@@ -2105,6 +2108,7 @@ async function handleScript(
     );
     if (admission.ok && earlier !== undefined && sessionExists(ledgerPath, targetSessionId)) withLedgerSync(ledgerPath, (ledger) => ledger.reopenSession(targetSessionId));
   } catch (err) {
+    undo?.();
     return toResult({
       outcome: "blocked",
       reason: `the ledger refused the session: ${err instanceof Error ? err.message : String(err)}`,
@@ -2112,6 +2116,7 @@ async function handleScript(
     });
   }
   if (!admission.ok) {
+    undo?.();
     if (admission.kind === "duplicate") return duplicateRequest(workspace, admission.sessionId, registry, args.background !== true);
     if (admission.kind === "cap") {
       return toResult({ outcome: "blocked", reason: admission.reason, next: "fix_environment", running: admission.holders });
