@@ -329,6 +329,28 @@ describe("PR 88 audit: replay and archive view", () => {
     assert.match(text, /they asked an old question[\s\S]*current question[\s\S]*current answer/);
   });
 
+  it("a session with one prompt, compacted again and again, comes back as its last summary and the end of its work", () => {
+    const work = (from: number, name: string): TranscriptRecord[] =>
+      Array.from({ length: 100 }, (_, i) => [
+        rec(from + 2 * i, { kind: "tool_call", name: "read", tool_call_id: `${name}${i}`, args: { path: `${name}${i}.ts` } }),
+        rec(from + 2 * i + 1, { kind: "tool_result", name: "read", tool_call_id: `${name}${i}`, state: "ok", result: "x".repeat(2000) }),
+      ]).flat();
+    const records = [
+      rec(0, { kind: "user_message", text: "the only prompt" }),
+      ...work(1, "first"),
+      rec(300, { kind: "compaction", phase: "end", summary: "summary one" }),
+      ...work(301, "second"),
+      rec(600, { kind: "compaction", phase: "end", summary: "summary two" }),
+      rec(601, { kind: "assistant_message", text: "going on", final: false }),
+    ];
+    const { text } = buildReplay("s", records);
+    assert.ok(text.length < 100_000, `${text.length} characters`);
+    assert.match(text, /summary two[\s\S]*second99\.ts[\s\S]*going on/);
+    assert.doesNotMatch(text, /first\d+\.ts|second0\.ts|summary one/);
+    const calls = text.match(/^\[tool\]/gm)?.length;
+    assert.equal(text.match(/^\[tool result\]/gm)?.length, calls, "no result without its call");
+  });
+
   it("only Lykos's own notices count as notice state, never tool output (finding 16)", () => {
     const state = lastNoticeStateFromRecords([
       rec(0, { kind: "user_message", text: "<system-reminder>\nSpecialist: build\n\nPermission mode: Manual.\n</system-reminder>\n\nhi", typed: "hi" }),

@@ -38,6 +38,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Api, AssistantMessage } from "@lykos/ai/compat";
+import { DEFAULT_KEEP_RECENT_TOKENS } from "../loop/self-compact.js";
 import { PRUNE_NOTICES } from "../loop/tool-result-prune.js";
 import { SHAKE_NOTICE } from "../loop/shake.js";
 import type { TranscriptEventInput, TranscriptEventRecord } from "./transcript.js";
@@ -286,12 +287,24 @@ export function buildReplay(
   return { text, events, userTurns, truncatedResults };
 }
 
+/** The engine's `keep_recent_tokens` default, at the four characters a token it estimates with. */
+const KEPT_TURN_CHARS = DEFAULT_KEEP_RECENT_TOKENS * 4;
+
+/** About how much of a record a replay sends, with its caps on arguments and results. */
+function replayedChars(r: TranscriptRecord): number {
+  if (r.kind === "user_message" || r.kind === "steer" || r.kind === "assistant_message") return r.text.length;
+  if (r.kind === "tool_call") return Math.min(DEFAULT_MAX_TOOL_ARG_CHARS, JSON.stringify(r.args ?? "").length);
+  if (r.kind === "tool_result") return Math.min(DEFAULT_MAX_TOOL_RESULT_CHARS, JSON.stringify(r.result ?? "").length);
+  return 0;
+}
+
 /**
  * The records a replay reads after compaction: the model's context after a compaction is its summary plus the turns
  * it kept, so a replay that carried everything above would send text the live session no longer had. The last
  * compaction that recorded its summary stands in for the records before it; the turn it ran in (from its last
- * prompt) is kept, which is the engine's own cut point for the common case. A transcript whose compactions predate
- * the recorded summary is replayed whole, as before, with the marker.
+ * prompt) is kept, up to what the engine keeps by default. A session with one prompt, as every subagent is, runs all
+ * its compactions in that turn, so without the limit its whole transcript would come back. A transcript whose
+ * compactions predate the recorded summary is replayed whole, as before, with the marker.
  */
 function afterLastCompaction(records: readonly TranscriptRecord[]): readonly TranscriptRecord[] {
   let end = -1;
@@ -304,12 +317,14 @@ function afterLastCompaction(records: readonly TranscriptRecord[]): readonly Tra
   }
   if (end < 0) return records;
   let keepFrom = end;
+  let room = KEPT_TURN_CHARS;
   for (let i = end - 1; i >= 0; i--) {
-    const k = records[i]!.kind;
-    if (k === "user_message") {
-      keepFrom = i;
-      break;
-    }
+    const r = records[i]!;
+    room -= replayedChars(r);
+    if (room < 0) break;
+    // A cut leaves no result without its call.
+    if (r.kind !== "tool_result") keepFrom = i;
+    if (r.kind === "user_message") break;
   }
   // The summary goes first, then the turn the compaction ran in, then what came after it.
   const kept = records.slice(keepFrom, end).filter((r) => !(r.kind === "compaction"));
