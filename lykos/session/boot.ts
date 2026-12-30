@@ -1098,7 +1098,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
   // and stays quiet.
   const gitState = probeGit(cwd).state;
   const gitNotice = gitStateNotice(gitState);
-  if (gitNotice !== undefined && opts.spawn === undefined) stderrWrite(`${gitNotice}
+  if (gitNotice !== undefined && opts.isChild !== true) stderrWrite(`${gitNotice}
 `);
   const checkpointEnabled = (opts.checkpoints ?? true) && gitState === "repo";
   const hookRegistry = new HookRegistry();

@@ -243,8 +243,6 @@ const CycleInputShape = {
 };
 
 const SpecialistInputShape = {
-  model: z.string().min(1).optional().describe('Model for this session, as "provider/model". Omit for the specialist\'s own, else the configured default.'),
-  effort: z.enum(THINKING_LEVELS).optional().describe("Thinking effort for this session. Omit for the specialist's own, else the configured one. A level the model does not offer becomes the nearest one it does."),
   brief: z.string().min(1).describe("The task to delegate: a specific, self-contained brief."),
   constraints: z.string().optional().describe("Additional constraints, conventions, or context the session should follow."),
   budget: z.number().positive().optional().describe("Per-run USD cap override for this call only."),
@@ -1399,7 +1397,8 @@ async function startTrackedSession(
     mode,
     specialist: specialistName,
     ...(args.base !== undefined && args.session_id === undefined ? { base: args.base } : {}),
-    ...(args.model !== undefined ? { model: args.model } : {}),
+    // `lykos_start` and `lykos run` choose a model; a specialist tool runs its specialist's. The deprecated aliases take one too.
+    ...((def.isAlias || def.name === "lykos_start" || owner.kind === "run") && args.model !== undefined ? { model: args.model } : {}),
     ...(args.effort !== undefined ? { effort: args.effort } : {}),
     ...(args.test !== undefined ? { verifyCommand: args.test } : {}),
     ...(args.budget !== undefined ? { budgetUsd: args.budget } : {}),

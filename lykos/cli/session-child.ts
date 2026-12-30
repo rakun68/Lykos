@@ -9,6 +9,7 @@
 // (`claimProtocolStream`): it hands this file the writer for frames and routes
 // every other write to stderr.
 
+import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { runResume } from "./resume.js";
 import { sessionInput } from "./run.js";
@@ -466,7 +467,7 @@ async function recordBaselineFor(
 
 /** The verification command a continued session was started with, from its recorded baseline. */
 async function startedWithCommand(request: SessionRequest, ledgerPath: string): Promise<string | undefined> {
-  if (request.sessionId === undefined) return undefined;
+  if (request.sessionId === undefined || !existsSync(ledgerPath)) return undefined;
   return withLedger(ledgerPath, async (ledger) => sessionBaseline(ledger, request.sessionId!)?.baseline.key.command);
 }
 

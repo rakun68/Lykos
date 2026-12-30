@@ -8,7 +8,7 @@
 import { isAbsolute, resolve } from "node:path";
 import { INTERACTION_MODES, MODE_INFO, type InteractionMode } from "../gate/modes.js";
 import type { EngineConnection } from "./client.js";
-import type { DiffData, Event, EventData, PermissionsResult, RequestData, SessionOptions, SessionSummary } from "./protocol.js";
+import type { CommandInfo, DiffData, Event, EventData, PermissionsResult, RequestData, SessionOptions, SessionSummary } from "./protocol.js";
 
 export const ACP_VERSION = 1;
 
@@ -62,6 +62,9 @@ interface AcpSession {
   quiet: ((text: string) => void) | undefined;
   /** Replaying the archive: the user's own messages are shown too. */
   replaying: boolean;
+  /** Its slash commands, told to the client once the answer that names the session has gone. */
+  commands: CommandInfo[] | undefined;
+  announced: boolean;
 }
 
 /** One ACP connection. `receive` takes each line the client sends. */
@@ -194,6 +197,8 @@ export class AcpAgent {
       tools: new Map(),
       quiet: undefined,
       replaying: resume !== undefined,
+      commands: undefined,
+      announced: false,
     };
     this.byEngineId.set(summary.id, session);
     if (resume === undefined) {
@@ -215,7 +220,8 @@ export class AcpAgent {
     const [modes, configOptions] = await Promise.all([this.modes(session), this.configOptions(session)]);
     // The answer names the session: what it says about itself follows it.
     setImmediate(() => {
-      for (const event of early) if (event.data.type === "commands") this.update(session, commandsUpdate(event.data.commands));
+      session.announced = true;
+      if (session.commands !== undefined) this.update(session, commandsUpdate(session.commands));
     });
     return { ...(resume === undefined ? { sessionId: session.id } : {}), modes, ...(configOptions.length > 0 ? { configOptions } : {}) };
   }
@@ -321,6 +327,7 @@ export class AcpAgent {
       if (event.data.type === "session.status" && event.data.session.status === "idle") booting.ready(event.data.session);
       else if (event.data.type === "session.status" && event.data.session.status === "closed") booting.fail(new Error(session.error ?? "the session could not start"));
       else if (event.data.type === "system" && event.data.level === "error") session.error = event.data.text;
+      else if (event.data.type === "commands") session.commands = event.data.commands;
       return;
     }
     this.show(session, event.data);
@@ -374,7 +381,8 @@ export class AcpAgent {
         return;
       }
       case "commands":
-        if (!session.replaying) this.update(session, commandsUpdate(data.commands));
+        session.commands = data.commands;
+        if (session.announced) this.update(session, commandsUpdate(data.commands));
         return;
       case "report":
         this.commandSaid(session, data.text);
@@ -480,7 +488,7 @@ function text(params: Json, key: string): string {
 
 const textContent = (value: string): Json => ({ type: "content", content: { type: "text", text: value } });
 const chunk = (sessionUpdate: string, value: string): Json => ({ sessionUpdate, content: { type: "text", text: value } });
-const commandsUpdate = (commands: Array<{ name: string; description: string }>): Json => ({
+const commandsUpdate = (commands: CommandInfo[]): Json => ({
   sessionUpdate: "available_commands_update",
   availableCommands: commands.map((c) => ({ name: c.name.replace(/^\//, ""), description: c.description })),
 });
