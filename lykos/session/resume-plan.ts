@@ -105,7 +105,7 @@ export interface SubagentResume {
  * Prepares a finished (or dead) subagent to go on in this process, as `lykos resume` does for a person: claimed,
  * preflighted and its row reopened. A file it edited that is gone does not stop it; it reads the tree again anyway.
  */
-export function prepareSubagentResume(ledger: Ledger, input: { sessionId: string; workspace: string; model?: string }): SubagentResume | { refused: string } {
+export function prepareSubagentResume(ledger: Ledger, input: { sessionId: string; workspace: string; model?: string }): SubagentResume | { refused: string; unreadable?: true } {
   const { sessionId, workspace } = input;
   const release = claimSession(ledger.path, sessionId);
   if (release === null) return { refused: claimRefusal(ledger.path, sessionId) };
@@ -124,7 +124,7 @@ export function prepareSubagentResume(ledger: Ledger, input: { sessionId: string
     });
     if (pre.overall === "refuse") {
       release();
-      return { refused: formatPreflight(pre).split("\n").filter((l) => l.includes("✗")).map((l) => l.trim()).join("; ") };
+      return { refused: formatPreflight(pre).split("\n").filter((l) => l.includes("✗")).map((l) => l.trim()).join("; "), unreadable: true };
     }
     const plan = planFromPreflight(
       pre,

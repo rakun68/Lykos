@@ -1611,7 +1611,9 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
   const isChild = input.parentSessionId !== undefined;
   const executionShape = input.executionShape ?? (isChild ? "subagent" : "standalone");
 
-  const guardVerdict = checkStandaloneBudget({ prompt: input.prompt, ledgerPath, config, modelSpec });
+  // A tree has one budget: that of the session nobody spawned, its `--budget` included.
+  const budgetConfig = input.spawnRoot?.config ?? config;
+  const guardVerdict = checkStandaloneBudget({ prompt: input.prompt, ledgerPath, config: budgetConfig, modelSpec });
   if (guardVerdict.tripped) {
     await recordStandaloneBudgetTrip(ledgerPath, cwd, guardVerdict);
     return { status: "blocked", reason: guardVerdict.reason };
@@ -2027,17 +2029,22 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
     if (!reading) return false;
     recorder?.steer(message, "steer");
     if (session.isStreaming) void session.steer(message);
-    else late.push(message);
+    else {
+      late.push(message);
+      // It may be waiting for its background jobs.
+      booted.jobWake.cancelWait();
+    }
     return true;
   });
   /** Sends the session another message in this run, inside its budget. False when the budget is spent. */
   const goOn = async (message: string, recorded: boolean): Promise<boolean> => {
+    const own = liveSpend(state);
     const budget = checkStandaloneBudget({
       prompt: message,
       ledgerPath,
-      config,
+      config: budgetConfig,
       modelSpec,
-      live: { sessionId: session.sessionId, spend: liveSpend(state) },
+      live: { sessionId: session.sessionId, spend: { ...own, runUsd: Math.max(own.runUsd, input.spawnRoot?.liveSpend?.().runUsd ?? 0) } },
     });
     if (!budget.tripped && budget.warning !== undefined) stderrWrite(`lykos: warning: ${budget.warning}\n`);
     if (budget.tripped) {
@@ -2066,6 +2073,11 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
       // P24 T319 (D15): a headless run waits for its background jobs, within its existing bounds.
       if (booted.jobs.list().some((j) => j.status === "running") || booted.jobWake.pendingCount > 0) {
         const notices = await booted.jobWake.waitNext(input.signal);
+        if (late.length > 0 && !isStopped()) {
+          // Both arrived at once: the notices go along with the message.
+          if (notices !== null) late.push(...notices);
+          continue;
+        }
         if (isStopped() || !notices || notices.length === 0) break;
         if (!(await goOn(notices.join("\n\n"), false))) break;
         continue;

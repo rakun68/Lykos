@@ -25,6 +25,8 @@ export interface LiveTotals {
   cacheWrite: number;
   reasoning: number;
   calls: number;
+  /** Of `calls`, those with no price. Absent in a file an older Lykos wrote. */
+  unpricedCalls?: number;
 }
 
 export interface LiveLastCall {

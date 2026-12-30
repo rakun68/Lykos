@@ -6,9 +6,11 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { loadConfig } from "../config/load.js";
 import type { SessionProgressEvent } from "../session/progress-events.js";
 import { AgentJournal, agentJournalPath, journaledScript } from "../tools/agent-journal.js";
-import type { ChildRunOutcome, ChildRunRequest } from "../tools/spawn.js";
+import type { ChildRunOutcome, ChildRunRequest, SpawnContext } from "../tools/spawn.js";
 import { call, lastToolResult, mounted, reply, runScriptedSession, say, toolResults, type ModelContext, type ScriptedReply, type ScriptStep } from "./scripted-session.js";
 
 const CONFIG = "models:\n  delegate: parent\n";
@@ -181,6 +183,58 @@ describe("agent: background, messages, schema, effort", () => {
     assert.equal(run.result.status === "ok" ? run.result.text : JSON.stringify(run.result), "heard");
   });
 
+  it("session_id wakes a subagent that waits for its own background job", async () => {
+    let parked = false;
+    let told = false;
+    const until = async (what: () => boolean): Promise<void> => {
+      for (const end = Date.now() + 20_000; !what(); await sleep(50)) assert.ok(Date.now() < end, "it was not woken");
+    };
+    const run = await runScriptedSession({
+      config: CONFIG,
+      prompt: "ROOT",
+      script: Array.from({ length: 12 }, () => async (ctx: ModelContext): Promise<ScriptedReply> => {
+        const task = userTexts(ctx).join("\n---\n");
+        const results = toolResults(ctx);
+        // Its job ends only once it has read the message, so waiting for the job would never end.
+        if (task.startsWith("DEEP")) {
+          await until(() => told);
+          return reply(say("deep done"));
+        }
+        if (task.startsWith("WORK")) {
+          told ||= task.includes("CHANGED PLAN");
+          if (told) return reply(say("follows the changed plan"));
+          if (results.length === 0) return reply(agent("DEEP", { background: true }));
+          parked = true;
+          return reply(say("parked"));
+        }
+        if (results.length === 0) return reply(agent("WORK", { background: true, subagent_type: "general" }));
+        if (results.length === 1) {
+          await until(() => parked);
+          // Its turn is over a moment after its last words, and then it waits.
+          await sleep(1500);
+          return reply(agent("CHANGED PLAN", { session_id: /subagent (\S+) runs/.exec(results[0]!.text)![1]! }));
+        }
+        return reply(say(JSON.stringify(ctx.messages).includes("follows the changed plan") ? "heard" : "waiting"));
+      }),
+    });
+    assert.equal(run.result.status === "ok" ? run.result.text : JSON.stringify(run.result), "heard");
+  });
+
+  it("a subagent sent on another turn is stopped by its tree's budget, not its own", async () => {
+    const { resolved } = loadConfig({ cwd: mkdtempSync(join(tmpdir(), "lykos-tree-budget-")) });
+    const spawnRoot = {
+      config: { ...resolved, budget: { ...resolved.budget, per_run_usd: 0.1 } },
+      liveSpend: () => ({ ownUsd: 0.2, runUsd: 0.2, todayUsd: 0 }),
+    } as unknown as SpawnContext;
+    const run = await runScriptedSession({
+      config: CONFIG,
+      prompt: "ROOT",
+      extra: { spawnRoot, followUp: () => "again" },
+      script: [reply(say("first"))],
+    });
+    assert.match(run.result.status === "error" ? run.result.message : JSON.stringify(run.result), /per-run spend cap reached: \$0\.20.* cap/);
+  });
+
   it("schema: a wrong answer is sent back to the same subagent, and a script gets the value", async () => {
     const schema = { type: "object", properties: { n: { type: "number" } }, required: ["n"], additionalProperties: false };
     let asked = 0;
@@ -299,5 +353,31 @@ describe("a script's journal of its subagents", () => {
     assert.equal(started[1]!.interrupted, true);
     assert.deepEqual(journaledScript(ledgerPath, "s1"), { kind: "script", code: "return 1", specialist: "general" });
     assert.equal(journaledScript(ledgerPath, "s2"), undefined);
+  });
+
+  it("starts no second subagent beside one it may not go on with yet, and does so when that one never had a session", async () => {
+    const path = agentJournalPath(join(mkdtempSync(join(tmpdir(), "lykos-journal-")), "ledger.db"), "s1");
+    void new AgentJournal(path).run(request("cut"), () => new Promise(() => {}));
+    const started: ChildRunRequest[] = [];
+    const refuse = (lost: boolean) => async (r: ChildRunRequest): Promise<ChildRunOutcome> => {
+      started.push(r);
+      if (r.continues === undefined) return finished(r.sessionId!);
+      return { status: "refused", message: "still running", details: {}, ...(lost ? { lost: true as const } : {}) };
+    };
+    assert.equal((await new AgentJournal(path).run(request("cut"), refuse(false))).status, "refused");
+    assert.equal(started.length, 1, "no second one");
+    assert.equal((await new AgentJournal(path).run(request("cut"), refuse(true))).status, "finished");
+    assert.deepEqual(started.map((r) => r.continues !== undefined), [true, true, false], "the refusal left it to go on with");
+  });
+
+  it("an answer its caller cannot use is not kept: the next run asks anew", async () => {
+    const path = agentJournalPath(join(mkdtempSync(join(tmpdir(), "lykos-journal-")), "ledger.db"), "s1");
+    const picky: ChildRunRequest = { ...request("a"), accepts: (answer) => answer.startsWith("{") };
+    await new AgentJournal(path).run(picky, async (r) => finished(r.sessionId!));
+    let ran = 0;
+    const good = async (r: ChildRunRequest): Promise<ChildRunOutcome> => (ran++, { status: "finished", sessionId: r.sessionId!, role: "explore", text: "{}" });
+    await new AgentJournal(path).run(picky, good);
+    await new AgentJournal(path).run(picky, good);
+    assert.equal(ran, 1, "asked again once, then answered from the record");
   });
 });

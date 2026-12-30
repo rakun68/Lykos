@@ -11,6 +11,7 @@ import type { EngineConnection } from "./client.js";
 import type { CommandInfo, DiffData, Event, EventData, PermissionsResult, RequestData, SessionOptions, SessionSummary } from "./protocol.js";
 
 export const ACP_VERSION = 1;
+const FULL_ACCESS: InteractionMode = "full-access";
 
 type Json = Record<string, unknown>;
 
@@ -41,12 +42,15 @@ export interface AcpOptions {
   autoApprove?: boolean;
 }
 
+/** A prompt the session was sent and has not said it dealt with (`prompt.done`), in the order they were sent. */
 interface OpenTurn {
   finish: (stopReason: "end_turn" | "cancelled") => void;
   fail: (err: Error) => void;
-  /** The model has started, so an idle session has ended the turn; a slash command can answer without one. */
-  running: boolean;
-  slash: boolean;
+  cancelled: boolean;
+  /** Lykos answers it itself, so what it says before the model starts is the answer. */
+  command: boolean;
+  /** An editor's setting: its command's answer goes here, not into the conversation. */
+  quiet?: string[];
 }
 
 interface AcpSession {
@@ -54,12 +58,13 @@ interface AcpSession {
   engineId: string;
   cwd: string;
   turns: OpenTurn[];
-  cancelled: boolean;
+  /** The model is at work: what Lykos says now is no command's answer. */
+  running: boolean;
+  /** The client closed it: what it still sends goes nowhere. */
+  closed: boolean;
   /** The last error the engine reported in this turn, and whether the model answered after it. */
   error: string | undefined;
   tools: Map<string, { name: string; title: string }>;
-  /** Set while an editor's setting is applied: the command's own answer goes here, not into the conversation. */
-  quiet: ((text: string) => void) | undefined;
   /** Replaying the archive: the user's own messages are shown too. */
   replaying: boolean;
   /** Its slash commands, told to the client once the answer that names the session has gone. */
@@ -136,7 +141,8 @@ export class AcpAgent {
       case "session/close": {
         const session = this.session(params);
         this.byId.delete(session.id);
-        this.byEngineId.delete(session.engineId);
+        // Known by its engine id until the engine says it closed, or its last events would wait for a session to come.
+        session.closed = true;
         for (const turn of session.turns.splice(0)) turn.finish("cancelled");
         await this.opts.engine.request("session.close", { session: session.engineId });
         return {};
@@ -147,6 +153,7 @@ export class AcpAgent {
         const session = this.session(params);
         const mode = text(params, "modeId");
         if (!(INTERACTION_MODES as readonly string[]).includes(mode)) throw new RpcError(INVALID_PARAMS, `unknown mode ${mode}; the modes are ${INTERACTION_MODES.join(", ")}`);
+        if (this.opts.autoApprove === true && mode !== FULL_ACCESS) throw new RpcError(INVALID_PARAMS, `this agent was started with --yes, which approves everything; start \`lykos acp\` without it to use ${mode}`);
         await this.opts.engine.request<PermissionsResult>("permissions.set", { cwd: session.cwd, args: `mode ${mode}` });
         return {};
       }
@@ -192,20 +199,25 @@ export class AcpAgent {
       engineId: summary.id,
       cwd: summary.cwd,
       turns: [],
-      cancelled: false,
+      running: false,
+      closed: false,
       error: undefined,
       tools: new Map(),
-      quiet: undefined,
       replaying: resume !== undefined,
       commands: undefined,
       announced: false,
     };
     this.byEngineId.set(summary.id, session);
-    if (resume === undefined) {
+    // A recorded session is shown at once and boots with its first prompt, unless its transcript could not be read.
+    if (summary.status === "starting") {
+      // It was listed as idle before its transcript turned out unreadable: only what came after it began to start counts.
+      const began = early.map((e) => e.data.type === "session.status" && e.data.session.status === "starting").lastIndexOf(true);
+      for (const event of early.splice(0, began + 1)) this.show(session, event.data);
       const booted = new Promise<SessionSummary>((ready, fail) => this.booting.set(summary.id, { ready, fail }));
       for (const event of early) this.onEvent(event);
       try {
         session.id = (await booted).ledgerSessionId ?? summary.id;
+        session.error = undefined;
       } catch (err) {
         this.byEngineId.delete(summary.id);
         throw err;
@@ -217,7 +229,17 @@ export class AcpAgent {
     }
     session.replaying = false;
     this.byId.set(session.id, session);
-    const [modes, configOptions] = await Promise.all([this.modes(session), this.configOptions(session)]);
+    let modes: Json;
+    let configOptions: Json[];
+    try {
+      [modes, configOptions] = await Promise.all([this.modes(session), this.configOptions(session)]);
+    } catch (err) {
+      // The client is told there is no session, so none stays open.
+      this.byId.delete(session.id);
+      session.closed = true;
+      await this.opts.engine.request("session.close", { session: session.engineId }).catch(() => undefined);
+      throw err;
+    }
     // The answer names the session: what it says about itself follows it.
     setImmediate(() => {
       session.announced = true;
@@ -245,8 +267,8 @@ export class AcpAgent {
   private async modes(session: AcpSession): Promise<Json> {
     const { mode } = await this.opts.engine.request<PermissionsResult>("permissions.get", { cwd: session.cwd });
     return {
-      currentModeId: this.opts.autoApprove === true ? ("full-access" satisfies InteractionMode) : mode,
-      availableModes: INTERACTION_MODES.map((id) => ({ id, name: MODE_INFO[id].label, description: MODE_INFO[id].description })),
+      currentModeId: this.opts.autoApprove === true ? FULL_ACCESS : mode,
+      availableModes: INTERACTION_MODES.filter((id) => this.opts.autoApprove !== true || id === FULL_ACCESS).map((id) => ({ id, name: MODE_INFO[id].label, description: MODE_INFO[id].description })),
     };
   }
 
@@ -267,14 +289,12 @@ export class AcpAgent {
     const id = text(params, "configId");
     const value = text(params, "value");
     if (id !== "model" && id !== "effort") throw new RpcError(INVALID_PARAMS, `unknown option ${id}; the options are model and effort`);
-    if (session.turns.length > 0) throw new RpcError(INVALID_PARAMS, `the ${id} can change once this turn has ended`);
     const offered = (await this.configOptions(session)).find((o) => o.id === id)?.options as Array<{ value: string }> | undefined;
     if (offered?.some((o) => o.value === value) !== true) throw new RpcError(INVALID_PARAMS, `${value} is not one of this session's ${id} values`);
-    const said = await new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => resolve(""), 5_000);
-      session.quiet = (answer) => (clearTimeout(timer), resolve(answer));
-      this.opts.engine.request("session.prompt", { session: session.engineId, text: `/${id} ${value}` }).catch(reject);
-    }).finally(() => (session.quiet = undefined));
+    if (session.turns.length > 0) throw new RpcError(INVALID_PARAMS, `the ${id} can change once this turn has ended`);
+    const quiet: string[] = [];
+    await this.send(session, { text: `/${id} ${value}`, quiet });
+    const said = quiet.join("\n");
     const configOptions = await this.configOptions(session);
     const now = configOptions.find((o) => o.id === id)?.currentValue;
     if (now !== value) throw new RpcError(INTERNAL, `the ${id} stayed ${String(now)}${said !== "" ? `: ${said}` : ""}`);
@@ -285,23 +305,29 @@ export class AcpAgent {
     const session = this.session(params);
     const { text: said, images } = promptOf(params.prompt);
     if (said.trim() === "" && images.length === 0) throw new RpcError(INVALID_PARAMS, "the prompt is empty");
-    session.cancelled = false;
-    session.error = undefined;
-    const done = new Promise<"end_turn" | "cancelled">((finish, fail) =>
-      session.turns.push({ finish, fail, running: false, slash: said.startsWith("/") }),
-    );
-    const turn = session.turns.at(-1)!;
-    this.opts.engine.request("session.prompt", { session: session.engineId, text: said, ...(images.length > 0 ? { images } : {}) }).catch((err: Error) => {
-      session.turns = session.turns.filter((t) => t !== turn);
-      turn.fail(err);
+    // The TUI's label for an attached image: a prompt is never without text.
+    const text = said.trim() !== "" ? said : images.map((_, i) => `[Image ${i + 1}]`).join(" ");
+    return { stopReason: await this.send(session, { text, ...(images.length > 0 ? { images } : {}) }) };
+  }
+
+  /** Sends the session a prompt. It ends when the session has dealt with it. */
+  private send(session: AcpSession, prompt: { text: string; images?: Array<{ mimeType: string; data: string }>; quiet?: string[] }): Promise<"end_turn" | "cancelled"> {
+    const { quiet, ...sent } = prompt;
+    return new Promise((finish, fail) => {
+      const turn: OpenTurn = { finish, fail, cancelled: false, command: /^[/!]/.test(sent.text), ...(quiet !== undefined ? { quiet } : {}) };
+      if (session.turns.length === 0) session.error = undefined;
+      session.turns.push(turn);
+      this.opts.engine.request("session.prompt", { session: session.engineId, ...sent }).catch((err: Error) => {
+        session.turns = session.turns.filter((t) => t !== turn);
+        fail(err);
+      });
     });
-    return { stopReason: await done };
   }
 
   private cancel(params: Json): void {
     const session = typeof params.sessionId === "string" ? this.byId.get(params.sessionId) : undefined;
     if (session === undefined || session.turns.length === 0) return;
-    session.cancelled = true;
+    for (const turn of session.turns) turn.cancelled = true;
     this.opts.engine.request("session.interrupt", { session: session.engineId }).catch((err: Error) => this.opts.log?.(`cancel failed: ${err.message}`));
   }
 
@@ -323,11 +349,13 @@ export class AcpAgent {
       return;
     }
     const booting = this.booting.get(event.session);
+    if (session.closed && !(event.data.type === "session.status" && event.data.session.status === "closed")) return;
     if (booting !== undefined) {
       if (event.data.type === "session.status" && event.data.session.status === "idle") booting.ready(event.data.session);
       else if (event.data.type === "session.status" && event.data.session.status === "closed") booting.fail(new Error(session.error ?? "the session could not start"));
       else if (event.data.type === "system" && event.data.level === "error") session.error = event.data.text;
       else if (event.data.type === "commands") session.commands = event.data.commands;
+      else if (session.replaying) this.show(session, event.data);
       return;
     }
     this.show(session, event.data);
@@ -336,9 +364,13 @@ export class AcpAgent {
   private show(session: AcpSession, data: EventData): void {
     switch (data.type) {
       case "session.status":
-        if (data.session.status === "running") for (const turn of session.turns) turn.running = true;
-        if (data.session.status === "idle") this.endTurns(session, (turn) => turn.running);
+        if (data.session.status === "running") session.running = true;
+        if (data.session.status === "idle") session.running = false;
         if (data.session.status === "closed") this.closed(session);
+        return;
+      case "prompt.done":
+        // The provider's failure is told after the session is idle and before this.
+        this.endTurns(session, data.count);
         return;
       case "message.user":
         if (session.replaying) this.update(session, chunk("user_message_chunk", data.text));
@@ -385,17 +417,17 @@ export class AcpAgent {
         if (session.announced) this.update(session, commandsUpdate(data.commands));
         return;
       case "report":
-        this.commandSaid(session, data.text);
+        this.commandSaid(session, session.turns[0], data.text);
         return;
-      case "system":
+      case "system": {
         if (data.level === "error") session.error = data.text;
         // A command's own answer. In a model's turn a notice is Lykos's word, not the model's: it goes to the log.
-        if (session.quiet !== undefined || session.turns.some((t) => t.slash && !t.running)) this.commandSaid(session, data.text);
+        // A command typed while the model works is not the first of them.
+        const turn = session.running ? session.turns.slice(1).find((t) => t.command) : session.turns[0];
+        if (turn?.command === true) this.commandSaid(session, turn, data.text);
         else this.opts.log?.(data.text);
         return;
-      case "compaction":
-        if (data.phase === "end") this.endTurns(session, (turn) => turn.slash && !turn.running);
-        return;
+      }
       case "request":
         void this.ask(session, data.request);
         return;
@@ -404,22 +436,20 @@ export class AcpAgent {
     }
   }
 
-  /** A slash command answered without the model: its text is the turn. */
-  private commandSaid(session: AcpSession, said: string): void {
-    if (session.quiet !== undefined) return session.quiet(said);
+  /** What a command answered without the model is its message, what went wrong included. */
+  private commandSaid(session: AcpSession, turn: OpenTurn | undefined, said: string): void {
     session.error = undefined;
-    this.update(session, chunk("agent_message_chunk", said));
-    this.endTurns(session, (turn) => turn.slash && !turn.running);
+    if (turn?.quiet !== undefined) turn.quiet.push(said);
+    else this.update(session, chunk("agent_message_chunk", `${said}\n`));
   }
 
-  private endTurns(session: AcpSession, over: (turn: OpenTurn) => boolean): void {
-    const ended = session.turns.filter(over);
-    session.turns = session.turns.filter((t) => !ended.includes(t));
-    for (const turn of ended) {
-      if (session.cancelled) turn.finish("cancelled");
+  private endTurns(session: AcpSession, count: number): void {
+    for (const turn of session.turns.splice(0, count)) {
+      if (turn.cancelled) turn.finish("cancelled");
       else if (session.error !== undefined) turn.fail(new Error(session.error));
       else turn.finish("end_turn");
     }
+    session.error = undefined;
   }
 
   private closed(session: AcpSession): void {

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { TerminalApprovalGate, buildWriteOperations, type ApprovalGate, type ApprovalRequest } from "./approval.js";
 import { ModeGate } from "./mode-gate.js";
-import { collectPathRules, containmentPathPlan, decidePath, type PathContext } from "./path-rules.js";
+import { collectPathRules, containmentPathPlan, decidePath, isSecretPath, type PathContext } from "./path-rules.js";
 
 const ctxAt = (cwd: string, extra: string[] = []): PathContext => ({
   cwd,
@@ -53,24 +53,23 @@ describe("T211 review: the container plan follows each rule's source", () => {
   it("1.5: a user's own `!*.pem` does not unshadow a shipped *.pem", () => {
     const rules = collectPathRules({ global: { read: { "!*.pem": "allow" } } }, true);
     assert.equal(decidePath("/work/proj/a.pem", "read", rules, ctxAt("/work/proj")).decision, "deny");
-    const plan = containmentPathPlan(rules);
-    assert.ok(plan.secretPatterns.includes("*.pem"));
-    assert.ok(!plan.secretExceptions.includes("*.pem"));
+    assert.ok(isSecretPath(containmentPathPlan(rules).secrets, "/work/proj/a.pem", ctxAt("/work/proj")));
   });
   it("1.5: a user deny of the literal .env.example is not unshadowed by the shipped !*.env.example", () => {
     const rules = collectPathRules({ global: { read: { ".env.example": "deny" } } }, true);
     assert.equal(decidePath("/work/proj/.env.example", "read", rules, ctxAt("/work/proj")).decision, "deny");
-    const plan = containmentPathPlan(rules);
-    assert.ok(!plan.secretExceptions.some((e) => e === "*.env.example"), JSON.stringify(plan.secretExceptions));
+    assert.ok(isSecretPath(containmentPathPlan(rules).secrets, "/work/proj/.env.example", ctxAt("/work/proj")));
   });
   it("1.5: the shipped exception still holds when nobody denies .env.example", () => {
-    assert.deepEqual(containmentPathPlan(collectPathRules({}, false)).secretExceptions, ["*.env.example"]);
+    const { secrets } = containmentPathPlan(collectPathRules({}, false));
+    assert.equal(isSecretPath(secrets, "/work/proj/.env.example", ctxAt("/work/proj")), false);
+    assert.equal(isSecretPath(secrets, "/work/proj/.env", ctxAt("/work/proj")), true);
   });
   it("1.6: an absolute deny inside the workspace is kept, relativised to it", () => {
     const rules = collectPathRules({ global: { read: { "/work/proj/secrets/**": "deny", "/elsewhere/x/**": "deny" } } }, true);
-    const plan = containmentPathPlan(rules, ctxAt("/work/proj"));
-    assert.ok(plan.secretPatterns.includes("secrets/**"), JSON.stringify(plan.secretPatterns));
-    assert.ok(!plan.secretPatterns.some((p) => p.startsWith("/")), JSON.stringify(plan.secretPatterns));
+    const patterns = containmentPathPlan(rules, ctxAt("/work/proj")).secrets.map((s) => s.pattern);
+    assert.ok(patterns.includes("secrets/**"), JSON.stringify(patterns));
+    assert.ok(!patterns.some((p) => p.startsWith("/")), JSON.stringify(patterns));
   });
 });
 
@@ -118,7 +117,7 @@ describe("T211 review: a user's own exception does not unshadow a shipped secret
   it("1.5: user `!id_rsa.pub` is a host no-op, so it is no container exception", () => {
     const rules = collectPathRules({ global: { read: { "!id_rsa.pub": "allow" } } }, true);
     assert.equal(decidePath("/work/proj/id_rsa.pub", "read", rules, ctxAt("/work/proj")).decision, "deny");
-    assert.ok(!containmentPathPlan(rules).secretExceptions.includes("id_rsa.pub"));
+    assert.ok(isSecretPath(containmentPathPlan(rules).secrets, "/work/proj/id_rsa.pub", ctxAt("/work/proj")));
   });
 });
 

@@ -673,10 +673,11 @@ describe("a writing call works on a branch of its own and a continuation adds to
     }
   });
 
-  it("continuing with a context-limit successor's id reaches the branch of the call's original session", async () => {
+  it("continuing with a context-limit successor's id reaches the branch and the test command of the call's original session", async () => {
+    const CHECK = "node --version";
     const world = await scriptedWorld({ files: { "src/a.ts": "export const a = 1;\n" }, config: QUIET, script: [] });
     const root = mkdtempSync(join(tmpdir(), "lykos-child-wt-"));
-    const first = await callChild(world.workspace, world.ledgerPath, root, change("src/a.ts", "export const a = 2;\n", "Before the limit"));
+    const first = await callChild(world.workspace, world.ledgerPath, root, change("src/a.ts", "export const a = 2;\n", "Before the limit"), { verifyCommand: CHECK, context: { files: [], test: CHECK } });
     assert.equal(first.outcome, "ok", JSON.stringify(first));
     if (first.outcome !== "ok") return;
     // The successor the engine starts at a context boundary is a row of its own that points back.
@@ -689,7 +690,8 @@ describe("a writing call works on a branch of its own and a continuation adds to
     } finally {
       ledger.close();
     }
-    const { frames } = await drive(request(world.workspace, { sessionId: "successor-1" }), async () => ({ status: "blocked", reason: "x" }), {
+    let command: string | undefined;
+    const { frames } = await drive(request(world.workspace, { sessionId: "successor-1" }), async (input) => ((command = input.verifyCommand), { status: "blocked", reason: "x" }), {
       worktreesRoot: root,
       env: { LYKOS_TRUST_WORKSPACE: "1" },
       extras: { ledgerPath: world.ledgerPath },
@@ -700,6 +702,7 @@ describe("a writing call works on a branch of its own and a continuation adds to
     assert.equal(result.branch, first.branch, "but the worktree it asked for is the original branch's");
     assert.deepEqual(result.commits?.map((c) => c.subject), ["Before the limit"]);
     assert.equal(gitIn(world.workspace, "branch", "--list", "lykos/successor-1"), "", "no branch was made for the successor");
+    assert.equal(command, CHECK);
   });
 });
 

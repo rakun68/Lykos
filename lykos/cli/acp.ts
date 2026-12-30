@@ -61,13 +61,14 @@ export async function runAcp(args: string[], version: string): Promise<number> {
       void server.exited.then(() => resolve());
     });
     await ended;
-    await server.stop("the client is gone");
     await stdout.flush();
     return 0;
   } catch (err) {
     log(err instanceof Error ? err.message : String(err));
     return 1;
   } finally {
+    // Also when it never got a client: its log is open in the folder that goes next.
+    await server.stop("the client is gone").catch(() => undefined);
     rmSync(address.dir, { recursive: true, force: true });
   }
 }

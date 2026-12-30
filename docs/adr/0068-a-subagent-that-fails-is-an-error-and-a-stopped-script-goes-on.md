@@ -14,7 +14,8 @@ the answer.
 same subagent, twice by default, and then the call fails. A script gets the value, not text.
 
 **3. A script run by `lykos_script` keeps a journal.** Run again after its process died or it was stopped, a finished
-subagent answers from the journal, one that was cut off goes on in its own session, and one that failed starts anew.
+subagent answers from the journal, one that was cut off goes on in its own session, and one that failed starts anew. An answer that does not fit its schema
+counts as failed. One that cannot go on yet, because it still runs or no slot is free, is an error and is not started twice.
 Calls are matched by their arguments and order. Other tool calls run again: their effects are in the tree, not in
 the journal.
 

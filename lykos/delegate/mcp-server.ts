@@ -586,8 +586,8 @@ function querySessionMetrics(workspace: string, sessionId: string): {
         return {
           turns: live.turns ?? 0,
           last_tool: live.lastTool ?? null,
-          cost_usd: live.totals.costUsd,
-          unpriced_calls: null,
+          cost_usd: live.totals.calls > 0 && live.totals.unpricedCalls === live.totals.calls ? null : live.totals.costUsd,
+          unpriced_calls: live.totals.unpricedCalls ?? null,
           calls: live.totals.calls,
           input_tokens: live.totals.input + live.totals.cacheRead + live.totals.cacheWrite,
           output_tokens: live.totals.output,
@@ -649,16 +649,16 @@ function runningSubagents(workspace: string, sessionId: string): { subagents?: A
              SELECT id, parent_session_id FROM sessions WHERE parent_session_id = ?
              UNION SELECT s.id, s.parent_session_id FROM sessions s JOIN tree t ON s.parent_session_id = t.id
            )
-           SELECT t.id AS session_id, t.parent AS parent, o.specialist AS specialist FROM tree t JOIN owners o ON o.session_id = t.id
+           SELECT t.id AS session_id, t.parent AS parent, o.specialist AS specialist, o.owner_pid, o.owner_recorded_at_ms FROM tree t JOIN owners o ON o.session_id = t.id
            WHERE o.state IN ('running', 'waiting')`,
         )
-        .all(sessionId) as Array<{ session_id: string; parent: string; specialist: string | null }>,
-    );
+        .all(sessionId) as Array<{ session_id: string; parent: string; specialist: string | null; owner_pid: number; owner_recorded_at_ms: number }>,
+    ).filter((r) => ownerLiveness(r) !== "dead");
     if (rows.length === 0) return {};
     return {
       subagents: rows.map((r) => {
         const live = readLiveSnapshot(ledgerPath, r.session_id);
-        return { ...r, turns: live?.turns ?? 0, last_tool: live?.lastTool ?? null };
+        return { session_id: r.session_id, parent: r.parent, specialist: r.specialist, turns: live?.turns ?? 0, last_tool: live?.lastTool ?? null };
       }),
     };
   } catch {
@@ -2161,7 +2161,11 @@ async function handleScript(
     tracked.stoppedReason = "stopped: lykos_stop";
     abortController.abort();
   };
-  if (args.background !== true) callSignal.addEventListener("abort", stop, { once: true });
+  if (args.background !== true) {
+    callSignal.addEventListener("abort", stop, { once: true });
+    // Cancelled while it was still starting.
+    if (callSignal.aborted) stop();
+  }
   // T243: a stop another process asks for reaches this owner through the ledger.
   tracked.stopPoll = setInterval(() => {
     try {

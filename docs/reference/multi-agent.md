@@ -130,8 +130,8 @@ same steps each time, which makes it the way to reuse a workflow. Nobody is ther
 would ask is refused: use it for read-only work.
 
 If its process dies or it is stopped, call `lykos_script` again with its `session_id`. Subagents that had finished
-answer from the journal and cost nothing. One that was cut off goes on where it stopped. Every other tool call
-runs again.
+answer from the journal and cost nothing. One that was cut off goes on where it stopped. One that failed, or whose
+answer did not fit its schema, starts anew. Every other tool call runs again.
 
 A script inside an ordinary session has no journal: started again, it pays for every agent again. Keep a long read
 stage and the write stage in two scripts.

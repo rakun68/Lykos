@@ -48,6 +48,36 @@ function formatDelegateBrief(question: string, cases: readonly unknown[], schema
   ].join("\n");
 }
 
+/** The child's answer as one decision per case, or what is wrong with it. */
+function readDecisions(
+  answer: string,
+  count: number,
+  validator: ReturnType<typeof Compile>,
+): { parsed: unknown[] } | { problem: string; details?: Record<string, unknown> } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(extractJsonText(answer));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { problem: `delegate: child output was not valid JSON (${msg}). Raw output:\n${answer}` };
+  }
+  if (!Array.isArray(parsed)) return { problem: `delegate: expected a JSON array of ${count} decisions, got ${typeof parsed}.` };
+  if (parsed.length !== count) {
+    return {
+      problem: `delegate: count mismatch — expected ${count} decision${count === 1 ? "" : "s"}, got ${parsed.length}. Nothing was applied.`,
+      details: { expected: count, actual: parsed.length },
+    };
+  }
+  const errors: string[] = [];
+  for (const [i, item] of parsed.entries()) {
+    if (validator.Check(item)) continue;
+    const itemErrors = Array.from(validator.Errors(item)).map((e) => `case[${i}]${e.instancePath ? ` ${e.instancePath}` : ""}: ${e.message}`);
+    errors.push(...(itemErrors.length > 0 ? itemErrors : [`case[${i}]: does not match schema`]));
+  }
+  if (errors.length > 0) return { problem: `delegate: schema validation failed — nothing was applied:\n${errors.join("\n")}`, details: { errors } };
+  return { parsed };
+}
+
 export function buildDelegateCasesTool(opts: DelegateCasesToolOpts): ToolDefinition {
   return defineTool({
     name: DELEGATE_TOOL_NAME,
@@ -88,6 +118,7 @@ export function buildDelegateCasesTool(opts: DelegateCasesToolOpts): ToolDefinit
         prompt: brief,
         description: `delegate:${params.specialist}`,
         role: params.specialist,
+        accepts: (answer: string) => "parsed" in readDecisions(answer, params.cases.length, validator),
         ...(signal !== undefined ? { signal } : {}),
       });
 
@@ -99,55 +130,11 @@ export function buildDelegateCasesTool(opts: DelegateCasesToolOpts): ToolDefinit
         };
       }
 
-      const rawText = outcome.text ?? "";
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(extractJsonText(rawText));
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        return {
-          content: textContent(`delegate: child output was not valid JSON (${msg}). Raw output:\n${rawText}`),
-          isError: true,
-          details: { sessionId: outcome.sessionId },
-        };
+      const read = readDecisions(outcome.text ?? "", params.cases.length, validator);
+      if ("problem" in read) {
+        return { content: textContent(read.problem), isError: true, details: { sessionId: outcome.sessionId, ...read.details } };
       }
-
-      if (!Array.isArray(parsed)) {
-        return {
-          content: textContent(`delegate: expected a JSON array of ${params.cases.length} decisions, got ${typeof parsed}.`),
-          isError: true,
-          details: { sessionId: outcome.sessionId },
-        };
-      }
-
-      if (parsed.length !== params.cases.length) {
-        return {
-          content: textContent(
-            `delegate: count mismatch — expected ${params.cases.length} decision${params.cases.length === 1 ? "" : "s"}, got ${parsed.length}. Nothing was applied.`,
-          ),
-          isError: true,
-          details: { sessionId: outcome.sessionId, expected: params.cases.length, actual: parsed.length },
-        };
-      }
-
-      const errors: string[] = [];
-      for (let i = 0; i < parsed.length; i++) {
-        const item = parsed[i];
-        if (!validator.Check(item)) {
-          const itemErrors = Array.from(validator.Errors(item)).map(
-            (e) => `case[${i}]${e.instancePath ? ` ${e.instancePath}` : ""}: ${e.message}`,
-          );
-          errors.push(...(itemErrors.length > 0 ? itemErrors : [`case[${i}]: does not match schema`]));
-        }
-      }
-
-      if (errors.length > 0) {
-        return {
-          content: textContent(`delegate: schema validation failed — nothing was applied:\n${errors.join("\n")}`),
-          isError: true,
-          details: { sessionId: outcome.sessionId, errors },
-        };
-      }
+      const { parsed } = read;
 
       return {
         content: textContent(JSON.stringify(parsed, null, 2)),

@@ -37,10 +37,15 @@ export interface PathDecisionResult {
   protected?: boolean;
 }
 
+/** A read deny, and the exceptions that cancel it. */
+export interface SecretPattern {
+  pattern: string;
+  except: string[];
+}
+
 export interface ContainmentPathPlan {
-  secretPatterns: string[];
+  secrets: SecretPattern[];
   protectedDirs: string[];
-  secretExceptions: string[];
 }
 
 export function shippedPathRules(): PathRule[] {
@@ -100,8 +105,6 @@ export function shippedPathRules(): PathRule[] {
   return rules;
 }
 
-const GLOB_CHARS = /[*?[\]{}]/;
-
 /** A secret pattern as the container sees it: relative to the workspace, or undefined when it lies outside. */
 function workspacePattern(pattern: string, ctx: PathContext | undefined): string | undefined {
   if (pattern.startsWith("~/")) return undefined; // the home directory is not in the workspace
@@ -114,61 +117,36 @@ function workspacePattern(pattern: string, ctx: PathContext | undefined): string
 
 /**
  * What the container shadows and protects, from the same rules the host decides by.
- * An exception is honoured only when it cancels a deny of its own source (ADR-0042) and no deny
- * from another source names the same files, so a user's deny is never unshadowed by a shipped `!`.
+ * An exception is honoured only for the denies of its own source that it cancels on the host (ADR-0042), so a user's
+ * deny is never unshadowed by a shipped `!`.
  */
 export function containmentPathPlan(
   rules: readonly PathRule[],
   ctx?: PathContext,
 ): ContainmentPathPlan {
-  const secretPatterns: string[] = [];
+  const secrets: SecretPattern[] = [];
   const protectedDirs: string[] = [];
-  const secretExceptions: string[] = [];
-  const denies = rules.filter((r) => r.access === "read" && r.decision === "deny" && !r.pattern.startsWith("!"));
+  const exceptions = rules.filter((r) => r.access === "read" && r.pattern.startsWith("!"));
 
-  for (const r of denies) {
-    const p = workspacePattern(r.pattern, ctx);
-    if (p !== undefined && !secretPatterns.includes(p)) secretPatterns.push(p);
-  }
   for (const r of rules) {
+    if (r.access === "read" && r.decision === "deny" && !r.pattern.startsWith("!")) {
+      const pattern = workspacePattern(r.pattern, ctx);
+      if (pattern === undefined) continue;
+      const except = exceptions.filter((neg) => neg.source === r.source && negationAppliesToRule(neg, r)).map((neg) => neg.pattern.slice(1));
+      secrets.push({ pattern, except });
+    }
     if (r.access === "write" && r.protected === true && !r.pattern.startsWith("~/")) {
       const dir = r.pattern.replace(/\/\*\*$|\/\*$|\/$/, "");
       if (dir.length > 0 && !protectedDirs.includes(dir)) protectedDirs.push(dir);
     }
   }
 
-  const probe: PathContext = ctx ?? { cwd: "/", home: "/", extraDirs: [], outside: { read: "ask", write: "ask" } };
-  for (const neg of rules) {
-    if (neg.access !== "read" || !neg.pattern.startsWith("!")) continue;
-    const p = neg.pattern.slice(1);
-    if (secretExceptions.includes(p)) continue;
-    const cancelsOwn = denies.some((d) => d.source === neg.source && negationAppliesToRule(neg, d));
-    // Names the exception gives, to try a user's own glob on. Whichever folders of the project the glob is about, the
-    // exception would show the file there too, so only its last part is tried.
-    const names = ["", "x"].map((fill) => p.split("/").pop()!.replace(/\*+/g, fill));
-    const root = normalizeSlash(probe.cwd).replace(/\/+$/, "");
-    const globNames = (glob: string): boolean => {
-      const isWindows = isWindowsShape(probe, glob);
-      const pattern = normalizeSlash(glob).replace(/^~(?=\/)/, normalizeSlash(probe.home).replace(/\/+$/, ""));
-      const folders = (/^(?:\/|[A-Za-z]:\/)/.test(pattern) ? pattern : `${root}/${pattern}`).split("/");
-      const last = folders.pop() || "**";
-      const wild = folders.findIndex((part) => GLOB_CHARS.test(part));
-      const fixed = (wild === -1 ? folders : folders.slice(0, wild)).join("/");
-      if (!isInside(fixed, root, isWindows) && !isInside(root, fixed, isWindows)) return false;
-      return names.some((name) => patternToRegex(last, isWindows).test(name));
-    };
-    const namedByOther = denies.some(
-      (d) =>
-        d.source !== neg.source &&
-        (d.pattern === p ||
-          (GLOB_CHARS.test(d.pattern)
-            ? globNames(d.pattern)
-            : matchesRule(p, d.pattern.startsWith("/") ? d.pattern : `/${d.pattern}`, probe, false))),
-    );
-    if (cancelsOwn && !namedByOther) secretExceptions.push(p);
-  }
+  return { secrets, protectedDirs };
+}
 
-  return { secretPatterns, protectedDirs, secretExceptions };
+/** Whether the container must not see `path`: a deny names it, and no exception to that deny does. */
+export function isSecretPath(secrets: readonly SecretPattern[], path: string, ctx: PathContext): boolean {
+  return secrets.some((s) => matchesRule(s.pattern, path, ctx) && !s.except.some((e) => matchesRule(e, path, ctx)));
 }
 
 export function collectPathRules(

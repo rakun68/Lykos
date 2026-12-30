@@ -20,7 +20,7 @@ import { DEFAULT_CONTEXT_STRATEGY } from "../loop/context-strategy.js";
 import { DEFAULT_KEEP_RECENT_TOKENS, DEFAULT_SELF_COMPACT_TIERS } from "../loop/self-compact.js";
 
 /** What a contained command cannot read before any `containment.secret_paths` additions (derived from shippedPathRules). */
-export const DEFAULT_SECRET_PATHS: readonly string[] = containmentPathPlan(shippedPathRules()).secretPatterns;
+export const DEFAULT_SECRET_PATHS: readonly string[] = containmentPathPlan(shippedPathRules()).secrets.map((s) => s.pattern);
 
 /** T223: default maximum live concurrent sessions for the MCP worker. */
 /** `delegation.subagent_depth`: a session, its subagents, and theirs. */

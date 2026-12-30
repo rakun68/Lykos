@@ -20,7 +20,7 @@ import { applySpecialist, type SpecialistFields } from "../session/specialist-ap
 import type { BootDeps } from "../session/boot.js";
 import { openLedger, openLedgerSync, type Ledger } from "../ledger/use.js";
 import { resolveProject } from "../session/identity.js";
-import { admit, finish, isLive, ownerLiveness, ownerRow, takeOver } from "../delegate/ownership.js";
+import { admit, finish, giveBack, isLive, ownerLiveness, ownerRow, takeOver, type Admission } from "../delegate/ownership.js";
 import { confirmQuiescence } from "../process/quiescence.js";
 import { breakDeadClaim } from "../session/claim.js";
 import { INTERRUPTED_TURN } from "../session/interrupted.js";
@@ -75,8 +75,8 @@ export interface SpawnContext {
   executionShape: "standalone" | "subagent";
   /** How many sessions are above this one. A context exists only while `delegation.subagent_depth` allows one more level. */
   depth: number;
-  /** The session is read-only, so its subagents must be too. */
-  readOnly?: boolean;
+  /** Whether the session is read-only now, so its subagents must be too. A plan the person accepts ends it. */
+  readOnly?: () => boolean;
   /** The context of the session nobody spawned: the budget is the whole tree's. Absent, this is it. */
   root?: SpawnContext;
   /** Models of this tree's subagents the person was told no spend cap can stop. Read and written on the root. */
@@ -220,6 +220,8 @@ export interface ChildRunRequest {
   interrupted?: boolean;
   /** Asked with each answer the child finishes on: text to send it back with, or undefined to accept the answer. */
   followUp?: (answer: string) => string | undefined;
+  /** Whether the caller can use the answer the child finished on. Omitted, any will do. */
+  accepts?: (answer: string) => boolean;
   /** T182: the containment level the child is to run at. Omitted, it inherits the parent's, under the same floor. */
   containment?: ContainmentLevel;
   /** LIVE-6: notified whenever the child starts a tool call, so the `agent` tool can emit progress updates. */
@@ -234,7 +236,8 @@ export interface ChildRunRequest {
  * would reach it as a failed tool call with no structure.
  */
 export type ChildRunOutcome =
-  | { status: "refused"; message: string; details: Record<string, unknown> }
+  /** `lost`: the child to go on with never got a session, or its record cannot be read. Nothing of it runs. */
+  | { status: "refused"; message: string; details: Record<string, unknown>; lost?: true }
   | { status: "blocked"; message: string; details: Record<string, unknown> }
   | { status: "error"; message: string; details: Record<string, unknown> }
   | { status: "finished"; sessionId: string; role: string; text: string | undefined; peer?: string };
@@ -270,13 +273,13 @@ function tellUnpriced(ctx: SpawnContext, modelSpec: string): void {
 }
 
 /** What a continued child was: its specialist, or why it cannot go on. */
-function continuedChild(ctx: SpawnContext, sessionId: string): { role: string } | { refused: string } {
+function continuedChild(ctx: SpawnContext, sessionId: string): { role: string } | { refused: string; lost?: true } {
   const ledger = openLedgerSync(ctx.ledgerPath);
   try {
     const row = ledger.db.prepare("SELECT parent_session_id, agent_role FROM sessions WHERE id = ?").get(sessionId) as
       | { parent_session_id: string | null; agent_role: string | null }
       | undefined;
-    if (row === undefined) return { refused: `lykos: no subagent session ${sessionId}` };
+    if (row === undefined) return { refused: `lykos: no subagent session ${sessionId}`, lost: true };
     if (row.parent_session_id !== ctx.parentSessionId) return { refused: `lykos: session ${sessionId} is not a subagent of this session` };
     return { role: row.agent_role ?? "explore" };
   } finally {
@@ -284,8 +287,11 @@ function continuedChild(ctx: SpawnContext, sessionId: string): { role: string } 
   }
 }
 
-/** Takes a child whose process died over, once all it started is confirmed gone. Undefined: it was not running. */
-async function takeOverDead(ledger: Ledger, sessionId: string): Promise<{ ok: true } | { refused: string } | undefined> {
+/**
+ * Takes a child whose process died over, once all it started is confirmed gone. Undefined: it was not running. `undo`
+ * gives it back to its dead owner, for a run that is then refused.
+ */
+async function takeOverDead(ledger: Ledger, sessionId: string): Promise<{ undo: () => void } | { refused: string } | undefined> {
   const row = ownerRow(ledger, sessionId);
   if (row === undefined || !isLive(row.state) || ownerLiveness(row) !== "dead") return undefined;
   const quiet = await confirmQuiescence(ledger, sessionId);
@@ -293,7 +299,7 @@ async function takeOverDead(ledger: Ledger, sessionId: string): Promise<{ ok: tr
   const taken = takeOver(ledger, row);
   if (!taken.ok) return { refused: `lykos: ${taken.reason}` };
   breakDeadClaim(ledger.path, sessionId);
-  return { ok: true };
+  return { undo: () => void giveBack(ledger, row, taken.crashes) };
 }
 
 /**
@@ -309,7 +315,9 @@ async function runChild(ctx: SpawnContext, req: ChildRunRequest): Promise<ChildR
   let role = req.role;
   if (req.continues !== undefined) {
     const was = continuedChild(ctx, req.continues);
-    if ("refused" in was) return { status: "refused", message: was.refused, details: { error: was.refused } };
+    if ("refused" in was) {
+      return { status: "refused", message: was.refused, details: { error: was.refused }, ...(was.lost === true ? { lost: true } : {}) };
+    }
     role = was.role;
   }
   let resolvedSpecialist;
@@ -327,7 +335,7 @@ async function runChild(ctx: SpawnContext, req: ChildRunRequest): Promise<ChildR
 
   // T259: the child writes in the parent's tree and has no `spec_checked` of its own, so the parent's gate holds here.
   const specialistReadOnly = resolvedSpecialist.file.read_only === true;
-  if (ctx.readOnly === true && !specialistReadOnly) {
+  if (ctx.readOnly?.() === true && !specialistReadOnly) {
     const msg = `lykos: this session is read-only, so its subagents must be: specialist "${role}" can change files. Use a read-only one, such as explore.`;
     return { status: "refused", message: msg, details: { error: msg } };
   }
@@ -413,7 +421,7 @@ async function runChild(ctx: SpawnContext, req: ChildRunRequest): Promise<ChildR
           toolName: "spawn",
           args: { prompt: req.prompt, model: app.model ?? ctx.modelSpec },
           ledgerPath: ctx.ledgerPath,
-          budget: ctx.config.budget,
+          budget: root.config.budget,
           defaultModel: ctx.modelSpec,
           trippedSessions: new Set(),
           taskSpentUsd: Math.max(recordedUsd + (live?.ownUsd ?? 0), live?.runUsd ?? 0),
@@ -439,14 +447,21 @@ async function runChild(ctx: SpawnContext, req: ChildRunRequest): Promise<ChildR
           if (tookOver !== undefined && "refused" in tookOver) {
             return stopped({ status: "refused", message: tookOver.refused, details: { error: tookOver.refused } });
           }
-          const admission = admit(ledger, {
-            sessionId: childSessionId,
-            owner: "run",
-            specialist: role,
-            ...(projectCap !== undefined ? { projectCap } : {}),
-            ...(tookOver !== undefined ? { adopt: true } : {}),
-          });
+          let admission: Admission;
+          try {
+            admission = admit(ledger, {
+              sessionId: childSessionId,
+              owner: "run",
+              specialist: role,
+              ...(projectCap !== undefined ? { projectCap } : {}),
+              ...(tookOver !== undefined ? { adopt: true } : {}),
+            });
+          } catch (err) {
+            tookOver?.undo();
+            throw err;
+          }
           if (!admission.ok) {
+            tookOver?.undo();
             if (admission.kind === "cap") {
               capReason = admission.reason;
               return "full";
@@ -459,13 +474,13 @@ async function runChild(ctx: SpawnContext, req: ChildRunRequest): Promise<ChildR
         if (req.continues !== undefined) {
           const next = prepareSubagentResume(ledger, {
             sessionId: req.continues,
-            workspace: ctx.workspace,
+            workspace: ctx.workTree?.path ?? ctx.workspace,
             ...(req.model !== undefined ? { model: req.model } : {}),
           });
           if ("refused" in next) {
             finalOwnerState = "stopped";
             const msg = `lykos: could not continue subagent ${req.continues}: ${next.refused}`;
-            return stopped({ status: "refused", message: msg, details: { error: msg } });
+            return stopped({ status: "refused", message: msg, details: { error: msg }, ...(next.unreadable === true ? { lost: true } : {}) });
           }
           resumed = next;
         }
@@ -804,6 +819,7 @@ export function buildAgentTool(ctx: SpawnContext, jobs?: JobRegistry): ToolDefin
                 sendBacks -= 1;
                 return `Your answer was not accepted: ${read.problem}\nAnswer again with ONLY the JSON value.`;
               },
+              accepts: (answer: string) => readAnswer(schema, answer).ok,
             }
           : {}),
       };

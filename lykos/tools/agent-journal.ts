@@ -77,8 +77,10 @@ export class AgentJournal {
     const interrupted = this.started.get(call);
     if (interrupted !== undefined) {
       const outcome = await start({ ...req, continues: interrupted, interrupted: true });
-      // A subagent killed before it had a session of its own has nothing to go on from.
+      // One killed before it had a session of its own has nothing to go on from. Any other refusal may leave it
+      // running or able to go on later, so a second one is not started beside it.
       if (outcome.status !== "refused") return this.settle(call, req, outcome);
+      if (outcome.lost !== true) return outcome;
     }
     const sessionId = req.continues ?? req.sessionId ?? randomUUID();
     this.append({ kind: "started", call, sessionId });
@@ -86,7 +88,8 @@ export class AgentJournal {
   }
 
   private settle(call: string, req: ChildRunRequest, outcome: ChildRunOutcome): ChildRunOutcome {
-    if (outcome.status === "finished") this.append({ kind: "finished", call, outcome });
+    const answered = outcome.status === "finished" && (req.accepts?.(outcome.text ?? "") ?? true);
+    if (answered) this.append({ kind: "finished", call, outcome });
     // One its caller stopped was interrupted, not failed: it goes on in the next run.
     else if (req.signal?.aborted !== true) this.append({ kind: "failed", call });
     return outcome;

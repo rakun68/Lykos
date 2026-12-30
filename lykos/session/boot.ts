@@ -1818,7 +1818,7 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
           parentBrief: input.parentBrief ?? "",
           executionShape: isChild ? ("subagent" as const) : ("standalone" as const),
           depth,
-          ...(readOnly ? { readOnly: true } : {}),
+          ...(readOnly ? { readOnly: () => true } : input.isPlanning !== undefined ? { readOnly: input.isPlanning } : {}),
           ...(input.currentMode !== undefined
             ? { parentMode: input.currentMode }
             : input.interactionMode !== undefined

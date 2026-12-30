@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collectPathRules, containmentPathPlan, decidePath, type PathContext } from "./path-rules.js";
+import { collectPathRules, containmentPathPlan, decidePath, isSecretPath, type PathContext } from "./path-rules.js";
 
 const CTX: PathContext = { cwd: "/work/proj", home: "/home/u", extraDirs: [], outside: { read: "ask", write: "ask" } };
 
@@ -54,9 +54,7 @@ describe("T211 regressions", () => {
     const ctx: PathContext = { cwd: "/work/proj", home: "/home/u", extraDirs: [], outside: { read: "ask", write: "ask" } };
     const rules = collectPathRules({ global: { read: { "*.env.example": "deny" } } }, true);
     assert.equal(decidePath("/work/proj/.env.example", "read", rules, ctx).decision, "deny");
-    const plan = containmentPathPlan(rules);
-    assert.ok(plan.secretPatterns.includes("*.env.example"));
-    assert.ok(!plan.secretExceptions.includes("*.env.example"));
+    assert.ok(isSecretPath(containmentPathPlan(rules).secrets, "/work/proj/.env.example", ctx));
   });
 
   it("absolute user deny patterns inside workspace are included in container plan", () => {
@@ -64,7 +62,7 @@ describe("T211 regressions", () => {
     const rules = collectPathRules({ global: { read: { "/work/proj/secrets/**": "deny" } } }, true);
     assert.equal(decidePath("/work/proj/secrets/key.txt", "read", rules, ctx).decision, "deny");
     const plan = containmentPathPlan(rules);
-    assert.ok(plan.secretPatterns.length > 6);
+    assert.ok(plan.secrets.length > 6);
   });
 
   // macOS's temp folder is /var/..., which is /private/var/...: a workspace reached through a link has two spellings.
@@ -88,17 +86,24 @@ describe("T211 regressions", () => {
 });
 
 describe("containment and a user's glob deny", () => {
-  it("keeps a file the user's glob denies secret, though a shipped exception names it", () => {
-    const exceptions = (deny: string) => containmentPathPlan(collectPathRules({ global: { read: { [deny]: "deny" } } }, true)).secretExceptions;
-    assert.ok(exceptions("*.unrelated").includes("*.env.example"));
-    assert.ok(!exceptions("*.example").includes("*.env.example"));
+  const ctx: PathContext = { cwd: "/work/proj", home: "/home/u", extraDirs: [], outside: { read: "ask", write: "ask" } };
+  // As the container sees it: the workspace is mounted at /work.
+  const inside: PathContext = { ...ctx, cwd: "/work", home: "/home" };
+
+  it("hides exactly what the host denies, whatever shape the user's deny has", () => {
+    const files = [".env", ".env.example", "prod1.env.example", "secret.env.example", "docs/.env.example", "docs/a/x.env.example", "id_x.env.example", "src/a.ts"];
+    const denies = ["*.unrelated", "*.example", "prod*.env.example", "secret*", "docs/", "docs/**", "docs/*.example", "**/docs/*.example", "*/*.example", "/work/proj/docs/*.example", "/etc/**", "~/other/**"];
+    for (const deny of denies) {
+      const rules = collectPathRules({ global: { read: { [deny]: "deny" } } }, true);
+      const { secrets } = containmentPathPlan(rules, ctx);
+      const hidden = files.filter((f) => isSecretPath(secrets, `/work/${f}`, inside));
+      assert.deepEqual(hidden, files.filter((f) => decidePath(`/work/proj/${f}`, "read", rules, ctx).decision === "deny"), deny);
+    }
   });
 
-  it("does so in a project's own folder, for a glob that names folders too", () => {
-    const ctx: PathContext = { cwd: "/work/proj", home: "/home/u", extraDirs: [], outside: { read: "ask", write: "ask" } };
-    const exceptions = (deny: string) => containmentPathPlan(collectPathRules({ global: { read: { [deny]: "deny" } } }, true), ctx).secretExceptions;
-    assert.ok(exceptions("**/*.unrelated").includes("*.env.example"));
-    for (const outside of ["/etc/**", "~/other/**"]) assert.ok(exceptions(outside).includes("*.env.example"), outside);
-    for (const deny of ["**/*.example", "docs/*.example", "/work/proj/docs/*.example", "**/secret/*.example", "*/*.example", "docs/*/*.example", "**/secret/.env.*", "docs/**", "~/**/*.example"].map((g) => g.replace("~/", "/work/"))) assert.ok(!exceptions(deny).includes("*.env.example"), deny);
+  it("keeps the shipped exception where nobody else denies the file", () => {
+    const { secrets } = containmentPathPlan(collectPathRules({ global: { read: { "secret*": "deny" } } }, true), ctx);
+    assert.equal(isSecretPath(secrets, "/work/.env.example", inside), false);
+    assert.equal(isSecretPath(secrets, "/work/secret.env.example", inside), true);
   });
 });

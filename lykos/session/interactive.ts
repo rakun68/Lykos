@@ -229,6 +229,10 @@ export interface LineSource {
    * successor's own first prompt (a context continuation's) included. Absent on a source that cannot tell.
    */
   readonly isEnded?: boolean;
+  /** The loop took the line `next()` gave. Absent on a source nobody waits on. */
+  taken?(): void;
+  /** Every line taken so far is dealt with, the turn it started or steered included. */
+  dealtWith?(): void;
   /** Wakes any pending `next()` with null — used by the idle-Ctrl-C handler. */
   close(): void;
   /**
@@ -705,6 +709,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
   }
   function consumeLine(): void {
     pendingRead = undefined;
+    lineSource.taken?.();
   }
 
   /** T263: a prompt back in the input box; the append-only surface, which has none, prints it. */
@@ -1603,6 +1608,8 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
   while (true) {
     let line: string | null = null;
     let automaticWakeText: string | undefined;
+    // A successor's first prompt goes on with the work of the line before it.
+    if (initialPrompt === undefined) lineSource.dealtWith?.();
 
     if (initialPrompt !== undefined) {
       // A closed tab sends no prompt, not even the one a continuation's successor starts with: it would be a paid

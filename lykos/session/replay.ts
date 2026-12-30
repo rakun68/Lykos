@@ -318,12 +318,15 @@ export function afterLastCompaction(records: readonly TranscriptRecord[]): reado
   if (end < 0) return records;
   let keepFrom = end;
   let room = KEPT_TURN_CHARS;
+  const uncalled = new Set<string | undefined>();
   for (let i = end - 1; i >= 0; i--) {
     const r = records[i]!;
     room -= replayedChars(r);
     if (room < 0) break;
-    // A cut leaves no result without its call.
-    if (r.kind !== "tool_result") keepFrom = i;
+    // A cut leaves no result without its call, those of calls made at once included.
+    if (r.kind === "tool_result") uncalled.add(r.tool_call_id);
+    else if (r.kind === "tool_call") uncalled.delete(r.tool_call_id);
+    if (uncalled.size === 0) keepFrom = i;
     if (r.kind === "user_message") break;
   }
   // The summary goes first, then the turn the compaction ran in, then what came after it.

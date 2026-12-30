@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readTranscript, TranscriptWriter } from "./transcript.js";
 import {
+  afterLastCompaction,
   artifactReader,
   buildReplay,
   injectReplayIntoSession,
@@ -349,6 +350,27 @@ describe("PR 88 audit: replay and archive view", () => {
     assert.doesNotMatch(text, /first\d+\.ts|second0\.ts|summary one/);
     const calls = text.match(/^\[tool\]/gm)?.length;
     assert.equal(text.match(/^\[tool result\]/gm)?.length, calls, "no result without its call");
+  });
+
+  it("a cut between calls made at once keeps no result without its call", () => {
+    const pair = (n: number): TranscriptRecord[] => [
+      rec(10 * n, { kind: "tool_call", name: "read", tool_call_id: `a${n}`, args: { path: `a${n}.ts` } }),
+      rec(10 * n + 1, { kind: "tool_call", name: "read", tool_call_id: `b${n}`, args: { path: `b${n}.ts` } }),
+      rec(10 * n + 2, { kind: "tool_result", name: "read", tool_call_id: `a${n}`, state: "ok", result: "x".repeat(2000) }),
+      rec(10 * n + 3, { kind: "tool_result", name: "read", tool_call_id: `b${n}`, state: "ok", result: "x".repeat(2000) }),
+    ];
+    // The room runs out at each place in turn.
+    for (let pad = 0; pad < 4000; pad += 13) {
+      const kept = afterLastCompaction([
+        rec(0, { kind: "user_message", text: "the only prompt" }),
+        ...Array.from({ length: 60 }, (_, i) => pair(i + 1)).flat(),
+        rec(900, { kind: "assistant_message", text: "y".repeat(pad), final: false }),
+        rec(901, { kind: "compaction", phase: "end", summary: "s" }),
+      ]);
+      const calls = new Set(kept.flatMap((r) => (r.kind === "tool_call" ? [r.tool_call_id] : [])));
+      assert.ok(calls.size > 0);
+      for (const r of kept) if (r.kind === "tool_result") assert.ok(calls.has(r.tool_call_id), `${pad}: ${r.tool_call_id}`);
+    }
   });
 
   it("only Lykos's own notices count as notice state, never tool output (finding 16)", () => {

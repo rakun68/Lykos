@@ -124,6 +124,7 @@ describe("lykos acp", () => {
       const turn = c.text("ledger-1", "hold");
       setTimeout(() => void c.agent.receive(JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: "ledger-1" } })), 300);
       assert.deepEqual((await turn).result, { stopReason: "cancelled" });
+      assert.deepEqual((await c.text("ledger-1", "after")).result, { stopReason: "end_turn" }, "the next prompt is not cancelled");
       assert.equal((await c.call("no/such", {})).error?.code, -32601);
       assert.match((await c.text("nope", "hi")).error?.message ?? "", /no open session nope/);
       assert.match((await c.call("session/new", { cwd: "relative", mcpServers: [] })).error?.message ?? "", /absolute path/);
@@ -140,6 +141,74 @@ describe("lykos acp", () => {
       await newSession(c);
       assert.deepEqual((await c.text("ledger-1", "/context")).result, { stopReason: "end_turn" });
       assert.match(c.said(), /context \? \/ 200000/);
+    } finally {
+      await c.stop();
+    }
+  });
+
+  it("a prompt ends when it is dealt with: a failed provider, a skill, a steer, one refused before a turn, a ! command", async () => {
+    const c = await client();
+    try {
+      await newSession(c);
+      assert.match((await c.text("ledger-1", "provider-fails")).error?.message ?? "", /429 overloaded/);
+      assert.match((await c.text("ledger-1", "blocked")).error?.message ?? "", /the cap is reached/);
+      // The skill's own turn is part of its prompt.
+      assert.deepEqual((await c.text("ledger-1", "/skill:tdd")).result, { stopReason: "end_turn" });
+      assert.match(c.said(), /skill: tdd\n\/skill:tdd$/);
+      const held = c.text("ledger-1", "hold");
+      const steered = c.text("ledger-1", "steer");
+      const released = c.text("ledger-1", "release");
+      for (const answer of [held, steered, released]) assert.deepEqual((await answer).result, { stopReason: "end_turn" });
+      assert.deepEqual((await c.text("ledger-1", "!echo hi")).result, { stopReason: "end_turn" });
+      assert.match(c.said(), /ran echo hi/);
+    } finally {
+      await c.stop();
+    }
+  });
+
+  it("an image alone is a prompt, with the TUI's label for its text", async () => {
+    const c = await client();
+    try {
+      await newSession(c);
+      const answer = await c.call("session/prompt", { sessionId: "ledger-1", prompt: [{ type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" }] });
+      assert.deepEqual(answer.result, { stopReason: "end_turn" }, JSON.stringify(answer));
+      assert.equal(c.said(), "[Image 1]");
+    } finally {
+      await c.stop();
+    }
+  });
+
+  it("with --yes the only mode is full access, and a tighter one is refused, not ignored", async () => {
+    const c = await client({ autoApprove: true });
+    try {
+      const modes = (await newSession(c)).result?.modes as { currentModeId: string; availableModes: Array<{ id: string }> };
+      assert.deepEqual([modes.currentModeId, modes.availableModes.map((m) => m.id)], ["full-access", ["full-access"]]);
+      assert.match((await c.call("session/set_mode", { sessionId: "ledger-1", modeId: "manual" })).error?.message ?? "", /started with --yes/);
+    } finally {
+      await c.stop();
+    }
+  });
+
+  it("session/load of a session whose transcript is gone waits for it to boot", async () => {
+    const c = await client();
+    try {
+      const loaded = await c.call("session/load", { sessionId: "gone-1", cwd: process.cwd(), mcpServers: [] });
+      assert.equal(loaded.error, undefined, JSON.stringify(loaded));
+      assert.deepEqual((await c.text("gone-1", "hello")).result, { stopReason: "end_turn" });
+      assert.equal(c.said(), "hello");
+    } finally {
+      await c.stop();
+    }
+  });
+
+  it("a closed session leaves nothing waiting for a session to come", async () => {
+    const c = await client();
+    try {
+      await newSession(c);
+      assert.deepEqual((await c.call("session/close", { sessionId: "ledger-1" })).result, {});
+      await new Promise((r) => setTimeout(r, 500));
+      const { early, byEngineId } = c.agent as unknown as { early: Map<string, unknown>; byEngineId: Map<string, unknown> };
+      assert.deepEqual([early.size, byEngineId.size], [0, 0]);
     } finally {
       await c.stop();
     }

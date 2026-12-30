@@ -212,6 +212,39 @@ describe("P24 T325: lykos_script over MCP", () => {
     }
   });
 
+  it("a call cancelled while its script still starts ends the script", async () => {
+    const { ws, trustPath, cleanup } = await makeTempRepo({ "a.txt": "a\n" });
+    const server = createMcpServer({ workspace: ws, version: "0.0.1", trustPath });
+    const client = new Client({ name: "t325-early", version: "0.0.1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    let db: Database.Database | undefined;
+    try {
+      const cancel = new AbortController();
+      // The cancel follows the call at once, while the server still checks that the folder is trusted.
+      const send = clientTransport.send.bind(clientTransport);
+      clientTransport.send = async (message, options) => {
+        const sent = send(message, options);
+        if ("method" in message && message.method === "tools/call") cancel.abort();
+        await sent;
+      };
+      const code = 'for (let i = 0; ; i++) await tools.grep({ pattern: "x" + i, path: "a.txt" });';
+      const rejected = assert.rejects(client.callTool({ name: "lykos_script", arguments: { code } }, undefined, { signal: cancel.signal }));
+      await rejected;
+      const until = Date.now() + 30_000;
+      while (!existsSync(defaultLedgerPath(ws)) && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+      db = new Database(defaultLedgerPath(ws));
+      const states = (): string[] => (db!.prepare("SELECT state FROM owners").all() as Array<{ state: string }>).map((r) => r.state);
+      while ((states().length === 0 || states().includes("running")) && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
+      assert.deepEqual(states(), ["stopped"]);
+    } finally {
+      db?.close();
+      await client.close();
+      await server.close();
+      cleanup();
+    }
+  });
+
   it("lykos_stop ends a background script, and cancelling the call ends a blocking one", async () => {
     const { ws, trustPath, cleanup } = await makeTempRepo({ "a.txt": "a\n" });
     const server = createMcpServer({ workspace: ws, version: "0.0.1", trustPath });

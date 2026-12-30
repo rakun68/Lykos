@@ -441,7 +441,9 @@ function isMountedName(name: string): boolean {
  * everything a definition needs that is not in the registry.
  */
 export function loadTools(names: readonly string[], deps: LoadToolsDeps): LoadedTools {
-  const activeToolNames = names.filter((n) => !isMountedName(n) || (deps.residentAgent === true && n === AGENT_TOOL_NAME));
+  // Without the transport nothing else could call `agent`: a resumed read-only subagent's list has it and no `tool_call`.
+  const residentAgent = deps.residentAgent === true || (deps.spawnContext !== undefined && !names.includes(TOOL_CALL_TOOL_NAME) && !names.includes("codemode"));
+  const activeToolNames = names.filter((n) => !isMountedName(n) || (residentAgent && n === AGENT_TOOL_NAME));
   // P10.5 (ticket 16, D2/D6/D10): the background shell's registry. Created here and returned, because
   // `loadTools()` runs once per session and a per-session object is what makes "every job this session started dies
   // with it" true by construction. Nothing spawns here: a session that never starts a job never creates

@@ -472,10 +472,13 @@ async function recordBaselineFor(
   );
 }
 
-/** The verification command a continued session was started with, from its recorded baseline. */
-async function startedWithCommand(request: SessionRequest, ledgerPath: string): Promise<string | undefined> {
+/**
+ * The verification command a continued session was started with, from its recorded baseline. `root` is the session the
+ * call began, which the baseline is filed under: a context-limit successor has none of its own.
+ */
+async function startedWithCommand(request: SessionRequest, ledgerPath: string, root: string): Promise<string | undefined> {
   if (request.sessionId === undefined || !existsSync(ledgerPath)) return undefined;
-  return withLedger(ledgerPath, async (ledger) => sessionBaseline(ledger, request.sessionId!)?.baseline.key.command);
+  return withLedger(ledgerPath, async (ledger) => sessionBaseline(ledger, root)?.baseline.key.command);
 }
 
 function progressIntervalFromEnv(env: NodeJS.ProcessEnv): number {
@@ -551,7 +554,7 @@ async function runRequest(
         progress,
       );
       await recordBaselineFor(request, ledgerPath, sessionId, env, progress);
-      const verifyCommand = readOnly ? undefined : (request.verifyCommand ?? (await startedWithCommand(request, ledgerPath)));
+      const verifyCommand = readOnly ? undefined : (request.verifyCommand ?? (await startedWithCommand(request, ledgerPath, sessionId)));
       const existingCreateSession = deps.sessionExtras?.bootDeps?.createSession;
       const wrappedCreateSession: typeof createAgentSession = async (bootOpts) => {
         const create = existingCreateSession ?? createAgentSession;

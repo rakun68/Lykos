@@ -242,6 +242,8 @@ export type EventData =
   /** `note` says how it went in a few words: `exit 101`, `14 matches`. */
   | { type: "tool.end"; toolId: string; name: string; ok: boolean; note?: string; preview?: string; diff?: DiffData; parentId?: string; durationMs?: number }
   | { type: "turn.end" }
+  /** The oldest `count` prompts the session was sent and has not said this of are dealt with: answered, run, steered in or refused. */
+  | { type: "prompt.done"; count: number }
   /** A fork or a rewind continued in a successor: what the tab shows is replaced by the history that follows. */
   | { type: "transcript.reset" }
   /** The history a `transcript.reset` announced has all been sent: what follows is new. */

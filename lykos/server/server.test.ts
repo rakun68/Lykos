@@ -149,7 +149,8 @@ describe("engine server", () => {
       const watcher = await connectEngine(server.address, key);
       // Listening before subscribing: the replay can arrive in the same read as the subscribe response, and its
       // events are dispatched before the awaited response resumes this test.
-      const done = collect(watcher, idleAfterTurn);
+      // `prompt.done` is the last event of a prompt.
+      const done = collect(watcher, (ev) => ev.some((e) => e.event === "prompt.done"));
       await watcher.request("subscribe", { after: { [s.id]: seen } });
       await watcher.request("session.prompt", { session: s.id, text: "while you were away" });
       const all = await done;
