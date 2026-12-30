@@ -36,6 +36,18 @@ describe("SubagentGate under a parent that refuses by rule", () => {
   });
 });
 
+describe("SubagentGate and a protected path", () => {
+  it("says that nobody was asked when the parent let it through unasked", () => {
+    const session = new ModeGate({ asksHuman: true, request: async () => "deny" });
+    const asked: ApprovalRequest = { ...write, pathAsk: { rule: ".vscode/**", protected: true } as NonNullable<ApprovalRequest["pathAsk"]> };
+    const sub = child(child(new PostureGate(session, { readOnly: false })));
+    session.setMode("full-access");
+    assert.equal(sub.allowsUnasked(asked), true);
+    session.setMode("accept-edits");
+    assert.equal(sub.allowsUnasked(asked), false);
+  });
+});
+
 describe("inheritPermissions keeps a child's rules in its own source", () => {
   it("a child negation labelled global cannot cancel the parent's global deny", () => {
     const parentRules = [{ pattern: "private/**", access: "read" as const, decision: "deny" as const, source: "global" }];

@@ -6,6 +6,7 @@
 // only tighten them.
 
 import {
+  allowsUnasked,
   type ApprovalGate,
   type ApprovalRequest,
   type ApprovalDecision,
@@ -236,6 +237,11 @@ export class SubagentGate implements ApprovalGate {
 
   get asksHuman(): boolean {
     return this.parentGate.asksHuman === true;
+  }
+
+  /** A path the rules ask about is the parent's to answer, so the parent says whether anyone was asked. */
+  allowsUnasked(req: ApprovalRequest): boolean {
+    return req.pathAsk !== undefined && allowsUnasked(this.parentGate, req);
   }
 
   refuses(req: ApprovalRequest): boolean {

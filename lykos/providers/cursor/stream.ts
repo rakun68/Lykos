@@ -1225,7 +1225,7 @@ function flushOpenToolCalls(state: CursorTurnState): void {
 
 function resolveStreamedCall(state: CursorTurnState, envelopeId: string | undefined, blockId?: string): OpenToolCall | null {
   if (!envelopeId) {
-    const own = blockId ? state.openToolCalls.get(unkeyed(blockId)) : undefined;
+    const own = blockId ? [...state.openToolCalls.values()].find((open) => open.block.id === blockId) : undefined;
     if (own) return own;
     // A call the exec frame already closed: its completion settles nothing, least of all the call streaming now.
     if (blockId && state.output.content.some((b) => b.type === "toolCall" && b.id === blockId)) return null;
@@ -1310,7 +1310,7 @@ export function processInteractionUpdate(update: AgentServerMessage["message"] &
       return;
     }
     case "partialToolCall": {
-      const target = resolveStreamedCall(state, message.value.callId || undefined);
+      const target = resolveStreamedCall(state, message.value.callId || undefined, mcpCallOf(message.value.toolCall)?.args?.toolCallId);
       if (!target) return;
       // `args_text_delta` is the aggregated args text so far: strip what is already held.
       const snapshot = message.value.argsTextDelta || "";

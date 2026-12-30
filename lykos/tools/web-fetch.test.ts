@@ -901,6 +901,12 @@ describe("a fetch stopped before it began", () => {
       const result = (await h.tool.execute("c", { url: "https://docs.example/guide" } as never, AbortSignal.abort(), undefined as never, undefined as never)) as { isError?: boolean };
       assert.equal(result.isError, true);
       assert.equal(looked, 0, "no address is looked up");
+
+      const stop = new AbortController();
+      const late = harness({ port: server.port, resolver: async () => { stop.abort(); return ["93.184.216.34"]; } });
+      const stopped = (await late.tool.execute("c", { url: "https://docs.example/guide" } as never, stop.signal, undefined as never, undefined as never)) as { isError?: boolean };
+      assert.equal(stopped.isError, true);
+      assert.equal(late.gate.seen.length, 0, "nobody is asked about it");
       assert.deepEqual(server.paths, []);
       assert.deepEqual(h.fetched, []);
     } finally {

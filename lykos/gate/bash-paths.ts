@@ -482,7 +482,8 @@ function scanCommand(command: string): ScannedAccess[] {
 
   const seen = new Set<string>();
   return accesses.filter((a) => {
-    const key = `${a.access}\0${a.unsure === true}\0${a.folder === true}\0${a.path}`;
+    // `false` is a reading of its own: an `mv` into a folder says it of a glob that a redirect may still write to.
+    const key = `${a.access}\0${a.unsure}\0${a.folder === true}\0${a.path}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

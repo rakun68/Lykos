@@ -98,6 +98,7 @@ describe("containment and a user's glob deny", () => {
     const ctx: PathContext = { cwd: "/work/proj", home: "/home/u", extraDirs: [], outside: { read: "ask", write: "ask" } };
     const exceptions = (deny: string) => containmentPathPlan(collectPathRules({ global: { read: { [deny]: "deny" } } }, true), ctx).secretExceptions;
     assert.ok(exceptions("**/*.unrelated").includes("*.env.example"));
-    for (const deny of ["**/*.example", "docs/*.example", "/work/proj/docs/*.example"]) assert.ok(!exceptions(deny).includes("*.env.example"), deny);
+    for (const outside of ["/etc/**", "~/other/**"]) assert.ok(exceptions(outside).includes("*.env.example"), outside);
+    for (const deny of ["**/*.example", "docs/*.example", "/work/proj/docs/*.example", "**/secret/*.example", "*/*.example", "docs/*/*.example", "**/secret/.env.*", "docs/**", "~/**/*.example"].map((g) => g.replace("~/", "/work/"))) assert.ok(!exceptions(deny).includes("*.env.example"), deny);
   });
 });

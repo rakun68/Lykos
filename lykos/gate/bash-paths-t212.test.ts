@@ -92,6 +92,7 @@ describe("a write to a glob", () => {
     const ctx: PathContext = { cwd, home: join(cwd, "home"), extraDirs: [], outside: { read: "ask", write: "ask" } };
     writeFileSync(join(cwd, "a.ts"), "");
     assert.equal(decideCommandPaths("mv *.ts out", RULES(), ctx).decision, "allow");
+    assert.equal(decideCommandPaths("mv *.ts out && echo x > *.ts", RULES(), ctx).decision, "ask");
     writeFileSync(join(cwd, ".env"), "K=1");
     assert.equal(decideCommandPaths("mv .en* out", RULES(), ctx).decision, "deny");
   });

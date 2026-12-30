@@ -143,22 +143,26 @@ export function containmentPathPlan(
     const p = neg.pattern.slice(1);
     if (secretExceptions.includes(p)) continue;
     const cancelsOwn = denies.some((d) => d.source === neg.source && negationAppliesToRule(neg, d));
-    // Files the exception names, to try a user's own glob on: in the project, and in the folder the glob starts with.
-    const names = ["", "x"].map((fill) => p.replace(/\*\*\//g, "").replace(/\*+/g, fill));
+    // Names the exception gives, to try a user's own glob on. Whichever folders of the project the glob is about, the
+    // exception would show the file there too, so only its last part is tried.
+    const names = ["", "x"].map((fill) => p.split("/").pop()!.replace(/\*+/g, fill));
     const root = normalizeSlash(probe.cwd).replace(/\/+$/, "");
-    const samplesFor = (glob: string): string[] => {
-      const folder = normalizeSlash(glob).split("/").slice(0, -1);
-      const wild = folder.findIndex((part) => GLOB_CHARS.test(part));
-      const fixed = (wild === -1 ? folder : folder.slice(0, wild)).join("/");
-      const under = fixed === "" || fixed === "~" ? root : /^(?:\/|~\/|[A-Za-z]:)/.test(glob) ? fixed.replace(/^~/, normalizeSlash(probe.home).replace(/\/+$/, "")) : `${root}/${fixed}`;
-      return [root, under].flatMap((dir) => names.map((name) => `${dir}/${name}`));
+    const globNames = (glob: string): boolean => {
+      const isWindows = isWindowsShape(probe, glob);
+      const pattern = normalizeSlash(glob).replace(/^~(?=\/)/, normalizeSlash(probe.home).replace(/\/+$/, ""));
+      const folders = (/^(?:\/|[A-Za-z]:\/)/.test(pattern) ? pattern : `${root}/${pattern}`).split("/");
+      const last = folders.pop() || "**";
+      const wild = folders.findIndex((part) => GLOB_CHARS.test(part));
+      const fixed = (wild === -1 ? folders : folders.slice(0, wild)).join("/");
+      if (!isInside(fixed, root, isWindows) && !isInside(root, fixed, isWindows)) return false;
+      return names.some((name) => patternToRegex(last, isWindows).test(name));
     };
     const namedByOther = denies.some(
       (d) =>
         d.source !== neg.source &&
         (d.pattern === p ||
           (GLOB_CHARS.test(d.pattern)
-            ? samplesFor(d.pattern).some((file) => matchesRule(d.pattern, file, probe, false))
+            ? globNames(d.pattern)
             : matchesRule(p, d.pattern.startsWith("/") ? d.pattern : `/${d.pattern}`, probe, false))),
     );
     if (cancelsOwn && !namedByOther) secretExceptions.push(p);

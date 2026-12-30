@@ -2444,9 +2444,14 @@ export class Ledger {
       });
   }
 
-  /** A session ended by hand is no longer running: its live snapshot, when it left one open, says so too. */
-  private endLiveSnapshot(id: string): void {
+  /** A session ended by hand is no longer running: its row counts the calls it made, and its live snapshot, when it left one open, says so too. */
+  private endedByHand(id: string, wasRunning: boolean): void {
+    if (wasRunning && this.hasCalls(id)) this.refreshSessionTotals(id);
     if (readLiveSnapshot(this.path, id)?.endedUtc === null) this.refreshLiveCache(id, true);
+  }
+
+  private isRunning(id: string): boolean {
+    return (this.db.prepare(`SELECT ended_utc FROM sessions WHERE id = ?`).get(id) as { ended_utc: string | null } | undefined)?.ended_utc === null;
   }
 
   /** The cost totals of an ended session's row, from its calls: for calls that reach the ledger after it ended. */
@@ -2474,6 +2479,7 @@ export class Ledger {
    * A session that already ended keeps the time it actually ended at.
    */
   closeSession(id: string, atUtc = new Date().toISOString()): void {
+    const wasRunning = this.isRunning(id);
     const result = this.db
       .prepare(
         `UPDATE sessions
@@ -2483,7 +2489,7 @@ export class Ledger {
       )
       .run({ id, at: atUtc });
     if (result.changes === 0) throw new Error(`lykos ledger: cannot close unknown session ${id}`);
-    this.endLiveSnapshot(id);
+    this.endedByHand(id, wasRunning);
   }
 
   /**
@@ -2559,6 +2565,7 @@ export class Ledger {
    * lists it, and `lykos resume` reopens it. Returns false for an unknown id.
    */
   archiveSession(id: string, atUtc = new Date().toISOString()): boolean {
+    const wasRunning = this.isRunning(id);
     const result = this.db
       .prepare(
         `UPDATE sessions
@@ -2568,7 +2575,7 @@ export class Ledger {
           WHERE id = @id`,
       )
       .run({ id, at: atUtc });
-    this.endLiveSnapshot(id);
+    this.endedByHand(id, wasRunning);
     return result.changes > 0;
   }
 

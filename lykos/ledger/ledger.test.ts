@@ -1677,6 +1677,19 @@ describe("a session ended by hand", () => {
     }
   });
 
+  it("keeps what its calls cost, by a close or an archive", () => {
+    const ledger = Ledger.open(":memory:");
+    for (const end of ["closeSession", "archiveSession"] as const) {
+      const id = ledger.startSession({ id: end, model: "deepseek/deepseek-v4-flash" });
+      ledger.recordCall({ sessionId: id, hop: 0, ts: new Date("2026-08-29T12:00:00.000Z"), agent: "worker", provider: "deepseek", model: "deepseek-v4-flash", tokens: { input: 1000, output: 10 } });
+      ledger[end](id);
+      const row = ledger.db.prepare("SELECT total_cost_usd AS cost FROM sessions WHERE id = ?").get(id) as { cost: number | null };
+      assert.ok(row.cost !== null && row.cost > 0, end);
+      assert.equal(row.cost, ledger.callTotals(id).costUsd);
+    }
+    ledger.close();
+  });
+
   it("leaves no handle on a file that is not a ledger", () => {
     const path = join(mkdtempSync(join(tmpdir(), "lykos-not-a-ledger-")), "ledger.db");
     writeFileSync(path, "not a database, but long enough to be read as one. ".repeat(40));

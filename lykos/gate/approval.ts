@@ -209,6 +209,11 @@ export interface ApprovalGate {
   refresh?(): void;
 }
 
+/** Whether `gate`, or the one it wraps, would allow `req` without asking anyone. */
+export function allowsUnasked(gate: ApprovalGate, req: ApprovalRequest): boolean {
+  return (gate.allowsUnasked?.(req) ?? unwrapGate(gate).allowsUnasked?.(req)) === true;
+}
+
 export function unwrapGate(gate: ApprovalGate): ApprovalGate {
   let cur: ApprovalGate = gate;
   const seen = new Set<ApprovalGate>();
@@ -621,7 +626,7 @@ async function authorize(
     ...(pathAsk !== undefined ? { pathAsk } : {}),
     ...(folder !== undefined ? { folder } : {}),
   };
-  const unasked = isProtected && (gate.allowsUnasked?.(sent) ?? unwrapGate(gate).allowsUnasked?.(sent)) === true;
+  const unasked = isProtected && allowsUnasked(gate, sent);
   const decision = await gate.request(sent);
   if (decision === "allow-folder") {
     if (folder !== undefined) {

@@ -683,6 +683,8 @@ export function buildWebFetchTool(opts: WebFetchToolOpts): ToolDefinition {
         return renderPage(cached, requested, offset, true);
       }
 
+      // Stopped while the address was looked up: nobody is asked about it.
+      if (isStopped()) return stopped(startUrl);
       try {
         await authorizeNetworkRead(opts.cwd, opts.gate, `fetch ${startUrl}`, startUrl, opts.denials, first.url.hostname);
       } catch (err) {
