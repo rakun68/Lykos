@@ -394,7 +394,7 @@ export interface TuiConfig {
 export type TuiKeybindValue = string | false | string[];
 
 export interface McpConfig {
-  /** Maximum live concurrent sessions (lykos_start and blocking tools). Default 4. */
+  /** Maximum live concurrent sessions (lykos_start and blocking tools). Unset, the default: no cap. */
   max_sessions?: number;
   /** T224: Timeout in seconds for an unanswered question in a delegated session before deciding alone. Default 600. */
   ask_timeout?: number;
@@ -419,9 +419,14 @@ export interface DelegationConfig {
   powershell?: boolean;
   /**
    * T243: delegated sessions this project runs at once, counted from its `owners` rows whose owner is not `dead`.
-   * `mcp.max_sessions` caps one server too; the smallest wins. Default 4.
+   * `mcp.max_sessions` caps one server too; the smallest wins. Unset, the default: no cap.
    */
   max_sessions?: number;
+  /**
+   * How many levels of subagents a session may have under it. 2, the default: a session's subagents may start their
+   * own, and those may not. 0 turns subagents off.
+   */
+  subagent_depth?: number;
   /**
    * T259 (ADR-0061): a writable delegated session records `spec_checked` before its first edit, write or shell write,
    * and the harness refuses them until it has. `false` turns the gate off. Default true.
@@ -822,9 +827,9 @@ export interface ResolvedConfig {
   /** P23 (#66): optional engine-specific settings carried through specialist/env/flag layers. */
   engine?: EngineSettingsConfig;
   /** T223. MCP worker settings. Always resolved. */
-  mcp: Required<McpConfig>;
+  mcp: Required<Omit<McpConfig, "max_sessions">> & Pick<McpConfig, "max_sessions">;
   tui: Required<TuiConfig>;
-  delegation: Required<DelegationConfig>;
+  delegation: Required<Omit<DelegationConfig, "max_sessions">> & Pick<DelegationConfig, "max_sessions">;
   /** T210 (ADR-0042). Path rules kept per layer ({ global, project }) so source and trust survive. */
   path_rules: { global: RawPathRules; project: RawPathRules };
   /** T105. Empty by default: the built-in policies are code, not config. */

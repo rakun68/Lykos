@@ -272,8 +272,8 @@ export interface JobInfo {
   status: "running" | "exited" | "stopped" | "capped" | "failed";
   startedAt: string;
   exitCode?: number | null;
-  /** P24 T317: `"shell"` or `"script"` (adopted background Code Mode scripts). */
-  kind?: "shell" | "script";
+  /** P24 T317: `"shell"`, `"script"` (adopted background Code Mode scripts) or `"agent"` (a background subagent). */
+  kind?: "shell" | "script" | "agent";
 }
 
 /** P5 #48: a shell call holding the turn, which `session.background` would move. */

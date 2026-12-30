@@ -85,7 +85,7 @@ interface PreAttachedChildState {
 
 function runChildProcessSession(
   child: ChildProcess,
-  { request, onProgress, signal, onSteerable, onQuestion }: SessionRunInput,
+  { request, onProgress, onEvent, signal, onSteerable, onQuestion }: SessionRunInput,
   opts: ProcessRunnerOptions = {},
   initial?: PreAttachedChildState,
 ): Promise<SessionOutcome> {
@@ -108,6 +108,7 @@ function runChildProcessSession(
     const take = (parsed: ReturnType<FrameReader["push"]>): void => {
       for (const frame of parsed.frames) {
         if (frame.type === "progress") onProgress(frame.message);
+        else if (frame.type === "event") onEvent?.(frame.event);
         else if (frame.type === "question") onQuestion?.(frame.question);
         // What a stopped session says on its way out is not the call's result: the call was cancelled.
         else if (result === undefined && !cancelled) result = frame.result;

@@ -7,6 +7,7 @@
 // (`session/session.ts`) holds the session; the interactive loop
 // (`session/interactive.ts`) drives it; neither assembles it.
 
+import { AGENT_TOOL_NAME } from "../tools/tool-surface.js";
 import type { WorkTree } from "./session.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { isStoreTrusted, type TrustSource } from "../gate/trust.js";
@@ -592,6 +593,8 @@ export interface BootConfig {
   tools?: readonly string[];
   subagents?: boolean;
   isChild?: boolean;
+  /** How many sessions are above this one. Absent: none, or for a child, that it may start no subagents (an extension's). */
+  spawnDepth?: number;
   autoApprove?: boolean;
   parentBrief?: string;
   taskId?: string;
@@ -686,8 +689,9 @@ export interface BootConfig {
  */
 export const READ_ONLY_CHILD_TOOLS: readonly string[] = ["read", "grep", "glob", "find", "ls"];
 
-function readOnlyTools(names: readonly string[]): string[] {
-  return names.filter((n) => READ_ONLY_CHILD_TOOLS.includes(canonicalToolName(n)));
+/** `maySpawn`: it may start subagents, which are held to the same tools, so `agent` stays. */
+function readOnlyTools(names: readonly string[], maySpawn: boolean): string[] {
+  return names.filter((n) => READ_ONLY_CHILD_TOOLS.includes(canonicalToolName(n)) || (maySpawn && canonicalToolName(n) === AGENT_TOOL_NAME));
 }
 
 /**
@@ -1131,7 +1135,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
     compactionThreshold: opts.compactionThreshold ?? DEFAULT_COMPACTION_THRESHOLD,
     events,
     extensionHost,
-    ...(opts.readOnly === true && opts.readOnlyChildTest?.bypass !== "harness" ? { readOnly: true } : {}),
+    ...(opts.readOnly === true && opts.readOnlyChildTest?.bypass !== "harness" ? { readOnly: true, readOnlyMaySpawn: opts.spawn !== undefined } : {}),
     ...(opts.coordinator?.specCheck !== undefined && opts.readOnly !== true ? { specCheck: opts.coordinator.specCheck } : {}),
     ...(codemodeRefusals !== undefined
       ? {
@@ -1172,12 +1176,11 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
   const mailbox = opts.mailbox ?? newPeerFamily();
 
   const spawnContext: SpawnContext | undefined =
-    opts.spawn && opts.spawn.allowSpawn
+    opts.spawn
       ? {
           ...opts.spawn,
           gate: humanDenialGate,
           parentSessionId: opts.spawn.parentSessionId ?? "",
-          allowSpawn: true,
           bus: mailbox.bus,
           ...(opts.coordinator?.specCheck !== undefined && opts.readOnly !== true ? { specCheck: opts.coordinator.specCheck } : {}),
         }
@@ -1227,7 +1230,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
     // caller that pinned none gets a proposal with no `src` rather than an
     // invented one, because a fabricated provenance is worse than none.
     ...(opts.sessionIdOverride !== undefined ? { sessionId: opts.sessionIdOverride } : {}),
-    ...(spawnContext !== undefined ? { spawnContext } : {}),
+    ...(spawnContext !== undefined ? { spawnContext, ...(opts.readOnly === true ? { residentAgent: true } : {}) } : {}),
     ...(app.requestToolNames.includes(TASK_LIST_TOOL_NAME)
       ? {
           taskList: {
@@ -1284,7 +1287,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
   const explicitToolSet =
     opts.explicitToolNames !== undefined
       ? new Set(opts.explicitToolNames.map(canonicalToolName))
-      : (opts.readOnly === true ? new Set(readOnlyTools(activeToolNames).map(canonicalToolName)) : undefined);
+      : (opts.readOnly === true ? new Set(readOnlyTools(activeToolNames, opts.spawn !== undefined).map(canonicalToolName)) : undefined);
   // P24 (T310, T313, T326): Code Mode, decided once here from the resolved config (a specialist's `codemode:` is a layer of it).
   // A read-only child has its read tools and nothing else, so it never loads. An explicit tool list (`--tools` or
   // `tools_mode: override` with `tools: [...]`) is exact (T213), so Code Mode only loads there if asked for or in `only` mode.
@@ -1352,7 +1355,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
     }
     // P4 T149: whatever joined above, a read-only child boots with read tools only.
     if (opts.readOnly === true) {
-      names.splice(0, names.length, ...readOnlyTools(names));
+      names.splice(0, names.length, ...readOnlyTools(names, opts.spawn !== undefined));
       // T161: tests only — the tool-list layer opened so the next one meets a real write.
       for (const name of opts.readOnlyChildTest?.extraTools ?? []) {
         if (!names.includes(name)) names.push(name);
@@ -1657,6 +1660,17 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
   const readOnly = input.readOnly === true;
   // T161: tests only. Ignored entirely unless this is a read-only child.
   const readOnlyChildTest = readOnly ? deps?.readOnlyChildTest : undefined;
+  // Whether this session may start subagents: on unless the levels are used up (`delegation.subagent_depth`), it was
+  // switched off, or the caller or an overriding specialist named the exact tools and `agent` is not one.
+  const depth = input.spawnDepth ?? (isChild ? Number.POSITIVE_INFINITY : 0);
+  const names = (list: readonly string[] | undefined): boolean => list?.some((n) => canonicalToolName(n) === AGENT_TOOL_NAME) === true;
+  const overriding = config.tools_mode === "override" || input.specialist?.tools_mode === "override";
+  const exactTools = input.tools ?? (overriding ? (config.tools ?? input.specialist?.tools) : undefined);
+  const maySpawn =
+    depth < config.delegation.subagent_depth &&
+    input.subagents !== false &&
+    !names(config.tools_remove) &&
+    (input.subagents === true || exactTools === undefined || names(exactTools) || names(config.tools_add));
   const underlyingGate = unwrapGate(input.gate);
   const gate: ApprovalGate = underlyingGate instanceof SubagentGate
     ? input.gate
@@ -1668,8 +1682,11 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
   if (readOnly) {
     input = {
       ...input,
-      tools: [...readOnlyTools(input.tools ?? READ_ONLY_CHILD_TOOLS), ...(readOnlyChildTest?.extraTools ?? [])],
-      subagents: false,
+      tools: [
+        ...readOnlyTools(input.tools ?? READ_ONLY_CHILD_TOOLS, false),
+        ...(maySpawn ? [AGENT_TOOL_NAME] : []),
+        ...(readOnlyChildTest?.extraTools ?? []),
+      ],
       checkpoints: false,
     };
   }
@@ -1685,15 +1702,17 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
     (config.tools_remove !== undefined && config.tools_remove.length > 0);
   const defaultToolNames = resolveStandaloneTools({
     ...(input.tools !== undefined ? { tools: input.tools } : {}),
-    ...(input.subagents !== undefined ? { subagents: input.subagents } : {}),
+    subagents: maySpawn,
     isChild,
+    maySpawn,
   });
   const specialistToolNames = hasSpecialistTools
     ? applyToolDeltas(
         resolveStandaloneTools({
           ...(baseTools !== undefined ? { tools: baseTools } : {}),
-          ...(input.subagents !== undefined ? { subagents: input.subagents } : {}),
+          subagents: maySpawn,
           isChild,
+          maySpawn,
         }),
         config.tools_add,
         config.tools_remove,
@@ -1701,7 +1720,7 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
     : undefined;
   const toolNames = defaultToolNames;
   const allowedSpecialistTools =
-    specialistToolNames !== undefined && readOnly ? readOnlyTools(specialistToolNames) : specialistToolNames;
+    specialistToolNames !== undefined && readOnly ? readOnlyTools(specialistToolNames, maySpawn) : specialistToolNames;
 
   // T213 (issue #81): an explicit tool list (caller's tools, config.tools with
   // tools_mode: override, or a read-only session's list) must be exact: a resident
@@ -1787,7 +1806,7 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
 
   const unwrappedGateMode = unwrapGate(gate).mode;
   const spawn =
-    !isChild && (input.subagents === true || (specialistToolNames ?? toolNames).some((name) => canonicalToolName(name) === "agent"))
+    maySpawn
       ? {
           workspace: input.stateRoot ?? cwd,
           ...(input.workTree !== undefined ? { workTree: input.workTree } : {}),
@@ -1797,8 +1816,9 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
           gate,
           autoApprove: input.autoApprove === true,
           parentBrief: input.parentBrief ?? "",
-          executionShape: "standalone" as const,
-          allowSpawn: true,
+          executionShape: isChild ? ("subagent" as const) : ("standalone" as const),
+          depth,
+          ...(readOnly ? { readOnly: true } : {}),
           ...(input.currentMode !== undefined
             ? { parentMode: input.currentMode }
             : input.interactionMode !== undefined
@@ -1983,6 +2003,7 @@ function resumeContract(opts: {
     },
     tools: {
       active: [...(opts.session.getActiveToolNames?.() ?? booted.bootArtifacts.toolNames)],
+      subagents: booted.spawnContext !== undefined,
       extensions: booted.hostExtensions.loaded.map((e) => ({ name: e.name, version: e.version })),
     },
     flags: {

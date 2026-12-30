@@ -108,18 +108,20 @@ export interface SessionToolSpecialist {
    * `exit_plan`. The worker/delegate path leaves this unset.
    */
   standalone?: boolean;
-  /** Children never receive Agent even if the caller asked for subagents. */
   isChild?: boolean;
+  /** Whether the session may start subagents (`session/boot.ts` decides). False takes `agent` out of a caller's list. */
+  maySpawn?: boolean;
 }
 
 export function resolveStandaloneTools(opts: {
   tools?: readonly string[];
   subagents?: boolean;
   isChild?: boolean;
+  maySpawn?: boolean;
 }): string[] {
   if (opts.tools !== undefined) {
     const names = opts.tools.map(canonicalToolName);
-    return opts.isChild ? names.filter((t) => t !== AGENT_TOOL_NAME) : names;
+    return (opts.maySpawn ?? opts.isChild !== true) ? names : names.filter((t) => t !== AGENT_TOOL_NAME);
   }
   // T103: `ask` is on the DEFAULT surface but registers only when a human
   // channel exists, so a one-shot run names it and never carries its schema.
@@ -137,7 +139,8 @@ export function resolveStandaloneTools(opts: {
   //
   // D23: the child does get the transport pair. `hub` is mounted, and without
   // `tool_search` and `tool_call` the mailbox built for a spawned child has
-  // no caller. `agent` stays off this list so a child cannot spawn another.
+  // no caller. `agent` is mounted too, and registered only for a child that
+  // may spawn.
   if (opts.isChild) {
     return [...resolveWorkerAllowlist({}), TASK_LIST_TOOL_NAME, TOOL_SEARCH_TOOL_NAME, TOOL_CALL_TOOL_NAME];
   }
@@ -154,6 +157,7 @@ export function resolveSessionTools(specialist: SessionToolSpecialist = {}): str
       ...(specialist.tools !== undefined ? { tools: specialist.tools } : {}),
       ...(specialist.subagents !== undefined ? { subagents: specialist.subagents } : {}),
       ...(specialist.isChild !== undefined ? { isChild: specialist.isChild } : {}),
+      ...(specialist.maySpawn !== undefined ? { maySpawn: specialist.maySpawn } : {}),
     });
   }
   return resolveWorkerAllowlist({
@@ -292,6 +296,8 @@ export interface LoadToolsDeps {
   /** T179: called the moment `commit` makes a commit — where it is made durable. */
   onCommit?: (record: CommitRecord) => void | Promise<void>;
   spawnContext?: SpawnContext;
+  /** `agent` rides the wire instead of being mounted: a read-only session has no `tool_call` to reach it through. */
+  residentAgent?: boolean;
   taskList?: {
     state: TaskListState;
     onChange: (state: TaskListState) => void;
@@ -435,8 +441,7 @@ function isMountedName(name: string): boolean {
  * everything a definition needs that is not in the registry.
  */
 export function loadTools(names: readonly string[], deps: LoadToolsDeps): LoadedTools {
-  const agentToolDef = deps.spawnContext ? buildAgentTool(deps.spawnContext) : undefined;
-  const activeToolNames = names.filter((n) => !isMountedName(n));
+  const activeToolNames = names.filter((n) => !isMountedName(n) || (deps.residentAgent === true && n === AGENT_TOOL_NAME));
   // P10.5 (ticket 16, D2/D6/D10): the background shell's registry. Created here and returned, because
   // `loadTools()` runs once per session and a per-session object is what makes "every job this session started dies
   // with it" true by construction. Nothing spawns here: a session that never starts a job never creates
@@ -449,6 +454,7 @@ export function loadTools(names: readonly string[], deps: LoadToolsDeps): Loaded
     ...(deps.executor !== undefined ? { executor: deps.executor } : {}),
     ...(deps.onJobEnd !== undefined ? { onEnd: deps.onJobEnd } : {}),
   });
+  const agentToolDef = deps.spawnContext ? buildAgentTool(deps.spawnContext, jobs) : undefined;
   const editTools = buildEditTools(deps, jobs);
 
   // P10.4 (ticket 13, D1/D2/D4): the search-and-navigation four, registered

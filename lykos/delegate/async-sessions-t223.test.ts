@@ -573,8 +573,8 @@ describe("closing after the transport closed (PR review)", () => {
 });
 
 describe("T223 ACCEPTANCE: mcp.max_sessions", () => {
-  it("the fifth live session is refused at the default cap, naming the running ids; an ended one frees its slot", async () => {
-    const ws = plainRepo();
+  it("past mcp.max_sessions a start is refused, naming the running ids; an ended one frees its slot", async () => {
+    const ws = plainRepo("mcp:\n  max_sessions: 4\n");
     const h = heldRunner(ws);
     await withServer(ws, h.run, async ({ client }) => {
       const ids: string[] = [];
@@ -591,8 +591,17 @@ describe("T223 ACCEPTANCE: mcp.max_sessions", () => {
     }, h.releaseAll);
   });
 
-  it("blocking calls count toward the cap", async () => {
+  it("with no cap set, any number of sessions run", async () => {
     const ws = plainRepo();
+    const h = heldRunner(ws);
+    await withServer(ws, h.run, async ({ client }) => {
+      for (let i = 0; i < 9; i++) await started(client, { brief: `task ${i}` });
+      assert.equal(h.lives.length, 9);
+    }, h.releaseAll);
+  });
+
+  it("blocking calls count toward the cap", async () => {
+    const ws = plainRepo("mcp:\n  max_sessions: 4\n");
     const h = heldRunner(ws);
     await withServer(ws, h.run, async ({ client }) => {
       const ids: string[] = [];

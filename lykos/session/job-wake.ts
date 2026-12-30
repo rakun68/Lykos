@@ -14,10 +14,10 @@ import type { JobRecord } from "../tools/job-runner.js";
 /** Formats the wake notice for a job that ended on its own (not stopped by user/rewind/session-end). */
 export function formatJobNotice(job: JobRecord): string | undefined {
   if (job.status === "stopped") return undefined;
-  if (job.kind === "script") {
+  if (job.kind === "script" || job.kind === "agent") {
     const text = job.result?.trim();
     if (text && text.length > 0) return text;
-    return `background script \`${job.id}\` (${job.command}) exited with code ${job.exitCode ?? "?"}; \`hub logs ${job.id}\` reads its output`;
+    return `background ${job.kind === "agent" ? "subagent" : "script"} \`${job.id}\` (${job.command}) exited with code ${job.exitCode ?? "?"}; \`hub logs ${job.id}\` reads its output`;
   }
   return `job \`${job.id}\` (\`${job.command}\`) exited with code ${job.exitCode ?? "?"}; \`hub logs ${job.id}\` reads its output`;
 }

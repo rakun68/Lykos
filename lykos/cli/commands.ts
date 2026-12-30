@@ -733,7 +733,8 @@ export const COMMANDS: readonly Command[] = [
     name: "run",
     help: [
       '  run       run one task through the delegate: `lykos run "<brief>"` [--model] [--tools a,b,c] [--budget <usd>]',
-      "            [--yes] [--trust-workspace] [--subagents] [--interactive] [--task <id>]",
+      "            [--effort off|minimal|low|medium|high|xhigh|max] [--yes] [--trust-workspace] [--no-subagents] [--interactive] [--task <id>]",
+      "            [--events] prints each turn, tool call and message as one JSON line while it runs; the result is the last line",
       "            [--containment off|auto|required] [--network open|none] where commands run (off unless asked)",
       "            [--mode manual|accept-edits|auto|full-access] [--in-place] a delegated session writes on a worktree and branch of its own (mode auto, the default);",
       "            --in-place writes in this tree instead, and is needed outside a git repository",
@@ -849,6 +850,13 @@ export const COMMANDS: readonly Command[] = [
           return 1;
         }
       }
+      const { THINKING_LEVELS } = await import("../config/specialists.js");
+      const effortRaw = flagValue(flags, "effort");
+      const effort = THINKING_LEVELS.find((level) => level === effortRaw);
+      if (effortRaw !== undefined && effort === undefined) {
+        stderrWrite(`lykos run: --effort must be one of ${THINKING_LEVELS.join(", ")}, got "${effortRaw}"\n`);
+        return 1;
+      }
       const requestId = flagValue(flags, "request-id");
       const base = flagValue(flags, "base");
       const rulingsFrom = flagValue(flags, "rulings-from");
@@ -869,7 +877,9 @@ export const COMMANDS: readonly Command[] = [
         ...(flags.includes("--yes") ? { autoApprove: true } : {}),
         ...(flags.includes("--trust-workspace") ? { trustWorkspace: true } : {}),
         ...(flags.includes("--interactive") ? { interactive: true } : {}),
-        ...(flags.includes("--subagents") ? { subagents: true } : {}),
+        ...(flags.includes("--no-subagents") ? { subagents: false } : flags.includes("--subagents") ? { subagents: true } : {}),
+        ...(flags.includes("--events") ? { events: true } : {}),
+        ...(effort !== undefined ? { effort } : {}),
         ...(flags.includes("--ask-outcome") ? { askOutcome: true } : {}),
         ...(joined !== undefined ? { taskId: joined.taskId } : {}),
         ...(joined?.projectId ? { projectId: joined.projectId } : {}),

@@ -222,9 +222,9 @@ export interface JobRecord {
   reason?: string;
   /** Bytes written to the log so far. The cap is measured against this. */
   bytes: number;
-  /** P24 T318: distinguishes shell jobs from moved Code Mode scripts. Default `"shell"`. */
-  kind?: "shell" | "script";
-  /** P24 T318: for a moved script, its capped tool result text delivered on wake (T319). */
+  /** What the job is: a shell command, a moved Code Mode script (P24 T318), or a background subagent. Default `"shell"`. */
+  kind?: "shell" | "script" | "agent";
+  /** What a script returned or a subagent answered, delivered on wake (T319). */
   result?: string;
 }
 
@@ -390,7 +390,7 @@ export class JobRegistry {
    * through `write`, under the same byte cap; `kill` is how `stop` reaches its process tree (the shell call's own
    * abort, which kills the tree); `end` is called once when the process has exited.
    */
-  adopt(opts: { command: string; kill: () => void; kind?: "shell" | "script" }): AdoptedJob {
+  adopt(opts: { command: string; kill: () => void; kind?: "shell" | "script" | "agent" }): AdoptedJob {
     const id = this.mintId();
     const dir = jobsDirectory(this.opts.stateRoot ?? this.opts.cwd);
     mkdirSync(dir, { recursive: true });

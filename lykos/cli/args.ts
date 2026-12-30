@@ -4,6 +4,7 @@
  */
 export const RUN_VALUED_FLAGS = [
   "model",
+  "effort",
   "tools",
   "budget",
   "shape",
@@ -20,7 +21,7 @@ export const RUN_VALUED_FLAGS = [
 ] as const;
 
 /** Flags on `lykos run` that take no value. Any other flag is an error (R19). */
-export const RUN_BOOLEAN_FLAGS = ["yes", "trust-workspace", "interactive", "subagents", "ask-outcome", "in-place"] as const;
+export const RUN_BOOLEAN_FLAGS = ["yes", "trust-workspace", "interactive", "subagents", "no-subagents", "events", "ask-outcome", "in-place"] as const;
 
 /** The first argument that is a flag `lykos run` does not know, before any `--`. */
 export function unknownRunFlag(args: readonly string[]): string | undefined {

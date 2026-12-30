@@ -6,7 +6,7 @@ import { Type, type TSchema } from "typebox";
 import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import type { ApprovalGate, DenialLog } from "../gate/approval.js";
 import { refuseOffLimits, type SpecialistRestriction } from "./specialist-guard-extension.js";
-import { TOOL_REGISTRY } from "./tool-surface.js";
+import { AGENT_TOOL_NAME, canonicalToolName, TOOL_REGISTRY } from "./tool-surface.js";
 
 export { TOOL_CALL_TOOL_NAME, resolveActualToolName, resolveActualToolArgs, isFileChangingCall, tierForToolCall } from "./tool-call-name.js";
 import { TOOL_CALL_TOOL_NAME, resolveActualToolName, resolveActualToolArgs } from "./tool-call-name.js";
@@ -320,7 +320,10 @@ export async function dispatchMountedTool(
     const knownRegistryNames = TOOL_REGISTRY.map((e) => e.name);
     const mountedNames = toolList.map((t) => t.name);
     const existingNames = mountedNames.length > 0 ? mountedNames : knownRegistryNames;
-    const reason = `lykos: unknown tool "${targetName}". What exists: ${existingNames.join(", ")}`;
+    const reason =
+      canonicalToolName(targetName) === AGENT_TOOL_NAME
+        ? "lykos: this session cannot start subagents: it is at the level limit (delegation.subagent_depth) or they are switched off for it. Do the work here."
+        : `lykos: unknown tool "${targetName}". What exists: ${existingNames.join(", ")}`;
     return { content: text(reason), isError: true, details: { unknownTool: targetName, exists: existingNames } };
   }
 

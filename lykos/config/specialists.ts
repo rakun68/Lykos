@@ -443,7 +443,7 @@ function fail(name: string, path: string, reason: string): never {
   throw new SpecialistValidationError(name, path, reason);
 }
 
-const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+export const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /**
  * Resolve one specialist by name: project wins over global, which wins over the

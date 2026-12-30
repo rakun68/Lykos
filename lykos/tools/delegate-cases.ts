@@ -8,9 +8,8 @@
 import { Type, type TSchema } from "typebox";
 import { Compile } from "typebox/compile";
 import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
+import { extractJsonText, type JsonValue } from "./json-text.js";
 import { runChildSession, type SpawnContext } from "./spawn.js";
-
-type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
 export const DELEGATE_TOOL_NAME = "delegate";
 
@@ -32,13 +31,6 @@ export interface DelegateCasesToolOpts {
 
 function textContent(text: string): [{ type: "text"; text: string }] {
   return [{ type: "text", text }];
-}
-
-function extractJsonText(raw: string): string {
-  const trimmed = raw.trim();
-  const fenced = /^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed);
-  if (fenced?.[1] !== undefined) return fenced[1].trim();
-  return trimmed;
 }
 
 function formatDelegateBrief(question: string, cases: readonly unknown[], schema: Record<string, unknown>): string {
@@ -64,7 +56,7 @@ export function buildDelegateCasesTool(opts: DelegateCasesToolOpts): ToolDefinit
     parameters: DELEGATE_PARAMETERS,
     outputSchema: DELEGATE_OUTPUT_SCHEMA,
     async execute(_toolCallId, params, signal) {
-      if (!opts.spawn || !opts.spawn.allowSpawn) {
+      if (!opts.spawn) {
         return {
           content: textContent("delegate: refused — this session cannot spawn child sessions."),
           isError: true,

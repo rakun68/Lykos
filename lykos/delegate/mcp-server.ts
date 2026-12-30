@@ -25,6 +25,7 @@ import {
   resolveSpecialist,
   resolveSpecialistToolWinners,
   specialistToolName,
+  THINKING_LEVELS,
   type SpecialistLocation,
 } from "../config/specialists.js";
 import { judgeSessionClaims } from "./session-claims.js";
@@ -32,6 +33,12 @@ import { commitOf, recordSessionBase, sessionBaseOf } from "./session-base.js";
 import { specCheckOf } from "./spec-check.js";
 import { CAUSES, DECISIONS, decideAt } from "./decisions.js";
 import { defaultLedgerPath, openLedgerSync, withLedgerSync, type Ledger, type SealEventRow } from "../ledger/use.js";
+import type { ThinkingLevel } from "../config/types.js";
+import { readLiveSnapshot } from "../ledger/live.js";
+import { progressLine, type SessionProgressEvent } from "../session/progress-events.js";
+import { confirmQuiescence } from "../process/quiescence.js";
+import { breakDeadClaim } from "../session/claim.js";
+import { AgentJournal, agentJournalPath, journaledScript } from "../tools/agent-journal.js";
 import { sweepCallJournals } from "../session/call-journal.js";
 import { readTranscript, transcriptFilePath, type TranscriptEventInput, type TranscriptEventRecord } from "../session/transcript.js";
 import { activeSeals, type ActiveSeal } from "../seal/active.js";
@@ -46,7 +53,12 @@ import {
   admit,
   askQuestion,
   closeQuestions,
-  finish, stopRequested,
+  finish,
+  isLive,
+  ownerLiveness,
+  ownerRow,
+  stopRequested,
+  takeOver,
   takeInbox,
   type Admission,
   type OwnerKind
@@ -128,6 +140,7 @@ const TaskInputShape = {
   brief: z.string().min(1).describe("The task to delegate: a specific, self-contained brief."),
   constraints: z.string().optional().describe("Additional constraints, conventions, or context the session should follow."),
   model: z.string().optional().describe('Model override, e.g. "deepseek/deepseek-v4-pro". Defaults to the configured model.'),
+  effort: z.enum(THINKING_LEVELS).optional().describe("Thinking effort for this session. Omit for the specialist's own, else the configured one. A level the model does not offer becomes the nearest one it does."),
   budget: z.number().positive().optional().describe("Per-run USD cap override for this call only."),
   max_steps: z.number().int().positive().optional().describe("Stop the session after this many model turns. Default: no cap."),
   request_id: z.string().min(1).optional().describe("Your id for this request. A retry with the same id finds the session it started instead of starting another."),
@@ -135,7 +148,7 @@ const TaskInputShape = {
   red: z.boolean().optional().describe("T254: false skips the check that the sealed tests fail; the seal records it. Default true."),
   reseal: z.string().min(1).optional().describe("T254 (R9), with session_id: the commit on the session's branch that corrects a sealed test. The branch is sealed again there before the session continues."),
   files: z.array(z.string().min(1)).optional().describe("T248: the files the task is about. A new session is given a context pack built from them: the project's rules and traps, the glossary terms the task uses, the docs naming them, their recent history and related tests, read at the base commit with absolute paths, and recorded in the ledger."),
-  test: z.string().min(1).optional().describe("T248: the exact verification command the session may run; it is in the context pack."),
+  test: z.string().min(1).optional().describe("The verification command. The session may run exactly this command, and Lykos runs it when the session ends: its exit code is the result's verification. A continuation keeps the one its session was started with unless this names another."),
   rulings_from: z.array(z.string().min(1)).optional().describe("T259: sessions whose spec-check rulings bind this one. A new session is handed them after its brief, as the coordinator's answers to the points the implementer could not decide; a reviewer names the implementer it reviews."),
   containment: z
     .enum(["off", "auto", "required"])
@@ -156,6 +169,8 @@ const TaskInputShape = {
 
 const StartInputShape = {
   specialist: z.string().min(1).describe("Specialist to run (required)."),
+  model: z.string().min(1).optional().describe('Model for this session, as "provider/model". Omit for the specialist\'s own, else the configured default.'),
+  effort: z.enum(THINKING_LEVELS).optional().describe("Thinking effort for this session. Omit for the specialist's own, else the configured one. A level the model does not offer becomes the nearest one it does."),
   brief: z.string().min(1).describe("The task to delegate: a specific, self-contained brief."),
   constraints: z.string().optional().describe("Additional constraints, conventions, or context the session should follow."),
   budget: z.number().positive().optional().describe("Per-run USD cap override for this call only."),
@@ -165,7 +180,7 @@ const StartInputShape = {
   red: z.boolean().optional().describe("T254: false skips the check that the sealed tests fail; the seal records it. Default true."),
   reseal: z.string().min(1).optional().describe("T254 (R9), with session_id: the commit on the session's branch that corrects a sealed test. The branch is sealed again there before the session continues."),
   files: z.array(z.string().min(1)).optional().describe("T248: the files the task is about. A new session is given a context pack built from them: the project's rules and traps, the glossary terms the task uses, the docs naming them, their recent history and related tests, read at the base commit with absolute paths, and recorded in the ledger."),
-  test: z.string().min(1).optional().describe("T248: the exact verification command the session may run; it is in the context pack."),
+  test: z.string().min(1).optional().describe("The verification command. The session may run exactly this command, and Lykos runs it when the session ends: its exit code is the result's verification. A continuation keeps the one its session was started with unless this names another."),
   rulings_from: z.array(z.string().min(1)).optional().describe("T259: sessions whose spec-check rulings bind this one. A new session is handed them after its brief, as the coordinator's answers to the points the implementer could not decide; a reviewer names the implementer it reviews."),
   containment: z
     .enum(["off", "auto", "required"])
@@ -228,6 +243,8 @@ const CycleInputShape = {
 };
 
 const SpecialistInputShape = {
+  model: z.string().min(1).optional().describe('Model for this session, as "provider/model". Omit for the specialist\'s own, else the configured default.'),
+  effort: z.enum(THINKING_LEVELS).optional().describe("Thinking effort for this session. Omit for the specialist's own, else the configured one. A level the model does not offer becomes the nearest one it does."),
   brief: z.string().min(1).describe("The task to delegate: a specific, self-contained brief."),
   constraints: z.string().optional().describe("Additional constraints, conventions, or context the session should follow."),
   budget: z.number().positive().optional().describe("Per-run USD cap override for this call only."),
@@ -237,7 +254,7 @@ const SpecialistInputShape = {
   red: z.boolean().optional().describe("T254: false skips the check that the sealed tests fail; the seal records it. Default true."),
   reseal: z.string().min(1).optional().describe("T254 (R9), with session_id: the commit on the session's branch that corrects a sealed test. The branch is sealed again there before the session continues."),
   files: z.array(z.string().min(1)).optional().describe("T248: the files the task is about. A new session is given a context pack built from them: the project's rules and traps, the glossary terms the task uses, the docs naming them, their recent history and related tests, read at the base commit with absolute paths, and recorded in the ledger."),
-  test: z.string().min(1).optional().describe("T248: the exact verification command the session may run; it is in the context pack."),
+  test: z.string().min(1).optional().describe("The verification command. The session may run exactly this command, and Lykos runs it when the session ends: its exit code is the result's verification. A continuation keeps the one its session was started with unless this names another."),
   rulings_from: z.array(z.string().min(1)).optional().describe("T259: sessions whose spec-check rulings bind this one. A new session is handed them after its brief, as the coordinator's answers to the points the implementer could not decide; a reviewer names the implementer it reviews."),
   containment: z
     .enum(["off", "auto", "required"])
@@ -294,6 +311,7 @@ type TaskInput = {
   brief: string;
   constraints?: string | undefined;
   model?: string | undefined;
+  effort?: ThinkingLevel | undefined;
   budget?: number | undefined;
   max_steps?: number | undefined;
   containment?: ContainmentChoice | undefined;
@@ -506,6 +524,8 @@ interface Extra {
     method: "notifications/progress";
     params: { progressToken: string | number; progress: number; message?: string };
   }) => Promise<void>;
+  /** In-process callers (`lykos run`) take the session's events as they are; an MCP client gets them as progress lines. */
+  onEvent?: (event: SessionProgressEvent) => void;
 }
 
 function recordSessionStoppedInLedger(workspace: string, sessionId: string, specialist: string, startTime: number, reason: string): void {
@@ -531,6 +551,10 @@ function querySessionMetrics(workspace: string, sessionId: string): {
   last_tool: string | null;
   cost_usd: number | null;
   unpriced_calls: number | null;
+  /** While it runs: model calls made, and tokens sent and written, its own (its subagents' are in `subagents`). */
+  calls?: number;
+  input_tokens?: number;
+  output_tokens?: number;
 } {
   const ledgerPath = defaultLedgerPath(workspace);
   if (!existsSync(ledgerPath)) {
@@ -557,6 +581,20 @@ function querySessionMetrics(workspace: string, sessionId: string): {
         )
         .get(sessionId) as { count: number; unpriced_count: number; total_cost: number | null } | undefined;
 
+      // A session still running has no `calls` rows yet (they are written when it ends): its live snapshot counts.
+      const live = readLiveSnapshot(ledgerPath, sessionId);
+      if (live !== null && live.endedUtc === null) {
+        return {
+          turns: live.turns ?? 0,
+          last_tool: live.lastTool ?? null,
+          cost_usd: live.totals.costUsd,
+          unpriced_calls: null,
+          calls: live.totals.calls,
+          input_tokens: live.totals.input + live.totals.cacheRead + live.totals.cacheWrite,
+          output_tokens: live.totals.output,
+        };
+      }
+
       let turns: number | null = null;
       if (sRow?.turns != null) {
         turns = sRow.turns;
@@ -580,6 +618,52 @@ function querySessionMetrics(workspace: string, sessionId: string): {
     }
   } catch {
     return { turns: null, last_tool: null, cost_usd: null, unpriced_calls: null };
+  }
+}
+
+/** Reports a call's progress to its caller: an MCP client that asked for it gets each event as a line. */
+function progressOf(extra: Extra): { notify: (message: string) => void; onEvent: (event: SessionProgressEvent) => void } {
+  const token = extra._meta?.progressToken;
+  let progress = 0;
+  const notify = (message: string): void => {
+    if (token === undefined) return;
+    progress += 1;
+    void extra.sendNotification({ method: "notifications/progress", params: { progressToken: token, progress, message } }).catch(() => {});
+  };
+  const onEvent = (event: SessionProgressEvent): void => {
+    if (extra.onEvent !== undefined) return extra.onEvent(event);
+    const line = progressLine(event);
+    if (line !== undefined) notify(line);
+  };
+  return { notify, onEvent };
+}
+
+/** The subagents a session has running, at any level, and what each is doing. Absent when it has none. */
+function runningSubagents(workspace: string, sessionId: string): { subagents?: Array<Record<string, unknown>> } {
+  const ledgerPath = defaultLedgerPath(workspace);
+  if (!existsSync(ledgerPath)) return {};
+  try {
+    const rows = withLedgerSync(ledgerPath, (ledger) =>
+      ledger.db
+        .prepare(
+          `WITH RECURSIVE tree(id, parent) AS (
+             SELECT id, parent_session_id FROM sessions WHERE parent_session_id = ?
+             UNION SELECT s.id, s.parent_session_id FROM sessions s JOIN tree t ON s.parent_session_id = t.id
+           )
+           SELECT t.id AS session_id, t.parent AS parent, o.specialist AS specialist FROM tree t JOIN owners o ON o.session_id = t.id
+           WHERE o.state IN ('running', 'waiting')`,
+        )
+        .all(sessionId) as Array<{ session_id: string; parent: string; specialist: string | null }>,
+    );
+    if (rows.length === 0) return {};
+    return {
+      subagents: rows.map((r) => {
+        const live = readLiveSnapshot(ledgerPath, r.session_id);
+        return { ...r, turns: live?.turns ?? 0, last_tool: live?.lastTool ?? null };
+      }),
+    };
+  } catch {
+    return {};
   }
 }
 
@@ -1135,6 +1219,20 @@ async function buildSessionOutcomeResult(
   }
 }
 
+/**
+ * T243: `mcp.max_sessions` caps this server and `delegation.max_sessions` the project, from the ledger. The smallest
+ * wins, and a refusal names the holders. Neither is set by default: no cap.
+ */
+function sessionCaps(workspace: string): { maxSessions: number | undefined; projectCap: number | undefined } {
+  try {
+    const { resolved } = loadConfig({ cwd: workspace });
+    return { maxSessions: resolved.mcp.max_sessions, projectCap: resolved.delegation.max_sessions };
+  } catch {
+    // A config that cannot be read fails the session elsewhere.
+    return { maxSessions: undefined, projectCap: undefined };
+  }
+}
+
 async function startTrackedSession(
   workspace: string,
   def: ToolDef,
@@ -1216,19 +1314,9 @@ async function startTrackedSession(
     }
   }
 
-  // T243: `mcp.max_sessions` caps this server; `delegation.max_sessions` caps the project, from the ledger. The
-  // smallest wins, and a refusal names the holders.
-  let maxSessions = 4;
-  let projectCap = 4;
-  try {
-    const { resolved: config } = loadConfig({ cwd: workspace });
-    if (config.mcp?.max_sessions !== undefined) {
-      maxSessions = config.mcp.max_sessions;
-    }
-    projectCap = config.delegation.max_sessions;
-  } catch {}
+  const { maxSessions, projectCap } = sessionCaps(workspace);
   const runningSessions = [...registry.values()].filter((s) => s.state === "running" || s.state === "waiting");
-  if (owner.kind === "mcp" && runningSessions.length >= maxSessions) {
+  if (owner.kind === "mcp" && maxSessions !== undefined && runningSessions.length >= maxSessions) {
     const runningIds = runningSessions.map((s) => s.sessionId);
     return toResult({
       outcome: "blocked",
@@ -1251,7 +1339,7 @@ async function startTrackedSession(
         owner: owner.kind,
         specialist: specialistName,
         ...(!isEffectiveReadOnly && args.write_in_place === true ? { writeInPlaceTree: workspace } : {}),
-        projectCap,
+        ...(projectCap !== undefined ? { projectCap } : {}),
         ...(owner.adopt === true ? { adopt: true } : {}),
       }),
     );
@@ -1311,8 +1399,9 @@ async function startTrackedSession(
     mode,
     specialist: specialistName,
     ...(args.base !== undefined && args.session_id === undefined ? { base: args.base } : {}),
-    // `lykos run --model` is the CLI's own flag; on MCP only the deprecated aliases take a model.
-    ...((def.isAlias || owner.kind === "run") && args.model !== undefined ? { model: args.model } : {}),
+    ...(args.model !== undefined ? { model: args.model } : {}),
+    ...(args.effort !== undefined ? { effort: args.effort } : {}),
+    ...(args.test !== undefined ? { verifyCommand: args.test } : {}),
     ...(args.budget !== undefined ? { budgetUsd: args.budget } : {}),
     ...(args.max_steps !== undefined ? { maxSteps: args.max_steps } : {}),
     ...(args.containment !== undefined ? { containment: args.containment } : {}),
@@ -1380,8 +1469,7 @@ async function startTrackedSession(
   sessionEntry.stopPoll.unref();
 
   sessionEntry.runnerPromise = (async () => {
-    const token = extra._meta?.progressToken;
-    let progress = 0;
+    const { notify, onEvent } = progressOf(extra);
     let outcome: SessionOutcome | undefined;
     let runnerError: unknown;
     try {
@@ -1389,11 +1477,8 @@ async function startTrackedSession(
         request,
         trustSource: trust.source,
         signal,
-        onProgress: (message) => {
-          if (token === undefined) return;
-          progress += 1;
-          void extra.sendNotification({ method: "notifications/progress", params: { progressToken: token, progress, message } }).catch(() => {});
-        },
+        onProgress: notify,
+        onEvent,
         onQuestion: (question: string) => {
           handleSessionQuestion(sessionEntry, question, workspace);
         },
@@ -1671,6 +1756,7 @@ async function handleStatus(
           ...v,
           elapsed_seconds: Number.isFinite(started) && Number.isFinite(ended) ? Math.round((ended - started) / 1000) : null,
           ...metrics,
+          ...runningSubagents(workspace, v.session_id),
         };
       });
       return { content: [{ type: "text", text: JSON.stringify({ sessions }, null, 2) }] };
@@ -1751,10 +1837,8 @@ async function handleStatus(
       session_id: id,
       state: stopping(s) ? "stopping" : s.state,
       elapsed_seconds,
-      turns: metrics.turns,
-      last_tool: metrics.last_tool,
-      cost_usd: metrics.cost_usd,
-      unpriced_calls: metrics.unpriced_calls,
+      ...metrics,
+      ...runningSubagents(s.workspace, id),
       question: s.state === "waiting" ? (s.pendingQuestion ?? null) : null,
       ...(s.state !== "running" && s.state !== "waiting" && s.builtResult !== undefined ? { result: s.builtResult } : {}),
       ...extras.get(id),
@@ -1881,7 +1965,7 @@ export type DelegatedRunInput = TaskInput;
 export async function runDelegated(
   workspace: string,
   args: DelegatedRunInput,
-  opts: { trustSource: TrustSource; signal?: AbortSignal; onProgress?: (message: string) => void; run?: SessionRunner; adopt?: boolean },
+  opts: { trustSource: TrustSource; signal?: AbortSignal; onProgress?: (message: string) => void; onEvent?: (event: SessionProgressEvent) => void; run?: SessionRunner; adopt?: boolean },
 ): Promise<Record<string, unknown>> {
   const specialist = args.specialist ?? DEFAULT_SPECIALIST;
   const def: ToolDef = { name: "lykos_start", description: "lykos run", specialist };
@@ -1892,6 +1976,7 @@ export async function runDelegated(
     sendNotification: async (n) => {
       if (n.params.message !== undefined) opts.onProgress?.(n.params.message);
     },
+    onEvent: (event) => opts.onEvent?.(event),
   };
   const deps: McpServerDeps = { run: opts.run ?? defaultRunner() };
   const result = await startTrackedSession(workspace, def, { ...args, specialist }, extra, deps, registry, true, { kind: "run", trustSource: opts.trustSource, ...(opts.adopt === true ? { adopt: true } : {}) });
@@ -1917,7 +2002,7 @@ export interface CreateMcpServerOptions extends McpServerDeps {
 }
 
 interface ScriptArgs {
-  code: string;
+  code?: string | undefined;
   specialist?: string | undefined;
   budget?: number | undefined;
   containment?: "off" | "auto" | "required" | undefined;
@@ -1927,14 +2012,37 @@ interface ScriptArgs {
 }
 
 /**
- * The tokens of an answer that may be commit shas: 7-40 hex characters with a digit, standing alone. Hex joined to a
- * word by `-` or `_` is an id (`plan-e5be8d5aa03c`, a UUID's segments), never a sha the answer claims.
+ * The tokens of an answer that may be commit shas: 7-40 hex characters with a digit and a letter, standing alone. Hex
+ * joined to a word by `-` or `_` is an id (`plan-e5be8d5aa03c`, a UUID's segments), never a sha the answer claims, and
+ * digits alone are a number (`86400000`) unless they are a full sha's 40.
  */
 export function shaLikeTokens(answer: string): string[] {
-  return (answer.match(/(?<![\w-])[0-9a-f]{7,40}(?![\w-])/gi) ?? []).filter((t) => /\d/.test(t));
+  return (answer.match(/(?<![\w-])[0-9a-f]{7,40}(?![\w-])/gi) ?? []).filter((t) => /\d/.test(t) && (/[a-f]/i.test(t) || t.length === 40));
 }
 
 /** P24 T325 (D11): run one Code Mode script through a real Lykos session backed by the engine's faux provider. */
+function sessionExists(ledgerPath: string, sessionId: string): boolean {
+  return existsSync(ledgerPath) && withLedgerSync(ledgerPath, (ledger) => ledger.db.prepare("SELECT 1 FROM sessions WHERE id = ?").get(sessionId) !== undefined);
+}
+
+/** Frees a script's session from the dead process that ran it, once all it started is confirmed gone. */
+async function takeOverScript(ledgerPath: string, sessionId: string): Promise<{ adopted: boolean; refused?: string }> {
+  const ledger = openLedgerSync(ledgerPath);
+  try {
+    const row = ownerRow(ledger, sessionId);
+    // Finished, or alive: `admit` answers for both.
+    if (row === undefined || !isLive(row.state) || ownerLiveness(row) !== "dead") return { adopted: false };
+    const quiet = await confirmQuiescence(ledger, sessionId);
+    if (!quiet.quiet) return { adopted: false, refused: `what script ${sessionId} started before its process died is not confirmed stopped; stop it first` };
+    const taken = takeOver(ledger, row);
+    if (!taken.ok) return { adopted: false, refused: taken.reason };
+    breakDeadClaim(ledgerPath, sessionId);
+    return { adopted: true };
+  } finally {
+    ledger.close();
+  }
+}
+
 async function handleScript(
   workspace: string,
   args: ScriptArgs,
@@ -1942,6 +2050,7 @@ async function handleScript(
   deps: McpServerDeps,
   /** The call's: a client that cancels a script it waits on stops it. */
   callSignal: AbortSignal,
+  onEvent?: (event: SessionProgressEvent) => void,
 ): Promise<ToolResult> {
   let trust: { source: TrustSource };
   try {
@@ -1954,17 +2063,10 @@ async function handleScript(
     return toResult({ outcome: "blocked", reason: err instanceof Error ? err.message : String(err), next: "fix_environment" });
   }
 
-  const specialist = args.specialist?.trim() || "general";
-  let maxSessions = 4;
-  let projectCap = 4;
-  try {
-    const { resolved: config } = loadConfig({ cwd: workspace });
-    if (config.mcp?.max_sessions !== undefined) maxSessions = config.mcp.max_sessions;
-    projectCap = config.delegation.max_sessions;
-  } catch {}
+  const { maxSessions, projectCap } = sessionCaps(workspace);
 
   const runningSessions = [...registry.values()].filter((s) => s.state === "running" || s.state === "waiting");
-  if (runningSessions.length >= maxSessions) {
+  if (maxSessions !== undefined && runningSessions.length >= maxSessions) {
     const runningIds = runningSessions.map((s) => s.sessionId);
     return toResult({
       outcome: "blocked",
@@ -1976,6 +2078,20 @@ async function handleScript(
 
   const targetSessionId = args.session_id ?? randomUUID();
   const ledgerPath = defaultLedgerPath(workspace);
+  // A script run again under its session's id goes on: `tools/agent-journal.ts` holds what its subagents did.
+  const earlier = args.session_id !== undefined ? journaledScript(ledgerPath, args.session_id) : undefined;
+  const code = args.code ?? earlier?.code;
+  if (code === undefined) return toResult({ outcome: "error", message: "lykos_script needs `code`, or the `session_id` of a script to go on with" });
+  if (earlier === undefined && args.session_id !== undefined && sessionExists(ledgerPath, args.session_id)) {
+    return toResult({ outcome: "error", message: `session ${args.session_id} is not a script's; leave session_id out to start one` });
+  }
+  const specialist = args.specialist?.trim() || earlier?.specialist || "general";
+  let adopted = false;
+  if (earlier !== undefined) {
+    const freed = await takeOverScript(ledgerPath, targetSessionId);
+    if (freed.refused !== undefined) return toResult({ outcome: "error", message: freed.refused });
+    adopted = freed.adopted;
+  }
   let admission: Admission;
   try {
     admission = withLedgerSync(ledgerPath, (ledger) =>
@@ -1984,9 +2100,11 @@ async function handleScript(
         requestId: args.request_id,
         owner: "mcp",
         specialist,
-        projectCap,
+        ...(projectCap !== undefined ? { projectCap } : {}),
+        ...(adopted ? { adopt: true } : {}),
       }),
     );
+    if (admission.ok && earlier !== undefined && sessionExists(ledgerPath, targetSessionId)) withLedgerSync(ledgerPath, (ledger) => ledger.reopenSession(targetSessionId));
   } catch (err) {
     return toResult({
       outcome: "blocked",
@@ -2079,7 +2197,7 @@ async function handleScript(
     let scriptResultText = "";
     let scriptIsError = false;
     faux.setResponses([
-      () => fauxMod.fauxAssistantMessage([fauxMod.fauxToolCall("codemode", { code: args.code })], { stopReason: "toolUse" }),
+      () => fauxMod.fauxAssistantMessage([fauxMod.fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
       (ctx) => {
         const lastTool = [...ctx.messages].reverse().find((m) => m.role === "toolResult");
         if (lastTool) {
@@ -2096,8 +2214,12 @@ async function handleScript(
     let finalOwnerState: "done" | "error" | "stopped" = "done";
     try {
       const { runStandaloneTask } = await import("../session/session.js");
+      const journal = new AgentJournal(agentJournalPath(ledgerPath, targetSessionId));
+      journal.recordScript(code, specialist);
       const res = await runStandaloneTask({
         workspace,
+        agentJournal: journal,
+        ...(onEvent !== undefined ? { onEvent } : {}),
         prompt: "Execute the requested script.",
         model: `${providerId}/${modelId}`,
         nativeProviders: [faux.provider],
@@ -2292,19 +2414,19 @@ export function createMcpServer(opts: CreateMcpServerOptions): McpServer & { poo
     "lykos_script",
     {
       description:
-        "Run one Code Mode JavaScript script in a Lykos session of the named specialist (default 'general') with no LLM call. Every nested tool call takes the real path; asks are refused (no human channel). Set background: true to return { session_id } immediately and read the result with lykos_status.",
+        "Run one Code Mode JavaScript script in a Lykos session of the named specialist (default 'general') with no LLM call. Every nested tool call takes the real path; asks are refused (no human channel). Set background: true to return { session_id } immediately and read the result with lykos_status. If the process running it dies, call this again with its session_id to go on.",
       inputSchema: {
-        code: z.string().min(1).describe("JavaScript source to execute inside Code Mode."),
+        code: z.string().min(1).optional().describe("JavaScript source to execute inside Code Mode. Leave it out with session_id to run that session's script again."),
         specialist: z.string().optional().describe("Specialist to run as (default 'general')."),
         budget: z.number().positive().optional().describe("Optional per-run USD budget cap."),
         containment: z.enum(["off", "auto", "required"]).optional().describe("Containment level."),
-        session_id: z.string().optional().describe("Optional explicit session id."),
+        session_id: z.string().optional().describe("The session of a script that died or was stopped: it runs again, each finished subagent answers from the record and each interrupted one goes on."),
         request_id: z.string().optional().describe("Optional idempotency request id."),
         background: z.boolean().optional().describe("Return { session_id } immediately; read result with lykos_status."),
       },
       annotations: WRITER_HINTS,
     },
-    async (args, extra) => handleScript(opts.workspace, args, registry, deps, extra.signal),
+    async (args, extra) => handleScript(opts.workspace, args, registry, deps, extra.signal, progressOf(extra as unknown as Extra).onEvent),
   );
 
   server.registerTool(

@@ -526,7 +526,7 @@ function sessionSealEvents(ledger: Ledger, sessionId: string): ShownSealEvent[] 
   try {
     return ledger.db
       .prepare(
-        "SELECT kind, specialist, paths, detail FROM seal_events WHERE session_id = ? OR session_id IN (SELECT id FROM sessions WHERE parent_session_id = ?) ORDER BY id ASC",
+        "SELECT kind, specialist, paths, detail FROM seal_events WHERE session_id = ? OR session_id IN (WITH RECURSIVE tree(id) AS (SELECT id FROM sessions WHERE parent_session_id = ? UNION SELECT s.id FROM sessions s JOIN tree t ON s.parent_session_id = t.id) SELECT id FROM tree) ORDER BY id ASC",
       )
       .all(sessionId, sessionId) as ShownSealEvent[];
   } catch {

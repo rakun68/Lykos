@@ -175,7 +175,7 @@ describe("T39 ledger: Lykos child vs MCP hop-1", () => {
         autoApprove: true,
         parentBrief: "parent brief",
         executionShape: "standalone",
-        allowSpawn: true,
+        depth: 0,
       };
       const { taskId, projectId } = ensureParentSessionForSpawn(ledger, ctx);
 
@@ -300,7 +300,7 @@ describe("T39 ledger: Lykos child vs MCP hop-1", () => {
         autoApprove: true,
         parentBrief: "budget parent",
         executionShape: "standalone",
-        allowSpawn: true,
+        depth: 0,
       };
       const { taskId, projectId } = ensureParentSessionForSpawn(ledger, ctx);
 
@@ -409,7 +409,7 @@ function makeCtx(dir: string, ledgerPath: string, createSession?: typeof createA
     autoApprove: true,
     parentBrief: "brief",
     executionShape: "standalone",
-    allowSpawn: true,
+    depth: 0,
     ...(createSession !== undefined ? { bootDeps: { createSession } } : {}),
     // P14 ticket 07: a child's session start checks its provider has a
     // credential. The stubbed session never calls a model, so fake keys

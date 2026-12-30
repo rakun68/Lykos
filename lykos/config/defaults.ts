@@ -23,7 +23,8 @@ import { DEFAULT_KEEP_RECENT_TOKENS, DEFAULT_SELF_COMPACT_TIERS } from "../loop/
 export const DEFAULT_SECRET_PATHS: readonly string[] = containmentPathPlan(shippedPathRules()).secretPatterns;
 
 /** T223: default maximum live concurrent sessions for the MCP worker. */
-export const DEFAULT_MCP_MAX_SESSIONS = 4;
+/** `delegation.subagent_depth`: a session, its subagents, and theirs. */
+export const DEFAULT_SUBAGENT_DEPTH = 2;
 /**
  * P5 #35: how long the engine server stays up with no client and nothing running. Measured on Windows: a cold start
  * takes 98 ms (median of 10, max 113; measured 2026-11-23 on Windows 10), and an idle server holds 58 MiB. A restart is cheap and an idle server is
@@ -349,7 +350,6 @@ export const SHIPPED_DEFAULTS: ResolvedConfig = {
     colors: {},
   },
   mcp: {
-    max_sessions: DEFAULT_MCP_MAX_SESSIONS,
     ask_timeout: DEFAULT_MCP_ASK_TIMEOUT,
     warm_pool: DEFAULT_MCP_WARM_POOL,
   },
@@ -357,7 +357,7 @@ export const SHIPPED_DEFAULTS: ResolvedConfig = {
     test_command: "",
     shell_path: "",
     powershell: false,
-    max_sessions: 4,
+    subagent_depth: DEFAULT_SUBAGENT_DEPTH,
     spec_check: true,
     cycle_max_rounds: 5,
     cycle_max_fixes: 3,

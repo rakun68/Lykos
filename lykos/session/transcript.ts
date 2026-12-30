@@ -411,6 +411,8 @@ export interface SessionResumeContract {
    */
   tools?: {
     active?: string[];
+    /** Whether the session could start subagents: `agent` is mounted, so `active` does not say. */
+    subagents?: boolean;
     extensions?: Array<{ name: string; version?: string }>;
   };
   /** The mechanism flags in force. T57 inherits these by default, and records any override. */

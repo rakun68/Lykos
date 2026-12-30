@@ -1941,6 +1941,10 @@ export interface ResumePlan {
    * — which T56 warns about rather than passing off as inherited.
    */
   tools?: string[];
+  /** Whether the session could start subagents. Absent on one recorded before that was. */
+  subagents?: boolean;
+  /** How many sessions are above this one, for `delegation.subagent_depth`. Absent: none. */
+  spawnDepth?: number;
   /**
    * T238: the working tree as the preflight found it, when the earlier run did not end cleanly (killed, or a
    * tool call with no result). Written after the marker; its text is already in `replayText`.
@@ -2175,7 +2179,8 @@ export async function bootInteractiveSession(
       ? { executor: shared.containment.executor, containment: shared.containment.record }
       : {}),
     ...(input.tools !== undefined ? { tools: input.tools } : {}),
-    ...(input.subagents !== undefined ? { subagents: input.subagents } : {}),
+    ...((input.subagents ?? input.resume?.subagents) !== undefined ? { subagents: (input.subagents ?? input.resume?.subagents) === true } : {}),
+    ...(input.resume?.spawnDepth !== undefined ? { spawnDepth: input.resume.spawnDepth } : {}),
     ...(input.specialist !== undefined ? { specialistName: input.specialist } : {}),
     ...(input.trustSource !== undefined ? { trustSource: input.trustSource } : {}),
     ...(extras.askHuman !== undefined ? { askHuman: extras.askHuman } : {}),

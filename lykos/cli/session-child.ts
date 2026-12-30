@@ -39,7 +39,8 @@ import { resolveSpecialist, DEFAULT_SPECIALIST } from "../config/specialists.js"
 import { activeSeals, type ActiveSeal } from "../seal/active.js";
 import { getBranchOrNull, resolveRef } from "../seal/git.js";
 import { resealAt, sealFromSpec } from "../seal/spec.js";
-import { baselineKey, ensureBaseline, recordSessionBaseline } from "../delegate/baseline.js";
+import type { SessionProgressEvent } from "../session/progress-events.js";
+import { baselineKey, ensureBaseline, recordSessionBaseline, sessionBaseline } from "../delegate/baseline.js";
 import { buildContextPack, recordContextPack } from "../delegate/context-pack.js";
 import { findSealedPathMatch } from "../extensions/defaults/lykos-seal.js";
 import { commandPathAccesses } from "../gate/bash-paths.js";
@@ -310,6 +311,7 @@ export async function runSessionChild(deps: SessionChildDeps): Promise<number> {
         claimTarget.ledgerPath = ledgerPath;
         claimTarget.sessionId = sessionId;
       },
+      (event) => send({ type: "event", event }),
     );
     send({
       type: "result",
@@ -462,6 +464,12 @@ async function recordBaselineFor(
   );
 }
 
+/** The verification command a continued session was started with, from its recorded baseline. */
+async function startedWithCommand(request: SessionRequest, ledgerPath: string): Promise<string | undefined> {
+  if (request.sessionId === undefined) return undefined;
+  return withLedger(ledgerPath, async (ledger) => sessionBaseline(ledger, request.sessionId!)?.baseline.key.command);
+}
+
 function progressIntervalFromEnv(env: NodeJS.ProcessEnv): number {
   const raw = Number(env.LYKOS_SESSION_PROGRESS_MS);
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_PROGRESS_INTERVAL_MS;
@@ -476,6 +484,7 @@ async function runRequest(
   coordinator?: Coordinator,
   getGivenUpQuestion?: () => string | undefined,
   onSessionId?: (ledgerPath: string, sessionId: string) => void,
+  onEvent?: (event: SessionProgressEvent) => void,
 ): Promise<SessionOutcome> {
   let trustSource: TrustSource;
   try {
@@ -534,6 +543,7 @@ async function runRequest(
         progress,
       );
       await recordBaselineFor(request, ledgerPath, sessionId, env, progress);
+      const verifyCommand = readOnly ? undefined : (request.verifyCommand ?? (await startedWithCommand(request, ledgerPath)));
       const existingCreateSession = deps.sessionExtras?.bootDeps?.createSession;
       const wrappedCreateSession: typeof createAgentSession = async (bootOpts) => {
         const create = existingCreateSession ?? createAgentSession;
@@ -564,18 +574,21 @@ async function runRequest(
             ...(request.cli?.taskId !== undefined ? { taskId: request.cli.taskId } : {}),
             ...(request.cli?.projectId !== undefined ? { projectId: request.cli.projectId } : {}),
             ...(request.cli?.autoApprove === true ? { autoApprove: true } : {}),
-            ...(request.cli?.subagents === true ? { subagents: true } : {}),
+            ...(request.effort !== undefined ? { effort: request.effort } : {}),
+            ...(request.cli?.subagents !== undefined ? { subagents: request.cli.subagents } : {}),
             ...(request.cli?.images !== undefined ? { images: request.cli.images } : {}),
           },
           trustSource,
         ),
         label: request.label,
         readOnly,
+        ...(verifyCommand !== undefined ? { verifyCommand } : {}),
         // A new session gets the id its branch was named from.
         ...(request.sessionId === undefined ? { sessionId } : {}),
         // T256: process records are filed under the owners row: the caller's id, which a continuation keeps.
         processOwnerId: request.sessionId ?? sessionId,
         ...(target.workTree !== undefined ? { workTree: target.workTree } : {}),
+        ...(onEvent !== undefined ? { onEvent } : {}),
         ...deps.sessionExtras,
         bootDeps,
         ...(coordinator !== undefined ? { coordinator } : {}),

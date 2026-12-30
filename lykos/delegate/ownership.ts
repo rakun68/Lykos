@@ -86,8 +86,8 @@ export interface AdmitInput {
   specialist: string;
   /** The tree a write-in-place session writes in. Absent: no lock. */
   writeInPlaceTree?: string | undefined;
-  /** `delegation.max_sessions`. */
-  projectCap: number;
+  /** `delegation.max_sessions`. Absent: no cap. */
+  projectCap?: number;
   /** T246: this process took the live row over with `takeOver` (`lykos recover`); it runs it. */
   adopt?: boolean;
   /** Tests pass a stand-in. */
@@ -138,7 +138,7 @@ export function admit(ledger: Ledger, input: AdmitInput): Admission {
     const holders = (ledger.db.prepare(`SELECT session_id FROM owners WHERE state IN ('running', 'waiting')`).all() as Array<{ session_id: string }>)
       .map((r) => r.session_id)
       .filter((id) => !dead.has(id) && !(adopted && id === input.sessionId));
-    if (holders.length >= input.projectCap) {
+    if (input.projectCap !== undefined && holders.length >= input.projectCap) {
       return {
         ok: false,
         kind: "cap",

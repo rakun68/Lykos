@@ -11,18 +11,17 @@ import { existsSync } from "node:fs";
 import type { TrustSource } from "../gate/trust.js";
 import { defaultLedgerPath, openLedgerSync, withLedgerSync, type Ledger } from "../ledger/use.js";
 import { breakDeadClaim } from "../session/claim.js";
+import { INTERRUPTED_TURN } from "../session/interrupted.js";
 import { confirmQuiescence, type Quiescence, type QuiescenceDeps } from "../process/quiescence.js";
 import type { Liveness } from "../process/identity.js";
+import { journaledScript } from "../tools/agent-journal.js";
 import { runDelegated } from "./mcp-server.js";
 import { giveBack, isLive, ownerLiveness, ownerRow, takeOver, type LivenessOf, type OwnerRow } from "./ownership.js";
 import { REVIEW_ROLE } from "./review.js";
 import { sessionModelPath } from "./session-base.js";
 import type { SessionRunner } from "./session-protocol.js";
 
-/** The turn a recovered session continues with. */
-export const INTERRUPTED_TURN =
-  "You were interrupted: the process running this session died. Tool calls marked interrupted have unknown outcomes. " +
-  "Check the tree (git status, the files you were changing, the tests) before you trust anything you did, then continue the task.";
+export { INTERRUPTED_TURN };
 
 export interface RecoverOptions {
   trustSource: TrustSource;
@@ -60,6 +59,9 @@ function refuse(sessionId: string, message: string, next: RecoverRefusal["next"]
 /** Recovers `sessionId`: the result contract of the continued run, or why it was refused. */
 export async function recoverSession(workspace: string, sessionId: string, opts: RecoverOptions): Promise<Record<string, unknown>> {
   const ledgerPath = defaultLedgerPath(workspace);
+  if (journaledScript(ledgerPath, sessionId) !== undefined) {
+    return refuse(sessionId, `session ${sessionId} is a script; run it again with \`lykos_script\` and this session_id, which goes on from what its subagents finished`, "resume");
+  }
   if (!existsSync(ledgerPath)) return refuse(sessionId, `unknown session id: ${sessionId}`, "fix_environment");
   let row: OwnerRow;
   let crashes: number;

@@ -127,7 +127,7 @@ describe("T213 integration: delegated sessions and subagent inheritance", () => 
       autoApprove: false,
       parentBrief: "parent task",
       executionShape: "standalone",
-      allowSpawn: true,
+      depth: 0,
       bootDeps: { createSession: stubCreateSession },
       env: {
         ...process.env,
@@ -219,7 +219,7 @@ describe("T213 integration: delegated sessions and subagent inheritance", () => 
       autoApprove: false,
       parentBrief: "parent task",
       executionShape: "standalone",
-      allowSpawn: true,
+      depth: 0,
       bootDeps: { createSession: stubCreateSession },
       env: {
         ...process.env,

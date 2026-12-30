@@ -14,6 +14,9 @@ import type { CommitSummary } from "../git/worktree.js";
 import type { TrustSource } from "../gate/trust.js";
 import type { DeniedAction } from "../gate/delegated.js";
 import type { ImageAttachment } from "../session/session.js";
+import type { ThinkingLevel } from "../config/types.js";
+import { asProgressEvent, type SessionProgressEvent } from "../session/progress-events.js";
+import { THINKING_LEVELS } from "../config/specialists.js";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -52,6 +55,13 @@ export interface SessionRequest {
   prompt: string;
   label: string;
   model?: string;
+  /** The session's thinking effort. Absent, the specialist's, else the configured one. */
+  effort?: ThinkingLevel;
+  /**
+   * The caller's verification command (`test`): the session may run exactly it, and it is what the session is verified
+   * with at its end. A continuation that names none keeps the one its session was started with.
+   */
+  verifyCommand?: string;
   /** Per-run USD cap, the tool's `budget`. */
   budgetUsd?: number;
   /** The caller's containment choice: the highest layer, under the floor. */
@@ -341,6 +351,8 @@ export interface QuestionFrame {
 
 export type Frame =
   | { type: "progress"; message: string }
+  /** What the session or one of its subagents just did. */
+  | { type: "event"; event: SessionProgressEvent }
   | { type: "result"; result: SessionOutcome }
   | QuestionFrame;
 
@@ -352,6 +364,8 @@ export interface SessionRunInput {
   trustSource: TrustSource;
   /** Report liveness or a milestone; the server turns each call into an MCP progress notification. */
   onProgress: (message: string) => void;
+  /** Each turn, tool call and message of the session and its subagents, as it happens. */
+  onEvent?: (event: SessionProgressEvent) => void;
   /** Aborts the session when the MCP client cancels the call or goes away. */
   signal: AbortSignal;
   /** T223: called once the session can take a steering message. */
@@ -409,8 +423,12 @@ export function parseFrame(line: string): Frame | undefined {
     return undefined;
   }
   if (typeof value !== "object" || value === null) return undefined;
-  const v = value as { type?: unknown; message?: unknown; result?: unknown; question?: unknown };
+  const v = value as { type?: unknown; event?: unknown; message?: unknown; result?: unknown; question?: unknown };
   if (v.type === "progress" && typeof v.message === "string") return { type: "progress", message: v.message };
+  if (v.type === "event") {
+    const event = asProgressEvent(v.event);
+    return event !== undefined ? { type: "event", event } : undefined;
+  }
   if (v.type === "question" && typeof v.question === "string") return { type: "question", question: v.question };
   if (v.type === "result" && typeof v.result === "object" && v.result !== null) {
     const outcome = (v.result as { outcome?: unknown }).outcome;
@@ -441,6 +459,8 @@ export function parseRequest(line: string): SessionRequest | undefined {
   if (v.newSessionId !== undefined && typeof v.newSessionId !== "string") return undefined;
   if (typeof v.workspace !== "string" || typeof v.prompt !== "string" || typeof v.tool !== "string" || typeof v.label !== "string") return undefined;
   if (v.maxSteps !== undefined && !(typeof v.maxSteps === "number" && Number.isInteger(v.maxSteps) && v.maxSteps > 0)) return undefined;
+  if (v.effort !== undefined && !THINKING_LEVELS.includes(v.effort)) return undefined;
+  if (v.verifyCommand !== undefined && (typeof v.verifyCommand !== "string" || v.verifyCommand === "")) return undefined;
   if (v.requestId !== undefined && (typeof v.requestId !== "string" || v.requestId === "")) return undefined;
   if (v.cli !== undefined && (typeof v.cli !== "object" || v.cli === null || Array.isArray(v.cli))) return undefined;
   if (v.sealed !== undefined && !(Array.isArray(v.sealed) && v.sealed.every((p) => typeof p === "string" && p !== ""))) return undefined;
