@@ -610,7 +610,11 @@ export class JobRegistry {
     child.stderr?.on("data", append);
     this.changed();
 
+    // A command that could not be started emits `error` and then `close`: its end is told once.
+    let over = false;
     child.on("error", (err) => {
+      if (over) return;
+      over = true;
       // A command that could not be started at all. Distinct from one that ran
       // and failed, and it must not be reported as the latter.
       if (entry.status === "running") {
@@ -625,6 +629,8 @@ export class JobRegistry {
     });
 
     child.on("close", (code) => {
+      if (over) return;
+      over = true;
       if (entry.status === "running") {
         entry.status = "exited";
         entry.exitCode = code;

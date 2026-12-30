@@ -1189,6 +1189,7 @@ export function buildWebSearchTool(opts: WebSearchToolOpts): ToolDefinition {
       signal?.addEventListener("abort", onAbort, { once: true });
       try {
         let response: SearchResponseLike;
+        let body: string;
         try {
           response = await fetcher(request.url, {
             method: request.method,
@@ -1196,6 +1197,7 @@ export function buildWebSearchTool(opts: WebSearchToolOpts): ToolDefinition {
             body: request.body,
             signal: controller.signal,
           });
+          body = await response.text();
         } catch (err) {
           // A provider error is a TOOL ERROR, never content. A model handed a
           // transport failure as ordinary text will quote it as a search
@@ -1204,7 +1206,6 @@ export function buildWebSearchTool(opts: WebSearchToolOpts): ToolDefinition {
           return { content: text(reason), isError: true, details: { provider, success: false, error: reason } };
         }
 
-        const body = await response.text();
         if (response.status < 200 || response.status >= 300) {
           const hint =
             response.status === 401 || response.status === 403

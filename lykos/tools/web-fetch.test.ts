@@ -891,3 +891,18 @@ describe("the connection goes to the address that was judged", () => {
     lookup("anything.example", {}, (_e, address, family) => assert.deepEqual([address, family], ["93.184.216.34", 4]));
   });
 });
+
+describe("a fetch stopped before it began", () => {
+  it("requests nothing", async () => {
+    const server = await startServer((_req, res) => html(res, ARTICLE_HTML));
+    try {
+      const h = harness({ port: server.port });
+      const result = (await h.tool.execute("c", { url: "https://docs.example/guide" } as never, AbortSignal.abort(), undefined as never, undefined as never)) as { isError?: boolean };
+      assert.equal(result.isError, true);
+      assert.deepEqual(server.paths, []);
+      assert.deepEqual(h.fetched, []);
+    } finally {
+      await server.close();
+    }
+  });
+});

@@ -694,8 +694,14 @@ export function buildWebFetchTool(opts: WebFetchToolOpts): ToolDefinition {
       const timer = setTimeout(() => controller.abort(), WEB_FETCH_TIMEOUT_MS);
       const onAbort = (): void => controller.abort();
       signal?.addEventListener("abort", onAbort, { once: true });
+      // Stopped while the address was looked up or the approval was open: no event comes for that any more.
+      if (signal?.aborted === true) controller.abort();
       try {
         for (;;) {
+          if (controller.signal.aborted) {
+            const reason = `lykos web_fetch: stopped before ${current} was fetched.`;
+            return { content: text(reason), isError: true, details: { url: current, error: reason } };
+          }
           try {
             response = await fetcher(current, {
               redirect: "manual",
