@@ -952,6 +952,31 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
     }
   });
 
+  it("a session that is moving is not opened a second time, and what is asked of it meanwhile is answered", async () => {
+    const cwd = project();
+    const elsewhere = mkdtempSync(join(tmpdir(), "lykos-move-"));
+    const { server, key } = setup(60, true, undefined, { LYKOS_TEST_CHILD_EXIT_DELAY_MS: "1000" });
+    await server.listen();
+    try {
+      const c = await connectEngine(server.address, key);
+      const first = await c.request<SessionSummary>("session.start", { cwd, resume: "s1" });
+      await c.request("session.options", { session: first.id, wake: true });
+      const moving = c.request<SessionSummary>("session.move", { session: first.id, cwd: elsewhere });
+      await new Promise((r) => setTimeout(r, 200));
+      const asked = c.request("session.options", { session: first.id });
+      asked.catch(() => {});
+      await assert.rejects(c.request("session.start", { cwd, resume: "s1" }), /already open/);
+      const moved = await moving;
+      await asked;
+      assert.deepEqual((await c.request<SessionSummary[]>("sessions.list", {})).map((s) => s.id), [moved.id]);
+      c.close();
+    } finally {
+      await server.stop("test");
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
   it("says that a session's process ended by itself, with its exit code", async () => {
     const cwd = project();
     const { server, key } = setup(60, true, undefined, { LYKOS_TEST_DIE_ON_START: "1" });

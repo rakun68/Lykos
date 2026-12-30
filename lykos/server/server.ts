@@ -792,8 +792,12 @@ export class EngineServer {
       ...(params.autoApprove === true ? { autoApprove: true } : {}),
     };
     const ended = (): void => {
-      for (const settle of live.asides.values()) settle({ kind: "aside", id: "", error: "the session ended" });
-      live.asides.clear();
+      for (const [id, settle] of [...live.asides]) {
+        // Asked while the session moves: the process that takes it over answers.
+        if (live.moving === true && live.held?.some((m) => "id" in m && m.id === id) === true) continue;
+        live.asides.delete(id);
+        settle({ kind: "aside", id: "", error: "the session ended" });
+      }
       if (resume !== undefined) this.resuming.delete(resume);
       live.runningJobs = 0;
       if (live.moving === true) return exited();
@@ -982,7 +986,8 @@ export class EngineServer {
     let timer: NodeJS.Timeout | undefined;
     const reply = await new Promise<Extract<FromChild, { kind: "aside" | "options" | "job" | "shell" }>>((resolve) => {
       // A child already gone never answers, and its exit has already settled the calls it had.
-      if (!s.child.connected) return resolve({ kind: "aside", id, error: "the session ended" });
+      // While the session moves, the next process does.
+      if (!s.child.connected && s.held === undefined) return resolve({ kind: "aside", id, error: "the session ended" });
       s.asides.set(id, resolve);
       const sent = msg(id);
       // A `!` command runs as long as it runs: Esc stops it.

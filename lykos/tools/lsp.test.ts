@@ -601,6 +601,10 @@ process.stdin.on("data", (chunk) => {
       globalThis.published = true;
       send({ method: "textDocument/publishDiagnostics", params: { uri: msg.params.textDocument.uri, diagnostics: [] } });
     }
+    // With --publish-empty, every didOpen is: the clear a real server sends before its first real answer.
+    if (msg.method === "textDocument/didOpen" && process.argv.includes("--publish-empty")) {
+      send({ method: "textDocument/publishDiagnostics", params: { uri: msg.params.textDocument.uri, diagnostics: [] } });
+    }
     if (msg.id === undefined) continue;
     if (msg.method === "initialize") send({ id: msg.id, result: { capabilities: { definitionProvider: true, renameProvider: true } } });
     else if (msg.method === "textDocument/definition") send({ id: msg.id, result: [] });
@@ -657,6 +661,16 @@ describe("T160: a language server that is not ready says so", () => {
       const hover = await run(h.tool, { action: "hover", file: "a.ts", line: 1, symbol: "a", timeout: 2 });
       assert.match(textOf(hover), /^No hover information/);
       assert.equal(hover.details?.useless, undefined, "an empty hover is not flagged useless");
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it("an empty publish in a wait too short to believe it is the not-ready error, not a clean file", async () => {
+    const h = stubHarness("--publish-empty");
+    try {
+      await assert.rejects(() => run(h.tool, { action: "diagnostics", file: "a.ts", timeout: 1 }), /language server not ready/);
+      assert.equal((await run(h.tool, { action: "diagnostics", file: "a.ts", timeout: 6 })).details?.count, 0, "given time, it is clean");
     } finally {
       await h.dispose();
     }
