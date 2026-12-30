@@ -169,7 +169,11 @@ export function observeToolCall(
   if (call.isError !== true) {
     if (call.changedFiles === true) {
       state.failures.clear();
+      // A write repeated with the same result is a loop like any other: its own warning stays, so its stop can come.
+      const repeated = state.repeat?.key;
+      const warned = repeated !== undefined && state.warned.has(repeated);
       state.warned.clear();
+      if (warned) state.warned.add(repeated);
     }
     state.failures.delete(key);
     state.lastError.delete(key);

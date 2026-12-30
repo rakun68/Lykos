@@ -18,6 +18,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionDiffSummary } from "../extensions/api.js";
+import { utf8Prefix, utf8Suffix } from "../utf8.js";
 import { spawnGit, type GitRunner } from "./checkpoint.js";
 
 export const SESSION_DIFF_MAX_BYTES = 64 * 1024;
@@ -89,10 +90,12 @@ export function sessionDiffSummary(cwd: string, bootHead: string | undefined, gi
     return { base: base ?? null, files, text: combined, truncated: false };
   }
   const half = Math.floor((SESSION_DIFF_MAX_BYTES - 80) / 2);
+  const head = utf8Prefix(combined, half);
+  const tail = utf8Suffix(combined, half);
   return {
     base: base ?? null,
     files,
-    text: `${combined.slice(0, half)}\n\n… [diff truncated: ${combined.length - half * 2} characters elided] …\n\n${combined.slice(-half)}`,
+    text: `${head}\n\n… [diff truncated: ${combined.length - head.length - tail.length} characters elided] …\n\n${tail}`,
     truncated: true,
   };
 }

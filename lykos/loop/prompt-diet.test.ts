@@ -330,3 +330,22 @@ describe("ToolResultDiet (T21.1 unchanged file + T21.2 cap)", () => {
     assert.equal((out.details as { output: string }).output, text);
   });
 });
+
+describe("a result with an image", () => {
+  const image = (data: string) => ({ type: "image", data, mimeType: "image/png" });
+  const read = (data: string, id: string) => ({
+    toolName: "read",
+    toolCallId: id,
+    input: { path: "a.png" },
+    content: [{ type: "text", text: "Read image file [image/png]" }, image(data)],
+  });
+
+  it("keeps the image, and stubs a second read only when the image is the same", () => {
+    const diet = new ToolResultDiet();
+    assert.deepEqual(diet.apply(read("one", "c1")).content, read("one", "c1").content);
+    assert.deepEqual(diet.apply(read("two", "c2")).content, read("two", "c2").content);
+    const again = diet.apply(read("two", "c3"));
+    assert.equal(again.unchanged, true);
+    assert.deepEqual(again.content, [{ type: "text", text: unchangedMarker("a.png") }]);
+  });
+});

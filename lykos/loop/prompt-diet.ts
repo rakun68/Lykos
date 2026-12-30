@@ -248,8 +248,15 @@ export function toolResultText(event: ToolResultEvent): string {
   return "";
 }
 
+/** A result's blocks that are not text, an image above all: the diet shortens text and passes these on. */
+function otherBlocks(event: ToolResultEvent): unknown[] {
+  if (!Array.isArray(event.content)) return [];
+  return event.content.filter((block: unknown) => typeof (block as { text?: unknown } | null)?.text !== "string");
+}
+
 function setToolResultText(event: ToolResultEvent, text: string): { content: unknown; details?: unknown } {
-  const content = [{ type: "text", text }];
+  const others = otherBlocks(event);
+  const content = text === "" && others.length > 0 ? others : [{ type: "text", text }, ...others];
   const details = event.details;
   if (details && typeof details === "object" && !Array.isArray(details) && "output" in details) {
     return { content, details: { ...(details as Record<string, unknown>), output: text } };
@@ -294,12 +301,13 @@ export class ToolResultDiet {
     const original = toolResultText(event);
     const originalBytes = utf8ByteLength(original);
     const path = event.toolName === "read" && event.parentToolCallId === undefined ? readPathFromInput(event.input) : undefined;
-    const hash = path && originalBytes > 0 ? contentHash(original) : undefined;
+    // An image's text only names its kind, so what it shows is part of what was read.
+    const hash = path && originalBytes > 0 ? contentHash(original + JSON.stringify(otherBlocks(event))) : undefined;
     if (path && hash !== undefined) {
       if (this.seenReads.get(path)?.hash === hash) {
         const stub = unchangedMarker(path);
         this.unchangedStubs += 1;
-        const patched = setToolResultText(event, stub);
+        const patched = setToolResultText({ ...event, content: [] }, stub);
         return {
           content: patched.content,
           ...(patched.details !== undefined ? { details: patched.details } : {}),
