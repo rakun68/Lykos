@@ -395,6 +395,7 @@ describe("devin-agent stream (D3, D6.2)", () => {
 describe("parseStreamingJson", () => {
   it("parses whole JSON, closes a truncated prefix, and falls back to {}", () => {
     assert.deepEqual(parseStreamingJson(`{"a":1}`), { a: 1 });
+    for (const notAnObject of ["null", "3", "[1]"]) assert.deepEqual(parseStreamingJson(notAnObject), {});
     assert.deepEqual(parseStreamingJson(`{"a":"x`), { a: "x" });
     assert.deepEqual(parseStreamingJson(`{"a":[1,2`), { a: [1, 2] });
     assert.deepEqual(parseStreamingJson(`{"a":1,"b`), { a: 1 });

@@ -1047,7 +1047,8 @@ function readJsonStruct(reader: Reader): { [key: string]: JsonValue } {
           entryReader.skip(entryWire);
         }
       }
-      output[entryKey] = entryVal;
+      // Defined, not assigned: a key named `__proto__` is data like any other.
+      Object.defineProperty(output, entryKey, { value: entryVal, enumerable: true, configurable: true, writable: true });
     } else {
       reader.skip(wireType);
     }

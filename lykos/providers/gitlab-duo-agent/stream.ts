@@ -1504,7 +1504,9 @@ async function run(
   const pendingActions = pending?.pendingActions;
   const batch = pending && pendingActions && pendingActions.length > 0 ? resolveActionBatch(context.messages, pendingActions) : undefined;
   const steered = Boolean(batch && hasSteerAfterBatch(context.messages, batch));
-  if (pending && batch && !steered) {
+  // A socket the server closed while the tool ran sends nothing and reports nothing: 2 is CLOSING, 3 CLOSED.
+  const gone = (pending?.ws.readyState ?? 1) > 1;
+  if (pending && batch && !steered && !gone) {
     const responses = batch.map(({ requestID, result }) => buildActionResponse(requestID, toolResultToPlainText(result)));
     pending.pendingActions = undefined;
     let result: SocketResult;
@@ -1515,15 +1517,21 @@ async function run(
       await stopWorkflow(rest, pending.workflowId);
       throw error;
     }
-    if (result !== "stalled") {
+    // A stall, a step limit and a retryable error end this workflow, not the turn: a fresh one goes on below.
+    if (result !== "stalled" && result !== "step_limit" && result !== "retryable_error") {
       finalizeResult(state, session, result);
       if (result === "closed" || result === "timeout") await stopWorkflow(rest, pending.workflowId);
       return;
     }
     session.active = undefined;
+    if (result === "step_limit") state.stepLimitRequested = false;
+    if (result === "retryable_error") {
+      state.retryableErrorRequested = false;
+      delete state.output.errorMessage;
+    }
     await stopWorkflow(rest, pending.workflowId);
   } else if (pending) {
-    // A steer after the tool result, a tool result that never arrived, or a finished
+    // A closed socket, a steer after the tool result, a tool result that never arrived, or a finished
     // session: the live workflow cannot be answered, so stop it and seed a fresh one.
     try {
       pending.ws.close();

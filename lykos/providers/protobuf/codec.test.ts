@@ -77,3 +77,10 @@ it("round-trips a map whose key is __proto__ without prototype pollution", () =>
   const json = StringMapSchema.toJson(decoded) as { entries: Record<string, string> };
   assert.deepEqual(Object.keys(json.entries).sort(), ["__proto__", "safe"]);
 });
+
+it("keeps a struct key named __proto__ as data", () => {
+  const value = JSON.parse('{"__proto__":{"x":1},"safe":true}') as JsonValue;
+  const decoded = decodeJsonValue(encodeJsonValue(value)) as Record<string, JsonValue>;
+  assert.deepEqual(Object.keys(decoded).sort(), ["__proto__", "safe"]);
+  assert.equal((decoded as { x?: unknown }).x, undefined);
+});

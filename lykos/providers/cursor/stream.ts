@@ -1158,7 +1158,7 @@ export interface CursorTurnState {
   started: boolean;
   text: TextContent | null;
   thinking: ThinkingContent | null;
-  /** Open MCP blocks keyed by the interaction envelope's `call_id`. */
+  /** Open MCP blocks keyed by the interaction envelope's `call_id`, or by `unkeyed()` of their own id without one. */
   openToolCalls: Map<string, OpenToolCall>;
   /** The fallback for frames without a `call_id`. */
   current: OpenToolCall | null;
@@ -1201,8 +1201,11 @@ function parseArgsText(text: string): JsonObject | undefined {
   }
 }
 
+/** The map key of a block whose frames carry no `call_id`: no envelope id looks like it. */
+const unkeyed = (blockId: string): string => `\0${blockId}`;
+
 function closeToolCall(state: CursorTurnState, open: OpenToolCall): void {
-  if (open.envelopeId) state.openToolCalls.delete(open.envelopeId);
+  state.openToolCalls.delete(open.envelopeId ?? unkeyed(open.block.id));
   if (state.current === open) state.current = null;
   const idx = state.output.content.indexOf(open.block);
   state.stream.push({ type: "toolcall_end", contentIndex: idx, toolCall: open.block, partial: state.output });
@@ -1220,8 +1223,8 @@ function flushOpenToolCalls(state: CursorTurnState): void {
   state.current = null;
 }
 
-function resolveStreamedCall(state: CursorTurnState, envelopeId: string | undefined): OpenToolCall | null {
-  if (!envelopeId) return state.current;
+function resolveStreamedCall(state: CursorTurnState, envelopeId: string | undefined, blockId?: string): OpenToolCall | null {
+  if (!envelopeId) return (blockId ? state.openToolCalls.get(unkeyed(blockId)) : undefined) ?? state.current;
   const keyed = state.openToolCalls.get(envelopeId);
   if (keyed) return keyed;
   const current = state.current;
@@ -1240,7 +1243,7 @@ function openMcpBlock(state: CursorTurnState, id: string, name: string, args: Js
   state.output.content.push(block);
   ensureStarted(state);
   const open: OpenToolCall = { block, envelopeId, argsText: "" };
-  if (envelopeId) state.openToolCalls.set(envelopeId, open);
+  state.openToolCalls.set(envelopeId ?? unkeyed(id), open);
   state.current = open;
   state.stream.push({ type: "toolcall_start", contentIndex: state.output.content.length - 1, partial: state.output });
   return open;
@@ -1312,7 +1315,7 @@ export function processInteractionUpdate(update: AgentServerMessage["message"] &
       return;
     }
     case "toolCallCompleted": {
-      const settled = resolveStreamedCall(state, message.value.callId || undefined);
+      const settled = resolveStreamedCall(state, message.value.callId || undefined, mcpCallOf(message.value.toolCall)?.args?.toolCallId);
       if (!settled) return;
       const streamed = parseArgsText(settled.argsText) ?? settled.block.arguments;
       settled.block.arguments = mergeCursorMcpToolCallArgs(streamed, decodeMcpArgsMap(mcpCallOf(message.value.toolCall)?.args?.args));
@@ -1544,8 +1547,11 @@ export function handleExecServerMessage(
       // Surface the call to Engine if the interaction stream has not already.
       const id = args.toolCallId;
       if (id && !state.output.content.some((b) => b.type === "toolCall" && b.id === id)) {
+        // A block still streaming without a `call_id` stays the one its next frames belong to.
+        const streaming = state.current;
         const open = openMcpBlock(state, id, args.toolName || args.name, decodeMcpArgsMap(args.args) ?? {}, undefined);
         closeToolCall(state, open);
+        state.current = streaming;
         state.resolvedMcpToolCallIds.add(id);
       }
       sendExecClientMessage(writer, execMsg, "mcpResult", buildMcpExternalHandoffResult());
