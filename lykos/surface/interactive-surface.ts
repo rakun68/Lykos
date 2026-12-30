@@ -228,13 +228,14 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
   const { cwd, ledgerPath, config, boot, modelSpec, model, modelRuntime, input } = shared;
 
   const lineSource = input.lineSource ?? createReadlineLineSource();
+  const nextAnswer = (): Promise<string | null> => lineSource.answer?.() ?? lineSource.next();
   let ui: AgentUi | undefined;
   let gate =
     input.approvalGate ??
     resolveApprovalGate({
       autoApprove: input.autoApprove === true,
       interactiveGate: new TerminalApprovalGate(
-        () => lineSource.next(),
+        nextAnswer,
         { write: (chunk: string) => stdoutWrite(String(chunk)) },
         (req) => {
           ui?.renderApproval(req);
@@ -301,7 +302,7 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
   const askHuman =
     input.askHuman ??
     new TerminalAsk(
-      () => lineSource.next(),
+      nextAnswer,
       { write: (chunk: string) => stdoutWrite(String(chunk)) },
     ).ask;
   const booted = await bootInteractiveSession(shared, {

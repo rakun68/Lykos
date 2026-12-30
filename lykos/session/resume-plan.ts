@@ -6,14 +6,15 @@ import { sessionModelPath } from "../delegate/session-base.js";
 import { canonicalToolName } from "../tools/tool-surface.js";
 import { claimRefusal, claimSession } from "./claim.js";
 import type { ResumePlan } from "./interactive.js";
-import { lastNoticeStateFromRecords, resumedSettings } from "./replay.js";
+import { afterLastCompaction, lastNoticeStateFromRecords, resumedSettings } from "./replay.js";
 import { formatPreflight, preflightResume, type ResumePreflight } from "./resume-preflight.js";
 import { earlierPrompts } from "./rewind.js";
 import { readSessionMeta } from "./transcript.js";
 
 /** The tool surface a resumed session boots with: the one it ran with. Whether `agent` still works is the depth limit's to say (`session/boot.ts`). */
 export function inheritedTools(recorded: readonly string[] | undefined): string[] | undefined {
-  if (!recorded || recorded.length === 0) return undefined;
+  // An empty list is a surface too: a session that ran with no tools goes on with none.
+  if (!recorded) return undefined;
   return recorded.map(canonicalToolName);
 }
 
@@ -38,7 +39,8 @@ export function planFromPreflight(
 ): ResumePlan {
   const tools = inheritedTools(pre.meta?.tools?.active);
   const subagents = pre.meta?.tools?.subagents;
-  const noticeState = pre.branch !== undefined ? lastNoticeStateFromRecords(pre.branch.records) : undefined;
+  // Only what the replay carries was announced to the model: a notice a compaction took is given again.
+  const noticeState = pre.branch !== undefined ? lastNoticeStateFromRecords(afterLastCompaction(pre.branch.records)) : undefined;
   const { specialist, effort } = resumedSettings(pre.branch?.records ?? [], pre.meta);
   return {
     ...(tools !== undefined ? { tools } : {}),

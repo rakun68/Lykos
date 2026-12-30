@@ -1794,7 +1794,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
     autoApprove,
     ...(input.interactionMode !== undefined ? { interactionMode: input.interactionMode } : {}),
     parentBrief: input.label ?? input.prompt.slice(0, 120),
-    ...(input.tools !== undefined ? { tools: input.tools } : {}),
+    ...((input.tools ?? input.resume?.tools) !== undefined ? { tools: (input.tools ?? input.resume?.tools)! } : {}),
     ...((input.subagents ?? input.resume?.subagents) !== undefined ? { subagents: (input.subagents ?? input.resume?.subagents) === true } : {}),
     ...((input.spawnDepth ?? input.resume?.spawnDepth) !== undefined ? { spawnDepth: (input.spawnDepth ?? input.resume?.spawnDepth)! } : {}),
     ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
@@ -1963,6 +1963,12 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
   {
     const bootLedger = await openLedger(ledgerPath);
     try {
+      // A resumed session's totals and caps include its earlier calls. A fork starts at zero.
+      if (input.resume !== undefined && input.resume.fork === undefined) {
+        const { loadPriorSessionUsage } = await import("./interactive.js");
+        const prior = loadPriorSessionUsage(bootLedger, session.sessionId);
+        if (prior !== undefined) state.priorUsage = prior;
+      }
       writeBootRow(
         bootLedger,
         buildStandaloneSnapshot({
@@ -2310,8 +2316,14 @@ ${decision.note}
       stderrWrite(
         `lykos: context boundary reached; starting continuation ${continuationIndex}/${config.continuation.max} from disk\n`,
       );
+      // The successor is a session of its own: it continues this one, not the one this one resumed. What the resume
+      // settled for the whole run goes with it.
+      const { resume, ...rest } = input;
       return runStandaloneTask({
-        ...input,
+        ...rest,
+        ...(input.tools === undefined && resume?.tools !== undefined ? { tools: resume.tools } : {}),
+        ...(input.subagents === undefined && resume?.subagents !== undefined ? { subagents: resume.subagents } : {}),
+        ...(input.spawnDepth === undefined && resume?.spawnDepth !== undefined ? { spawnDepth: resume.spawnDepth } : {}),
         prompt,
         ...(taskId !== undefined ? { taskId } : {}),
         ...(projectId !== undefined ? { projectId } : {}),

@@ -100,6 +100,8 @@ describe("T60 a child never regains the Agent tool", () => {
 
   it("keeps the recorded surface on resume; the depth limit takes agent out at boot", () => {
     assert.deepEqual(inheritedTools(["read", "bash", "agent"]), ["read", "bash", "agent"]);
+    assert.deepEqual(inheritedTools([]), [], "a session that ran with no tools goes on with none");
+    assert.equal(inheritedTools(undefined), undefined);
     assert.deepEqual(resolveStandaloneTools({ tools: ["read", "bash", "agent"], isChild: true, maySpawn: false }), ["read", "bash"]);
     assert.deepEqual(resolveStandaloneTools({ tools: ["read", "bash", "agent"], isChild: true, maySpawn: true }), ["read", "bash", "agent"]);
   });

@@ -232,6 +232,11 @@ export interface LineSource {
   /** Wakes any pending `next()` with null — used by the idle-Ctrl-C handler. */
   close(): void;
   /**
+   * The next line, for a question on screen: it goes ahead of a read that `next()` left waiting, which is the running
+   * turn's read for a steer. Absent on a source whose questions have a channel of their own.
+   */
+  answer?(): Promise<string | null>;
+  /**
    * T263: put text in the input box, to edit and send — a rewound prompt. Absent on a
    * source with no input box (readline), where the loop prints the text instead.
    */
@@ -249,36 +254,37 @@ export interface LineSource {
 export function createReadlineLineSource(input: NodeJS.ReadableStream = process.stdin): LineSource {
   const rl = createInterface({ input, terminal: false });
   const pending: Array<(v: string | null) => void> = [];
+  /** Reads that wait for the answer to a question on screen: the next line is theirs. */
+  const asking: Array<(v: string | null) => void> = [];
   const buffered: string[] = [];
   let closed = false;
+  const drain = (): void => {
+    for (const resolve of [...asking.splice(0), ...pending.splice(0)]) resolve(null);
+  };
+  const read = (queue: Array<(v: string | null) => void>): Promise<string | null> =>
+    new Promise((resolve) => {
+      if (buffered.length > 0) resolve(buffered.shift()!);
+      else if (closed) resolve(null);
+      else queue.push(resolve);
+    });
   rl.on("line", (line) => {
-    const resolve = pending.shift();
+    const resolve = asking.shift() ?? pending.shift();
     if (resolve) resolve(line);
     else buffered.push(line);
   });
   rl.on("close", () => {
     closed = true;
-    while (pending.length > 0) pending.shift()!(null);
+    drain();
   });
   return {
     // A terminal is typed into as the turn runs; piped input is read ahead and runs a turn per line.
     live: (input as { isTTY?: boolean }).isTTY === true,
-    next: () =>
-      new Promise((resolve) => {
-        if (buffered.length > 0) {
-          resolve(buffered.shift()!);
-          return;
-        }
-        if (closed) {
-          resolve(null);
-          return;
-        }
-        pending.push(resolve);
-      }),
+    next: () => read(pending),
+    answer: () => read(asking),
     close: () => {
       if (closed) return;
       closed = true;
-      while (pending.length > 0) pending.shift()!(null);
+      drain();
       rl.close();
     },
   };
@@ -1748,14 +1754,14 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           state.humanInterventions += 1;
           continue;
         }
-        if (mid.kind !== "prompt" && mid.kind !== "bash" && mid.kind !== "continue" && mid.kind !== "init") {
+        if (mid.kind !== "prompt" && mid.kind !== "bash" && mid.kind !== "continue" && mid.kind !== "init" && mid.kind !== "skill") {
           if ((await handleOwned(mid)) === "exit") {
             endRequested = true;
             break;
           }
           continue;
         }
-        const steerText = mid.kind === "prompt" ? mid.text : mid.kind === "init" ? initPrompt(mid.args) : raced.line.trim();
+        const steerText = mid.kind === "prompt" ? mid.text : mid.kind === "init" ? initPrompt(mid.args) : mid.kind === "skill" ? skillPrompt(mid.skill, mid.args) : raced.line.trim();
         if (steerText.length === 0) continue;
         // T34.3: a line arriving while the turn is running is a steer, not a
         // new prompt — but it was never shown anywhere before this, which

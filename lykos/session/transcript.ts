@@ -29,7 +29,7 @@
 // that directly. Documented here rather than silently relabelling it.
 
 import type { ContainmentRecord } from "../containment/containment.js";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { gunzip, gunzipSync } from "node:zlib";
 import { readFile } from "node:fs/promises";
@@ -562,6 +562,7 @@ export class TranscriptWriter {
    * artifact numbering and the artifact bytes continue from what is there, so no artifact is overwritten or uncounted.
    */
   private reopen(): void {
+    this.unarchive();
     if (existsSync(this.path)) {
       const raw = readFileSync(this.path, "utf8");
       const end = raw.lastIndexOf("\n") + 1;
@@ -581,6 +582,23 @@ export class TranscriptWriter {
         }
       }
     }
+  }
+
+  /**
+   * `lykos archive` left only the compressed form: the raw file comes back, whole, before anything is added to it, and
+   * the compressed one goes. A crash between the two leaves both, which the next writer finishes. A compressed file
+   * whose bytes the raw one does not start with holds something else, and stays.
+   */
+  private unarchive(): void {
+    const gz = transcriptGzFilePath(this.ledgerPath, this.sessionId);
+    if (!existsSync(gz)) return;
+    const bytes = readTranscriptBytes(gz);
+    if (!existsSync(this.path)) {
+      const scratch = `${this.path}.${process.pid}.tmp`;
+      writeFileSync(scratch, bytes);
+      renameSync(scratch, this.path);
+    } else if (!readFileSync(this.path).subarray(0, bytes.length).equals(bytes)) return;
+    rmSync(gz, { force: true });
   }
 
   append(event: TranscriptEventInput, ts: Date = new Date()): void {
@@ -650,10 +668,9 @@ export class TranscriptWriter {
     // there is one place that decides what an artifact byte is.
     this.artifactBytesTotal += bytes;
     const { args: _args, ...rest } = redacted;
-    return {
-      ...rest,
-      result: { truncated: true, bytes, artifact: `artifacts/${fileName}` },
-    };
+    const spilled = { truncated: true, bytes, artifact: `artifacts/${fileName}` };
+    // A call that only started has no result: what was too large is its arguments.
+    return redacted.result === undefined ? { ...rest, args: spilled } : { ...rest, result: spilled };
   }
 
   /**
@@ -662,7 +679,10 @@ export class TranscriptWriter {
    * One that cannot be copied keeps no name, because the parent's name is another call's here.
    */
   copyFrom(from: string, event: TranscriptEventInput, ts: Date): void {
-    this.append(event.kind === "tool_call" ? { ...event, result: this.copySpilled(from, event.result) } : event, ts);
+    this.append(
+      event.kind === "tool_call" ? { ...event, args: this.copySpilled(from, event.args), result: this.copySpilled(from, event.result) } : event,
+      ts,
+    );
   }
 
   private copySpilled(from: string, result: unknown): unknown {

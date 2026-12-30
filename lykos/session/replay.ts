@@ -179,7 +179,7 @@ export function buildReplay(
         // PR 88 finding 23: an oversized call was written to an artifact and its arguments dropped from the line.
         // Its arguments are read back for the same excerpt any call gets, and the file is named so the model can
         // read the whole call.
-        const spill = spillPointer(record.result);
+        const spill = spillPointer(record.args) ?? spillPointer(record.result);
         const saved = spill !== undefined ? opts?.readArtifact?.(spill.artifact) : undefined;
         const callArgs = spill !== undefined ? saved?.args : record.args;
         const args = callArgs === undefined ? "" : ` ${clip(callArgs, maxArgs).text}`;
@@ -306,7 +306,7 @@ function replayedChars(r: TranscriptRecord): number {
  * its compactions in that turn, so without the limit its whole transcript would come back. A transcript whose
  * compactions predate the recorded summary is replayed whole, as before, with the marker.
  */
-function afterLastCompaction(records: readonly TranscriptRecord[]): readonly TranscriptRecord[] {
+export function afterLastCompaction(records: readonly TranscriptRecord[]): readonly TranscriptRecord[] {
   let end = -1;
   for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i]!;
