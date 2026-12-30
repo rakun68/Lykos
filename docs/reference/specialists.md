@@ -187,6 +187,8 @@ On in every session, to `delegation.subagent_depth` levels (default 2) and with 
 Ten specialists, discoverable by name with no configuration
 .
 
+Running several at once: [multi-agent work](multi-agent.md).
+
 | Name | Role | Shape |
 | --- | --- | --- |
 | `plan` | primary | Read-only planning |

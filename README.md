@@ -151,7 +151,7 @@ Configuration is layered: shipped defaults, then `~/.lykos/config.yaml`, then th
 ## Documentation
 
 - [docs/reference/](docs/reference/): CLI and configuration, the terminal UI, sessions and archive,
-  specialists, model access, the MCP contract, the ledger
+  specialists, multi-agent work, model access, the MCP contract, the ledger
 - [docs/adr/](docs/adr/): architecture decisions and why they were made
 - [GLOSSARY.md](GLOSSARY.md): the project's terms
 - [AGENTS.md](AGENTS.md): orientation for contributors and coding agents
