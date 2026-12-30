@@ -93,4 +93,11 @@ describe("containment and a user's glob deny", () => {
     assert.ok(exceptions("*.unrelated").includes("*.env.example"));
     assert.ok(!exceptions("*.example").includes("*.env.example"));
   });
+
+  it("does so in a project's own folder, for a glob that names folders too", () => {
+    const ctx: PathContext = { cwd: "/work/proj", home: "/home/u", extraDirs: [], outside: { read: "ask", write: "ask" } };
+    const exceptions = (deny: string) => containmentPathPlan(collectPathRules({ global: { read: { [deny]: "deny" } } }, true), ctx).secretExceptions;
+    assert.ok(exceptions("**/*.unrelated").includes("*.env.example"));
+    for (const deny of ["**/*.example", "docs/*.example", "/work/proj/docs/*.example"]) assert.ok(!exceptions(deny).includes("*.env.example"), deny);
+  });
 });

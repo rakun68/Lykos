@@ -497,4 +497,23 @@ describe("MCP calls whose frames carry no call_id", () => {
     assert.deepEqual(calls.map((c) => [c.id, c.arguments]), [["c1", { path: "a.txt" }], ["c2", { path: "b.txt" }]]);
     assert.equal(events.filter((e) => e.type === "toolcall_end").length, 2);
   });
+
+  it("a call the exec frame already closed does not end the one streaming after it", async () => {
+    const started = (id: string) => update({ case: "toolCallStarted", value: create(ToolCallStartedUpdateSchema, { callId: "", toolCall: mcpToolCall(id, "read_file", {}) }) });
+    const completed = (id: string, path: string) => update({ case: "toolCallCompleted", value: create(ToolCallCompletedUpdateSchema, { callId: "", toolCall: mcpToolCall(id, "read_file", { path }) }) });
+    const fake = await serve(async (ctx) => {
+      await ctx.waitFor((m) => m.message.case === "runRequest");
+      ctx.send(started("c2"));
+      ctx.send(exec(2, { case: "mcpArgs", value: mcpArgs("c1", "read_file", { path: "a.txt" }) }));
+      await ctx.waitFor(isExecReply(2));
+      ctx.send(started("c1"));
+      ctx.send(completed("c1", "a.txt"));
+      ctx.send(completed("c2", "b.txt"));
+      ctx.send(turnEnded());
+      ctx.end();
+    });
+    const { result } = await collect(streamSimple(model(fake.baseUrl), context("Read both", { tools: [TOOL] }), { apiKey: "tok", sessionId: "s-exec-first" }) as never);
+    const calls = result.content.filter((b) => b.type === "toolCall") as Array<{ id: string; arguments: unknown }>;
+    assert.deepEqual(calls.map((c) => [c.id, c.arguments]), [["c2", { path: "b.txt" }], ["c1", { path: "a.txt" }]]);
+  });
 });

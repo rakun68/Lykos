@@ -71,6 +71,8 @@ describe("classifyCommandRisk", () => {
       "git clean -fdx",
       "git rm -r src",
       "git rm -f a.ts",
+      "git rm -rf -- --cached src",
+      "git rm -rf -- -notes.txt src",
     ]) {
       assert.equal(classifyCommandRisk(cmd), "destructive", cmd);
     }

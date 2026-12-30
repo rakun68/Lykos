@@ -660,6 +660,12 @@ export function buildWebFetchTool(opts: WebFetchToolOpts): ToolDefinition {
       }
       const offset = Number((params as { offset?: unknown }).offset ?? 0);
       const refresh = (params as { refresh?: unknown }).refresh === true;
+      const isStopped = (): boolean => signal?.aborted === true;
+      const stopped = (url: string): WebFetchResult => {
+        const reason = `lykos web_fetch: stopped before ${url} was fetched.`;
+        return { content: text(reason), isError: true, details: { url, error: reason } };
+      };
+      if (isStopped()) return stopped(requested);
 
       // D4, on the URL the model gave, before anything is requested.
       const first = await resolveTarget(requested, resolve);
@@ -695,13 +701,10 @@ export function buildWebFetchTool(opts: WebFetchToolOpts): ToolDefinition {
       const onAbort = (): void => controller.abort();
       signal?.addEventListener("abort", onAbort, { once: true });
       // Stopped while the address was looked up or the approval was open: no event comes for that any more.
-      if (signal?.aborted === true) controller.abort();
+      if (isStopped()) controller.abort();
       try {
         for (;;) {
-          if (controller.signal.aborted) {
-            const reason = `lykos web_fetch: stopped before ${current} was fetched.`;
-            return { content: text(reason), isError: true, details: { url: current, error: reason } };
-          }
+          if (controller.signal.aborted) return stopped(current);
           try {
             response = await fetcher(current, {
               redirect: "manual",
@@ -784,7 +787,7 @@ export function buildWebFetchTool(opts: WebFetchToolOpts): ToolDefinition {
         try {
           body = await readCapped(response.body, WEB_FETCH_MAX_BYTES);
         } catch (err) {
-          const why = signal?.aborted === true ? "the call was stopped" : controller.signal.aborted ? `the page did not finish within ${WEB_FETCH_TIMEOUT_MS / 1000}s` : (err as Error).message;
+          const why = isStopped() ? "the call was stopped" : controller.signal.aborted ? `the page did not finish within ${WEB_FETCH_TIMEOUT_MS / 1000}s` : (err as Error).message;
           const reason = `lykos web_fetch: ${current} answered, but its text could not be read to the end (${why}).`;
           return { content: text(reason), isError: true, details: { url: current, error: reason } };
         }

@@ -1541,6 +1541,14 @@ async function run(
     session.active = undefined;
     await stopWorkflow(rest, pending.workflowId);
   }
+  if (pending) {
+    // What was shown is known by its place in the ended workflow. A fresh one counts its messages from zero.
+    endText(state);
+    endThinking(state);
+    state.checkpointAgentContentByKey = undefined;
+    state.checkpointAgentContentSignatures = undefined;
+    delete state.activeCheckpointMessageKey;
+  }
 
   const workflowDefinition = nonEmptyString(env.GITLAB_DUO_WORKFLOW_DEFINITION) ?? GITLAB_DUO_WORKFLOW_DEFINITION;
   const configuredNamespace = nonEmptyString(env.GITLAB_DUO_NAMESPACE_ID);

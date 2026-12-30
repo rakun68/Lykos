@@ -1041,8 +1041,9 @@ export function decideCommandPaths(
     const target = fromMsysPath(expandHome(path, ctx.home), ctx.cwd);
     const settled = access === "read" && unsure === true;
     if (settled || folder === true || !/[*?[]/.test(target) || /[$`]/.test(target)) return [{ target, access, unsure }];
-    // A write to a glob asks whatever it matches, and is refused when it matches a file no write may reach.
-    const asks = access === "write" ? true : unsure;
+    // A write to a glob asks whatever it matches, and is refused when it matches a file no write may reach. The
+    // sources of an `mv` into a named folder are the files the glob matches, so they are judged one by one.
+    const asks = access === "write" && unsure !== false ? true : unsure;
     const files = globMatches(target, ctx.cwd, dotfiles === true);
     if (files === undefined) return [{ target, access, unsure: true }];
     return [{ target, access, unsure: asks }, ...files.map((file) => ({ target: file, access, unsure: asks }))];

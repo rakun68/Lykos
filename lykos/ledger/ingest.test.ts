@@ -2652,6 +2652,14 @@ describe("a session that made no call", () => {
     ledger.close();
   });
 
+  it("is not one whose snapshot gives totals and no list of calls: that spend is refused aloud once the row has ended", () => {
+    const ledger = Ledger.open(":memory:");
+    ledger.closeSession(ledger.startSession({ id: "totals", model: "deepseek/deepseek-v4-flash" }));
+    const snap = { sessionId: "totals", label: "x", state: "done" as const, model: "deepseek/deepseek-v4-flash", finishedAt: OFF_PEAK.toISOString(), usage: { input: 1000, output: 200, cacheRead: 0, cacheWrite: 0 } };
+    assert.throws(() => ingestDelegateSnapshot(ledger, snap), /already ended/);
+    ledger.close();
+  });
+
   it("is closed when the person closed it", () => {
     const ledger = Ledger.open(":memory:");
     ingestDelegateSnapshot(ledger, { ...nestedSnap, sessionId: "closed" }, { closedUtc: "2026-08-29T12:30:00.000Z" });

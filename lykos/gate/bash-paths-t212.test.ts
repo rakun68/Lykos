@@ -1,7 +1,7 @@
 // T212 acceptance (sealed): path rules reach file commands in bash and redirects (ADR-0042).
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { commandPathAccesses, decideCommandPaths, pathRuleEnforcement } from "./bash-paths.js";
@@ -81,7 +81,18 @@ describe("a write to a glob", () => {
     const cwd = mkdtempSync(join(tmpdir(), "lykos-glob-write-"));
     writeFileSync(join(cwd, ".env"), "K=1");
     const ctx: PathContext = { cwd, home: join(cwd, "home"), extraDirs: [], outside: { read: "ask", write: "ask" } };
-    assert.equal(decideCommandPaths("echo x > .env*", RULES(), ctx).decision, "deny");
+    assert.equal(decideCommandPaths("echo x > .en*", RULES(), ctx).decision, "deny");
     assert.equal(decideCommandPaths("echo x > out*", RULES(), ctx).decision, "ask");
+    rmSync(join(cwd, ".env"));
+    assert.equal(decideCommandPaths("echo x > .en*", RULES(), ctx).decision, "ask");
+  });
+
+  it("is allowed for the files `mv` takes into a named folder, and refused when one is a secret", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "lykos-glob-mv-"));
+    const ctx: PathContext = { cwd, home: join(cwd, "home"), extraDirs: [], outside: { read: "ask", write: "ask" } };
+    writeFileSync(join(cwd, "a.ts"), "");
+    assert.equal(decideCommandPaths("mv *.ts out", RULES(), ctx).decision, "allow");
+    writeFileSync(join(cwd, ".env"), "K=1");
+    assert.equal(decideCommandPaths("mv .en* out", RULES(), ctx).decision, "deny");
   });
 });

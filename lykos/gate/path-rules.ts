@@ -143,14 +143,22 @@ export function containmentPathPlan(
     const p = neg.pattern.slice(1);
     if (secretExceptions.includes(p)) continue;
     const cancelsOwn = denies.some((d) => d.source === neg.source && negationAppliesToRule(neg, d));
-    // Two files the exception names, to try a user's own glob on.
-    const samples = ["", "x"].map((fill) => `/${p.replace(/\*\*\//g, "").replace(/\*+/g, fill)}`);
+    // Files the exception names, to try a user's own glob on: in the project, and in the folder the glob starts with.
+    const names = ["", "x"].map((fill) => p.replace(/\*\*\//g, "").replace(/\*+/g, fill));
+    const root = normalizeSlash(probe.cwd).replace(/\/+$/, "");
+    const samplesFor = (glob: string): string[] => {
+      const folder = normalizeSlash(glob).split("/").slice(0, -1);
+      const wild = folder.findIndex((part) => GLOB_CHARS.test(part));
+      const fixed = (wild === -1 ? folder : folder.slice(0, wild)).join("/");
+      const under = fixed === "" || fixed === "~" ? root : /^(?:\/|~\/|[A-Za-z]:)/.test(glob) ? fixed.replace(/^~/, normalizeSlash(probe.home).replace(/\/+$/, "")) : `${root}/${fixed}`;
+      return [root, under].flatMap((dir) => names.map((name) => `${dir}/${name}`));
+    };
     const namedByOther = denies.some(
       (d) =>
         d.source !== neg.source &&
         (d.pattern === p ||
           (GLOB_CHARS.test(d.pattern)
-            ? samples.some((file) => matchesRule(d.pattern, file, probe, false))
+            ? samplesFor(d.pattern).some((file) => matchesRule(d.pattern, file, probe, false))
             : matchesRule(p, d.pattern.startsWith("/") ? d.pattern : `/${d.pattern}`, probe, false))),
     );
     if (cancelsOwn && !namedByOther) secretExceptions.push(p);

@@ -641,6 +641,10 @@ export function writeBootRow(ledger: Ledger, snap: DelegateSnapshot, opts?: Inge
   });
 }
 
+function noTokens(usage: NonNullable<DelegateSnapshot["usage"]>): boolean {
+  return [usage.input, usage.output, usage.cacheRead, usage.cacheWrite, usage.reasoning].every((n) => (n ?? 0) === 0);
+}
+
 export function ingestDelegateSnapshot(
   ledger: Ledger,
   snap: DelegateSnapshot,
@@ -652,7 +656,7 @@ export function ingestDelegateSnapshot(
   // must not suppress the next run's accounting.
   // One that made no call left no row to go by: its end and an empty second snapshot say the same.
   if (
-    (ledger.hasCalls(snap.sessionId) || (snap.usage.calls ?? []).length === 0) &&
+    (ledger.hasCalls(snap.sessionId) || (snap.usage.calls?.length === 0 && noTokens(snap.usage))) &&
     (ledger.db.prepare(`SELECT ended_utc FROM sessions WHERE id = ?`).get(snap.sessionId) as
       | { ended_utc: string | null }
       | undefined)?.ended_utc != null
@@ -1313,9 +1317,7 @@ function ingestSnapshotBody(
     const aggregateHop = isLykosChild ? 1 : 0;
     // AGENTS.md rule 4: a snapshot that lists its calls and lists none made none (a fork or a rewind with nothing
     // typed). A zero-token row would record a call that never happened as a measurement of one.
-    const noCall =
-      Array.isArray(calls) &&
-      [usage.input, usage.output, usage.cacheRead, usage.cacheWrite, usage.reasoning].every((n) => (n ?? 0) === 0);
+    const noCall = Array.isArray(calls) && noTokens(usage);
     if (!noCall) {
       const directCallId = ledger.recordCall({
         sessionId: snap.sessionId,

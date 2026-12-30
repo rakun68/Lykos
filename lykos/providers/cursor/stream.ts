@@ -1224,7 +1224,13 @@ function flushOpenToolCalls(state: CursorTurnState): void {
 }
 
 function resolveStreamedCall(state: CursorTurnState, envelopeId: string | undefined, blockId?: string): OpenToolCall | null {
-  if (!envelopeId) return (blockId ? state.openToolCalls.get(unkeyed(blockId)) : undefined) ?? state.current;
+  if (!envelopeId) {
+    const own = blockId ? state.openToolCalls.get(unkeyed(blockId)) : undefined;
+    if (own) return own;
+    // A call the exec frame already closed: its completion settles nothing, least of all the call streaming now.
+    if (blockId && state.output.content.some((b) => b.type === "toolCall" && b.id === blockId)) return null;
+    return state.current;
+  }
   const keyed = state.openToolCalls.get(envelopeId);
   if (keyed) return keyed;
   const current = state.current;
