@@ -266,6 +266,8 @@ export interface RunStandaloneTaskInput {
   outputStyle?: string;
   /** Specialists band 2 ticket 04: resolved specialist fields for the child. */
   specialistFields?: SpecialistFields;
+  /** `model` only drives a script: subagents that take their parent's model take the one this session would have had. */
+  standInModel?: boolean;
   /** Specialists ticket 04: explicit context for applySpecialist ('session-start' | 'subagent'). */
   specialistContext?: SpecialistContext;
   /**
@@ -1855,6 +1857,14 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
     if (input.onChildCall !== undefined) booted.spawnContext.onChildCall = input.onChildCall;
     if (input.onEvent !== undefined) booted.spawnContext.onEvent = input.onEvent;
     if (input.agentJournal !== undefined) booted.spawnContext.journal = input.agentJournal;
+    if (input.standInModel === true) {
+      const { spec } = resolveBootModel({
+        ...(specialistModel !== undefined ? { specialistModel } : {}),
+        defaultModel: config.models.default,
+        ...(roleModel !== undefined ? { roleModel } : {}),
+      });
+      booted.spawnContext.modelSpec = spec;
+    }
   }
   // P4 T149: a top-level session's extensions may run read-only children.
   // A child's may not: the runner is simply never bound there.

@@ -236,6 +236,40 @@ describe("agent: background, messages, schema, effort", () => {
   });
 });
 
+describe("a delegated session's test command and a script's stand-in model", () => {
+  it("a delegated session runs exactly the test command its caller gave, and is verified with it", async () => {
+    const run = await runScriptedSession({
+      config: CONFIG,
+      files: { "check.js": "console.log('checked')\n", "other.js": "console.log('other')\n" },
+      autoApprove: false,
+      extra: { delegated: true, interactionMode: "auto", trustSource: "flag", verifyCommand: "node check.js" },
+      script: [
+        reply(call("bash", { command: "node check.js" })),
+        (ctx) => {
+          const ran = lastToolResult(ctx);
+          assert.equal(ran.isError, false, ran.text);
+          assert.match(ran.text, /checked/);
+          return reply(call("bash", { command: "node other.js" }));
+        },
+        (ctx) => (assert.equal(lastToolResult(ctx).isError, true), reply(say("done"))),
+      ],
+    });
+    assert.equal(run.result.status, "ok", JSON.stringify(run.result));
+  });
+
+  it("subagents of a stand-in model take the model the session would have had", async () => {
+    const run = await runScriptedSession({
+      config: "models:\n  default: faux/scripted-2\n  delegate: parent\n",
+      prompt: "ROOT",
+      extra: { standInModel: true },
+      script: route(6, (task, ctx) => (task.startsWith("KID") ? reply(say("kid")) : toolResults(ctx).length === 0 ? reply(agent("KID")) : reply(say("done")))),
+    });
+    assert.equal(run.result.status, "ok", JSON.stringify(run.result));
+    const models = run.query<{ model: string }>("SELECT DISTINCT c.model FROM calls c JOIN sessions s ON s.id = c.session_id WHERE s.parent_session_id IS NOT NULL");
+    assert.deepEqual(models, [{ model: "scripted-2" }]);
+  });
+});
+
 describe("a script's journal of its subagents", () => {
   const request = (prompt: string): ChildRunRequest => ({ prompt, description: "d", role: "explore" });
   const finished = (sessionId: string): ChildRunOutcome => ({ status: "finished", sessionId, role: "explore", text: `answer of ${sessionId}` });

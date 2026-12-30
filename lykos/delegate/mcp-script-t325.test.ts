@@ -150,6 +150,27 @@ describe("P24 T325: lykos_script over MCP", () => {
     }
   });
 
+  it("session_id runs a script again under its session, and only a script's", async () => {
+    const { ws, trustPath, cleanup } = await makeTempRepo({ "a.txt": "a\n" });
+    const server = createMcpServer({ workspace: ws, version: "0.0.1", trustPath });
+    const client = new Client({ name: "t325-test", version: "0.0.1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      const first = parseToolJson(await client.callTool({ name: "lykos_script", arguments: { code: 'return "SAID:" + (await tools.read({ path: "a.txt" })).includes("a");' } }));
+      const again = parseToolJson(await client.callTool({ name: "lykos_script", arguments: { session_id: String(first.session_id) } }));
+      assert.equal(again.outcome, "ok", JSON.stringify(again));
+      assert.equal(again.session_id, first.session_id);
+      assert.match(String(again.result), /SAID:true/);
+      const none = parseToolJson(await client.callTool({ name: "lykos_script", arguments: {} }));
+      assert.equal(none.outcome, "error", JSON.stringify(none));
+    } finally {
+      await client.close();
+      await server.close();
+      cleanup();
+    }
+  });
+
   it("a script the stagnation brake stops is an error that says why, not an empty ok", async () => {
     const { ws, trustPath, cleanup } = await makeTempRepo({ "a.txt": "a\n" });
     const server = createMcpServer({ workspace: ws, version: "0.0.1", trustPath });

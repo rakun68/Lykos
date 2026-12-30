@@ -2223,6 +2223,7 @@ async function handleScript(
         prompt: "Execute the requested script.",
         model: `${providerId}/${modelId}`,
         nativeProviders: [faux.provider],
+        standInModel: true,
         specialist,
         delegated: true,
         trustSource: trust.source,

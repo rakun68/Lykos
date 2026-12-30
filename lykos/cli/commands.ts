@@ -1090,6 +1090,18 @@ export const COMMANDS: readonly Command[] = [
     },
   },
   {
+    name: "acp",
+    aliases: [],
+    help: [
+      "  acp       the Agent Client Protocol on stdio, for an editor or an orchestrator that speaks it",
+      "            [--model PROVIDER/ID] [--trust-workspace] [--yes]. See docs/reference/acp.md",
+    ],
+    run: async (args) => {
+      const { runAcp } = await import("./acp.js");
+      return runAcp(args, await readPackageVersion());
+    },
+  },
+  {
     name: "server-session",
     aliases: [],
     help: [],

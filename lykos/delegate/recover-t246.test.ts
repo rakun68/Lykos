@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -172,6 +172,8 @@ describe("T246: lykos recover", () => {
 
   it("a recover refused at admission (the project cap is full) counts no crash and leaves the session crashed", async () => {
     const ws = workspace();
+    mkdirSync(join(ws, ".lykos"), { recursive: true });
+    writeFileSync(join(ws, ".lykos", "config.yaml"), "delegation:\n  max_sessions: 4\n");
     const deadPid = 2147483000;
     withLedger(ws, (l) => {
       for (const id of ["sess-crashed", "live-1", "live-2", "live-3", "live-4"]) assert.equal(admit(l, { sessionId: id, owner: "run", specialist: "implement", projectCap: 100 }).ok, true);
