@@ -27,6 +27,7 @@ import { guardToolCall } from "../ledger/budget.js";
 import { loadSessionSummary, formatSessionSummary } from "../ledger/summary.js";
 import { loadConfig } from "../config/load.js";
 import { createLykosModelRuntime } from "../session/model-runtime.js";
+import { setStderrSink } from "../io-mode.js";
 
 // Ticket 08: keep Engine's agent dir (lykosHomeDir) off the real ~/.lykos.
 process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
@@ -722,6 +723,31 @@ describe("choosing the delegate's model (ticket 05)", () => {
       callerModel: explicit,
     });
     assert.equal(model, explicit);
+  });
+
+  it("says once per model of the tree that no spend cap can stop a subagent on an unpriced model", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-spawn-unpriced-"));
+    const runtime = await createLykosModelRuntime({ credentialDbPath: join(dir, "credentials.db") });
+    const openai = runtime.getModels("openai")[0];
+    assert.ok(openai, "the catalog has an openai model");
+    const unpriced = `openai/${openai.id}`;
+    const said: string[] = [];
+    const restore = setStderrSink((text) => { said.push(text); });
+    const warnings = (): string[] => said.filter((line) => line.includes("cannot stop its subagents"));
+    try {
+      const ctx = makeCtx(dir, join(dir, "ledger.db"), makeStub());
+      const run = (from: SpawnContext, model?: string) =>
+        callTool(buildAgentTool(from), { prompt: "do task", description: "price", ...(model !== undefined ? { model } : {}) });
+      await run(ctx);
+      assert.deepEqual(warnings(), [], "the caps count a priced model");
+      await run(ctx, unpriced);
+      await run({ ...ctx, depth: 1, root: ctx }, unpriced);
+      assert.equal(warnings().length, 1);
+      assert.ok(warnings()[0]!.includes(unpriced));
+    } finally {
+      restore();
+      try { rmSync(dir, { recursive: true, force: true }); } catch {}
+    }
   });
 
   it("criterion 2: with the setting at specialist, the child runs on the specialist's model", async () => {

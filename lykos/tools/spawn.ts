@@ -36,6 +36,8 @@ import {
   guardToolCall,
   type BudgetVerdict,
 } from "../ledger/budget.js";
+import { parseProviderModel } from "../ledger/ingest.js";
+import { resolveCallAccounting } from "../config/providers.js";
 import { resolvePathRulesAndContext, type ApprovalGate } from "../gate/approval.js";
 import { getAllowedPatterns, getGateVerifyCommand, inheritPermissions, SubagentGate } from "../gate/delegated.js";
 import { isInteractionMode, type InteractionMode } from "../gate/modes.js";
@@ -77,6 +79,8 @@ export interface SpawnContext {
   readOnly?: boolean;
   /** The context of the session nobody spawned: the budget is the whole tree's. Absent, this is it. */
   root?: SpawnContext;
+  /** Models of this tree's subagents the person was told no spend cap can stop. Read and written on the root. */
+  unpricedTold?: Set<string>;
   /** A script's record of its subagents, so a script that died goes on (`tools/agent-journal.ts`). */
   journal?: AgentJournal;
   /** What this session's subagents do, as they do it. */
@@ -250,6 +254,19 @@ const liveChildren = new Map<string, LiveChild>();
 export function steerChild(ctx: SpawnContext, sessionId: string, message: string): boolean {
   const child = liveChildren.get(sessionId);
   return child !== undefined && child.parent === ctx.parentSessionId && child.steer(message);
+}
+
+/** Says once per model of a tree that the spend caps cannot see it: they count known prices only. */
+function tellUnpriced(ctx: SpawnContext, modelSpec: string): void {
+  const told = ((ctx.root ?? ctx).unpricedTold ??= new Set());
+  if (told.has(modelSpec)) return;
+  const { provider, model } = parseProviderModel(modelSpec);
+  if (resolveCallAccounting(provider, model, ctx.config.providers).priceBasis !== "unpriced") return;
+  told.add(modelSpec);
+  stderrWrite(
+    `lykos: warning: ${modelSpec} has no known price, so budget.per_run_usd and budget.per_day_usd cannot stop its subagents. ` +
+      "delegation.max_sessions limits how many run at once.\n",
+  );
 }
 
 /** What a continued child was: its specialist, or why it cannot go on. */
@@ -556,6 +573,7 @@ async function runChild(ctx: SpawnContext, req: ChildRunRequest): Promise<ChildR
     // A specialist that names no effort runs at its parent's, whatever flag or specialist set that.
     const effort = req.effort ?? (resolvedSpecialist.file.thinkingLevel === undefined ? ctx.config.thinkingLevel : undefined);
     const model = resumed?.model ?? app.model;
+    tellUnpriced(ctx, model ?? ctx.modelSpec);
     const prompt = req.interrupted === true ? `${INTERRUPTED_TURN}\n\nThe task, again: ${req.prompt}` : req.prompt;
     const result = await runStandaloneTask({
       sessionId: childSessionId,

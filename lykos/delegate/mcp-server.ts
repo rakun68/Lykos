@@ -2013,10 +2013,12 @@ interface ScriptArgs {
 /**
  * The tokens of an answer that may be commit shas: 7-40 hex characters with a digit and a letter, standing alone. Hex
  * joined to a word by `-` or `_` is an id (`plan-e5be8d5aa03c`, a UUID's segments), never a sha the answer claims, and
- * digits alone are a number (`86400000`) unless they are a full sha's 40.
+ * digits alone are a number (`86400000`) unless they are a full sha's 40. A quoted diff's `index 1a2b3c4..5d6e7f8`
+ * line names file contents, not commits.
  */
 export function shaLikeTokens(answer: string): string[] {
-  return (answer.match(/(?<![\w-])[0-9a-f]{7,40}(?![\w-])/gi) ?? []).filter((t) => /\d/.test(t) && (/[a-f]/i.test(t) || t.length === 40));
+  const claims = answer.replace(/index [0-9a-f]{7,40}(?:,[0-9a-f]{7,40})*\.\.[0-9a-f]{7,40}\b/gi, "");
+  return (claims.match(/(?<![\w-])[0-9a-f]{7,40}(?![\w-])/gi) ?? []).filter((t) => /\d/.test(t) && (/[a-f]/i.test(t) || t.length === 40));
 }
 
 /** P24 T325 (D11): run one Code Mode script through a real Lykos session backed by the engine's faux provider. */
