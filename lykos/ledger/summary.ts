@@ -264,10 +264,11 @@ export function formatSessionSummary(summary: SessionSummary): string {
   lines.push(` turns          ${session.turns}              tool calls ${session.tool_calls}`);
   lines.push("");
 
-  const promptTotal = tokens.input + tokens.cacheRead;
+  const promptTotal = tokens.input + tokens.cacheRead + tokens.cacheWrite;
   lines.push(` tokens         input      ${fmtInt(promptTotal)}`);
   if (promptTotal > 0) {
     lines.push(`                ├ cached    ${fmtInt(tokens.cacheRead)}  (${fmtPct(tokens.cacheRead / promptTotal)})`);
+    if (tokens.cacheWrite > 0) lines.push(`                ├ written   ${fmtInt(tokens.cacheWrite)}`);
     lines.push(`                └ fresh     ${fmtInt(tokens.input)}`);
   }
   lines.push(`                output     ${fmtInt(tokens.output)}`);

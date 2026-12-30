@@ -6,6 +6,7 @@
 // message is exactly where a source or its resolved value would leak.
 
 import { execSync } from "node:child_process";
+import { createHash } from "node:crypto";
 
 /** `$VAR` or `${VAR}`, braces balanced; the same shapes `config.yaml` accepts. */
 const ENV_SOURCE = /^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})$/;
@@ -14,10 +15,10 @@ const ENV_SOURCE = /^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})
 const FAILED_COMMAND_REST_MS = 30_000;
 
 /**
- * What each `!command` printed, for this process. The Engine reads a credential dozens of times per request, and a
+ * What each `!command` printed, for this process, by command and then by the environment it ran in. The Engine reads a credential dozens of times per request, and a
  * password manager is slow or asks every time. A 401 forgets the value (`forgetCommandKey`).
  */
-const commandKeys = new Map<string, { key: string | undefined; at: number }>();
+const commandKeys = new Map<string, Map<string, { key: string | undefined; at: number }>>();
 
 /** Run this source's command again at its next use. */
 export function forgetCommandKey(source: string): void {
@@ -25,7 +26,10 @@ export function forgetCommandKey(source: string): void {
 }
 
 function commandKey(command: string, env: NodeJS.ProcessEnv): string | undefined {
-  const held = commandKeys.get(command);
+  const ranIn = createHash("sha256").update(JSON.stringify(Object.entries(env).sort(([a], [b]) => (a < b ? -1 : 1)))).digest("hex");
+  const byEnv = commandKeys.get(command) ?? new Map<string, { key: string | undefined; at: number }>();
+  commandKeys.set(command, byEnv);
+  const held = byEnv.get(ranIn);
   if (held !== undefined && (held.key !== undefined || Date.now() - held.at < FAILED_COMMAND_REST_MS)) return held.key;
   let key: string | undefined;
   try {
@@ -41,7 +45,7 @@ function commandKey(command: string, env: NodeJS.ProcessEnv): string | undefined
   } catch {
     key = undefined;
   }
-  commandKeys.set(command, { key, at: Date.now() });
+  byEnv.set(ranIn, { key, at: Date.now() });
   return key;
 }
 

@@ -74,3 +74,12 @@ test("a model joins its provider's declared models, in whatever form they are, a
   assert.throws(() => addModelToConfig("providers: { a: { auth: api_key } }\n", "a", "m2"), /not in block style/);
   assert.throws(() => addModelToConfig("providers:\n  a:\n    auth: api_key\n", "c", "m2"), /c is not declared/);
 });
+
+test("a provider and its models join a block indented by four spaces at that indent", () => {
+  const raw = "providers:\n    # mine\n    deepseek:\n        auth: api_key\n        models:\n            - id: a\nbudget:\n    per_run_usd: 1\n";
+  const added = addProviderToConfig(raw, { ...local, models: [] });
+  const both = addModelToConfig(addModelToConfig(added, "local", "m1"), "deepseek", "b");
+  const providers = (parse(addModelToConfig(both, "local", "m2")) as { providers: ProvidersConfig }).providers;
+  assert.deepEqual(providers.local?.models?.map((m) => m.id), ["m1", "m2"]);
+  assert.deepEqual(providers.deepseek?.models?.map((m) => m.id), ["a", "b"]);
+});

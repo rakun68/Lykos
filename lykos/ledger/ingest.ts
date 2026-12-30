@@ -566,6 +566,8 @@ export interface IngestOpts {
   resumable?: boolean;
   notResumableReason?: string;
   agentRole?: string;
+  /** The person closed the session: it leaves the open ones until it is resumed. */
+  closedUtc?: string;
   /**
    * T53 (docs/19-phase4-tasks.md): the live transcript recorder that has
    * been appending events since this session BOOTED. When present, ingest
@@ -648,11 +650,12 @@ export function ingestDelegateSnapshot(
   // A second ingest of an already-finished snapshot is idempotent. A resumed
   // session, however, is explicitly reopened first, so its existing calls
   // must not suppress the next run's accounting.
+  // One that made no call left no row to go by: its end and an empty second snapshot say the same.
   if (
-    ledger.hasCalls(snap.sessionId) &&
+    (ledger.hasCalls(snap.sessionId) || (snap.usage.calls ?? []).length === 0) &&
     (ledger.db.prepare(`SELECT ended_utc FROM sessions WHERE id = ?`).get(snap.sessionId) as
       | { ended_utc: string | null }
-      | undefined)?.ended_utc !== null
+      | undefined)?.ended_utc != null
   ) {
     return null;
   }
@@ -820,6 +823,7 @@ export function ingestJournalCalls(
       });
       written += 1;
     }
+    if (written > 0 && row.ended_utc !== null) ledger.refreshSessionTotals(sessionId);
     return written;
   });
   const written = write.immediate();
@@ -1405,8 +1409,8 @@ function ingestSnapshotBody(
   const hasSubagentResultCall = (snap.toolCalls ?? []).some((c) => c.name === "get_subagent_result");
   const fallbackAccounting = resolveCallAccounting(fallback.provider, fallback.model, providers);
   // An unpriced parent has no verified rate to model a counterfactual from
-  // (T36.2). A missing delegation row is the honest "not computed".
-  if (childSessionId !== undefined && hasSubagentResultCall && fallbackAccounting.priceBasis !== "unpriced") {
+  // (T36.2), and an unpriced child call has no known cost to take off it. A missing delegation row is the honest "not computed".
+  if (childSessionId !== undefined && hasSubagentResultCall && fallbackAccounting.priceBasis !== "unpriced" && ledger.callTotals(childSessionId).unpricedCalls === 0) {
     const childTotals = ledger.callTotals(childSessionId);
     const summaryTokens = estimatedToolTextTokens(snap.toolCalls, "get_subagent_result", "result");
     const briefingTokens = estimatedToolTextTokens(snap.toolCalls, "agent", "args");
@@ -1718,6 +1722,7 @@ function ingestSnapshotBody(
     // The run's real end (snap.finishedAt, falling back to "now" — same as
     // `ts` above), not ingestion time: see StartSessionInput.startedUtc.
     endedUtc: ts.toISOString(),
+    ...(opts?.closedUtc !== undefined ? { closedUtc: opts.closedUtc } : {}),
     ...(parentTranscript !== undefined
       ? {
           transcriptPath: parentTranscript.path,

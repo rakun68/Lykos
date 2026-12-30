@@ -195,7 +195,11 @@ export function readLiveSnapshot(ledgerPath: string, sessionId: string): LiveSna
 export function recordLiveTurns(ledgerPath: string, sessionId: string, turns: number): void {
   const snap = readLiveSnapshot(ledgerPath, sessionId);
   if (snap === null) return;
-  writeLiveSnapshot(ledgerPath, { ...snap, turns, heartbeatUtc: new Date().toISOString() });
+  try {
+    writeLiveSnapshot(ledgerPath, { ...snap, turns, heartbeatUtc: new Date().toISOString() });
+  } catch {
+    // A cache file a reader holds open must not fail a turn.
+  }
 }
 
 /** Records the tool an open session just started, so its status names what it is doing. Best-effort, as `recordLiveUsage` is. */

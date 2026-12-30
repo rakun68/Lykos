@@ -1766,6 +1766,16 @@ export class Ledger {
   static open(path: string): Ledger {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     const db = new Database(path);
+    try {
+      return Ledger.prepare(path, db);
+    } catch (err) {
+      // The caller gets no ledger to close, and an open handle keeps the file locked on Windows.
+      db.close();
+      throw err;
+    }
+  }
+
+  private static prepare(path: string, db: Database.Database): Ledger {
     // Set BEFORE journal_mode: without a busy timeout, SQLite throws
     // "database is locked" immediately on any transient contention instead
     // of waiting for the other connection to finish -- including on the
@@ -2434,6 +2444,24 @@ export class Ledger {
       });
   }
 
+  /** A session ended by hand is no longer running: its live snapshot, when it left one open, says so too. */
+  private endLiveSnapshot(id: string): void {
+    if (readLiveSnapshot(this.path, id)?.endedUtc === null) this.refreshLiveCache(id, true);
+  }
+
+  /** The cost totals of an ended session's row, from its calls: for calls that reach the ledger after it ended. */
+  refreshSessionTotals(id: string): void {
+    const totals = this.callTotals(id);
+    this.db
+      .prepare(
+        `UPDATE sessions
+            SET total_cost_usd = @cost, unpriced_calls = @unpriced,
+                total_avoided_usd = (SELECT SUM(avoided_usd) FROM calls WHERE session_id = @id)
+          WHERE id = @id`,
+      )
+      .run({ id, cost: totals.costUsd, unpriced: totals.unpricedCalls });
+  }
+
   /**
    * 2026-09-07 (UI feedback item 10): a human closes a session from the
    * browser. `Closed` is the durable "done, resume to reopen" fact, and it
@@ -2455,6 +2483,7 @@ export class Ledger {
       )
       .run({ id, at: atUtc });
     if (result.changes === 0) throw new Error(`lykos ledger: cannot close unknown session ${id}`);
+    this.endLiveSnapshot(id);
   }
 
   /**
@@ -2539,6 +2568,7 @@ export class Ledger {
           WHERE id = @id`,
       )
       .run({ id, at: atUtc });
+    this.endLiveSnapshot(id);
     return result.changes > 0;
   }
 

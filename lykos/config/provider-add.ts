@@ -47,7 +47,16 @@ export function modelIds(text: string): string[] {
   return [...new Set(text.split(/[\s,]+/).filter((m) => m.length > 0))];
 }
 
-function block(p: CustomProvider): string[] {
+/** The spaces a line starts with. */
+const indentOf = (line: string): string => /^ */.exec(line)![0];
+
+/** The indent the entries of the block at line `start` have: the first entry's own, else two spaces. */
+function entryIndent(lines: readonly string[], start: number): string {
+  const first = lines.slice(start + 1).find((l) => l.trim() !== "" && !l.trim().startsWith("#"));
+  return first !== undefined && indentOf(first) !== "" ? indentOf(first) : "  ";
+}
+
+function block(p: CustomProvider, pad: string): string[] {
   // A JSON string is a YAML double-quoted scalar, so a URL or an id with `:` or `#` stays one value.
   return [
     `  ${p.id}:`,
@@ -56,7 +65,7 @@ function block(p: CustomProvider): string[] {
     `    baseUrl: ${JSON.stringify(p.baseUrl)}`,
     // No models yet: the model picker asks the endpoint and adds the ones shown.
     ...(p.models.length === 0 ? ["    models: []"] : ["    models:", ...p.models.map((m) => `      - id: ${JSON.stringify(m)}`)]),
-  ];
+  ].map((l) => pad + l.slice(2));
 }
 
 /**
@@ -73,32 +82,35 @@ export function addModelToConfig(raw: string, provider: string, model: string): 
   const eol = raw.includes("\r\n") ? "\r\n" : "\n";
   const lines = raw.split(/\r?\n/);
   const top = lines.findIndex((l) => /^providers:\s*(#.*)?$/.test(l));
-  const at = top === -1 ? -1 : lines.findIndex((l, i) => i > top && l.replace(/\s*(#.*)?$/, "") === `  ${provider}:`);
+  const at = top === -1 ? -1 : lines.findIndex((l, i) => i > top && l.replace(/\s*(#.*)?$/, "") === `${entryIndent(lines, top)}${provider}:`);
   if (at === -1) throw new Error(`${provider}'s declaration is not in block style; add the model by hand`);
-  // The provider's block ends at the next line indented two spaces or less.
+  // The provider's block ends at the next line indented no more than its name.
+  const pad = indentOf(lines[at]!).length;
   let end = lines.length;
   for (let i = at + 1; i < lines.length; i++) {
     const l = lines[i]!;
-    if (l.trim() !== "" && !/^ {3}/.test(l)) {
+    if (l.trim() !== "" && indentOf(l).length <= pad) {
       end = i;
       break;
     }
   }
-  const entry = `      - id: ${JSON.stringify(model)}`;
-  const key = lines.findIndex((l, i) => i > at && i < end && /^    models:/.test(l));
+  const field = entryIndent(lines.slice(0, end), at).length > pad ? entryIndent(lines.slice(0, end), at) : " ".repeat(pad + 2);
+  const entry = `${field}  - id: ${JSON.stringify(model)}`;
+  const key = lines.findIndex((l, i) => i > at && i < end && l.startsWith(`${field}models:`));
+  const models = key === -1 ? "" : lines[key]!.slice(field.length);
   if (key === -1) {
     let last = at;
     for (let i = at + 1; i < end; i++) if (lines[i]!.trim() !== "") last = i;
-    lines.splice(last + 1, 0, "    models:", entry);
-  } else if (/^    models:\s*\[\s*\]\s*(#.*)?$/.test(lines[key]!)) {
-    lines.splice(key, 1, "    models:", entry);
-  } else if (/^    models:\s*(#.*)?$/.test(lines[key]!)) {
+    lines.splice(last + 1, 0, `${field}models:`, entry);
+  } else if (/^models:\s*\[\s*\]\s*(#.*)?$/.test(models)) {
+    lines.splice(key, 1, `${field}models:`, entry);
+  } else if (/^models:\s*(#.*)?$/.test(models)) {
     let last = key;
     let dash: string | undefined;
     for (let i = key + 1; i < end; i++) {
       const l = lines[i]!;
       if (l.trim() === "") continue;
-      if (!/^ {5}/.test(l) && !/^ {4}-/.test(l)) break;
+      if (indentOf(l).length <= field.length && !l.startsWith(`${field}-`)) break;
       dash ??= /^( *)- /.exec(l)?.[1];
       last = i;
     }
@@ -131,7 +143,7 @@ export function addProviderToConfig(raw: string, p: CustomProvider): string {
     if (lines.some((l) => /^providers:/.test(l))) throw new Error("its providers: block is not in block style; add the provider by hand");
     while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
     if (lines.length > 0) lines.push("");
-    return [...lines, "providers:", ...block(p), ""].join(eol);
+    return [...lines, "providers:", ...block(p, "  "), ""].join(eol);
   }
   lines[start] = "providers:";
   // The block ends at the next top-level line; the provider goes after its last indented line.
@@ -142,7 +154,7 @@ export function addProviderToConfig(raw: string, p: CustomProvider): string {
     if (/^\S/.test(line)) break;
     last = i;
   }
-  lines.splice(last + 1, 0, ...block(p));
+  lines.splice(last + 1, 0, ...block(p, entryIndent(lines.slice(0, last + 1), start)));
   return lines.join(eol);
 }
 

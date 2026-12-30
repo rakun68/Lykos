@@ -46,9 +46,11 @@ export function describeSessionPool(input: SessionPoolInput): SessionPoolEntry[]
       else families.set(c.credentialId, [...(families.get(c.credentialId) ?? []), { family: c.scope, until: c.untilMs }]);
     }
     const pinned = pinnedCredentialId(db, input.sessionId, input.provider);
+    // An id that is no longer enabled serves nothing.
+    const enabled = (id: number | undefined): number | undefined => (rows.some((r) => r.id === id) ? id : undefined);
     const servingId =
-      (pinned !== undefined && rows.some((r) => r.id === pinned) ? pinned : undefined) ??
-      lastServedCredential(input.sessionId, input.provider)?.id ??
+      enabled(pinned) ??
+      enabled(lastServedCredential(input.sessionId, input.provider)?.id) ??
       selectCredential(db, {
         provider: input.provider,
         sessionId: input.sessionId,

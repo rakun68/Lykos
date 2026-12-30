@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import Database from "better-sqlite3";
 import { Ledger } from "./ledger.js";
+import { readLiveSnapshot } from "./live.js";
 import { currentPriceTable, priceCall } from "./prices.js";
 import { LEGACY_PREFIX_FINGERPRINT_SOURCE } from "../compat/pi-extensions.js";
 import { ENGINE_DEFAULT_TOOLS, SCHEMA_TOKENS_BASIS, measureToolset } from "./tool-schema.js";
@@ -1659,5 +1660,37 @@ describe("Ledger: concurrent first opens", () => {
     while (!pids.every((pid) => exists(`${path}.ready.${pid}`)) && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
     writeFile(go, "");
     for (const r of await Promise.all(runs)) assert.equal(r.code, 0, r.err);
+  });
+});
+
+describe("a session ended by hand", () => {
+  it("is not left running in the live cache, by a close or an archive", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "lykos-ended-by-hand-")), "ledger.db");
+    const ledger = Ledger.open(path);
+    try {
+      ledger.closeSession(ledger.startSession({ id: "closed" }));
+      ledger.archiveSession(ledger.startSession({ id: "archived" }));
+      assert.notEqual(readLiveSnapshot(path, "closed")?.endedUtc, null);
+      assert.notEqual(readLiveSnapshot(path, "archived")?.endedUtc, null);
+    } finally {
+      ledger.close();
+    }
+  });
+
+  it("leaves no handle on a file that is not a ledger", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "lykos-not-a-ledger-")), "ledger.db");
+    writeFileSync(path, "not a database, but long enough to be read as one. ".repeat(40));
+    let closed = 0;
+    const close = Database.prototype.close;
+    Database.prototype.close = function (this: Database.Database) {
+      closed += 1;
+      return close.call(this);
+    };
+    try {
+      assert.throws(() => Ledger.open(path));
+    } finally {
+      Database.prototype.close = close;
+    }
+    assert.equal(closed, 1);
   });
 });
