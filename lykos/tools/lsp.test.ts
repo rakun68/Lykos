@@ -266,6 +266,8 @@ describe("P10.4: protocol shapes are read defensively", () => {
     assert.equal(docChanges.size, 1);
     assert.deepEqual([...changes.keys()], [...docChanges.keys()]);
     assert.equal(collectWorkspaceEdits(null).size, 0);
+    // A file operation is refused, never dropped from half a rename.
+    assert.throws(() => collectWorkspaceEdits({ documentChanges: [{ kind: "rename", oldUri: "file:///x/a.ts" }] }), /rename the file/);
   });
 });
 
