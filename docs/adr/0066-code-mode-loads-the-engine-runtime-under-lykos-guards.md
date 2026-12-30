@@ -32,7 +32,7 @@ channel it is refused and throws an `Error` inside the script (D8).
 Lykos owns model policy, budgets, and delegation slots. Scripts cannot call engine model helpers
 directly (`models: false`). Ambiguous-case classification from a script goes through the mounted
 `delegate()` tool (`lykos/tools/delegate-cases.ts`, D10), which enforces `budget.per_run_usd` and
-queues behind `delegation.max_sessions` alongside direct `agent` calls.
+queues behind `delegation.max_sessions`, when it is set (ADR-0067), alongside direct `agent` calls.
 
 **5. No model allow list; a per-session breaker stops failing scripts (D3, D9).**
 Code Mode is available to any model without a hardcoded allow list. Instead, a per-session breaker

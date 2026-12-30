@@ -326,7 +326,7 @@ export const COMMANDS: readonly Command[] = [
     name: "prompt",
     help: [
       "  prompt    print the head a session actually receives: `lykos prompt --show`",
-      "            [--json] [--tools a,b,c] [--subagents] [--specialist name]",
+      "            [--json] [--tools a,b,c] [--no-subagents] [--specialist name]",
       "            [--context session-start|switch|subagent]",
     ],
     run: async (rest, { cwd }) => {
@@ -349,7 +349,7 @@ export const COMMANDS: readonly Command[] = [
       }
       return runPrompt(cwd, {
         json: rest.includes("--json"),
-        subagents: rest.includes("--subagents"),
+        ...(rest.includes("--no-subagents") ? { subagents: false } : {}),
         ledgerPath: await resolveLedgerPath(cwd),
         ...(toolsRaw !== undefined ? { tools: toolsRaw.split(",").map((t) => t.trim()) } : {}),
         ...(specialist !== undefined ? { specialist } : {}),

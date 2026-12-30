@@ -1,7 +1,7 @@
 # The engine server
 
 `lykos serve` runs every interactive session for one user and serves them to clients: the new TUI
-(`crates/tui`), later the desktop app, and the TypeScript client the tests use. One server per user.
+(`crates/tui`), later the desktop app, and the TypeScript client that the tests and `lykos acp` ([acp.md](acp.md)) use. One server per user.
 A client starts it when none answers. Decided in [ADR-0064](../adr/0064-the-p5-tui-copies-opencode-on-a-local-engine-server-and-speed-gates-it.md)
 decision 1. Source: `lykos/server/`, the Rust client `crates/client/`.
 

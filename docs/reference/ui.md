@@ -16,7 +16,7 @@ Lykos has four terminal surfaces:
 2. **The line session (`lykos run --interactive` without a terminal):** reads prompts from stdin
    and prints the conversation as lines. In a terminal, `lykos run --interactive` opens `lykos-tui`
    unless it is given an option `lykos-tui` does not carry yet (`--specialist`, `--output-style`,
-   `--yes`, `--tools`, `--subagents`, `--task`, `--project`, `--ask-outcome`); then the line session
+   `--yes`, `--tools`, `--no-subagents`, `--task`, `--project`, `--ask-outcome`); then the line session
    runs there too. The session child `lykos-tui` drives is this same session, on the server's seams.
 3. **Inline HUD (`lykos hud`):** a single-line or two-line status banner drawn during plain
    streaming execution.
