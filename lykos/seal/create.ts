@@ -148,6 +148,7 @@ export async function sealCreate(opts: SealCreateOptions): Promise<SealCreateRes
   // - the same branch's seal, or
   // - a parent seal whose sealed tests differ between sealCommit and writerCommit (the upheld-dispute case)
   const previousSealedPaths: string[] = [];
+  const ranBefore = new Set<string>();
   const supersededSealPaths = new Set<string>();
   const activeAtWriter = activeSeals({ cwd, env, base: baseBranch, commit: writerCommit });
 
@@ -170,6 +171,7 @@ export async function sealCreate(opts: SealCreateOptions): Promise<SealCreateRes
       if (!isSameBranch) {
         supersededSealPaths.add(prev.relPath);
       }
+      for (const t of Array.isArray(prev.seal.red) ? prev.seal.red : []) ranBefore.add(t.file.replace(/\\/g, "/"));
       if (Array.isArray(prev.seal.sealed_paths)) {
         for (const p of prev.seal.sealed_paths) {
           if (typeof p === "string") {
@@ -193,14 +195,16 @@ export async function sealCreate(opts: SealCreateOptions): Promise<SealCreateRes
   // Previously sealed tests the writer did not touch stay sealed but are not required to fail.
   // Reseal with no added/changed test runs all sealed tests matching run_globs.
   // Named paths are the tests the coordinator means to run, whatever `run_globs` says.
-  // A sealed file that matches no glob was named by an earlier seal, so a change to it is run too.
-  const namedBefore = changedFiles.filter(
-    (f) => previousSealedPaths.includes(f) && !f.startsWith(".lykos/") && !matchAnyGlob(f, config.seal.test_globs) && !matchAnyGlob(f, config.seal.always_sealed),
-  );
-  const writerRunTests = explicit ?? [...writerTestFiles.filter((f) => matchAnyGlob(f, config.seal.run_globs)), ...namedBefore];
-  const testFiles = writerRunTests.length > 0
-    ? writerRunTests
-    : sealedPaths.filter((f) => matchAnyGlob(f, config.seal.run_globs));
+  // An earlier seal ran the tests it was named, whatever the globs say, so a change to one is run too. A sealed file
+  // that matches no glob was named as well, also when that seal kept no list of its tests.
+  const named = (f: string): boolean =>
+    previousSealedPaths.includes(f) &&
+    !f.startsWith(".lykos/") &&
+    (ranBefore.has(f) || (!matchAnyGlob(f, config.seal.test_globs) && !matchAnyGlob(f, config.seal.always_sealed)));
+  const toRun = (f: string): boolean => matchAnyGlob(f, config.seal.run_globs) || named(f);
+  const writerRunTests = explicit ?? [...new Set([...writerTestFiles, ...changedFiles.filter(named)])].filter(toRun);
+  const tracked = new Set(allTracked);
+  const testFiles = writerRunTests.length > 0 ? writerRunTests : sealedPaths.filter((f) => matchAnyGlob(f, config.seal.run_globs) || (named(f) && tracked.has(f)));
 
   if (testFiles.length === 0) {
     return {

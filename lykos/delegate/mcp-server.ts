@@ -720,6 +720,7 @@ async function buildSessionOutcomeResult(
       ...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
       ...(outcome.branch ? { branch: outcome.branch } : {}),
       ...(outcome.commits ? { commits: outcome.commits } : {}),
+      ...(outcome.write_in_place ? { write_in_place: true } : {}),
       ...(outcome.note ? { note: outcome.note } : {}),
       ...(outcome.skipped_extensions ? { skipped_extensions: outcome.skipped_extensions } : {}),
       ...(unansweredQuestions && unansweredQuestions.length > 0 ? { unanswered_questions: unansweredQuestions } : {}),
@@ -863,6 +864,7 @@ async function buildSessionOutcomeResult(
           ...(outcome.runtime ? { runtime: outcome.runtime } : {}),
           ...(outcome.branch ? { branch: outcome.branch } : {}),
           ...(outcome.commits ? { commits: outcome.commits } : {}),
+          ...(outcome.write_in_place ? { write_in_place: true } : {}),
           ...(outcome.note ? { note: outcome.note } : {}),
           ...(outcome.skipped_extensions ? { skipped_extensions: outcome.skipped_extensions } : {}),
           ...(outcome.denied ? { denied: outcome.denied } : {}),
@@ -970,11 +972,11 @@ async function buildSessionOutcomeResult(
     if (outcome?.branch || sessionWroteInPlace) {
       const baseForDiff = sessionWroteInPlace ? headAtStart : diffBase;
       if (baseForDiff) {
+        // The writer's own last commit where a seal commit came after it, for the counts and the files alike.
+        const diffTarget = writerTipSha ?? outcome?.branch;
+        const range = diffTarget ? [`${baseForDiff}..${diffTarget}`] : [baseForDiff];
         try {
-          const gitArgs = outcome?.branch
-            ? ["diff", "--shortstat", `${baseForDiff}..${writerTipSha ?? outcome.branch}`]
-            : ["diff", "--shortstat", baseForDiff];
-          const statOut = gitExec(gitArgs, workspace).trim();
+          const statOut = gitExec(["diff", "--shortstat", ...range], workspace).trim();
           if (statOut) {
             const filesMatch = statOut.match(/(\d+)\s+files?\s+changed/);
             const insMatch = statOut.match(/(\d+)\s+insertions?\(\+\)/);
@@ -992,9 +994,6 @@ async function buildSessionOutcomeResult(
         }
 
         try {
-          const branchTargetForFiles =
-            writerTipSha !== undefined ? writerTipSha : outcome?.branch;
-          const range = branchTargetForFiles ? [`${baseForDiff}..${branchTargetForFiles}`] : [baseForDiff];
           changedPaths = parseNameStatus(gitExec(["-c", "core.quotepath=false", "diff", "--name-status", "--no-renames", ...range], workspace));
           addedDiffLines = addedLines(gitExec(["diff", "-U0", "--no-renames", ...range], workspace));
           for (const line of gitExec(["-c", "core.quotepath=false", "diff", "--numstat", "--no-renames", ...range], workspace).split("\n")) {

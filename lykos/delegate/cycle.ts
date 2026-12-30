@@ -520,7 +520,7 @@ function finishSessionStep(ctx: Ctx, step: Step, result: Record<string, unknown>
   const classified = classify(ctx, result, sessionId);
   withLedgerSync(ctx.ledgerPath, (l) => {
     if (sessionId !== undefined) collectRulings(l, ctx.cycleId, sessionId);
-    endStep(l, step, classified.kind === "ok" ? "done" : "error", { ...result, classified: classified.kind, ...(classified.kind === "ok" && classified.verificationFailed !== undefined ? { verification_failed: classified.verificationFailed } : {}) }, sessionId);
+    endStep(l, step, classified.kind === "ok" ? "done" : "error", { ...result, classified: classified.kind, ...(classified.kind === "ok" && classified.verificationFailed !== undefined ? { verification_failed: classified.verificationFailed, verification_head: tip(ctx) } : {}) }, sessionId);
   });
   return { classified, sessionId };
 }
@@ -769,10 +769,9 @@ async function stepJudge(ctx: Ctx, step: Step, steps: readonly Step[]): Promise<
     for (const f of suite) if (holding.includes(findingKey(f))) open.push(itemOf(f));
   }
   const failed = lastFix?.result?.["verification_failed"] as { command: string | null; tail: string } | undefined;
-  const judgedHead = (previousJudge?.result as JudgeResult | undefined)?.head;
-  // Judged once already, and commits came since with no fix of the cycle's: the command says whether they mended it.
-  const mended =
-    failed !== undefined && lastFix!.seq < (previousJudge?.seq ?? 0) && judgedHead !== head && (await passesNow(ctx, failed.command, head));
+  // Commits came after the fix it failed on: the command says whether they mended it.
+  const failedAt = lastFix?.result?.["verification_head"] as string | undefined;
+  const mended = failed !== undefined && failedAt !== undefined && failedAt !== head && (await passesNow(ctx, failed.command, head));
   if (failed !== undefined && !mended) {
     open.push({
       key: "verification",

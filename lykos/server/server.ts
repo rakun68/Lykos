@@ -1094,6 +1094,8 @@ export class EngineServer {
       case "job":
       case "shell":
         s.asides.get(msg.id)?.(msg);
+        // One that came with a move is no longer its asker's to remove.
+        s.asides.delete(msg.id);
         return;
       case "exit":
         s.toldEnd = true;

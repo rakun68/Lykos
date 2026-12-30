@@ -122,6 +122,16 @@ describe("the interaction mode is named by the tool (T184, story 49)", () => {
 });
 
 describe("a call reaches the runner and its outcome reaches the client (T181, stories 69, 70)", () => {
+  it("says that a run which was blocked or failed wrote in place", async () => {
+    for (const end of [{ outcome: "blocked", reason: "no model" }, { outcome: "error", message: "it broke" }] as const) {
+      await withServer({ run: async () => ({ ...end, write_in_place: true }) }, async (client) => {
+        const data = textOf(await client.callTool({ name: "lykos_implement", arguments: { brief: "x" } }));
+        assert.equal(data.outcome, end.outcome);
+        assert.equal(data.write_in_place, true, JSON.stringify(data));
+      });
+    }
+  });
+
   it("hands the runner the framed brief and every input, and returns the optional result fields", async () => {
     const seen: SessionRunInput[] = [];
     const run: SessionRunner = async (input) => {
@@ -921,6 +931,7 @@ describe("T206: a seal.writers run with write_in_place that left a new commit", 
         const seal = data.seal as Record<string, unknown> | undefined;
         assert.equal(seal?.status, "created", JSON.stringify(data));
         assert.equal(data.branch, undefined, "write_in_place reports no branch");
+        assert.equal((data.diff_stat as { files_changed: number }).files_changed, 2, "the seal commit is not the writer's change");
       });
     } finally {
       try { rmSync(ws, { recursive: true, force: true }); } catch {}

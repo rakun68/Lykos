@@ -277,6 +277,7 @@ describe("an interactive continuation keeps a source that can be read again (the
     });
     const run = (lines: string[], resume?: Parameters<typeof runInteractiveStandaloneSession>[0]["resume"]) =>
       runInteractiveStandaloneSession({
+        ...(resume === undefined ? { tools: ["read", "write", "todo"] } : {}),
         workspace: world.workspace,
         ledgerPath: world.ledgerPath,
         model: SCRIPTED_MODEL,
@@ -299,6 +300,9 @@ describe("an interactive continuation keeps a source that can be read again (the
     world.check();
     assert.equal(code, 0);
     assert.equal(world.unusedSteps(), 0, "the successor ran");
+    for (const [i, sent] of world.sent.entries()) {
+      assert.deepEqual((sent.tools ?? []).map((t) => t.name).filter((n) => ["bash", "edit", "agent"].includes(n)), [], `request ${i + 1} keeps the session's own tools`);
+    }
     const ledger = openLedgerSync(world.ledgerPath);
     try {
       const rows = ledger.db.prepare("SELECT id, resumed_from FROM sessions ORDER BY started_utc, rowid").all() as Array<{ id: string; resumed_from: string | null }>;

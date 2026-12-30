@@ -508,7 +508,7 @@ export function register(api: LykosExtensionApi): void {
       if (headBefore) {
         try {
           const headAfter = gitExec(["rev-parse", "HEAD"], cwd).trim();
-          childDiff = gitExec(["diff", "--name-only", headBefore, headAfter, "--", normFile], cwd);
+          childDiff = gitExec([LITERAL, "diff", "--name-only", headBefore, headAfter, "--", normFile], cwd);
         } catch {}
       }
       const isUpheld = childDiff.trim().length > 0;

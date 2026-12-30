@@ -1998,6 +1998,8 @@ export interface RunInteractiveStandaloneSessionInput {
   tools?: string[];
   /** T39: enable the Lykos-owned Agent tool. */
   subagents?: boolean;
+  /** How many sessions are above this one (`delegation.subagent_depth`). Absent: the resumed session's, else none. */
+  spawnDepth?: number;
   ledgerPath?: string;
   label?: string;
   /** Default: a shared `readline` interface on real stdin. */
@@ -2159,6 +2161,21 @@ export function readOnlyPosture(
   };
 }
 
+/** What a run that began as a resume hands its continuation: the tools, subagents and depth the resume settled. */
+export function inheritedFromResume(
+  input: { tools?: string[]; subagents?: boolean; spawnDepth?: number },
+  resume: ResumePlan | undefined,
+): { tools?: string[]; subagents?: boolean; spawnDepth?: number } {
+  const tools = input.tools ?? resume?.tools;
+  const subagents = input.subagents ?? resume?.subagents;
+  const spawnDepth = input.spawnDepth ?? resume?.spawnDepth;
+  return {
+    ...(tools !== undefined ? { tools } : {}),
+    ...(subagents !== undefined ? { subagents } : {}),
+    ...(spawnDepth !== undefined ? { spawnDepth } : {}),
+  };
+}
+
 export async function bootInteractiveSession(
   shared: StandaloneBootInputs,
   extras: {
@@ -2184,9 +2201,9 @@ export async function bootInteractiveSession(
     ...(shared.containment !== undefined
       ? { executor: shared.containment.executor, containment: shared.containment.record }
       : {}),
-    ...(input.tools !== undefined ? { tools: input.tools } : {}),
+    ...((input.tools ?? input.resume?.tools) !== undefined ? { tools: (input.tools ?? input.resume?.tools)! } : {}),
     ...((input.subagents ?? input.resume?.subagents) !== undefined ? { subagents: (input.subagents ?? input.resume?.subagents) === true } : {}),
-    ...(input.resume?.spawnDepth !== undefined ? { spawnDepth: input.resume.spawnDepth } : {}),
+    ...((input.spawnDepth ?? input.resume?.spawnDepth) !== undefined ? { spawnDepth: (input.spawnDepth ?? input.resume?.spawnDepth)! } : {}),
     ...(input.specialist !== undefined ? { specialistName: input.specialist } : {}),
     ...(input.trustSource !== undefined ? { trustSource: input.trustSource } : {}),
     ...(extras.askHuman !== undefined ? { askHuman: extras.askHuman } : {}),
@@ -2355,13 +2372,15 @@ export async function runInteractiveStandaloneSession(
     // again (the engine server's) is the only way lines reach the successor, and its gate the only one with someone
     // to ask: both are kept. The successor is a new session: not the resume this one began as (its id and replay are
     // this session's), and in the project's mode now, not the one this session started in (`/mode` may have changed it).
-    const { lineSource, approvalGate, resume: _resumed, mode: _startMode, ...freshInput } = input;
+    // What the resume settled for the whole run goes with it.
+    const { lineSource, approvalGate, resume, mode: _startMode, ...freshInput } = input;
     const kept = lineSource?.reopen !== undefined ? lineSource : undefined;
     // Closed while this session ran to its boundary: no successor is booted.
     if (kept?.isEnded === true) return result;
     kept?.reopen?.();
     return runInteractiveStandaloneSession({
       ...freshInput,
+      ...inheritedFromResume(input, resume),
       ...(kept !== undefined ? { lineSource: kept, ...(approvalGate !== undefined ? { approvalGate } : {}) } : {}),
       continuation: result.continuation,
       ...(result.continuation.taskId !== undefined ? { taskId: result.continuation.taskId } : {}),

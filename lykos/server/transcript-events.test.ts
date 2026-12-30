@@ -92,3 +92,16 @@ describe("a transcript from before calls had ids", () => {
     assert.deepEqual(ends.map((e) => [e.toolId, e.name]), [["tool-1", "read"], ["tool-2", "bash"]]);
   });
 });
+
+describe("a transcript from before calls had ids, with large arguments", () => {
+  it("ends the call whose arguments were spilled with its own result", () => {
+    const out: EventData[] = [];
+    const events = new TranscriptEvents((d) => out.push(d));
+    const spilled = { truncated: true, bytes: 90_000, artifact: "artifacts/1-args.json" };
+    events.record({ ...at, kind: "tool_call", name: "write", state: "running", result: spilled } as TranscriptRecord);
+    events.record({ ...at, kind: "tool_call", name: "bash", state: "running", args: {} } as TranscriptRecord);
+    for (const name of ["write", "bash"]) events.record({ ...at, kind: "tool_result", name, state: "ok", result: name } as TranscriptRecord);
+    const ends = out.filter((e) => e.type === "tool.end") as Array<{ toolId: string; name: string }>;
+    assert.deepEqual(ends.map((e) => [e.toolId, e.name]), [["tool-1", "write"], ["tool-2", "bash"]]);
+  });
+});

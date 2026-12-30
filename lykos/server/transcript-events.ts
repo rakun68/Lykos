@@ -183,7 +183,8 @@ export class TranscriptEvents {
       case "tool_call": {
         this.endTurn();
         const toolId = r.tool_call_id ?? `tool-${++this.toolSeq}`;
-        if (r.tool_call_id === undefined && r.result === undefined) this.unnamed.push({ toolId, name: r.name });
+        // One that only started has no result, or had its large arguments spilled where a result goes.
+        if (r.tool_call_id === undefined && (r.result === undefined || r.state === "running")) this.unnamed.push({ toolId, name: r.name });
         this.args.set(toolId, r.args);
         const at = Date.parse(r.ts_utc);
         this.starts.set(toolId, { at: Number.isNaN(at) ? undefined : at, parentId: r.parent_tool_call_id });

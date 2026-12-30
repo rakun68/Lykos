@@ -1963,12 +1963,6 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
   {
     const bootLedger = await openLedger(ledgerPath);
     try {
-      // A resumed session's totals and caps include its earlier calls. A fork starts at zero.
-      if (input.resume !== undefined && input.resume.fork === undefined) {
-        const { loadPriorSessionUsage } = await import("./interactive.js");
-        const prior = loadPriorSessionUsage(bootLedger, session.sessionId);
-        if (prior !== undefined) state.priorUsage = prior;
-      }
       writeBootRow(
         bootLedger,
         buildStandaloneSnapshot({
@@ -1989,6 +1983,12 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
         own: session.sessionId,
         ...(recorder !== undefined ? { ownTranscript: recorder } : {}),
       });
+      // A resumed session's totals and caps include its earlier calls, the ones a crash left in its journal too. A fork starts at zero.
+      if (input.resume !== undefined && input.resume.fork === undefined) {
+        const { loadPriorSessionUsage } = await import("./interactive.js");
+        const prior = loadPriorSessionUsage(bootLedger, session.sessionId);
+        if (prior !== undefined) state.priorUsage = prior;
+      }
       state.onCall = (call) => appendCallJournal(ledgerPath, session.sessionId, call);
     } finally {
       bootLedger.close();
@@ -2319,11 +2319,10 @@ ${decision.note}
       // The successor is a session of its own: it continues this one, not the one this one resumed. What the resume
       // settled for the whole run goes with it.
       const { resume, ...rest } = input;
+      const { inheritedFromResume } = await import("./interactive.js");
       return runStandaloneTask({
         ...rest,
-        ...(input.tools === undefined && resume?.tools !== undefined ? { tools: resume.tools } : {}),
-        ...(input.subagents === undefined && resume?.subagents !== undefined ? { subagents: resume.subagents } : {}),
-        ...(input.spawnDepth === undefined && resume?.spawnDepth !== undefined ? { spawnDepth: resume.spawnDepth } : {}),
+        ...inheritedFromResume(input, resume),
         prompt,
         ...(taskId !== undefined ? { taskId } : {}),
         ...(projectId !== undefined ? { projectId } : {}),
