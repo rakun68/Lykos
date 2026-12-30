@@ -86,3 +86,11 @@ describe("T211 regressions", () => {
     }
   });
 });
+
+describe("containment and a user's glob deny", () => {
+  it("keeps a file the user's glob denies secret, though a shipped exception names it", () => {
+    const exceptions = (deny: string) => containmentPathPlan(collectPathRules({ global: { read: { [deny]: "deny" } } }, true)).secretExceptions;
+    assert.ok(exceptions("*.unrelated").includes("*.env.example"));
+    assert.ok(!exceptions("*.example").includes("*.env.example"));
+  });
+});

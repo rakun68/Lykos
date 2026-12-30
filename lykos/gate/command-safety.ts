@@ -518,6 +518,12 @@ function isDestructiveSegment(segment: string): boolean {
       if (rest.some((a) => /^[+:]./.test(a))) return true;
     }
     if (sub === "reset" && hasGitFlag(rest, "--hard")) return true;
+    // Like `rm -r` and `rm -f`, unless it only takes the files out of the index or shows what it would do.
+    if (
+      sub === "rm" &&
+      (hasShortFlag(rest, ["r", "f"]) || hasGitFlag(rest, "--force")) &&
+      !(hasGitFlag(rest, "--cached", "--dry-run") || hasShortFlag(rest, ["n"]))
+    ) return true;
     if (sub === "clean" && (hasShortFlag(rest, ["f"]) || hasGitFlag(rest, "--force"))) return true;
     if (sub === "checkout" && (hasShortFlag(rest, ["f"]) || hasGitFlag(rest, "--force") || rest.some((a) => WHOLE_TREE.has(a)))) return true;
     if (sub === "switch" && (hasShortFlag(rest, ["f"]) || hasGitFlag(rest, "--force", "--discard-changes"))) return true;

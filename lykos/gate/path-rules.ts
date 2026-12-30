@@ -143,11 +143,15 @@ export function containmentPathPlan(
     const p = neg.pattern.slice(1);
     if (secretExceptions.includes(p)) continue;
     const cancelsOwn = denies.some((d) => d.source === neg.source && negationAppliesToRule(neg, d));
+    // Two files the exception names, to try a user's own glob on.
+    const samples = ["", "x"].map((fill) => `/${p.replace(/\*\*\//g, "").replace(/\*+/g, fill)}`);
     const namedByOther = denies.some(
       (d) =>
         d.source !== neg.source &&
         (d.pattern === p ||
-          (!GLOB_CHARS.test(d.pattern) && matchesRule(p, d.pattern.startsWith("/") ? d.pattern : `/${d.pattern}`, probe, false))),
+          (GLOB_CHARS.test(d.pattern)
+            ? samples.some((file) => matchesRule(d.pattern, file, probe, false))
+            : matchesRule(p, d.pattern.startsWith("/") ? d.pattern : `/${d.pattern}`, probe, false))),
     );
     if (cancelsOwn && !namedByOther) secretExceptions.push(p);
   }

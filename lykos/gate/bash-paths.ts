@@ -1039,11 +1039,13 @@ export function decideCommandPaths(
 
   const judged = accesses.flatMap(({ path, access, unsure, dotfiles, folder }) => {
     const target = fromMsysPath(expandHome(path, ctx.home), ctx.cwd);
-    // Only a read is worked out this way: a write to a glob asks whatever it matches.
-    if (access !== "read" || unsure === true || folder === true || !/[*?[]/.test(target) || /[$`]/.test(target)) return [{ target, access, unsure }];
+    const settled = access === "read" && unsure === true;
+    if (settled || folder === true || !/[*?[]/.test(target) || /[$`]/.test(target)) return [{ target, access, unsure }];
+    // A write to a glob asks whatever it matches, and is refused when it matches a file no write may reach.
+    const asks = access === "write" ? true : unsure;
     const files = globMatches(target, ctx.cwd, dotfiles === true);
     if (files === undefined) return [{ target, access, unsure: true }];
-    return [{ target, access, unsure }, ...files.map((file) => ({ target: file, access, unsure }))];
+    return [{ target, access, unsure: asks }, ...files.map((file) => ({ target: file, access, unsure: asks }))];
   });
 
   for (const { target, access, unsure } of judged) {

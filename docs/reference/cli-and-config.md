@@ -436,7 +436,7 @@ reviewer:
 # Shape: `path_rules: { read: { "<pattern>": allow|ask|deny }, write: { ... }, remove: [...] }`.
 # Layers are read global (`~/.lykos/config.yaml`) then project (`.lykos/config.yaml`); a rule
 # from either layer applies, and a deny in any of them wins. Project `allow` rules are read only
-# when the project is trusted. Shipped default rules can be removed only via `remove: [...]` in
+# when the project is trusted in the user's store. Shipped default rules can be removed only via `remove: [...]` in
 # global config (`~/.lykos/config.yaml`); if specified in project config, `remove` is ignored and
 # a warning is printed to stderr.
 # Containment uses the same unified path rules: secret patterns are shadowed as empty files/tmpfs,
@@ -877,7 +877,7 @@ switch that is not `1`, `0`, `true`, `false`, `yes`, `no`, `on` or `off`, stops 
 - `LYKOS_IO_MODE`: Forces IO mode (`standalone`, `mcp`, `piped`).
 - `LYKOS_TRUST_SOURCE`: Set by `lykos mcp` for each `session-child` it starts: how the server established trust (`stored`, `flag` or `prompt`). A claim only: the child checks the user trust store itself, so it can pass the gate as `flag` and never upgrades to `stored` ([mcp.md](mcp.md#trust)).
 - `LYKOS_SESSION_PROGRESS_MS`: The heartbeat interval, in milliseconds, of an MCP call's progress notifications (default 15000).
-- `LYKOS_TRUST_WORKSPACE`: If `1`, a headless run passes the trust gate for this run without writing the store. It never authorises running a workspace's own binaries or loading its own extensions in a delegated session: only the user-level trust store does (see [lsp.md](lsp.md#trust-and-workspace-binaries-t171)). A project already in the store reports `stored` even with this set.
+- `LYKOS_TRUST_WORKSPACE`: If `1`, a headless run passes the trust gate for this run without writing the store. It never authorises running a workspace's own binaries, loading its own extensions in a delegated session or reading its `path_rules` allows: only the user-level trust store does (see [lsp.md](lsp.md#trust-and-workspace-binaries-t171)). A project already in the store reports `stored` even with this set.
 - `LYKOS_TUI_DIR`: lykos-tui's own state directory (default `~/.lykos/tui`): its prompt stash and `state.json`. Tests point it at a temporary directory.
 - `LYKOS_ENGINE_DIR`: The engine server's run directory (default `~/.lykos/run`): its key, its log, and on Linux its socket. A second directory is a second server ([engine-server.md](engine-server.md) §5).
 - `LYKOS_SERVE_CMD`: The command the Rust client starts a server with, as a JSON array. `lykos` sets it to itself when unset.

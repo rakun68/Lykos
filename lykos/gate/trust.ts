@@ -127,12 +127,17 @@ export function trustedAtPath(workspace: string, opts?: { trustPath?: string; re
     }
     return rows.some((p) => {
       if (p.git_remote === null && p.first_commit === null) return false;
-      if (p.git_remote !== null && gitConfig !== undefined && !gitConfig.includes(p.git_remote)) return false;
+      if (p.git_remote !== null && gitConfig !== undefined && !remoteUrls(gitConfig).includes(p.git_remote)) return false;
       return true;
     });
   } catch {
     return false;
   }
+}
+
+/** Every remote's URL in a git config file, whole: one repository's URL can begin another's. */
+function remoteUrls(gitConfig: string): string[] {
+  return [...gitConfig.matchAll(/^\s*url\s*=\s*"?(.*?)"?\s*$/gm)].map((m) => m[1]!);
 }
 
 /** Persist trust for `workspace` after an explicit interactive confirmation (e.g. TUI trust dialog). */
@@ -146,13 +151,16 @@ export function recordWorkspaceTrust(
   return { projectId: project.id, source: "prompt" };
 }
 
-/** Check whether a workspace is trusted without prompting. */
+/**
+ * Whether the user trusted this workspace, without prompting: the store, and only the store. `LYKOS_TRUST_WORKSPACE`
+ * passes one run through the gate and lends the project nothing more, its `path_rules` allows included.
+ */
 export function isWorkspaceTrusted(workspace: string, opts?: { trustPath?: string; registryPath?: string }): boolean {
   try {
     const project = resolveProject(workspace, opts?.registryPath ? { registryPath: opts.registryPath } : {});
     const path = opts?.trustPath ?? defaultTrustPath();
     const trust = readTrust(path);
-    return Boolean(trust.projects[project.id]) || process.env.LYKOS_TRUST_WORKSPACE === "1";
+    return Boolean(trust.projects[project.id]);
   } catch {
     return false;
   }
