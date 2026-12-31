@@ -159,7 +159,8 @@ Three passes run in order:
    applies to a schema): `$ref` follows the reference; `const` and `enum` take the member the value converts to;
    `anyOf`/`oneOf` keep a value one branch accepts, else take the first branch's conversion the whole schema
    accepts; `allOf` converts with each member in turn; then by `type`:
-   - `string`: numbers and booleans to their text, `null` to `"null"`.
+   - `string`: numbers and booleans to their text. Unlike in TypeBox, `null` stays `null` and fails the check, also in
+     a union with a string.
    - `number`: numeric strings (`""` is 0), `"true"`/`"false"`, booleans to 1/0, `null` to 0.
    - `integer`: as `number`, then truncated (`"3.5"` and `3.5` become 3).
    - `boolean`: `"true"`/`"false"` (any case), `"1"`/`"0"`, 1/0, `null` to `false`.
@@ -168,14 +169,14 @@ Three passes run in order:
      booleans to 1n/0n, `null` to 0n.
    - `undefined`: `"undefined"`, `"null"`, `""`, `"0"`, 0, 0n, `false` and `null`.
    - `array`: a single value becomes a one-item array, then each item converts; a tuple (`prefixItems` or an `items`
-     array) converts its items and never wraps.
-   - `object`: each property converts by `properties`, `patternProperties` or `additionalProperties`.
+     array) converts its items and never wraps. Unlike in TypeBox, text holding a JSON array is parsed, not wrapped.
+   - `object`: text holding a JSON object is parsed (unlike in TypeBox), then each property converts by `properties`, `patternProperties` or `additionalProperties`.
 3. **Primitive coercion by type**, as Ajv's `coerceTypes`, for what pass 2 leaves (type arrays such as
    `["integer", "null"]`): numbers from numeric strings and booleans, booleans from `"true"`/`"false"` and 1/0,
-   strings from numbers and booleans, `null` from `""`, 0 and `false`, and `null` to `""`, 0 or `false`. A value that
+   strings from numbers and booleans, `null` from `""`, 0 and `false`, and `null` to 0 or `false`. A value that
    already has one of a type array's types stays.
 
-Where passes 2 and 3 disagree, pass 2 wins: `null` for a required string becomes `"null"`, not `""`. A union's
+Where passes 2 and 3 disagree, pass 2 wins: `""` for a number becomes 0. A union's
 branches convert in order and only until one is accepted; a union node that also declares properties converts them into
 each branch's candidate before checking it. A recursive schema (a tree through `$ref`) that meets a value it cannot
 convert leaves the value as it is, so `check` reports it, and results through a `$ref` are reused within one call, so a

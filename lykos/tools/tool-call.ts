@@ -1,8 +1,7 @@
 // Transport executing half (ADR-0024): tool_call executes a mounted tool.
 
-import { Compile } from "typebox/compile";
-import { Value } from "typebox/value";
-import { Type, type TSchema } from "typebox";
+import { Type, type Static, type TSchema } from "typebox";
+import { validateToolArguments, type ToolCall } from "@lykos/ai";
 import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import type { ApprovalGate, DenialLog } from "../gate/approval.js";
 import { refuseOffLimits, type SpecialistRestriction } from "./specialist-guard-extension.js";
@@ -20,251 +19,16 @@ export const TOOL_CALL_PARAMETERS = Type.Object({
   }),
 });
 
-// ---------------------------------------------------------------------------
-// Engine exact parameter validation semantics
-// ---------------------------------------------------------------------------
-
-const validatorCache = new WeakMap<object, ReturnType<typeof Compile>>();
-const TYPEBOX_KIND = Symbol.for("TypeBox.Kind");
-
-function getSchemaTypes(schema: Record<string, unknown>): string[] {
-  if (typeof schema.type === "string") return [schema.type];
-  if (Array.isArray(schema.type)) return schema.type.filter((t): t is string => typeof t === "string");
-  return [];
-}
-
-function matchesJsonType(value: unknown, type: string): boolean {
-  switch (type) {
-    case "number":
-      return typeof value === "number";
-    case "integer":
-      return typeof value === "number" && Number.isInteger(value);
-    case "boolean":
-      return typeof value === "boolean";
-    case "string":
-      return typeof value === "string";
-    case "null":
-      return value === null;
-    case "array":
-      return Array.isArray(value);
-    case "object":
-      return typeof value === "object" && value !== null && !Array.isArray(value);
-    default:
-      return false;
-  }
-}
-
-function getValidator(schema: TSchema) {
-  const cached = validatorCache.get(schema);
-  if (cached) return cached;
-  const validator = Compile(schema);
-  validatorCache.set(schema, validator);
-  return validator;
-}
-
-function getSubSchemaValidator(schema: Record<string, unknown>) {
-  try {
-    return getValidator(schema as unknown as TSchema);
-  } catch {
-    return undefined;
-  }
-}
-
-function coercePrimitiveByType(value: unknown, type: string): unknown {
-  switch (type) {
-    case "number": {
-      if (value === null) return 0;
-      if (typeof value === "string" && value.trim() !== "") {
-        const parsed = Number(value);
-        if (Number.isFinite(parsed)) return parsed;
-      }
-      if (typeof value === "boolean") return value ? 1 : 0;
-      return value;
-    }
-    case "integer": {
-      if (value === null) return 0;
-      if (typeof value === "string" && value.trim() !== "") {
-        const parsed = Number(value);
-        if (Number.isInteger(parsed)) return parsed;
-      }
-      if (typeof value === "boolean") return value ? 1 : 0;
-      return value;
-    }
-    case "boolean": {
-      if (value === null) return false;
-      if (typeof value === "string") {
-        if (value === "true") return true;
-        if (value === "false") return false;
-      }
-      if (typeof value === "number") {
-        if (value === 1) return true;
-        if (value === 0) return false;
-      }
-      return value;
-    }
-    case "string": {
-      if (value === null) return "";
-      if (typeof value === "number" || typeof value === "boolean") return String(value);
-      return value;
-    }
-    case "null": {
-      if (value === "" || value === 0 || value === false) return null;
-      return value;
-    }
-    default:
-      return value;
-  }
-}
-
-function applySchemaObjectCoercion(value: Record<string, unknown>, schema: Record<string, unknown>): void {
-  const properties = schema.properties as Record<string, Record<string, unknown>> | undefined;
-  const definedKeys = new Set(properties ? Object.keys(properties) : []);
-  if (properties) {
-    for (const [key, propertySchema] of Object.entries(properties)) {
-      if (!(key in value)) continue;
-      value[key] = coerceWithJsonSchema(value[key], propertySchema);
-    }
-  }
-  if (schema.additionalProperties && typeof schema.additionalProperties === "object") {
-    for (const [key, propertyValue] of Object.entries(value)) {
-      if (definedKeys.has(key)) continue;
-      value[key] = coerceWithJsonSchema(propertyValue, schema.additionalProperties as Record<string, unknown>);
-    }
-  }
-}
-
-function applySchemaArrayCoercion(value: unknown[], schema: Record<string, unknown>): void {
-  if (Array.isArray(schema.items)) {
-    for (let index = 0; index < value.length; index++) {
-      const itemSchema = schema.items[index] as Record<string, unknown> | undefined;
-      if (!itemSchema) continue;
-      value[index] = coerceWithJsonSchema(value[index], itemSchema);
-    }
-    return;
-  }
-  if (schema.items && typeof schema.items === "object") {
-    for (let index = 0; index < value.length; index++) {
-      value[index] = coerceWithJsonSchema(value[index], schema.items as Record<string, unknown>);
-    }
-  }
-}
-
-function coerceWithUnionSchema(value: unknown, schemas: Record<string, unknown>[]): unknown {
-  for (const schema of schemas) {
-    if (getSubSchemaValidator(schema)?.Check(value)) return value;
-  }
-  for (const schema of schemas) {
-    const candidate = structuredClone(value);
-    const coerced = coerceWithJsonSchema(candidate, schema);
-    if (getSubSchemaValidator(schema)?.Check(coerced)) return coerced;
-  }
-  return value;
-}
-
-function coerceWithJsonSchema(value: unknown, schema: Record<string, unknown>): unknown {
-  let nextValue = value;
-  if (Array.isArray(schema.allOf)) {
-    for (const nested of schema.allOf) {
-      nextValue = coerceWithJsonSchema(nextValue, nested as Record<string, unknown>);
-    }
-  }
-  if (Array.isArray(schema.anyOf)) {
-    nextValue = coerceWithUnionSchema(nextValue, schema.anyOf as Record<string, unknown>[]);
-  }
-  if (Array.isArray(schema.oneOf)) {
-    nextValue = coerceWithUnionSchema(nextValue, schema.oneOf as Record<string, unknown>[]);
-  }
-  const schemaTypes = getSchemaTypes(schema);
-  const matchesUnionMember = schemaTypes.length > 1 && schemaTypes.some((schemaType) => matchesJsonType(nextValue, schemaType));
-  if (schemaTypes.length > 0 && !matchesUnionMember) {
-    for (const schemaType of schemaTypes) {
-      const candidate = coercePrimitiveByType(nextValue, schemaType);
-      if (candidate !== nextValue) {
-        nextValue = candidate;
-        break;
-      }
-    }
-  }
-  if (schemaTypes.includes("object") && typeof nextValue === "object" && nextValue !== null && !Array.isArray(nextValue)) {
-    applySchemaObjectCoercion(nextValue as Record<string, unknown>, schema);
-  }
-  if (schemaTypes.includes("array") && Array.isArray(nextValue)) {
-    applySchemaArrayCoercion(nextValue, schema);
-  }
-  return nextValue;
-}
-
-function normalizeOptionalNulls(value: unknown, schema: Record<string, unknown>): void {
-  if (Array.isArray(value)) {
-    if (Array.isArray(schema.items)) {
-      for (let index = 0; index < value.length; index++) {
-        const itemSchema = schema.items[index] as Record<string, unknown> | undefined;
-        if (itemSchema) normalizeOptionalNulls(value[index], itemSchema);
-      }
-    } else if (schema.items) {
-      for (const item of value) {
-        normalizeOptionalNulls(item, schema.items as Record<string, unknown>);
-      }
-    }
-    return;
-  }
-  if (typeof value !== "object" || value === null || !schema.properties) return;
-  const object = value as Record<string, unknown>;
-  const required = new Set((schema.required as string[] | undefined) ?? []);
-  for (const [key, propertySchema] of Object.entries(schema.properties as Record<string, Record<string, unknown>>)) {
-    if (key in object) {
-      if (object[key] === null && !required.has(key) && typeof propertySchema.$ref !== "string" && getSubSchemaValidator(propertySchema)?.Check(null) === false) {
-        delete object[key];
-      } else {
-        normalizeOptionalNulls(object[key], propertySchema);
-      }
-    }
-  }
-}
-
-function formatValidationPath(error: { keyword?: string; params?: Record<string, unknown>; instancePath?: string }): string {
-  if (error.keyword === "required" && error.params) {
-    const requiredProperty = (error.params.requiredProperties as string[] | undefined)?.[0] ?? (error.params.missingProperty as string | undefined);
-    if (requiredProperty) {
-      const basePath = (error.instancePath ?? "").replace(/^\//, "").replace(/\//g, ".");
-      return basePath ? `${basePath}.${requiredProperty}` : requiredProperty;
-    }
-  }
-  return (error.instancePath ?? "").replace(/^\//, "").replace(/\//g, ".") || "root";
-}
-
+/** Validate a mounted tool's arguments as the engine validates a declared tool's; an error also carries the schema. */
 export function validateMountedToolArguments(parameters: TSchema, toolName: string, rawArgs: unknown): unknown {
-  const args = structuredClone(rawArgs ?? {});
-  normalizeOptionalNulls(args, parameters as unknown as Record<string, unknown>);
+  const tool = { name: toolName, description: "", parameters };
+  const call = { type: "toolCall" as const, id: "", name: toolName, arguments: (rawArgs ?? {}) as ToolCall["arguments"] };
   try {
-    Value.Convert(parameters, args);
-  } catch {
-    // ignore Value.Convert failure
+    return validateToolArguments(tool, call);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`${message}\n\nTool schema:\n${renderToolParameters(parameters)}`);
   }
-  const validator = getValidator(parameters);
-  if (!Object.getOwnPropertySymbols(parameters).includes(TYPEBOX_KIND)) {
-    const coerced = coerceWithJsonSchema(args, parameters as unknown as Record<string, unknown>);
-    if (coerced !== args) {
-      if (typeof args === "object" && args !== null && typeof coerced === "object" && coerced !== null) {
-        for (const key of Object.keys(args)) delete (args as Record<string, unknown>)[key];
-        Object.assign(args, coerced);
-      } else {
-        if (validator.Check(coerced)) return coerced;
-      }
-    }
-  }
-  if (validator.Check(args)) {
-    return args;
-  }
-  const errors = Array.from(validator.Errors(args))
-    .map((error) => `  - ${formatValidationPath(error)}: ${error.message}`)
-    .join("\n") || "Unknown validation error";
-
-  const errorMessage =
-    `Validation failed for tool "${toolName}":\n${errors}\n\n` +
-    `Tool schema:\n${renderToolParameters(parameters)}\n\n` +
-    `Received arguments:\n${JSON.stringify(rawArgs, null, 2)}`;
-  throw new Error(errorMessage);
 }
 
 export function renderToolParameters(parameters: unknown): string {
@@ -291,6 +55,27 @@ export interface ToolCallToolOpts {
   registryOffTools?: readonly string[];
 }
 
+function mountedTools(opts: ToolCallToolOpts): readonly ToolDefinition[] {
+  return typeof opts.tools === "function" ? opts.tools() : (opts.tools ?? []);
+}
+
+/**
+ * The call with its inner arguments repaired against the mounted tool's schema. It runs before the `tool_call` hooks,
+ * so the gate and the seal judge the same paths the tool gets. Arguments that do not validate stay as they are: the
+ * dispatch reports them.
+ */
+function repairInnerArguments(opts: ToolCallToolOpts, args: unknown): unknown {
+  const name = resolveActualToolName(TOOL_CALL_TOOL_NAME, args);
+  const tool = mountedTools(opts).find((t) => t.name === name);
+  if (tool === undefined) return args;
+  try {
+    const inner = validateMountedToolArguments(TOOL_CALL_PARAMETERS, TOOL_CALL_TOOL_NAME, args) as { arguments: unknown };
+    return { ...inner, arguments: validateMountedToolArguments(tool.parameters, tool.name, inner.arguments) };
+  } catch {
+    return args;
+  }
+}
+
 type MountedExecute = ToolDefinition["execute"];
 type MountedResult = Awaited<ReturnType<MountedExecute>>;
 
@@ -313,7 +98,7 @@ export async function dispatchMountedTool(
   const reason = refuseOffLimits(targetName, opts);
   if (reason !== undefined) return { content: text(reason), isError: true, details: { refused: true, reason } };
 
-  const toolList = typeof opts.tools === "function" ? opts.tools() : (opts.tools ?? []);
+  const toolList = mountedTools(opts);
   const mountedTool = toolList.find((t) => t.name === targetName);
 
   if (!mountedTool) {
@@ -345,6 +130,7 @@ export function buildToolCallTool(opts: ToolCallToolOpts = {}): ToolDefinition {
     description: TOOL_CALL_DESCRIPTION,
     promptSnippet: "Execute a mounted tool through the transport wire",
     parameters: TOOL_CALL_PARAMETERS,
+    prepareArguments: (args) => repairInnerArguments(opts, args) as Static<typeof TOOL_CALL_PARAMETERS>,
     async execute(toolCallId, params, signal, onUpdate, ctx) {
       return dispatchMountedTool(opts, toolCallId, params.name, params.arguments, signal, onUpdate, ctx);
     },

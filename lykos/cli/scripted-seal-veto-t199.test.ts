@@ -134,6 +134,25 @@ describe("T199 ACCEPTANCE: the veto", () => {
     assert.match(s.show(), /veto/i, "lykos show renders the vetoes");
   });
 
+  it("judges a mounted call by its repaired paths: a list sent as text, a path sent as a link to itself", async () => {
+    const rules = [{ pattern: "add(1, 2)", replacement: "add(0, 0)" }];
+    const s = await runScriptedSession({
+      env: NO_TEST_CONTEXT,
+      config: config(),
+      setup: sealedWorkspace(),
+      extra: { specialist: "build" },
+      script: [
+        reply(mounted("ast_edit", { rules, paths: '["test/add.test.mjs"]' })),
+        reply(mounted("ast_edit", { rules, paths: ["[test/add.test.mjs](http://test/add.test.mjs)"] })),
+        reply(say("done")),
+      ],
+    });
+    const results = resultsOf(s.sent);
+    assert.equal(results.length, 2);
+    for (const r of results) assert.match(r.text, /Veto: cannot modify sealed file "test\/add\.test\.mjs"/, r.text);
+    assert.equal(s.file("test/add.test.mjs"), RED_TEST, "the sealed test is untouched");
+  });
+
   it("still vetoes on a renamed branch and on a new branch made from the sealed one", async () => {
     const s = await runScriptedSession({
       env: NO_TEST_CONTEXT,

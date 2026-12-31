@@ -6,8 +6,10 @@
 // 1. Optional nulls: a `null` in an optional property whose schema rejects null is dropped, as if omitted.
 // 2. Conversion rules ported from TypeBox 1.3.27's Value.Convert (MIT), keyed on JSON Schema structure (`$ref`, `const`,
 //    `enum`, `anyOf`/`oneOf`, `allOf`, `type`, `items`/`prefixItems`, `properties`/`patternProperties`) instead of
-//    TypeBox's kind marks: `null` becomes "null" for a string, `"3.5"` becomes 3 for an integer, a single value becomes
-//    a one-item array, and a union takes the first branch whose conversion passes.
+//    TypeBox's kind marks: `"3.5"` becomes 3 for an integer, a single value becomes a one-item array, and a union takes
+//    the first branch whose conversion passes. Two rules differ from TypeBox's: `null` never becomes text (it would be
+//    the word "null", or a number in a union with one), and text holding a JSON array or object is parsed where the
+//    schema takes that type and no text, before a single value is wrapped (`'["a"]'` is `["a"]`, not `['["a"]']`).
 // 3. Primitive coercion by `type` (also type arrays), as in Ajv's `coerceTypes`: what pass 2 left, for example a type
 //    array `["integer", "null"]`, or `""` for `null`.
 // A value that cannot be coerced is left as it is; the check then reports it.
@@ -34,6 +36,8 @@ export class Coercer {
 	 * unchanged. Only those two points push, so schemas without references or wraps pay nothing.
 	 */
 	private readonly entered: unknown[] = [];
+	/** Whether pass 2 runs exactly as TypeBox's: only for convertOnly(). */
+	private asTypeBox = false;
 	/** How often a re-entry was cut short in this coerce() call; results computed across one are not memoized. */
 	private cuts = 0;
 	/**
@@ -51,11 +55,20 @@ export class Coercer {
 	coerce(value: unknown): unknown {
 		const base = this.c.r.rootBase;
 		const withoutNulls = this.dropOptionalNulls(value, this.schema, base);
-		return this.coerceTypes(this.convertOnly(withoutNulls), this.schema, base);
+		return this.coerceTypes(this.convertRoot(withoutNulls), this.schema, base);
 	}
 
 	/** Pass 2 alone, as TypeBox's `Value.Convert` (the TypeBox conformance tests run it). */
 	convertOnly(value: unknown): unknown {
+		this.asTypeBox = true;
+		try {
+			return this.convertRoot(value);
+		} finally {
+			this.asTypeBox = false;
+		}
+	}
+
+	private convertRoot(value: unknown): unknown {
 		try {
 			return this.convert(this.schema, this.c.r.rootBase, value);
 		} finally {
@@ -137,8 +150,7 @@ export class Coercer {
 		};
 		for (const [key, property] of Object.entries(properties)) {
 			if (!Object.hasOwn(value, key)) continue;
-			const isRef = isSchemaObject(property) && typeof property.$ref === "string";
-			if (value[key] === null && !required.has(key) && !isRef && this.passes(property, b, null) === false) {
+			if (value[key] === null && !required.has(key) && this.passes(property, b, null) === false) {
 				out ??= { ...value };
 				delete out[key];
 				continue;
@@ -193,9 +205,18 @@ export class Coercer {
 			for (const member of node.allOf) next = this.convert(member, b, next);
 			return this.convertMembers(node, b, next);
 		}
+		const parsed = this.asTypeBox ? undefined : parseContainer(value, typesOf(node));
+		if (parsed === undefined) return this.convertTyped(node, b, value);
+		// Pass 1 saw only the text.
+		const next = this.dropOptionalNulls(parsed, node, b);
+		return Array.isArray(next) ? this.convertArray(node, b, next) : this.convertObject(node, b, next);
+	}
+
+	/** The conversion by `type`, or by the members a schema without one declares. */
+	private convertTyped(node: SchemaObject, b: string, value: unknown): unknown {
 		switch (node.type) {
 			case "string":
-				return orValue(tryString(value), value);
+				return value === null && !this.asTypeBox ? value : orValue(tryString(value), value);
 			case "number":
 				return orValue(tryNumber(value), value);
 			case "integer": {
@@ -244,6 +265,7 @@ export class Coercer {
 	private convertUnion(node: SchemaObject, branches: readonly unknown[], base: string, value: unknown): unknown {
 		if (branches.some((branch) => this.passes(branch, base, value) === true))
 			return this.convertMembers(node, base, value);
+		if (!this.asTypeBox && isNullForText(value, branches)) return value;
 		for (const branch of branches) {
 			const candidate = this.convertMembers(node, base, this.convert(branch, base, value));
 			if (this.passes(node, base, candidate) === true) return candidate;
@@ -324,7 +346,7 @@ export class Coercer {
 		if (Array.isArray(schema.oneOf)) next = this.coerceUnion(next, schema.oneOf, b);
 		const types = typesOf(schema);
 		const matchesUnionMember = types.length > 1 && types.some((type) => matchesType(next, type));
-		if (types.length > 0 && !matchesUnionMember) {
+		if (types.length > 0 && !matchesUnionMember && !isNullForText(next, [schema])) {
 			for (const type of types) {
 				const candidate = coercePrimitive(next, type);
 				if (candidate !== next) {
@@ -340,6 +362,7 @@ export class Coercer {
 
 	private coerceUnion(value: unknown, branches: readonly unknown[], base: string): unknown {
 		for (const branch of branches) if (this.passes(branch, base, value) === true) return value;
+		if (isNullForText(value, branches)) return value;
 		for (const branch of branches) {
 			const coerced = this.coerceTypes(value, branch, base);
 			if (this.passes(branch, base, coerced) === true) return coerced;
@@ -530,6 +553,24 @@ function typesOf(schema: SchemaObject): string[] {
 	if (typeof schema.type === "string") return [schema.type];
 	if (Array.isArray(schema.type)) return schema.type.filter((type): type is string => typeof type === "string");
 	return [];
+}
+
+/** Whether `value` is a null where one of `schemas` takes text: it stays null, for the check to report. */
+function isNullForText(value: unknown, schemas: readonly unknown[]): boolean {
+	return value === null && schemas.some((schema) => isSchemaObject(schema) && typesOf(schema).includes("string"));
+}
+
+/** The array or object a JSON text holds, when `types` has that type and not `string`; else undefined. */
+function parseContainer(value: unknown, types: readonly string[]): unknown[] | Record<string, unknown> | undefined {
+	if (typeof value !== "string" || types.includes("string")) return undefined;
+	const isArray = types.includes("array") && /^\s*\[/.test(value);
+	const isObject = types.includes("object") && /^\s*\{/.test(value);
+	if (!isArray && !isObject) return undefined;
+	try {
+		return JSON.parse(value);
+	} catch {
+		return undefined;
+	}
 }
 
 function matchesType(value: unknown, type: string): boolean {
