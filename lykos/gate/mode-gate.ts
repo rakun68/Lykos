@@ -80,6 +80,10 @@ export class ModeGate implements ApprovalGate {
     return decision;
   }
 
+  allowsUnasked(req: ApprovalRequest): boolean {
+    return this.decide(req).verdict === "allow";
+  }
+
   async request(req: ApprovalRequest): Promise<ApprovalDecision> {
     const site = req.site;
     if (site === undefined || this.decide(req).verdict !== "ask") return this.requestOne(req);

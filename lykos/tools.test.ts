@@ -238,7 +238,7 @@ describe("tools/ interface: loadTools", () => {
         autoApprove: true,
         parentBrief: "test",
         executionShape: "standalone",
-        allowSpawn: true,
+        depth: 0,
       },
     });
     assert.equal(loaded.customTools.some((t) => t.name === "agent"), true);

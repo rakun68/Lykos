@@ -54,7 +54,7 @@ import {
 } from "./transcript.js";
 import type { ResumePlan } from "./interactive.js";
 import { isFileChangingCall, resolveActualToolArgs } from "../tools/tool-call-name.js";
-import { readLiveSnapshot, recordLiveTurns } from "../ledger/live.js";
+import { readLiveSnapshot, recordLiveTool, recordLiveTurns } from "../ledger/live.js";
 import { SELF_COMPACT_NOTE_TYPE, type CompactionRecord } from "../loop/self-compact.js";
 import { PRUNE_ENTRY_TYPE, prunePartialFromEntry } from "../loop/tool-result-prune.js";
 import { SHAKE_ENTRY_TYPE, shakeRecordFromData } from "../loop/shake.js";
@@ -293,6 +293,7 @@ export class LiveTranscriptRecorder implements TranscriptRecorder {
             ...(ev.parentToolCallId !== undefined ? { parent_tool_call_id: ev.parentToolCallId } : {}),
             ...(ev.args !== undefined ? { args: ev.args } : {}),
           });
+          if (ev.toolName !== undefined) recordLiveTool(this.ledgerPath, this.sessionId, ev.toolName);
           break;
         }
         case "tool_execution_end": {

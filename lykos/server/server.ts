@@ -603,14 +603,17 @@ export class EngineServer {
         try {
           gone = await closing;
           if (!gone) throw new Error("its process has not ended");
-          const summary = await this.start({ resume: id, model, origin, cwd }, s.ledgerPath, trustSource, title);
+          const summary = await this.start({ resume: id, model, origin, cwd }, s.ledgerPath, trustSource, title, s);
           moved = this.sessions.get(summary.id);
           // An opened session has no process until it is asked for something: whether it can run there is known once it
           // answers.
           const reply = moved === undefined ? { error: "the session ended" } : await this.ask(moved, (id) => ({ kind: "options", id }));
           if (reply.error !== undefined || moved === undefined) throw new Error(`the session could not start in ${cwd}: ${reply.error ?? "it ended"}`);
-          const held = s.held.filter(unasked);
+          const held = s.held.filter((msg) => awaited(s, msg));
           s.held = undefined;
+          // Who asked something during the move hears from the process that answers it.
+          for (const [id, settle] of s.asides) moved.asides.set(id, settle);
+          s.asides.clear();
           for (const msg of held) this.toChild(moved, msg);
           this.sessions.delete(s.summary.id);
           this.setStatus(s, "closed");
@@ -619,11 +622,16 @@ export class EngineServer {
         } catch (err) {
           if (moved !== undefined && this.sessions.has(moved.summary.id)) await this.closeChild(moved);
           // It goes on where it was, under its own id, with what it was sent meanwhile.
-          const held = (s.held ?? []).filter(unasked);
+          const held = (s.held ?? []).filter((msg) => awaited(s, msg));
           s.held = undefined;
           s.moving = false;
           if (gone) s.reopen();
-          for (const msg of held) this.toChild(s, msg);
+          if (s.child.connected || s.held !== undefined) for (const msg of held) this.toChild(s, msg);
+          else {
+            // Killed and still not gone: nothing answers here any more.
+            for (const settle of s.asides.values()) settle({ kind: "aside", id: "", error: "the session ended" });
+            s.asides.clear();
+          }
           throw err;
         }
       }
@@ -728,7 +736,7 @@ export class EngineServer {
     }
   }
 
-  private async start(params: Record<string, unknown>, ledgerPathOverride?: string, trusted?: ChildStartParams["trustSource"], knownTitle?: string | null): Promise<SessionSummary> {
+  private async start(params: Record<string, unknown>, ledgerPathOverride?: string, trusted?: ChildStartParams["trustSource"], knownTitle?: string | null, movedFrom?: LiveSession): Promise<SessionSummary> {
     if (this.stopping) throw new Error("the server is stopping");
     if (typeof params.cwd !== "string" || params.cwd === "") throw new Error("session.start needs cwd");
     const cwd = resolvePath(params.cwd);
@@ -737,7 +745,7 @@ export class EngineServer {
     const resolvedResume = rawResume !== undefined ? resolveResumeId(ledgerPath, rawResume) : undefined;
     const resume = resolvedResume !== undefined && params.fork !== true ? resolvedResume : undefined;
     if (resume !== undefined) {
-      const open = [...this.sessions.values()].find((s) => s.summary.ledgerSessionId === resume && s.moving !== true);
+      const open = [...this.sessions.values()].find((s) => s.summary.ledgerSessionId === resume && s !== movedFrom);
       if (open !== undefined || this.resuming.has(resume)) throw new Error(`session ${resume} is already open${open !== undefined ? ` (${open.summary.id})` : ""}`);
       this.resuming.add(resume);
     }
@@ -789,8 +797,12 @@ export class EngineServer {
       ...(params.autoApprove === true ? { autoApprove: true } : {}),
     };
     const ended = (): void => {
-      for (const settle of live.asides.values()) settle({ kind: "aside", id: "", error: "the session ended" });
-      live.asides.clear();
+      for (const [id, settle] of [...live.asides]) {
+        // Asked while the session moves: the process that takes it over answers.
+        if (live.moving === true && live.held?.some((m) => "id" in m && m.id === id) === true) continue;
+        live.asides.delete(id);
+        settle({ kind: "aside", id: "", error: "the session ended" });
+      }
       if (resume !== undefined) this.resuming.delete(resume);
       live.runningJobs = 0;
       if (live.moving === true) return exited();
@@ -979,7 +991,8 @@ export class EngineServer {
     let timer: NodeJS.Timeout | undefined;
     const reply = await new Promise<Extract<FromChild, { kind: "aside" | "options" | "job" | "shell" }>>((resolve) => {
       // A child already gone never answers, and its exit has already settled the calls it had.
-      if (!s.child.connected) return resolve({ kind: "aside", id, error: "the session ended" });
+      // While the session moves, the next process does.
+      if (!s.child.connected && s.held === undefined) return resolve({ kind: "aside", id, error: "the session ended" });
       s.asides.set(id, resolve);
       const sent = msg(id);
       // A `!` command runs as long as it runs: Esc stops it.
@@ -1086,6 +1099,8 @@ export class EngineServer {
       case "job":
       case "shell":
         s.asides.get(msg.id)?.(msg);
+        // One that came with a move is no longer its asker's to remove.
+        s.asides.delete(msg.id);
         return;
       case "exit":
         s.toldEnd = true;
@@ -1248,8 +1263,9 @@ export class EngineServer {
   }
 }
 
-/** Nobody waits for its answer: who asked something while the session's process ended was told that it had. */
-const unasked = (msg: ToChild): boolean => msg.kind !== "aside" && msg.kind !== "options" && msg.kind !== "job" && msg.kind !== "shell";
+/** Whether a held message is still wanted: who asked something before the session's process ended was told that it had. */
+const awaited = (s: LiveSession, msg: ToChild): boolean =>
+  (msg.kind !== "aside" && msg.kind !== "options" && msg.kind !== "job" && msg.kind !== "shell") || s.asides.has(msg.id);
 
 /** One server at a time looks at the socket file and takes it. A lock left by a server that died goes stale. */
 async function lockStart(path: string): Promise<() => void> {

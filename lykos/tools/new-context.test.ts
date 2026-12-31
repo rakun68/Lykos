@@ -76,7 +76,7 @@ function makeCtx(dir: string, createSession?: typeof createAgentSession): SpawnC
     autoApprove: true,
     parentBrief: "brief",
     executionShape: "standalone",
-    allowSpawn: true,
+    depth: 0,
     // The model is stubbed, so no key is ever sent; the child's credential
     // check still needs one to exist, and must not depend on the machine's.
     env: { ...process.env, DEEPSEEK_API_KEY: "sk-test-stub-not-a-real-key" },

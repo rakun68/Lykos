@@ -32,6 +32,7 @@ import {
   TokenDeltaUpdateSchema,
   ToolCallCompletedUpdateSchema,
   ToolCallSchema,
+  PartialToolCallUpdateSchema,
   ToolCallStartedUpdateSchema,
   TurnEndedUpdateSchema,
   WebSearchArgsSchema,
@@ -474,5 +475,67 @@ describe("cursor-agent stream (D3, D6.3)", () => {
     const none = await collect(streamSimple(model(fake.baseUrl), context("Hi"), {}) as never);
     assert.equal(none.result.stopReason, "error");
     assert.match(none.result.errorMessage!, /lykos login cursor/);
+  });
+});
+
+describe("MCP calls whose frames carry no call_id", () => {
+  it("each keep their own arguments and end once", async () => {
+    const started = (id: string) => update({ case: "toolCallStarted", value: create(ToolCallStartedUpdateSchema, { callId: "", toolCall: mcpToolCall(id, "read_file", {}) }) });
+    const completed = (id: string, path: string) => update({ case: "toolCallCompleted", value: create(ToolCallCompletedUpdateSchema, { callId: "", toolCall: mcpToolCall(id, "read_file", { path }) }) });
+    const fake = await serve(async (ctx) => {
+      await ctx.waitFor((m) => m.message.case === "runRequest");
+      ctx.send(started("c1"));
+      ctx.send(started("c2"));
+      ctx.send(completed("c1", "a.txt"));
+      ctx.send(completed("c2", "b.txt"));
+      ctx.send(exec(2, { case: "mcpArgs", value: mcpArgs("c1", "read_file", { path: "a.txt" }) }));
+      await ctx.waitFor(isExecReply(2));
+      ctx.send(turnEnded());
+      ctx.end();
+    });
+    const { events, result } = await collect(streamSimple(model(fake.baseUrl), context("Read both", { tools: [TOOL] }), { apiKey: "tok", sessionId: "s-unkeyed" }) as never);
+    const calls = result.content.filter((b) => b.type === "toolCall") as Array<{ id: string; arguments: unknown }>;
+    assert.deepEqual(calls.map((c) => [c.id, c.arguments]), [["c1", { path: "a.txt" }], ["c2", { path: "b.txt" }]]);
+    assert.equal(events.filter((e) => e.type === "toolcall_end").length, 2);
+  });
+
+  it("a call the exec frame already closed does not end the one streaming after it", async () => {
+    const started = (id: string) => update({ case: "toolCallStarted", value: create(ToolCallStartedUpdateSchema, { callId: "", toolCall: mcpToolCall(id, "read_file", {}) }) });
+    const completed = (id: string, path: string) => update({ case: "toolCallCompleted", value: create(ToolCallCompletedUpdateSchema, { callId: "", toolCall: mcpToolCall(id, "read_file", { path }) }) });
+    const fake = await serve(async (ctx) => {
+      await ctx.waitFor((m) => m.message.case === "runRequest");
+      ctx.send(started("c2"));
+      ctx.send(exec(2, { case: "mcpArgs", value: mcpArgs("c1", "read_file", { path: "a.txt" }) }));
+      await ctx.waitFor(isExecReply(2));
+      ctx.send(started("c1"));
+      ctx.send(completed("c1", "a.txt"));
+      ctx.send(completed("c2", "b.txt"));
+      ctx.send(turnEnded());
+      ctx.end();
+    });
+    const { result } = await collect(streamSimple(model(fake.baseUrl), context("Read both", { tools: [TOOL] }), { apiKey: "tok", sessionId: "s-exec-first" }) as never);
+    const calls = result.content.filter((b) => b.type === "toolCall") as Array<{ id: string; arguments: unknown }>;
+    assert.deepEqual(calls.map((c) => [c.id, c.arguments]), [["c2", { path: "b.txt" }], ["c1", { path: "a.txt" }]]);
+  });
+
+  it("get their own argument text, and end though only their start carried a call_id", async () => {
+    const started = (id: string, callId: string) => update({ case: "toolCallStarted", value: create(ToolCallStartedUpdateSchema, { callId, toolCall: mcpToolCall(id, "read_file", {}) }) });
+    const partial = (id: string, argsTextDelta: string) => update({ case: "partialToolCall", value: create(PartialToolCallUpdateSchema, { callId: "", toolCall: mcpToolCall(id, "read_file", {}), argsTextDelta }) });
+    const completed = (id: string, args: Record<string, string>) => update({ case: "toolCallCompleted", value: create(ToolCallCompletedUpdateSchema, { callId: "", toolCall: mcpToolCall(id, "read_file", args) }) });
+    const fake = await serve(async (ctx) => {
+      await ctx.waitFor((m) => m.message.case === "runRequest");
+      ctx.send(started("c1", ""));
+      ctx.send(started("c2", ""));
+      ctx.send(started("c3", "env-3"));
+      ctx.send(partial("c1", '{"path":"a.txt"}'));
+      ctx.send(completed("c1", {}));
+      ctx.send(completed("c2", { path: "b.txt" }));
+      ctx.send(completed("c3", { path: "c.txt" }));
+      ctx.send(turnEnded());
+      ctx.end();
+    });
+    const { result } = await collect(streamSimple(model(fake.baseUrl), context("Read all", { tools: [TOOL] }), { apiKey: "tok", sessionId: "s-partial" }) as never);
+    const calls = result.content.filter((b) => b.type === "toolCall") as Array<{ id: string; arguments: unknown }>;
+    assert.deepEqual(calls.map((c) => [c.id, c.arguments]), [["c1", { path: "a.txt" }], ["c2", { path: "b.txt" }], ["c3", { path: "c.txt" }]]);
   });
 });

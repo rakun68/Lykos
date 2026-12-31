@@ -135,10 +135,12 @@ describe("boot(config) without a TTY", () => {
     assert.equal(custom.includes("agent"), true);
   });
 
-  it("default standalone does not register Agent", async () => {
+  it("registers agent by default, mounted, and not when it is switched off", async () => {
     const { tools, custom } = await bootWith({});
-    assert.equal(tools.includes("agent"), false);
-    assert.equal(custom.includes("agent"), false);
+    assert.equal(tools.includes("agent"), false, "off the wire");
+    assert.equal(custom.includes("agent"), true);
+    const off = await bootWith({ subagents: false });
+    assert.equal(off.custom.includes("agent"), false);
   });
 
   it("reads memory at boot: disabled means no memory in the frozen head", async () => {

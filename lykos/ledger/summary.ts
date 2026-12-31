@@ -98,10 +98,15 @@ export interface SessionSummary {
   }>;
 }
 
-/** T8.3: hop-1 subagents are first-class sessions, one level deep today. */
+/** The session's subagents, theirs included: each is a session of its own (T8.3). */
 function childSessionIds(ledger: Ledger, sessionId: string): string[] {
   const rows = ledger.db
-    .prepare(`SELECT id FROM sessions WHERE parent_session_id = ?`)
+    .prepare(
+      `WITH RECURSIVE tree(id) AS (
+         SELECT id FROM sessions WHERE parent_session_id = ?
+         UNION SELECT s.id FROM sessions s JOIN tree t ON s.parent_session_id = t.id
+       ) SELECT id FROM tree`,
+    )
     .all(sessionId) as Array<{ id: string }>;
   return rows.map((r) => r.id);
 }
@@ -259,10 +264,11 @@ export function formatSessionSummary(summary: SessionSummary): string {
   lines.push(` turns          ${session.turns}              tool calls ${session.tool_calls}`);
   lines.push("");
 
-  const promptTotal = tokens.input + tokens.cacheRead;
+  const promptTotal = tokens.input + tokens.cacheRead + tokens.cacheWrite;
   lines.push(` tokens         input      ${fmtInt(promptTotal)}`);
   if (promptTotal > 0) {
     lines.push(`                ├ cached    ${fmtInt(tokens.cacheRead)}  (${fmtPct(tokens.cacheRead / promptTotal)})`);
+    if (tokens.cacheWrite > 0) lines.push(`                ├ written   ${fmtInt(tokens.cacheWrite)}`);
     lines.push(`                └ fresh     ${fmtInt(tokens.input)}`);
   }
   lines.push(`                output     ${fmtInt(tokens.output)}`);

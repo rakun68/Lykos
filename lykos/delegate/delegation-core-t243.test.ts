@@ -13,6 +13,7 @@ import { after, before, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { recordLiveUsage, writeLiveSnapshot } from "../ledger/live.js";
 import { defaultLedgerPath, openLedgerSync } from "../ledger/use.js";
 import { TranscriptWriter } from "../session/transcript.js";
 import { parseFlags } from "../cli/delegation.js";
@@ -475,6 +476,37 @@ describe("T243/T244: status and steer read another process's session as they rea
       assert.equal(s["question"], "why?");
       for (const k of ["elapsed_seconds", "turns", "last_tool", "cost_usd", "unpriced_calls"]) assert.ok(k in s, `${k} is in ${JSON.stringify(s)}`);
       assert.equal(typeof s["elapsed_seconds"], "number");
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("lykos_status of a running session counts its unpriced calls, and leaves out a subagent whose owner is gone", async () => {
+    const ws = workspace();
+    const row = (l: ReturnType<typeof openLedgerSync>, id: string, parentSessionId?: string) =>
+      l.startSession({ id, brief: "b", executionShape: "mcp_worker", runtime: "host", workspace: ws, ...(parentSessionId !== undefined ? { parentSessionId } : {}) });
+    seed(ws, "root", (l) => void row(l, "root"));
+    seed(ws, "kid-alive", (l) => void row(l, "kid-alive", "root"));
+    seed(ws, "kid-dead", (l) => {
+      row(l, "kid-dead", "root");
+      l.db.prepare("UPDATE owners SET owner_pid = ?, owner_recorded_at_ms = 1 WHERE session_id = ?").run(2147483000, "kid-dead");
+    });
+    const path = defaultLedgerPath(ws);
+    const usage = (calls: number, unpricedCalls: number, costUsd: number) => ({ costUsd, input: 10, output: 1, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls, unpricedCalls });
+    const now = new Date().toISOString();
+    writeLiveSnapshot(path, {
+      schemaVersion: 1, sessionId: "root", taskId: null, brief: "b", startedUtc: now, heartbeatUtc: now, endedUtc: null, outcome: null, outcomeSource: null,
+      totals: usage(2, 2, 0), lastCall: null,
+    });
+    const client = await mcpClient(ws, async () => assert.fail("no session runs"));
+    const status = async () => (json(await client.callTool({ name: "lykos_status", arguments: { session_id: "root" } })) as { sessions: Array<Record<string, unknown>> }).sessions[0]!;
+    try {
+      const unpriced = await status();
+      assert.deepEqual([unpriced["cost_usd"], unpriced["unpriced_calls"]], [null, 2], JSON.stringify(unpriced));
+      assert.deepEqual((unpriced["subagents"] as Array<{ session_id: string }>).map((s) => s.session_id), ["kid-alive"]);
+      recordLiveUsage(path, "root", usage(3, 2, 0.5));
+      const mixed = await status();
+      assert.deepEqual([mixed["cost_usd"], mixed["unpriced_calls"]], [0.5, 2]);
     } finally {
       await client.close();
     }

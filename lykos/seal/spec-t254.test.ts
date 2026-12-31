@@ -183,6 +183,38 @@ describe("T254: the seal from `sealed:`", () => {
     assert.ok(active!.seal.sealed_paths.includes("test/add.test.mjs"));
   });
 
+  it("--reseal runs a named test that the config calls a test but does not run by itself", async () => {
+    write(repo, ".lykos/config.yaml", 'seal:\n  base: main\n  test_command: "node --test {files}"\n  test_globs: ["checks/**"]\n  run_globs: ["test/**"]\n');
+    git(repo, "commit", "-q", "-am", "globs");
+    const wt = sessionWorktree();
+    write(repo, "checks/add.mjs", FAILING);
+    const first = await sealFromSpec({ workspace: repo, worktree: wt, paths: ["checks/add.mjs"], red: true, homeDir: home, env: env() });
+    assert.equal(first.ok, true, first.message);
+    // Twice: the second reseal knows the named test from the first.
+    for (const n of ["4", "5"]) {
+      write(wt, "checks/add.mjs", FAILING.replace("3", n));
+      git(wt, "commit", "-q", "-am", "correct the sealed test");
+      const again = await resealAt({ worktree: wt, commit: git(wt, "rev-parse", "HEAD"), homeDir: home, env: env() });
+      assert.equal(again.ok, true, again.message);
+      assert.equal(again.red, "failing");
+    }
+  });
+
+  it("--reseal knows the named tests of a seal that checked nothing, and leaves out a deleted one", async () => {
+    write(repo, ".lykos/config.yaml", 'seal:\n  base: main\n  test_command: "node --test {files}"\n  test_globs: ["checks/**"]\n  run_globs: ["test/**"]\n');
+    git(repo, "commit", "-q", "-am", "globs");
+    const wt = sessionWorktree();
+    for (const name of ["old", "keep"]) write(repo, `checks/${name}.mjs`, FAILING);
+    const first = await sealFromSpec({ workspace: repo, worktree: wt, paths: ["checks/old.mjs", "checks/keep.mjs"], red: false, homeDir: home, env: env() });
+    assert.equal(first.ok, true, first.message);
+    git(wt, "rm", "-q", "checks/old.mjs");
+    write(wt, "checks/keep.mjs", FAILING.replace("3", "4"));
+    git(wt, "commit", "-q", "-am", "replace the sealed test");
+    const again = await resealAt({ worktree: wt, commit: git(wt, "rev-parse", "HEAD"), homeDir: home, env: env() });
+    assert.equal(again.ok, true, again.message);
+    assert.equal(again.red, "failing");
+  });
+
   it("a reseal at a commit that is not the branch tip is refused", async () => {
     const wt = sessionWorktree();
     const res = await resealAt({ worktree: wt, commit: git(repo, "rev-parse", "main~0") + "^{tree}", homeDir: home, env: env() });

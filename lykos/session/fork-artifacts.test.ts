@@ -25,7 +25,7 @@ it("copies a spilled call's file, and numbers the fork's own after it", () => {
     const written = (session: string) => {
       const read = artifactReader(transcriptDir(ledger, session));
       return readTranscript(transcriptFilePath(ledger, session)).events.map((e) => {
-        const pointer = (e as { result?: { artifact?: string } }).result?.artifact;
+        const pointer = (e as { args?: { artifact?: string } }).args?.artifact;
         return (read(pointer!)?.args as { path?: string } | undefined)?.path;
       });
     };

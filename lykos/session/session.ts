@@ -84,7 +84,10 @@ import {
 import { isStoreTrusted, isWorkspaceTrusted } from "../gate/trust.js";
 import { collectPathRules } from "../gate/path-rules.js";
 import { SHIPPED_DEFAULTS } from "../config/defaults.js";
-import type { ResolvedConfig } from "../config/types.js";
+import type { ResolvedConfig, ThinkingLevel } from "../config/types.js";
+import { watchProgress, type SessionProgressEvent } from "./progress-events.js";
+import type { AgentJournal } from "../tools/agent-journal.js";
+import type { SpawnContext } from "../tools/spawn.js";
 import { localDay, recordLiveUsage } from "../ledger/live.js";
 import { liveSpend, liveTotals, type LiveSpend } from "./spend.js";
 import {
@@ -184,6 +187,13 @@ export interface RunStandaloneTaskInput {
   images?: ImageAttachment[];
   /** `provider/model`, e.g. `deepseek/deepseek-flash`. Default: T20's documented default (parseProviderModel(undefined)). */
   model?: string;
+  /** Thinking effort, over the specialist's and the configured one. */
+  effort?: ThinkingLevel;
+  /**
+   * The verification command the caller named: the gate runs it at the end, and in `auto` the session may run exactly it
+   * (ADR-0057). It is the caller's, not the project's, so an untrusted project does not withhold it.
+   */
+  verifyCommand?: string;
   /** Caller override. Default: T20's documented hop-0 surface, same as `runTask()`. */
   tools?: string[];
   /** Shown in `sessions`/`status`; becomes the session's `brief`. */
@@ -199,15 +209,26 @@ export interface RunStandaloneTaskInput {
    */
   autoApprove?: boolean;
   /**
-   * T39: include the Lykos-owned `Agent` tool (recursive `runStandaloneTask`).
-   * Ignored when `tools` is set explicitly — pass `Agent` in that list instead.
-   * Children never get this (see `allowSpawn` on SpawnContext).
+   * T39: whether the session may start subagents (`agent`, a recursive `runStandaloneTask`). Absent, it may, unless
+   * `tools` lists the exact tools and `agent` is not one. `delegation.subagent_depth` holds either way.
    */
   subagents?: boolean;
   /** T39.1: when set, this run IS a Lykos-spawned child of that session. */
   parentSessionId?: string;
   /** LIVE-6: notified on each model call (for parent session cost roll-up). */
   onChildCall?: (call: { costUsd: number | null }) => void;
+  /** What this session and its subagents do, as they do it. */
+  onEvent?: (event: SessionProgressEvent) => void;
+  /** How many sessions are above this one (`delegation.subagent_depth`). A child without it may start no subagents. */
+  spawnDepth?: number;
+  /** The spawn context of the session at the top of the tree, whose budget the whole tree spends. */
+  spawnRoot?: SpawnContext;
+  /** A script's record of its subagents (`lykos_script`). */
+  agentJournal?: AgentJournal;
+  /** Given, once the session reads messages, the way to send it one. It answers false when the session has stopped reading. */
+  onSteerable?: (steer: (message: string) => boolean) => void;
+  /** Asked with each answer the session would end on: the message to go on with, or undefined to end. */
+  followUp?: (answer: string) => string | undefined;
   /** LIVE-6: notified on each tool execution start (for live subagent progress). */
   onChildToolStart?: (toolName: string) => void;
   /**
@@ -245,6 +266,8 @@ export interface RunStandaloneTaskInput {
   outputStyle?: string;
   /** Specialists band 2 ticket 04: resolved specialist fields for the child. */
   specialistFields?: SpecialistFields;
+  /** `model` only drives a script: subagents that take their parent's model take the one this session would have had. */
+  standInModel?: boolean;
   /** Specialists ticket 04: explicit context for applySpecialist ('session-start' | 'subagent'). */
   specialistContext?: SpecialistContext;
   /**
@@ -1220,7 +1243,7 @@ export function bindExtensionChildSessions(
           config,
           gate: ctx.gate ?? new AutoApproveGate(),
           autoApprove: ctx.autoApprove ?? true,
-          allowSpawn: false,
+          depth: 0,
           ...(taskId !== undefined ? { taskId } : {}),
           ...(projectId !== undefined ? { projectId } : {}),
         });
@@ -1483,6 +1506,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
             : {}),
           ...(input.codemodeOverride !== undefined ? { engine: { codemode: input.codemodeOverride } } : {}),
           ...(input.outputStyle !== undefined ? { output_style: input.outputStyle } : {}),
+          ...(input.effort !== undefined ? { thinkingLevel: input.effort } : {}),
         };
         return Object.keys(flags).length > 0 ? { flags } : {};
       })(),
@@ -1515,6 +1539,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
     skippedExtensions = skippedItems.map(skippedLabel);
   }
   skippedSink.push(...skippedExtensions);
+  if (input.verifyCommand !== undefined) config = { ...config, gate: { ...config.gate, enabled: true, command: input.verifyCommand } };
 
   // T180: where this session's commands will run, and whether the floor allows it. Before the budget guard, the
   // model runtime and boot, so a refused request costs nothing and starts nothing.
@@ -1586,7 +1611,9 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
   const isChild = input.parentSessionId !== undefined;
   const executionShape = input.executionShape ?? (isChild ? "subagent" : "standalone");
 
-  const guardVerdict = checkStandaloneBudget({ prompt: input.prompt, ledgerPath, config, modelSpec });
+  // A tree has one budget: that of the session nobody spawned, its `--budget` included.
+  const budgetConfig = input.spawnRoot?.config ?? config;
+  const guardVerdict = checkStandaloneBudget({ prompt: input.prompt, ledgerPath, config: budgetConfig, modelSpec });
   if (guardVerdict.tripped) {
     await recordStandaloneBudgetTrip(ledgerPath, cwd, guardVerdict);
     return { status: "blocked", reason: guardVerdict.reason };
@@ -1769,8 +1796,9 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
     autoApprove,
     ...(input.interactionMode !== undefined ? { interactionMode: input.interactionMode } : {}),
     parentBrief: input.label ?? input.prompt.slice(0, 120),
-    ...(input.tools !== undefined ? { tools: input.tools } : {}),
-    ...(input.subagents !== undefined ? { subagents: input.subagents } : {}),
+    ...((input.tools ?? input.resume?.tools) !== undefined ? { tools: (input.tools ?? input.resume?.tools)! } : {}),
+    ...((input.subagents ?? input.resume?.subagents) !== undefined ? { subagents: (input.subagents ?? input.resume?.subagents) === true } : {}),
+    ...((input.spawnDepth ?? input.resume?.spawnDepth) !== undefined ? { spawnDepth: (input.spawnDepth ?? input.resume?.spawnDepth)! } : {}),
     ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
     ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
     ...(input.mailbox !== undefined ? { mailbox: input.mailbox } : {}),
@@ -1827,6 +1855,18 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
   if (booted.spawnContext !== undefined) {
     if (input.delegated === true) booted.spawnContext.delegated = true;
     if (input.trustSource !== undefined) booted.spawnContext.trustSource = input.trustSource;
+    if (input.spawnRoot !== undefined) booted.spawnContext.root = input.spawnRoot;
+    if (input.onChildCall !== undefined) booted.spawnContext.onChildCall = input.onChildCall;
+    if (input.onEvent !== undefined) booted.spawnContext.onEvent = input.onEvent;
+    if (input.agentJournal !== undefined) booted.spawnContext.journal = input.agentJournal;
+    if (input.standInModel === true) {
+      const { spec } = resolveBootModel({
+        ...(specialistModel !== undefined ? { specialistModel } : {}),
+        defaultModel: config.models.default,
+        ...(roleModel !== undefined ? { roleModel } : {}),
+      });
+      booted.spawnContext.modelSpec = spec;
+    }
   }
   // P4 T149: a top-level session's extensions may run read-only children.
   // A child's may not: the runner is simply never bound there.
@@ -1853,6 +1893,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
         : {}),
     });
   }
+  const stopProgress = input.onEvent !== undefined ? watchProgress(session, input.onEvent) : undefined;
   const stopRotationEvents = forwardRotationsToSink(rotations, booted.extensionHost.sink);
   const { state, unsubscribe } = subscribeStandaloneUsage(booted, {
     providers: config.providers,
@@ -1944,6 +1985,12 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
         own: session.sessionId,
         ...(recorder !== undefined ? { ownTranscript: recorder } : {}),
       });
+      // A resumed session's totals and caps include its earlier calls, the ones a crash left in its journal too. A fork starts at zero.
+      if (input.resume !== undefined && input.resume.fork === undefined) {
+        const { loadPriorSessionUsage } = await import("./interactive.js");
+        const prior = loadPriorSessionUsage(bootLedger, session.sessionId);
+        if (prior !== undefined) state.priorUsage = prior;
+      }
       state.onCall = (call) => appendCallJournal(ledgerPath, session.sessionId, call);
     } finally {
       bootLedger.close();
@@ -1971,41 +2018,73 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
   const isStopped = (): boolean => input.signal?.aborted === true;
   const onStop = (): void => void session.abort();
   input.signal?.addEventListener("abort", onStop, { once: true });
+  // A message that arrives in a turn is read at its next step. One that arrives between turns waits for the next turn
+  // to start, or starts one itself when the session would otherwise end.
+  const late: string[] = [];
+  const stopLate = session.subscribe((ev) => {
+    if (ev.type === "turn_start") for (const message of late.splice(0)) void session.steer(message);
+  });
+  let reading = true;
+  input.onSteerable?.((message) => {
+    if (!reading) return false;
+    recorder?.steer(message, "steer");
+    if (session.isStreaming) void session.steer(message);
+    else {
+      late.push(message);
+      // It may be waiting for its background jobs.
+      booted.jobWake.cancelWait();
+    }
+    return true;
+  });
+  /** Sends the session another message in this run, inside its budget. False when the budget is spent. */
+  const goOn = async (message: string, recorded: boolean): Promise<boolean> => {
+    const own = liveSpend(state);
+    const budget = checkStandaloneBudget({
+      prompt: message,
+      ledgerPath,
+      config: budgetConfig,
+      modelSpec,
+      live: { sessionId: session.sessionId, spend: { ...own, runUsd: Math.max(own.runUsd, input.spawnRoot?.liveSpend?.().runUsd ?? 0) } },
+    });
+    if (!budget.tripped && budget.warning !== undefined) stderrWrite(`lykos: warning: ${budget.warning}\n`);
+    if (budget.tripped) {
+      const stoppedIds = booted.jobs.list().filter((j) => j.status === "running").map((j) => j.id).join(", ");
+      sawError = `${budget.reason}${stoppedIds ? ` (stopped jobs: ${stoppedIds})` : ""}`;
+      runState = "error";
+      return false;
+    }
+    if (!recorded) recorder?.userMessage(message, undefined, { automatic: true });
+    await session.prompt(message);
+    await settle.settled();
+    throwOnProviderError(session, booted.harnessObservation.unanswered);
+    return true;
+  };
   try {
     if (isStopped()) throw new Error(RUN_STOPPED);
     await session.prompt(input.prompt, promptImages !== undefined ? { images: promptImages } : undefined);
     await settle.settled();
     throwOnProviderError(session, booted.harnessObservation.unanswered);
 
-    // P24 T319 (D15): a headless run waits for its background jobs, within its existing bounds.
-    while (
-      !isStopped() &&
-      booted.codemode?.breakerTripMessage() === undefined &&
-      (booted.jobs.list().some((j) => j.status === "running") || booted.jobWake.pendingCount > 0)
-    ) {
-      const notices = await booted.jobWake.waitNext(input.signal);
-      if (isStopped()) break;
-      if (!notices || notices.length === 0) break;
-      const noticeText = notices.join("\n\n");
-      const wakeBudget = checkStandaloneBudget({
-        prompt: noticeText,
-        ledgerPath,
-        config,
-        modelSpec,
-        live: { sessionId: session.sessionId, spend: liveSpend(state) },
-      });
-      if (!wakeBudget.tripped && wakeBudget.warning !== undefined) stderrWrite(`lykos: warning: ${wakeBudget.warning}\n`);
-      if (wakeBudget.tripped) {
-        const running = booted.jobs.list().filter((j) => j.status === "running");
-        const stoppedIds = running.map((j) => j.id).join(", ");
-        sawError = `${wakeBudget.reason}${stoppedIds ? ` (stopped jobs: ${stoppedIds})` : ""}`;
-        runState = "error";
-        break;
+    while (!isStopped() && booted.codemode?.breakerTripMessage() === undefined) {
+      if (late.length > 0) {
+        if (!(await goOn(late.splice(0).join("\n\n"), true))) break;
+        continue;
       }
-      recorder?.userMessage(noticeText, undefined, { automatic: true });
-      await session.prompt(noticeText);
-      await settle.settled();
-      throwOnProviderError(session, booted.harnessObservation.unanswered);
+      // P24 T319 (D15): a headless run waits for its background jobs, within its existing bounds.
+      if (booted.jobs.list().some((j) => j.status === "running") || booted.jobWake.pendingCount > 0) {
+        const notices = await booted.jobWake.waitNext(input.signal);
+        if (late.length > 0 && !isStopped()) {
+          // Both arrived at once: the notices go along with the message.
+          if (notices !== null) late.push(...notices);
+          continue;
+        }
+        if (isStopped() || !notices || notices.length === 0) break;
+        if (!(await goOn(notices.join("\n\n"), false))) break;
+        continue;
+      }
+      const correction = input.followUp?.(state.lastText);
+      if (correction === undefined) break;
+      if (!(await goOn(correction, false))) break;
     }
   } catch (err) {
     runState = "error";
@@ -2065,11 +2144,14 @@ ${decision.note}
       }
     }
   } finally {
+    reading = false;
+    stopLate();
     input.signal?.removeEventListener("abort", onStop);
     unsubscribe();
     settle.stop();
     detach();
     stopRotationEvents();
+    stopProgress?.();
   }
   if (isStopped()) {
     runState = "aborted";
@@ -2246,8 +2328,13 @@ ${decision.note}
       stderrWrite(
         `lykos: context boundary reached; starting continuation ${continuationIndex}/${config.continuation.max} from disk\n`,
       );
+      // The successor is a session of its own: it continues this one, not the one this one resumed. What the resume
+      // settled for the whole run goes with it.
+      const { resume, ...rest } = input;
+      const { inheritedFromResume } = await import("./interactive.js");
       return runStandaloneTask({
-        ...input,
+        ...rest,
+        ...inheritedFromResume(input, resume),
         prompt,
         ...(taskId !== undefined ? { taskId } : {}),
         ...(projectId !== undefined ? { projectId } : {}),

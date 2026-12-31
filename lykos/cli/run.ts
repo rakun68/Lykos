@@ -12,7 +12,7 @@ import { stderrWrite, stdoutWrite } from "../io-mode.js";
 import { ensureWorkspaceTrust, WorkspaceTrustError, type TrustDecision } from "../gate/trust.js";
 import { DEFAULT_SPECIALIST } from "../config/specialists.js";
 import { loadConfig } from "../config/load.js";
-import type { ResolvedConfig } from "../config/types.js";
+import type { ResolvedConfig, ThinkingLevel } from "../config/types.js";
 import type { ImageAttachment, RunStandaloneTaskInput } from "../session/session.js";
 import { readFileSync } from "node:fs";
 import { runDelegated } from "../delegate/mcp-server.js";
@@ -44,9 +44,11 @@ export interface RunCliOptions {
   autoApprove?: boolean;
   /** T34.1/T37: `--interactive` — S0 conversation: the standalone terminal session, containment `off` by default. */
   interactive?: boolean;
-  /**
-   * T39: register the Lykos-owned Agent tool.
-   */
+  /** `--effort`: the session's thinking effort. */
+  effort?: ThinkingLevel;
+  /** `--events`: each turn, tool call and message as one JSON line on stdout while the run goes on; the result is the last line. */
+  events?: boolean;
+  /** `--subagents`, `--no-subagents`: whether the session may start subagents. Unset, `delegation.subagent_depth` decides. */
   subagents?: boolean;
   /**
    * T61: `--task <id>` — join an EXISTING task instead of letting ingest
@@ -113,6 +115,7 @@ export function sessionInput(
     ...(opts.network !== undefined ? { containmentNetwork: opts.network } : {}),
     ...(opts.mode !== undefined ? { interactionMode: opts.mode } : {}),
     ...(opts.model !== undefined ? { model: opts.model } : {}),
+    ...(opts.effort !== undefined ? { effort: opts.effort } : {}),
     ...(opts.tools !== undefined ? { tools: opts.tools } : {}),
     ...(opts.budgetPerRunUsd !== undefined ? { budgetPerRunUsd: opts.budgetPerRunUsd } : {}),
     ...(opts.autoApprove !== undefined ? { autoApprove: opts.autoApprove } : {}),
@@ -148,6 +151,10 @@ export async function runRun(cwd: string, prompt: string | undefined, opts: RunC
   }
   if (opts.interactive && opts.inPlace === true) {
     stderrWrite("lykos run: --in-place is read by delegated sessions only; an interactive session edits the workspace directly.\n");
+    return 1;
+  }
+  if (opts.interactive && (opts.effort !== undefined || opts.events === true)) {
+    stderrWrite("lykos run: --effort and --events are read by delegated sessions only; an interactive session has /effort.\n");
     return 1;
   }
   if (opts.interactive && (opts.containment !== undefined || opts.network !== undefined)) {
@@ -218,6 +225,7 @@ export async function runRun(cwd: string, prompt: string | undefined, opts: RunC
         brief,
         mode,
         ...(opts.model !== undefined ? { model: opts.model } : {}),
+        ...(opts.effort !== undefined ? { effort: opts.effort } : {}),
         ...(opts.budgetPerRunUsd !== undefined ? { budget: Number(opts.budgetPerRunUsd) } : {}),
         ...(maxSteps !== undefined ? { max_steps: maxSteps } : {}),
         ...(opts.containment !== undefined ? { containment: opts.containment } : {}),
@@ -236,16 +244,16 @@ export async function runRun(cwd: string, prompt: string | undefined, opts: RunC
           ...(opts.taskId !== undefined ? { taskId: opts.taskId } : {}),
           ...(opts.projectId !== undefined ? { projectId: opts.projectId } : {}),
           ...(opts.autoApprove === true ? { autoApprove: true } : {}),
-          ...(opts.subagents === true ? { subagents: true } : {}),
+          ...(opts.subagents !== undefined ? { subagents: opts.subagents } : {}),
           ...(opts.images !== undefined && opts.images.length > 0 ? { images: opts.images } : {}),
         },
       },
-      { trustSource: trust.source, signal: abort.signal, onProgress: (message) => stderrWrite(`lykos run: ${message}\n`) },
+      { trustSource: trust.source, signal: abort.signal, onProgress: (message) => stderrWrite(`lykos run: ${message}\n`), ...(opts.events === true ? { onEvent: (event) => stdoutWrite(`${JSON.stringify(event)}\n`) } : {}) },
     );
   } finally {
     process.off("SIGINT", onSigint);
   }
-  stdoutWrite(`${JSON.stringify(result, null, 2)}\n`);
+  stdoutWrite(opts.events === true ? `${JSON.stringify({ type: "result", ...result })}\n` : `${JSON.stringify(result, null, 2)}\n`);
   return delegatedExitCode(result);
 }
 

@@ -53,7 +53,7 @@ import { pollViews } from "./owner-views.js";
 import { recoverSession } from "./recover.js";
 import { MAX_BRIEF_DIFF_CHARS, REVIEW_ROLE, changeOf, flagsOfChange, judgeFindings, planReview } from "./review.js";
 import { commitOf, sessionModelPath } from "./session-base.js";
-import type { ContainmentChoice, SessionFlag, SessionRunner } from "./session-protocol.js";
+import type { CommitSummary, ContainmentChoice, SessionFlag, SessionRunner } from "./session-protocol.js";
 import { renderRulings } from "./spec-check.js";
 
 /** Where a cycle can stop and ask for the coordinator (spec decision 13). */
@@ -514,13 +514,21 @@ function latestMax(ledger: Ledger, sessionId: string): number {
   return (ledger.db.prepare("SELECT COALESCE(MAX(id), 0) AS n FROM findings WHERE session_id = ?").get(sessionId) as { n: number }).n;
 }
 
+/** The commit a session left its work at. A result read back after a crash names it: the branch may have moved since. */
+function leftAt(ctx: Ctx, result: Record<string, unknown>): string | undefined {
+  const commits = Array.isArray(result["commits"]) ? (result["commits"] as CommitSummary[]) : [];
+  // A branch lists its newest commit first; the commits made in place come oldest first.
+  const last = typeof result["branch"] === "string" ? commits[0] : commits.at(-1);
+  return (last !== undefined ? commitOf(ctx.workspace, last.sha) : undefined) ?? tip(ctx);
+}
+
 /** The end of a session step: its result recorded, rulings collected, and the stop it asks for, if any. */
 function finishSessionStep(ctx: Ctx, step: Step, result: Record<string, unknown>): { classified: Classified; sessionId: string | undefined } {
   const sessionId = typeof result["sessionId"] === "string" ? result["sessionId"] : typeof result["session_id"] === "string" ? result["session_id"] : undefined;
   const classified = classify(ctx, result, sessionId);
   withLedgerSync(ctx.ledgerPath, (l) => {
     if (sessionId !== undefined) collectRulings(l, ctx.cycleId, sessionId);
-    endStep(l, step, classified.kind === "ok" ? "done" : "error", { ...result, classified: classified.kind, ...(classified.kind === "ok" && classified.verificationFailed !== undefined ? { verification_failed: classified.verificationFailed } : {}) }, sessionId);
+    endStep(l, step, classified.kind === "ok" ? "done" : "error", { ...result, classified: classified.kind, ...(classified.kind === "ok" && classified.verificationFailed !== undefined ? { verification_failed: classified.verificationFailed, verification_head: leftAt(ctx, result) } : {}) }, sessionId);
   });
   return { classified, sessionId };
 }
@@ -714,6 +722,23 @@ function finishProof(ctx: Ctx, step: Step, stop: "fix_environment", message: str
   return { stop, message };
 }
 
+/** Whether the verification command passes at `head`. One that could not run has not passed. */
+async function passesNow(ctx: Ctx, command: string | null, head: string): Promise<boolean> {
+  if (command === null) return false;
+  const [result] = await checkClaims({
+    repo: ctx.workspace,
+    ledgerPath: ctx.ledgerPath,
+    sessionId: ctx.session,
+    claims: [{ id: 0, session_id: ctx.session, ts: new Date().toISOString(), text: "the verification command passes", check: { kind: "command", command, exit: 0 } }],
+    head,
+    trust: ctx.opts.trustSource,
+    containment: containmentOf(ctx),
+    testCommand: ctx.config.seal.test_command,
+    shellPath: ctx.config.delegation.shell_path,
+  });
+  return result?.verdict === "verified";
+}
+
 async function stepJudge(ctx: Ctx, step: Step, steps: readonly Step[]): Promise<StepOutcome> {
   const input = step.input as { from: number; reviewer: string };
   const head = tip(ctx);
@@ -752,7 +777,10 @@ async function stepJudge(ctx: Ctx, step: Step, steps: readonly Step[]): Promise<
     for (const f of suite) if (holding.includes(findingKey(f))) open.push(itemOf(f));
   }
   const failed = lastFix?.result?.["verification_failed"] as { command: string | null; tail: string } | undefined;
-  if (failed !== undefined) {
+  // Commits came after the fix it failed on: the command says whether they mended it.
+  const failedAt = lastFix?.result?.["verification_head"] as string | undefined;
+  const mended = failed !== undefined && failedAt !== undefined && failedAt !== head && (await passesNow(ctx, failed.command, head));
+  if (failed !== undefined && !mended) {
     open.push({
       key: "verification",
       source: "verification",
@@ -834,7 +862,8 @@ function hasUnreviewedCommits(ctx: Ctx, steps: readonly Step[]): boolean {
 function beginCheck(ctx: Ctx, steps: readonly Step[], round: number): Step {
   const suite = withLedgerSync(ctx.ledgerPath, (l) => proofSuite(l, reviewerSessions(steps)));
   const [kind, input] = suite.length > 0 ? (["proof", {}] as const) : (["recheck", recheckInput(ctx, steps, round)] as const);
-  return withLedgerSync(ctx.ledgerPath, (l) => beginStep(l, ctx.cycleId, kind, round, input));
+  // A recheck begins the next round; the proof before it ends this one.
+  return withLedgerSync(ctx.ledgerPath, (l) => beginStep(l, ctx.cycleId, kind, kind === "recheck" ? round + 1 : round, input));
 }
 
 // ---------------------------------------------------------------------------
@@ -1014,7 +1043,7 @@ async function loop(ctx: Ctx): Promise<Record<string, unknown>> {
     } else if (last.kind === "fix") {
       next = beginCheck(ctx, steps, last.round);
     } else if (last.kind === "proof") {
-      next = withLedgerSync(ctx.ledgerPath, (l) => beginStep(l, ctx.cycleId, "recheck", last.round, recheckInput(ctx, steps, last.round)));
+      next = withLedgerSync(ctx.ledgerPath, (l) => beginStep(l, ctx.cycleId, "recheck", last.round + 1, recheckInput(ctx, steps, last.round)));
     } else {
       return finish(ctx, "fix_environment", `the cycle does not know what follows a ${last.kind} step`);
     }
@@ -1074,7 +1103,7 @@ function retry(ctx: Ctx, failed: Step, steps: readonly Step[]): { step: Step } |
     }
   } else if (failed.kind === "recheck") {
     // The findings the failed attempt already recorded stay this recheck's: its window starts where the first began.
-    input = { ...recheckInput(ctx, steps, failed.round), from: failed.input["from"] };
+    input = { ...recheckInput(ctx, steps, failed.round - 1), from: failed.input["from"] };
   }
   return { step: withLedgerSync(ctx.ledgerPath, (l) => beginStep(l, ctx.cycleId, failed.kind, failed.round, input)) };
 }

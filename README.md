@@ -32,6 +32,9 @@ It runs three ways:
   protected out of the box.
 - **Specialists.** Named bundles of model, tools, skills, prompt and permissions: `plan`, `build`,
   `explore`, `general`, `review`, `test-writer`, `implementer`, or your own in YAML. Switch mid-session.
+- **Subagents.** Any session can hand parts of its work to subagents, two levels deep, or run a script that
+  starts many in parallel. Each is a session of its own in the ledger. `--no-subagents` switches them off.
+  See [multi-agent work](docs/reference/multi-agent.md).
 - **A full tool set.** Hash-anchored `edit`, `grep`, `glob`, `ast_grep` / `ast_edit`, an `lsp`
   client, background jobs (`hub`), `web_search` (keyless by default) and `web_fetch`, `github`,
   `eval`, memory tools and `security_scan`. Rarely used tools stay out of the prompt until searched.
@@ -151,7 +154,7 @@ Configuration is layered: shipped defaults, then `~/.lykos/config.yaml`, then th
 ## Documentation
 
 - [docs/reference/](docs/reference/): CLI and configuration, the terminal UI, sessions and archive,
-  specialists, model access, the MCP contract, the ledger
+  specialists, multi-agent work, model access, the MCP contract, the ledger
 - [docs/adr/](docs/adr/): architecture decisions and why they were made
 - [GLOSSARY.md](GLOSSARY.md): the project's terms
 - [AGENTS.md](AGENTS.md): orientation for contributors and coding agents

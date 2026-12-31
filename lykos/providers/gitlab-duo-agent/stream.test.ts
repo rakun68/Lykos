@@ -412,3 +412,40 @@ describe("gitlab-duo-agent project discovery (ticket 13, D4)", () => {
     assert.equal(new URL(server.sockets[0]!.url, "http://x").searchParams.has("project_id"), false);
   });
 });
+
+describe("a workflow that ends while a tool's result is on its way", () => {
+  const answered = async (index0: (socket: { next(): Promise<unknown>; send(frame: unknown): void }) => Promise<void>, id?: string) => {
+    const rest = duoRest();
+    server = await startFakeDuoServer({
+      rest: rest.rest,
+      onSocket: async (socket, index) => {
+        await socket.next();
+        if (index > 0) return socket.send(checkpoint("INPUT_REQUIRED", [{ message_type: "agent", message_id: id, content: "Went on" }]));
+        socket.send(checkpoint("RUNNING", [{ message_type: "agent", message_id: id, content: "Reading" }]));
+        socket.send({ requestID: "req-1", runMCPTool: { name: "mcp__lykos__read", args: "{}" } });
+        await index0(socket);
+      },
+    });
+    const streamSimple = plainContext(createGitLabDuoAgentStreamSimple({ env: namespaceEnv, cwd: workspace, idleTimeoutMs: 5000 }));
+    const options = { apiKey: "gl-access", sessionId: "duo-ends" };
+    const first = await collect(streamSimple(modelAt(server.baseUrl), userContext, options) as never);
+    const toolResult = { role: "toolResult" as const, toolCallId: "req-1", toolName: "read", content: [{ type: "text" as const, text: "text" }], isError: false, timestamp: Date.now() };
+    const { result } = await collect(streamSimple(modelAt(server.baseUrl), { ...userContext, messages: [...userContext.messages, first.result, toolResult] }, options) as never);
+    assert.equal(result.stopReason, "stop", result.errorMessage);
+    assert.equal(result.errorMessage, undefined);
+    assert.deepEqual(result.content, [{ type: "text", text: "Went on" }]);
+    assert.deepEqual(rest.created, ["workflow-1", "workflow-2"]);
+  };
+
+  it("goes on in a fresh workflow after the step limit", () =>
+    answered(async (socket) => {
+      await socket.next();
+      socket.send({ ...checkpoint("FAILED", []), error: "Workflow reached its maximum step limit" });
+    }, "r"));
+
+  it("shows the fresh workflow's reply when messages carry no id", () =>
+    answered(async (socket) => {
+      await socket.next();
+      socket.send({ ...checkpoint("FAILED", []), error: "Workflow reached its maximum step limit" });
+    }));
+});

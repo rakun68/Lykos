@@ -130,3 +130,15 @@ describe("loadSessionSummary / formatSessionSummary", () => {
     db.close();
   });
 });
+
+describe("cache writes in the summary", () => {
+  it("are part of the prompt, and have a line of their own", () => {
+    const db = Ledger.open(":memory:");
+    const sessionId = db.startSession({ brief: "x" });
+    db.recordCall({ sessionId, hop: 0, agent: "worker", provider: "anthropic", model: "claude-sonnet-5", tokens: { input: 100, output: 1, cacheRead: 500, cacheWrite: 400 }, ts: new Date("2026-08-29T12:00:00Z") });
+    const text = formatSessionSummary(loadSessionSummary(db, sessionId)!);
+    assert.match(text, /cached\s+500\s+\(50\.0%\)/);
+    assert.match(text, /written\s+400/);
+    db.close();
+  });
+});

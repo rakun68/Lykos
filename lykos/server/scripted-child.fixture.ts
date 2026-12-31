@@ -8,8 +8,15 @@ import { buildBashOperations, type ApprovalDecision } from "../gate/approval.js"
 import { JobRegistry } from "../tools/job-runner.js";
 import { answerJobCall, watchJobs, type FromChild, type ToChild } from "./session-child.js";
 
+/** Prompts taken and not dealt with: `prompt.done` counts them once the turn is over, as the real child's loop does. */
+let open = 0;
 const send = (msg: FromChild): void => {
   process.send?.(msg);
+  if (msg.kind === "status" && msg.status === "idle") done();
+};
+const done = (): void => {
+  if (open > 0) process.send?.({ kind: "event", data: { type: "prompt.done", count: open } } satisfies FromChild);
+  open = 0;
 };
 let jobs: JobRegistry | undefined;
 let shellAbort: AbortController | undefined;
@@ -85,6 +92,30 @@ process.on("message", (msg: ToChild) => {
       });
       break;
     case "prompt": {
+      open += 1;
+      // A steer: the running turn takes it.
+      if (holding && msg.text === "steer") break;
+      // Refused before any turn, as a spent budget is.
+      if (msg.text === "blocked") {
+        send({ kind: "event", data: { type: "system", text: "lykos: blocked — the cap is reached", level: "error" } });
+        done();
+        break;
+      }
+      if (msg.text.startsWith("!")) {
+        send({ kind: "event", data: { type: "system", text: `ran ${msg.text.slice(1)}` } });
+        done();
+        break;
+      }
+      // The real order: idle at the run's end, then what the provider said, then the turn's end.
+      if (msg.text === "provider-fails") {
+        process.send?.({ kind: "status", status: "running" } satisfies FromChild);
+        process.send?.({ kind: "status", status: "idle" } satisfies FromChild);
+        send({ kind: "event", data: { type: "system", text: "error: 429 overloaded", level: "error" } });
+        send({ kind: "event", data: { type: "turn.end" } });
+        done();
+        break;
+      }
+      if (msg.text.startsWith("/skill:")) send({ kind: "event", data: { type: "system", text: `skill: ${msg.text.slice(7)}` } });
       if (holding && msg.text === "release") {
         holding = false;
         send({ kind: "event", data: { type: "message.delta", text: "released" } });

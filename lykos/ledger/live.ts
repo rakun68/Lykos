@@ -25,6 +25,8 @@ export interface LiveTotals {
   cacheWrite: number;
   reasoning: number;
   calls: number;
+  /** Of `calls`, those with no price. Absent in a file an older Lykos wrote. */
+  unpricedCalls?: number;
 }
 
 export interface LiveLastCall {
@@ -56,6 +58,8 @@ export interface LiveSnapshot {
   lastCall: LiveLastCall | null;
   /** T238: model turns ended so far, written at each turn end. Absent when nothing counted them. */
   turns?: number;
+  /** The tool the session started last. Absent before its first. */
+  lastTool?: string;
   /** R4: spend incurred on one local day (YYYY-MM-DD), for sessions that span midnight. */
   todaySpend?: { date: string; costUsd: number };
 }
@@ -193,7 +197,22 @@ export function readLiveSnapshot(ledgerPath: string, sessionId: string): LiveSna
 export function recordLiveTurns(ledgerPath: string, sessionId: string, turns: number): void {
   const snap = readLiveSnapshot(ledgerPath, sessionId);
   if (snap === null) return;
-  writeLiveSnapshot(ledgerPath, { ...snap, turns, heartbeatUtc: new Date().toISOString() });
+  try {
+    writeLiveSnapshot(ledgerPath, { ...snap, turns, heartbeatUtc: new Date().toISOString() });
+  } catch {
+    // A cache file a reader holds open must not fail a turn.
+  }
+}
+
+/** Records the tool an open session just started, so its status names what it is doing. Best-effort, as `recordLiveUsage` is. */
+export function recordLiveTool(ledgerPath: string, sessionId: string, tool: string): void {
+  const snap = readLiveSnapshot(ledgerPath, sessionId);
+  if (snap === null || snap.endedUtc !== null || snap.lastTool === tool) return;
+  try {
+    writeLiveSnapshot(ledgerPath, { ...snap, lastTool: tool, heartbeatUtc: new Date().toISOString() });
+  } catch {
+    // A cache file a reader holds open must not fail a tool call.
+  }
 }
 
 /**

@@ -499,9 +499,8 @@ export function preflightResume(input: PreflightInput): ResumePreflight {
   // --- Tool surface -------------------------------------------------------
   //
   // T60 (docs/19-phase4-tasks.md). A conversation full of `Agent` calls
-  // resumed without them fails in a confusing way, and a CHILD's resume
-  // that regained `Agent` would let a subagent spawn subagents — which
-  // `resolveStandaloneTools()` forbids at boot and a resume must not undo.
+  // resumed without them fails in a confusing way. A subagent's own `agent`
+  // is held to `delegation.subagent_depth` at boot, resumed or not.
   const recordedTools = meta?.tools?.active;
   if (!recordedTools || recordedTools.length === 0) {
     checks.push({
@@ -510,14 +509,6 @@ export function preflightResume(input: PreflightInput): ResumePreflight {
       message:
         "no tool surface recorded (the session predates meta.json v2) — the resume boots the default surface, " +
         "which may not be the one this conversation used",
-    });
-  } else if (isChildSession && recordedTools.some((name) => canonicalToolName(name) === "agent")) {
-    // Recorded state contradicting an invariant is worth saying out loud
-    // rather than silently repairing: `resume.ts` strips it either way.
-    checks.push({
-      id: "tool_surface",
-      verdict: "warn",
-      message: "this subagent session records the Agent tool, which children never receive — it will be dropped on resume",
     });
   } else {
     checks.push({

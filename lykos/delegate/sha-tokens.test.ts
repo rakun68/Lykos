@@ -15,4 +15,11 @@ describe("shaLikeTokens", () => {
   it("skips hex with no digit, which is a word", () => {
     assert.deepEqual(shaLikeTokens("the deadbeef branch"), []);
   });
+
+  it("skips the file hashes of a quoted diff, and still finds a commit beside it", () => {
+    const diff = "diff --git a/src/auth.js b/src/auth.js\nindex 333bcef..409b7da 100644\n--- a/src/auth.js";
+    assert.deepEqual(shaLikeTokens(diff), []);
+    assert.deepEqual(shaLikeTokens(JSON.stringify({ diff })), [], "as JSON, where the line break is written out");
+    assert.deepEqual(shaLikeTokens(`Committed 49853dd:\n${diff}`), ["49853dd"]);
+  });
 });

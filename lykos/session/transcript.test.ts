@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -10,6 +11,7 @@ import {
   readTranscript,
   transcriptDir,
   transcriptFilePath,
+  transcriptGzFilePath,
   verifyTranscriptHash,
   writeSessionMeta,
 } from "./transcript.js";
@@ -232,5 +234,42 @@ describe("T54 meta.json v2: the resume contract", () => {
     mkdirSync(join(transcriptDir(ledgerPath, "broken")), { recursive: true });
     writeFileSync(path, "{not json", "utf8");
     assert.equal(readSessionMeta(ledgerPath, "broken"), null);
+  });
+});
+
+describe("a transcript that was archived", () => {
+  it("comes back whole before a resumed session adds to it", () => {
+    const ledgerPath = fakeLedgerPath();
+    new TranscriptWriter(ledgerPath, "s").append({ kind: "user_message", text: "before" });
+    const raw = transcriptFilePath(ledgerPath, "s");
+    const gz = transcriptGzFilePath(ledgerPath, "s");
+    const archived = gzipSync(readFileSync(raw));
+    writeFileSync(gz, archived);
+    unlinkSync(raw);
+
+    new TranscriptWriter(ledgerPath, "s").append({ kind: "user_message", text: "after" });
+    assert.deepEqual(readTranscript(raw).events.map((e) => [e.turn_index, (e as { text?: string }).text]), [[0, "before"], [1, "after"]]);
+    assert.equal(existsSync(gz), false);
+
+    // A crash between the two steps leaves both: the next writer drops the one the raw file already holds.
+    writeFileSync(gz, archived);
+    new TranscriptWriter(ledgerPath, "s");
+    assert.equal(existsSync(gz), false);
+    assert.equal(readTranscript(raw).events.length, 2);
+
+    // One that holds something else is left alone.
+    writeFileSync(gz, gzipSync("other\n"));
+    new TranscriptWriter(ledgerPath, "s");
+    assert.equal(existsSync(gz), true);
+  });
+});
+
+describe("a call that only started, with large arguments", () => {
+  it("spills the arguments and shows no result", () => {
+    const ledgerPath = fakeLedgerPath();
+    new TranscriptWriter(ledgerPath, "s").append({ kind: "tool_call", name: "write", state: "running", tool_call_id: "c", args: { content: "x".repeat(20_000) } });
+    const [event] = readTranscript(transcriptFilePath(ledgerPath, "s")).events as Array<{ args?: { artifact?: string }; result?: unknown }>;
+    assert.match(event!.args!.artifact!, /^artifacts\/0001-write\.json$/);
+    assert.equal(event!.result, undefined);
   });
 });

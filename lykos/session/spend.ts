@@ -75,5 +75,6 @@ export function liveTotals(state: StandaloneSessionState): LiveTotals {
     cacheWrite: (prior?.cacheWrite ?? 0) + usage.cacheWrite,
     reasoning: (prior?.reasoning ?? 0) + usage.reasoning,
     calls: (prior?.calls ?? 0) + usage.calls.length,
+    unpricedCalls: (prior?.unpricedCalls ?? 0) + usage.calls.filter((c) => typeof c.costUsd !== "number").length,
   };
 }

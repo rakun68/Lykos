@@ -38,6 +38,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Api, AssistantMessage } from "@lykos/ai/compat";
+import { DEFAULT_KEEP_RECENT_TOKENS } from "../loop/self-compact.js";
 import { PRUNE_NOTICES } from "../loop/tool-result-prune.js";
 import { SHAKE_NOTICE } from "../loop/shake.js";
 import type { TranscriptEventInput, TranscriptEventRecord } from "./transcript.js";
@@ -71,7 +72,7 @@ export function artifactReader(root: string): (artifact: string) => { args?: unk
 }
 
 /** The pointer a transcript writes in place of an oversized call: `{ truncated, bytes, artifact }`. */
-function spillPointer(result: unknown): { bytes: number; artifact: string } | undefined {
+export function spillPointer(result: unknown): { bytes: number; artifact: string } | undefined {
   if (result === null || typeof result !== "object") return undefined;
   const r = result as { truncated?: unknown; bytes?: unknown; artifact?: unknown };
   return r.truncated === true && typeof r.artifact === "string" && typeof r.bytes === "number" ? { bytes: r.bytes, artifact: r.artifact } : undefined;
@@ -178,7 +179,7 @@ export function buildReplay(
         // PR 88 finding 23: an oversized call was written to an artifact and its arguments dropped from the line.
         // Its arguments are read back for the same excerpt any call gets, and the file is named so the model can
         // read the whole call.
-        const spill = spillPointer(record.result);
+        const spill = spillPointer(record.args) ?? spillPointer(record.result);
         const saved = spill !== undefined ? opts?.readArtifact?.(spill.artifact) : undefined;
         const callArgs = spill !== undefined ? saved?.args : record.args;
         const args = callArgs === undefined ? "" : ` ${clip(callArgs, maxArgs).text}`;
@@ -286,14 +287,26 @@ export function buildReplay(
   return { text, events, userTurns, truncatedResults };
 }
 
+/** The engine's `keep_recent_tokens` default, at the four characters a token it estimates with. */
+const KEPT_TURN_CHARS = DEFAULT_KEEP_RECENT_TOKENS * 4;
+
+/** About how much of a record a replay sends, with its caps on arguments and results. */
+function replayedChars(r: TranscriptRecord): number {
+  if (r.kind === "user_message" || r.kind === "steer" || r.kind === "assistant_message") return r.text.length;
+  if (r.kind === "tool_call") return Math.min(DEFAULT_MAX_TOOL_ARG_CHARS, JSON.stringify(r.args ?? "").length);
+  if (r.kind === "tool_result") return Math.min(DEFAULT_MAX_TOOL_RESULT_CHARS, JSON.stringify(r.result ?? "").length);
+  return 0;
+}
+
 /**
  * The records a replay reads after compaction: the model's context after a compaction is its summary plus the turns
  * it kept, so a replay that carried everything above would send text the live session no longer had. The last
  * compaction that recorded its summary stands in for the records before it; the turn it ran in (from its last
- * prompt) is kept, which is the engine's own cut point for the common case. A transcript whose compactions predate
- * the recorded summary is replayed whole, as before, with the marker.
+ * prompt) is kept, up to what the engine keeps by default. A session with one prompt, as every subagent is, runs all
+ * its compactions in that turn, so without the limit its whole transcript would come back. A transcript whose
+ * compactions predate the recorded summary is replayed whole, as before, with the marker.
  */
-function afterLastCompaction(records: readonly TranscriptRecord[]): readonly TranscriptRecord[] {
+export function afterLastCompaction(records: readonly TranscriptRecord[]): readonly TranscriptRecord[] {
   let end = -1;
   for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i]!;
@@ -304,12 +317,17 @@ function afterLastCompaction(records: readonly TranscriptRecord[]): readonly Tra
   }
   if (end < 0) return records;
   let keepFrom = end;
+  let room = KEPT_TURN_CHARS;
+  const uncalled = new Set<string | undefined>();
   for (let i = end - 1; i >= 0; i--) {
-    const k = records[i]!.kind;
-    if (k === "user_message") {
-      keepFrom = i;
-      break;
-    }
+    const r = records[i]!;
+    room -= replayedChars(r);
+    if (room < 0) break;
+    // A cut leaves no result without its call, those of calls made at once included.
+    if (r.kind === "tool_result") uncalled.add(r.tool_call_id);
+    else if (r.kind === "tool_call") uncalled.delete(r.tool_call_id);
+    if (uncalled.size === 0) keepFrom = i;
+    if (r.kind === "user_message") break;
   }
   // The summary goes first, then the turn the compaction ran in, then what came after it.
   const kept = records.slice(keepFrom, end).filter((r) => !(r.kind === "compaction"));

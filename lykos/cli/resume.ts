@@ -55,15 +55,13 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { claimRefusal, claimSession } from "../session/claim.js";
-import { AGENT_TOOL_NAME, canonicalToolName } from "../tools/tool-surface.js";
 
 import { openLedgerSync, type Ledger } from "../ledger/use.js";
 import { sessionModelPath } from "../delegate/session-base.js";
 
 import { preflightResume, formatPreflight, type ResumePreflight } from "../session/resume-preflight.js";
 import type { LaunchInput, LaunchResult, ResumePlan } from "../session/interactive.js";
-import { earlierPrompts } from "../session/rewind.js";
-import { lastNoticeStateFromRecords, resumedSettings } from "../session/replay.js";
+import { inheritedTools, planFromPreflight, qualifiedModel, spawnDepthOf } from "../session/resume-plan.js";
 import { readSessionMeta } from "../session/transcript.js";
 import type { LineSource } from "../session/interactive.js";
 import { stdoutWrite } from "../io-mode.js";
@@ -112,6 +110,7 @@ export interface ResumeOptions {
 }
 
 export type { LaunchInput, LaunchResult };
+export { inheritedTools, planFromPreflight };
 
 const FORK_TITLE_SUFFIX = /^(.*)\s+\(fork #(\d+)\)$/;
 
@@ -180,84 +179,6 @@ export function applyInheritedFlags(
     (opts.promptDiet !== undefined && opts.promptDiet !== inheritedPrompt) ||
     (opts.outputDiet !== undefined && opts.outputDiet !== inheritedOutput);
   return { promptDiet, outputDiet, overridden };
-}
-
-/** Builds the plan the interactive session runs on, from a preflight that already passed. */
-/**
- * T60: the tool surface a resumed session boots with.
- *
- * The original's, from T54's meta — **never the parent's**. A Lykos-spawned
- * child is denied the `Agent` tool at boot (`resolveStandaloneTools`'s
- * `isChild` branch), and a resume that put it back would let a subagent
- * spawn subagents through the back door. The strip is unconditional here
- * rather than trusting the recorded list, because the recorded list is data
- * and this is an invariant.
- */
-export function inheritedTools(
-  recorded: readonly string[] | undefined,
-  isChild: boolean,
-): string[] | undefined {
-  if (!recorded || recorded.length === 0) return undefined;
-  const names = recorded.map(canonicalToolName);
-  return isChild ? names.filter((t) => t !== AGENT_TOOL_NAME) : names;
-}
-
-export function planFromPreflight(
-  pre: ResumePreflight,
-  flags: { promptDiet: boolean; outputDiet: boolean; overridden: boolean },
-  taskIdentity: { taskId: string | null; projectId: string | null; isChild?: boolean },
-): ResumePlan {
-  const tools = inheritedTools(pre.meta?.tools?.active, taskIdentity.isChild === true);
-  const noticeState = pre.branch !== undefined ? lastNoticeStateFromRecords(pre.branch.records) : undefined;
-  const { specialist, effort } = resumedSettings(pre.branch?.records ?? [], pre.meta);
-  return {
-    ...(tools !== undefined ? { tools } : {}),
-    fromSessionId: pre.sessionId,
-    ...(taskIdentity.taskId !== null ? { taskId: taskIdentity.taskId } : {}),
-    ...(taskIdentity.projectId !== null ? { projectId: taskIdentity.projectId } : {}),
-    replayText: pre.replay?.text ?? "",
-    replayEvents: pre.replay?.events ?? 0,
-    replayUserTurns: pre.replay?.userTurns ?? 0,
-    ...(noticeState !== undefined ? { noticeState } : {}),
-    ...(specialist !== undefined ? { specialist } : {}),
-    ...(effort !== undefined ? { effort } : {}),
-    estimateTokens: pre.cost?.tokens ?? 0,
-    estimateUsd: pre.cost?.usd ?? null,
-    priceVersion: pre.cost?.priceVersion ?? null,
-    flags: { promptDiet: flags.promptDiet, outputDiet: flags.outputDiet, overridden: flags.overridden },
-    ...(pre.recovery !== undefined ? { recovery: pre.recovery } : {}),
-    ...(pre.nextTurn !== undefined ? { firstTurn: pre.nextTurn } : {}),
-    ...(pre.branch !== undefined ? { earlierPrompts: earlierPrompts(pre.branch.records) } : {}),
-    ...(pre.branch?.undos !== undefined ? { undos: pre.branch.undos } : {}),
-  };
-}
-
-/**
- * P5 #42: `sessions.model` is a bare id, and an interactive session records no model path, so a model of a provider
- * other than the default resolved against the default and the resume failed to boot. The session's own calls name the
- * provider that served it.
- */
-function qualifiedModel(
-  ledger: Ledger,
-  sessionId: string,
-  model: string | null,
-  metaModel?: string | null,
-): string | null {
-  if (model === null) return metaModel ?? null;
-  // A gateway model id can itself contain `/` (e.g. `bpm/deepseek-r1` on `omniroute`),
-  // so never assume `model.includes("/")` means it already carries its provider prefix.
-  const row = ledger.db
-    .prepare(
-      `SELECT provider FROM calls WHERE session_id = ? AND model = ? AND provider IS NOT NULL AND provider != '' ORDER BY ts_utc DESC LIMIT 1`,
-    )
-    .get(sessionId, model) as { provider: string } | undefined;
-  if (row !== undefined) {
-    return model.startsWith(`${row.provider}/`) ? model : `${row.provider}/${model}`;
-  }
-  if (metaModel != null && metaModel !== "" && (metaModel === model || metaModel.endsWith(`/${model}`))) {
-    return metaModel;
-  }
-  return model;
 }
 
 async function confirm(lineSource: LineSource | undefined, question: string): Promise<boolean> {
@@ -421,9 +342,8 @@ async function resumeOnce(
     plan = planFromPreflight(pre, flags, {
       taskId: identity.task_id,
       projectId: identity.project_id,
-      // T60: a Lykos-spawned child resumes with the CHILD's surface. The
-      // parent's `Agent` tool is never restored.
-      isChild: identity.execution_shape === "subagent" || identity.parent_session_id !== null,
+      // A subagent opened again has the levels under it that it had when it was spawned.
+      spawnDepth: spawnDepthOf(ledger, sessionId),
     });
     if (opts?.inputText !== undefined) plan.inputText = opts.inputText;
     if (opts?.carriedEdits !== undefined) plan.carriedEdits = opts.carriedEdits;

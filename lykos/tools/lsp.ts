@@ -626,35 +626,34 @@ async function runDiagnostics(
   const deadline = Date.now() + wait;
   const empties = Math.min(LSP_DIAGNOSTICS_EMPTY_SETTLE_MS, wait);
   let arrived = false;
+  let settled = false;
   let seen = before;
   for (;;) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
-    if (!(await t.client.waitForPublish(t.absolutePath, seen, remaining))) break;
+    // Empty, and empty is the answer that has to be earned: after an empty publish, the next one gets a window
+    // before the empty one is believed. Measured against `typescript-language-server` on this machine, the clear
+    // that follows a close lands immediately and the type-checked answer follows about a second and a half later,
+    // once the project has loaded. A clean file therefore costs one of these windows, which is the price of not
+    // reporting a broken file as clean.
+    if (!(await t.client.waitForPublish(t.absolutePath, seen, arrived ? empties : remaining))) {
+      settled = arrived && empties >= LSP_DIAGNOSTICS_EMPTY_SETTLE_MS;
+      break;
+    }
     arrived = true;
     seen = t.client.publishCount(t.absolutePath);
-    if (t.client.diagnosticsFor(t.absolutePath).length === 0) {
-      // Empty, and empty is the answer that has to be earned. Give the next
-      // publish a window before believing it: measured against
-      // `typescript-language-server` on this machine, the clear that follows a
-      // close lands immediately and the type-checked answer follows about a
-      // second and a half later, once the project has loaded. A clean file
-      // therefore costs one of these windows, which is the price of not
-      // reporting a broken file as clean.
-      if (!(await t.client.waitForPublish(t.absolutePath, seen, empties))) break;
-      seen = t.client.publishCount(t.absolutePath);
-      if (t.client.diagnosticsFor(t.absolutePath).length === 0) continue;
-    }
+    if (t.client.diagnosticsFor(t.absolutePath).length === 0) continue;
     // Something was published. Give a superseding publish one short window and
     // then stop — a server that keeps revising forever is not a thing this
     // tool waits out.
+    settled = true;
     await t.client.waitForPublish(t.absolutePath, seen, LSP_DIAGNOSTICS_SETTLE_MS);
     break;
   }
-  // T160: nothing published for the reopened document means the server has
-  // not looked at it — the not-ready case. An empty list here would read as
+  // T160: nothing published for the reopened document, or only empty publishes in a wait too short to believe them,
+  // means the server has not looked at it — the not-ready case. An empty list here would read as
   // "clean", which is the one diagnostics answer a model cannot recover from.
-  if (!arrived) throw new LspNotReadyError(lspNotReadyMessage(t.client.name, t.display, wait));
+  if (!settled) throw new LspNotReadyError(lspNotReadyMessage(t.client.name, t.display, wait));
   const diagnostics = t.client.diagnosticsFor(t.absolutePath) as RawDiagnostic[];
   const body = renderDiagnostics(t.display, diagnostics);
   return {
@@ -669,7 +668,7 @@ async function runDiagnostics(
 
 interface RawWorkspaceEdit {
   changes?: Record<string, LspTextEdit[]>;
-  documentChanges?: Array<{ textDocument?: { uri?: string }; edits?: LspTextEdit[] }>;
+  documentChanges?: Array<{ textDocument?: { uri?: string }; edits?: LspTextEdit[]; kind?: string; uri?: string; oldUri?: string }>;
 }
 
 /**
@@ -694,8 +693,11 @@ export function collectWorkspaceEdits(edit: RawWorkspaceEdit | null | undefined)
   for (const change of edit?.documentChanges ?? []) {
     const uri = change.textDocument?.uri;
     // A `documentChanges` entry with no `textDocument` is a create/rename/
-    // delete file operation. This ticket does not do file operations, and
+    // delete file operation. This tool does no file operations, and
     // silently dropping one would apply half of what the server asked for.
+    if (uri === undefined && change.kind !== undefined) {
+      throw new Error(`lykos lsp: the server's answer also wants to ${change.kind} the file ${change.oldUri ?? change.uri ?? "(unnamed)"}, which this tool does not do, so nothing was written.`);
+    }
     if (uri !== undefined && Array.isArray(change.edits)) add(uri, change.edits);
   }
   return out;

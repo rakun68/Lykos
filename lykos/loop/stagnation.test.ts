@@ -156,3 +156,13 @@ describe("env resolution", () => {
     assert.equal(stagnationThresholdFromEnv({ LYKOS_STAGNATION_THRESHOLD: "5" } as NodeJS.ProcessEnv), 5);
   });
 });
+
+describe("a write repeated with the same result", () => {
+  it("is warned about once and then stopped, though each one changes a file", () => {
+    const s = newStagnationState();
+    const write = { toolName: "write", input: { path: "a.ts", content: "x" }, isError: false, changedFiles: true };
+    const actions = Array.from({ length: 12 }, () => observeToolCall(s, write, "Wrote a.ts").action);
+    assert.equal(actions.filter((a) => a === "warn").length, 1, actions.join(" "));
+    assert.ok(actions.some((a) => a !== "none" && a !== "warn"), actions.join(" "));
+  });
+});

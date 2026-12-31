@@ -117,3 +117,12 @@ describe("output styles validation and switcher", () => {
     );
   });
 });
+
+describe("an output style's name", () => {
+  it("is never a path out of the styles folder", () => {
+    const cwd = tmp();
+    mkdirSync(projectOutputStylesDir(cwd), { recursive: true });
+    writeFileSync(join(cwd, "notes.md"), "Private notes.\n");
+    for (const name of ["../../notes", "..\\..\\notes"]) assert.throws(() => resolveOutputStyle(name, cwd, tmp()), OutputStyleNotFoundError);
+  });
+});

@@ -598,8 +598,8 @@ function runSinceReport(ledger: Ledger, since: string): number {
   const hopRow = ledger.db
     .prepare(
       `SELECT
-         SUM(CASE WHEN c.hop > 0 THEN c.input_tokens + c.output_tokens + c.cache_read_tokens ELSE 0 END) AS delegate_tokens,
-         SUM(c.input_tokens + c.output_tokens + c.cache_read_tokens)                                       AS all_tokens,
+         SUM(CASE WHEN c.hop > 0 THEN c.input_tokens + c.output_tokens + c.cache_read_tokens + c.cache_write_tokens ELSE 0 END) AS delegate_tokens,
+         SUM(c.input_tokens + c.output_tokens + c.cache_read_tokens + c.cache_write_tokens)                                       AS all_tokens,
          SUM(CASE WHEN c.hop > 0 THEN c.cost_usd ELSE 0 END)                                                AS delegate_cost,
          SUM(c.cost_usd)                                                                                    AS all_cost
        FROM calls c JOIN sessions s ON s.id = c.session_id

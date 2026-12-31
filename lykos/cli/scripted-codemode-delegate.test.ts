@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createAgentSession } from "@lykos/coding-agent";
+import { admit } from "../delegate/ownership.js";
 import { openLedgerSync } from "../ledger/use.js";
 import { call, lastToolResult, reply, runScriptedSession, say } from "./scripted-session.js";
 
@@ -182,6 +183,87 @@ describe("P24 T324: delegate() from scripts and delegation.max_sessions semaphor
     // After completion, all 6 owner rows are finished (0 running).
     const stillRunning = run.query("SELECT COUNT(*) as n FROM owners WHERE state = 'running'")[0] as { n: number };
     assert.equal(stillRunning.n, 0);
+  });
+});
+
+describe("a fan-out from a session that holds a delegation.max_sessions slot itself", () => {
+  /** Takes the slot `lykos run` and the MCP server take for the parent before it starts. */
+  const holdParentSlot = (ws: string, projectCap: number): string => {
+    const path = `${ws}/.lykos/ledger.db`;
+    const ledger = openLedgerSync(path);
+    try {
+      assert.deepEqual(admit(ledger, { sessionId: "the-parent", owner: "run", specialist: "general", projectCap }), { ok: true });
+    } finally {
+      ledger.close();
+    }
+    return path;
+  };
+
+  it("runs all 6 agents at a cap of 4, never more than 4 sessions at once", { timeout: 120_000 }, async () => {
+    let ledgerPath = "";
+    let maxRunning = 0;
+    const childReply = () => {
+      const ledger = openLedgerSync(ledgerPath);
+      try {
+        const row = ledger.db.prepare("SELECT COUNT(*) as n FROM owners WHERE state = 'running'").get() as { n: number };
+        maxRunning = Math.max(maxRunning, row.n);
+      } finally {
+        ledger.close();
+      }
+      return reply(say("child answer"));
+    };
+    const run = await runScriptedSession({
+      config: cmConfig("delegation:\n  max_sessions: 4\n"),
+      extra: { subagents: true },
+      setup: (ws) => {
+        ledgerPath = holdParentSlot(ws, 4);
+      },
+      script: [
+        script(
+          [
+            "const answers = await Promise.all([1, 2, 3, 4, 5, 6].map((n) =>",
+            '  tools.agent({ description: "item " + n, prompt: "Answer for item " + n })));',
+            'return "ANSWERED=" + answers.filter((a) => a.includes("child answer")).length;',
+          ].join("\n"),
+        ),
+        ...Array.from({ length: 6 }, () => childReply),
+        (ctx) => {
+          assert.match(lastToolResult(ctx).text, /ANSWERED=6/);
+          return reply(say("done"));
+        },
+      ],
+    });
+    assert.equal(run.result.status, "ok", JSON.stringify(run.result));
+    assert.equal(run.unusedSteps, 0);
+    assert.ok(maxRunning >= 2 && maxRunning <= 4, `expected 2..4 running owners, observed ${maxRunning}`);
+    assert.deepEqual(run.query("SELECT session_id FROM owners WHERE state = 'running'"), [{ session_id: "the-parent" }]);
+  });
+
+  it("refuses every agent, and never hangs, when no running child can free a slot", { timeout: 120_000 }, async () => {
+    const run = await runScriptedSession({
+      config: cmConfig("delegation:\n  max_sessions: 1\n"),
+      extra: { subagents: true },
+      setup: (ws) => {
+        holdParentSlot(ws, 1);
+      },
+      script: [
+        script(
+          [
+            "const settled = await Promise.allSettled([1, 2, 3].map((n) =>",
+            '  tools.agent({ description: "item " + n, prompt: "Answer for item " + n })));',
+            'return settled.map((s) => s.status + ":" + (s.reason?.message ?? "")).join("|");',
+          ].join("\n"),
+        ),
+        (ctx) => {
+          const text = lastToolResult(ctx).text;
+          assert.equal(text.match(/rejected:/g)?.length, 3, text);
+          assert.match(text, /delegation\.max_sessions \(1\) reached; running sessions: the-parent/);
+          return reply(say("done"));
+        },
+      ],
+    });
+    assert.equal(run.result.status, "ok", JSON.stringify(run.result));
+    assert.equal(run.unusedSteps, 0);
   });
 });
 

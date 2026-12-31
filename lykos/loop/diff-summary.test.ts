@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { sessionChangedPaths } from "./diff-summary.js";
+import { SESSION_DIFF_MAX_BYTES, sessionChangedPaths, sessionDiffSummary } from "./diff-summary.js";
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true }).trim();
@@ -62,5 +62,15 @@ describe("sessionChangedPaths (T167 R1)", () => {
     const dir = mkdtempSync(join(tmpdir(), "lykos-nogit-"));
     writeFileSync(join(dir, "a.txt"), "a\n");
     assert.deepEqual(sessionChangedPaths(dir, undefined), []);
+  });
+});
+
+describe("sessionDiffSummary over its byte budget", () => {
+  it("stays under the budget when the diff is not ASCII", () => {
+    const { dir, boot } = repo();
+    writeFileSync(join(dir, "a.txt"), "\u4e2d".repeat(SESSION_DIFF_MAX_BYTES));
+    const diff = sessionDiffSummary(dir, boot);
+    assert.equal(diff?.truncated, true);
+    assert.ok(Buffer.byteLength(diff!.text, "utf8") <= SESSION_DIFF_MAX_BYTES + 80, String(Buffer.byteLength(diff!.text, "utf8")));
   });
 });

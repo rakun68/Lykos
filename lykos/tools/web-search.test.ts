@@ -1345,3 +1345,12 @@ describe("Ticket 24 D8.4: no request asks for a summary or an answer", () => {
     assert.deepEqual([...form.keys()].sort(), ["b", "kl", "q"]);
   });
 });
+
+describe("an answer that breaks off", () => {
+  it("is a tool error, not a throw", async () => {
+    const h = harness({ apiKey: "k", answer: () => ({ status: 200, text: async () => Promise.reject(new Error("socket closed")) }) });
+    const res = await call(h.tool, { query: "x" });
+    assert.equal(res.isError, true);
+    assert.match(res.text, /could not be reached \(socket closed\)/);
+  });
+});

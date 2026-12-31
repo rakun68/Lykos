@@ -351,6 +351,15 @@ describe("T221 ACCEPTANCE: MISREPORT", () => {
     });
   });
 
+  it("a plain number in an answer is not taken for a commit", async () => {
+    const ws = plainRepo();
+    const run = branchRunner(ws, { "src/a.ts": "export const a = 9;\n" }, { verification: PASSED, said: ["The day is 86400000 ms, so I divide by 86400000."] });
+    await withServer(ws, run, async (client) => {
+      const { r } = await call(client);
+      assert.equal(flagOf(r, "MISREPORT"), undefined, JSON.stringify(r));
+    });
+  });
+
   it("an answer naming a real commit, short or full, raises no flag", async () => {
     const ws = plainRepo();
     const base = git(ws, "rev-parse", "HEAD");

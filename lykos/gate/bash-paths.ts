@@ -482,7 +482,8 @@ function scanCommand(command: string): ScannedAccess[] {
 
   const seen = new Set<string>();
   return accesses.filter((a) => {
-    const key = `${a.access}\0${a.unsure === true}\0${a.folder === true}\0${a.path}`;
+    // `false` is a reading of its own: an `mv` into a folder says it of a glob that a redirect may still write to.
+    const key = `${a.access}\0${a.unsure}\0${a.folder === true}\0${a.path}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -1039,11 +1040,14 @@ export function decideCommandPaths(
 
   const judged = accesses.flatMap(({ path, access, unsure, dotfiles, folder }) => {
     const target = fromMsysPath(expandHome(path, ctx.home), ctx.cwd);
-    // Only a read is worked out this way: a write to a glob asks whatever it matches.
-    if (access !== "read" || unsure === true || folder === true || !/[*?[]/.test(target) || /[$`]/.test(target)) return [{ target, access, unsure }];
+    const settled = access === "read" && unsure === true;
+    if (settled || folder === true || !/[*?[]/.test(target) || /[$`]/.test(target)) return [{ target, access, unsure }];
+    // A write to a glob asks whatever it matches, and is refused when it matches a file no write may reach. The
+    // sources of an `mv` into a named folder are the files the glob matches, so they are judged one by one.
+    const asks = access === "write" && unsure !== false ? true : unsure;
     const files = globMatches(target, ctx.cwd, dotfiles === true);
     if (files === undefined) return [{ target, access, unsure: true }];
-    return [{ target, access, unsure }, ...files.map((file) => ({ target: file, access, unsure }))];
+    return [{ target, access, unsure: asks }, ...files.map((file) => ({ target: file, access, unsure: asks }))];
   });
 
   for (const { target, access, unsure } of judged) {

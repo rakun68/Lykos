@@ -638,7 +638,7 @@ function validateJobsConfig(layer: ConfigLayer): void {
   }
 }
 
-const VALID_DELEGATION_KEYS = new Set(["test_command", "shell_path", "powershell", "max_sessions", "spec_check", "cycle_max_rounds", "cycle_max_fixes", "cycle_stall_after", "review_engine"]);
+const VALID_DELEGATION_KEYS = new Set(["test_command", "shell_path", "powershell", "max_sessions", "subagent_depth", "spec_check", "cycle_max_rounds", "cycle_max_fixes", "cycle_stall_after", "review_engine"]);
 
 function validateDelegationConfig(layer: ConfigLayer): void {
   const val = layer.value as Record<string, unknown>;
@@ -668,6 +668,10 @@ function validateDelegationConfig(layer: ConfigLayer): void {
   }
   if (d.max_sessions !== undefined && (typeof d.max_sessions !== "number" || !Number.isInteger(d.max_sessions) || d.max_sessions < 1)) {
     throw new Error(`lykos config: delegation.max_sessions must be a positive integer${where}`);
+  }
+  const depth = d.subagent_depth;
+  if (depth !== undefined && (typeof depth !== "number" || !Number.isInteger(depth) || depth < 0)) {
+    throw new Error(`lykos config: delegation.subagent_depth must be a whole number >= 0${where}`);
   }
   if (d.spec_check !== undefined && typeof d.spec_check !== "boolean") {
     throw new Error(`lykos config: delegation.spec_check must be true or false${where}`);

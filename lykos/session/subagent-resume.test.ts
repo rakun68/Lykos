@@ -98,12 +98,12 @@ describe("T60 a child never regains the Agent tool", () => {
     assert.ok(!resolveStandaloneTools({ subagents: true }).includes("agent"));
   });
 
-  it("is denied it on resume, even when the recorded surface somehow contains it", () => {
-    // Unconditional, because the recorded list is DATA and this is an
-    // invariant: a subagent that could spawn subagents through a resume
-    // would be a hop-topology change nobody chose.
-    assert.deepEqual(inheritedTools(["read", "bash", "agent"], true), ["read", "bash"]);
-    assert.deepEqual(inheritedTools(["read", "bash", "agent"], false), ["read", "bash", "agent"]);
+  it("keeps the recorded surface on resume; the depth limit takes agent out at boot", () => {
+    assert.deepEqual(inheritedTools(["read", "bash", "agent"]), ["read", "bash", "agent"]);
+    assert.deepEqual(inheritedTools([]), [], "a session that ran with no tools goes on with none");
+    assert.equal(inheritedTools(undefined), undefined);
+    assert.deepEqual(resolveStandaloneTools({ tools: ["read", "bash", "agent"], isChild: true, maySpawn: false }), ["read", "bash"]);
+    assert.deepEqual(resolveStandaloneTools({ tools: ["read", "bash", "agent"], isChild: true, maySpawn: true }), ["read", "bash", "agent"]);
   });
 
   it("hands the launcher the child's own surface, not the parent's", async () => {
@@ -127,6 +127,7 @@ describe("T60 a child never regains the Agent tool", () => {
     });
     assert.deepEqual(seen?.resume.tools, ["read", "bash", "edit", "write"]);
     assert.ok(!(seen?.resume.tools ?? []).includes("agent"));
+    assert.equal(seen?.resume.spawnDepth, 1, "one level is used up");
   });
 
   it("inherits a parent's Agent tool when the parent itself is resumed", () => {
@@ -136,7 +137,6 @@ describe("T60 a child never regains the Agent tool", () => {
     const plan = planFromPreflight(pre, { promptDiet: true, outputDiet: true, overridden: false }, {
       taskId: null,
       projectId: null,
-      isChild: false,
     });
     assert.ok(plan.tools?.includes("agent"));
     ledger.close();
@@ -164,13 +164,12 @@ describe("T60 the tool-surface preflight check", () => {
     ledger.close();
   });
 
-  it("says out loud when a child's recorded surface contradicts the invariant", () => {
+  it("passes a child that recorded agent: a subagent may start its own, to the depth limit", () => {
     const { ledger, ledgerPath, dir } = realLedger();
     seed(ledger, ledgerPath, "theparent");
     seed(ledger, ledgerPath, "weirdkid", { parent: "theparent", shape: "subagent", tools: ["read", "agent"] });
     const pre = preflightResume({ ledger, sessionId: "weirdkid", workspace: dir, now: OFF_PEAK });
-    assert.equal(verdictOf(pre), "warn");
-    assert.match(pre.checks.find((c) => c.id === "tool_surface")!.message, /dropped on resume/);
+    assert.equal(verdictOf(pre), "proceed");
     ledger.close();
   });
 });

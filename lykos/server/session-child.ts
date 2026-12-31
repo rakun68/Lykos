@@ -83,8 +83,23 @@ class QueuedLines implements LineSource {
   /** The client closed the session: no successor reads from this source again. */
   private ended = false;
 
+  /** Lines the loop took and has not dealt with yet. */
+  private open = 0;
+
   /** P5 #42: a prompt put back in the input box (a rewind or an undo) goes to the client's prompt. */
-  constructor(private readonly onPrefill: (text: string) => void) {}
+  constructor(
+    private readonly onPrefill: (text: string) => void,
+    private readonly onDealtWith: (count: number) => void,
+  ) {}
+
+  taken(): void {
+    this.open += 1;
+  }
+
+  dealtWith(): void {
+    if (this.open > 0) this.onDealtWith(this.open);
+    this.open = 0;
+  }
 
   prefill(text: string): void {
     this.onPrefill(text);
@@ -278,7 +293,10 @@ export async function runSessionChild(
       if (msg.kind === "start") resolve(msg.params);
     });
   });
-  const lines = new QueuedLines((text) => emit({ type: "prompt.set", text }));
+  const lines = new QueuedLines(
+    (text) => emit({ type: "prompt.set", text }),
+    (count) => emit({ type: "prompt.done", count }),
+  );
   const answers = new Map<string, (answer: string | null) => void>();
   const early = new Map<string, string>();
   let handle: InteractiveHandle | undefined;

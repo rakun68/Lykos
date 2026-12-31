@@ -4,7 +4,7 @@
  */
 import type { TranscriptRecord } from "../session/replay.js";
 import { activeBranch, lastAnsweredModel } from "../session/active-branch.js";
-import { INTERRUPTED_OUTCOME, interruptedToolCalls, resumedSettings } from "../session/replay.js";
+import { INTERRUPTED_OUTCOME, interruptedToolCalls, resumedSettings, spillPointer } from "../session/replay.js";
 import { readSessionMeta, readTranscript, readTranscriptYielding, transcriptFilePath } from "../session/transcript.js";
 import { toolSummary } from "../surface/tool-line.js";
 import { toolEndData } from "./event-ui.js";
@@ -110,6 +110,8 @@ function settingsOf(branch: readonly TranscriptRecord[], ledgerPath: string, ses
 export class TranscriptEvents {
   private assistantOpen = false;
   private toolSeq = 0;
+  /** Calls of a transcript from before calls had ids, whose result has not come. */
+  private readonly unnamed: Array<{ toolId: string; name: string }> = [];
   /** Each open tool call's arguments, until its result: an edit's diff is read from them. */
   private readonly args = new Map<string, unknown>();
   /** Each open tool call's start time and parent, for the end's duration and nesting. */
@@ -118,6 +120,12 @@ export class TranscriptEvents {
   private openCompactions = 0;
 
   constructor(private readonly emit: (data: EventData) => void) {}
+
+  /** The call a result without an id belongs to: the oldest open one of its tool. */
+  private takeUnnamed(name: string): string | undefined {
+    const at = this.unnamed.findIndex((c) => c.name === name);
+    return at === -1 ? undefined : this.unnamed.splice(at, 1)[0]!.toolId;
+  }
 
   endTurn(): void {
     if (this.assistantOpen) this.emit({ type: "message.end" });
@@ -175,21 +183,25 @@ export class TranscriptEvents {
       case "tool_call": {
         this.endTurn();
         const toolId = r.tool_call_id ?? `tool-${++this.toolSeq}`;
-        this.args.set(toolId, r.args);
+        // One that only started has no result, or had its large arguments spilled where a result goes.
+        if (r.tool_call_id === undefined && (r.result === undefined || r.state === "running")) this.unnamed.push({ toolId, name: r.name });
+        // Arguments kept in a file of their own are not shown: the pointer to it is not what the call was given.
+        const args = spillPointer(r.args) === undefined ? r.args : undefined;
+        this.args.set(toolId, args);
         const at = Date.parse(r.ts_utc);
         this.starts.set(toolId, { at: Number.isNaN(at) ? undefined : at, parentId: r.parent_tool_call_id });
         this.emit({
           type: "tool.start",
           toolId,
           name: r.name,
-          summary: toolSummary(r.name, r.args),
-          args: r.args ?? null,
+          summary: toolSummary(r.name, args),
+          args: args ?? null,
           ...(r.parent_tool_call_id !== undefined ? { parentId: r.parent_tool_call_id } : {}),
         });
         return;
       }
       case "tool_result": {
-        const toolId = r.tool_call_id ?? `tool-${this.toolSeq}`;
+        const toolId = r.tool_call_id ?? this.takeUnnamed(r.name) ?? `tool-${this.toolSeq}`;
         const args = this.args.get(toolId);
         this.args.delete(toolId);
         const start = this.starts.get(toolId);

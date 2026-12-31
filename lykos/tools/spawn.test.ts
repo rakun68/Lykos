@@ -3,12 +3,15 @@
 // child is resumable while an MCP-path hop-1 child in the same ledger is not.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { resolveStandaloneTools } from "../tools.js";
-import { buildAgentTool, ensureParentSessionForSpawn, type SpawnContext } from "./spawn.js";
+import { buildAgentTool, ensureParentSessionForSpawn, runChildSession, type SpawnContext } from "./spawn.js";
+import { loadTools } from "./session-tools.js";
+import { admit, ownerRow } from "../delegate/ownership.js";
 import { AutoApproveGate } from "../gate/approval.js";
 import { PONYTAIL_RULESET_TEXT } from "../session/ponytail-head.js";
 import type { createSpecialistGuardHandler } from "./specialist-guard-extension.js";
@@ -27,6 +30,7 @@ import { guardToolCall } from "../ledger/budget.js";
 import { loadSessionSummary, formatSessionSummary } from "../ledger/summary.js";
 import { loadConfig } from "../config/load.js";
 import { createLykosModelRuntime } from "../session/model-runtime.js";
+import { setStderrSink } from "../io-mode.js";
 
 // Ticket 08: keep Engine's agent dir (lykosHomeDir) off the real ~/.lykos.
 process.env.LYKOS_HOME_DIR = mkdtempSync(join(tmpdir(), "lykos-lykos-home-"));
@@ -175,7 +179,7 @@ describe("T39 ledger: Lykos child vs MCP hop-1", () => {
         autoApprove: true,
         parentBrief: "parent brief",
         executionShape: "standalone",
-        allowSpawn: true,
+        depth: 0,
       };
       const { taskId, projectId } = ensureParentSessionForSpawn(ledger, ctx);
 
@@ -300,7 +304,7 @@ describe("T39 ledger: Lykos child vs MCP hop-1", () => {
         autoApprove: true,
         parentBrief: "budget parent",
         executionShape: "standalone",
-        allowSpawn: true,
+        depth: 0,
       };
       const { taskId, projectId } = ensureParentSessionForSpawn(ledger, ctx);
 
@@ -409,7 +413,7 @@ function makeCtx(dir: string, ledgerPath: string, createSession?: typeof createA
     autoApprove: true,
     parentBrief: "brief",
     executionShape: "standalone",
-    allowSpawn: true,
+    depth: 0,
     ...(createSession !== undefined ? { bootDeps: { createSession } } : {}),
     // P14 ticket 07: a child's session start checks its provider has a
     // credential. The stubbed session never calls a model, so fake keys
@@ -530,7 +534,9 @@ describe("spawning a subagent under a specialist (ticket 04)", () => {
         prompt: "investigate",
         description: "unknown test",
         subagent_type: "general-purpose",
-      }) as { content: Array<{ type: string; text: string }>; details: { error: string } };
+      }) as { content: Array<{ type: string; text: string }>; isError?: boolean; details: { error: string } };
+
+      assert.equal(res.isError, true, "a refused spawn is a failed call, so a script's await rejects");
 
       assert.match(res.details.error, /lykos: no specialist named "general-purpose"/);
       assert.match(res.details.error, /available specialists:.*explore/);
@@ -559,7 +565,9 @@ describe("spawning a subagent under a specialist (ticket 04)", () => {
         prompt: "investigate",
         description: "solo test",
         subagent_type: "solo",
-      }) as { content: Array<{ type: string; text: string }>; details: { error: string } };
+      }) as { content: Array<{ type: string; text: string }>; isError?: boolean; details: { error: string } };
+
+      assert.equal(res.isError, true, "a refused spawn is a failed call, so a script's await rejects");
 
       assert.match(
         res.details.error,
@@ -666,6 +674,74 @@ describe("spawning a subagent under a specialist (ticket 04)", () => {
   });
 });
 
+describe("a subagent and its tree", () => {
+  it("a dead subagent refused a slot is given back to its dead owner, so it can go on later", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-spawn-back-"));
+    const ledgerPath = join(dir, "ledger.db");
+    const base = makeCtx(dir, ledgerPath, makeStub());
+    const ctx: SpawnContext = { ...base, config: { ...base.config, delegation: { ...base.config.delegation, max_sessions: 1 } } };
+    const ledger = Ledger.open(ledgerPath);
+    try {
+      const { taskId, projectId } = ensureParentSessionForSpawn(ledger, ctx);
+      ledger.startSession({ id: "cut", brief: "b", executionShape: "subagent", runtime: "host", workspace: dir, parentSessionId: ctx.parentSessionId, taskId, projectId });
+      assert.ok(admit(ledger, { sessionId: "cut", owner: "run", specialist: "explore" }).ok);
+      const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+      ledger.db.prepare("UPDATE owners SET owner_pid = ? WHERE session_id = 'cut'").run(gone);
+      assert.ok(admit(ledger, { sessionId: "busy", owner: "run", specialist: "explore" }).ok);
+
+      const outcome = await runChildSession(ctx, { prompt: "p", description: "d", role: "explore", continues: "cut", signal: AbortSignal.timeout(1500) });
+      assert.notEqual(outcome.status, "finished");
+      const row = ownerRow(ledger, "cut")!;
+      assert.deepEqual([row.owner_pid, row.crashes, row.state], [gone, 0, "running"]);
+    } finally {
+      ledger.close();
+      try { rmSync(dir, { recursive: true, force: true }); } catch {}
+    }
+  });
+
+  it("a subagent's subagent is held to the budget of the session at the root", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-spawn-root-"));
+    const own = makeCtx(dir, join(dir, "ledger.db"), makeStub());
+    const root: SpawnContext = {
+      ...own,
+      config: { ...own.config, budget: { ...own.config.budget, per_run_usd: 0.1 } },
+      liveSpend: () => ({ ownUsd: 0.2, runUsd: 0.2, todayUsd: 0 }),
+    };
+    try {
+      const outcome = await runChildSession({ ...own, parentSessionId: "level1", depth: 1, root }, { prompt: "p", description: "d", role: "explore" });
+      assert.equal(outcome.status, "blocked");
+      assert.match(outcome.status === "blocked" ? outcome.message : "", /per-run spend cap/);
+    } finally {
+      try { rmSync(dir, { recursive: true, force: true }); } catch {}
+    }
+  });
+
+  it("a session read-only for now refuses a writer, and starts one once it is not", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-spawn-posture-"));
+    let planning = true;
+    const ctx: SpawnContext = { ...makeCtx(dir, join(dir, "ledger.db"), makeStub()), readOnly: () => planning };
+    const ask = () => runChildSession(ctx, { prompt: "p", description: "d", role: "general" });
+    try {
+      const refused = await ask();
+      assert.match(refused.status === "refused" ? refused.message : "", /read-only, so its subagents must be/);
+      planning = false;
+      assert.notEqual((await ask()).status, "refused");
+    } finally {
+      try { rmSync(dir, { recursive: true, force: true }); } catch {}
+    }
+  });
+
+  it("agent stays on the wire of a tool list that names it and has no other way to call it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-spawn-wire-"));
+    const spawnContext = makeCtx(dir, join(dir, "ledger.db"));
+    const active = (names: string[], spawn = true) =>
+      loadTools(names, { cwd: dir, gate: new AutoApproveGate(), ...(spawn ? { spawnContext } : {}) } as Parameters<typeof loadTools>[1]).activeToolNames.includes("agent");
+    assert.equal(active(["read", "agent"]), true);
+    assert.equal(active(["read", "agent", "tool_call"]), false, "tool_call reaches it");
+    assert.equal(active(["read", "agent"], false), false, "no subagents");
+  });
+});
+
 describe("choosing the delegate's model (ticket 05)", () => {
   /** Writes a specialist and spawns under it, returning the model the child booted on. */
   async function childModel(opts: {
@@ -718,6 +794,31 @@ describe("choosing the delegate's model (ticket 05)", () => {
       callerModel: explicit,
     });
     assert.equal(model, explicit);
+  });
+
+  it("says once per model of the tree that no spend cap can stop a subagent on an unpriced model", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-spawn-unpriced-"));
+    const runtime = await createLykosModelRuntime({ credentialDbPath: join(dir, "credentials.db") });
+    const openai = runtime.getModels("openai")[0];
+    assert.ok(openai, "the catalog has an openai model");
+    const unpriced = `openai/${openai.id}`;
+    const said: string[] = [];
+    const restore = setStderrSink((text) => { said.push(text); });
+    const warnings = (): string[] => said.filter((line) => line.includes("cannot stop its subagents"));
+    try {
+      const ctx = makeCtx(dir, join(dir, "ledger.db"), makeStub());
+      const run = (from: SpawnContext, model?: string) =>
+        callTool(buildAgentTool(from), { prompt: "do task", description: "price", ...(model !== undefined ? { model } : {}) });
+      await run(ctx);
+      assert.deepEqual(warnings(), [], "the caps count a priced model");
+      await run(ctx, unpriced);
+      await run({ ...ctx, depth: 1, root: ctx }, unpriced);
+      assert.equal(warnings().length, 1);
+      assert.ok(warnings()[0]!.includes(unpriced));
+    } finally {
+      restore();
+      try { rmSync(dir, { recursive: true, force: true }); } catch {}
+    }
   });
 
   it("criterion 2: with the setting at specialist, the child runs on the specialist's model", async () => {

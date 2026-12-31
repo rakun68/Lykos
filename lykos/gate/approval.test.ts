@@ -23,6 +23,7 @@ import {
   buildBashOperations,
   buildPowerShellOperations,
   ApprovalDeniedError,
+  resolvePathRulesAndContext,
   type ApprovalDecision,
   type ApprovalGate,
   type ApprovalRequest,
@@ -32,6 +33,9 @@ import {
 // re-exported through the gate: the timeout is `bash-timeout.ts`'s decision
 // and the gate is one of its callers, not its owner.
 import { TIMEOUT_EXIT_CODE } from "../loop/bash-timeout.js";
+
+import { ModeGate } from "./mode-gate.js";
+import { decidePath } from "./path-rules.js";
 
 class ScriptedGate implements ApprovalGate {
   seen: ApprovalRequest[] = [];
@@ -523,5 +527,30 @@ describe("T212: bash and powershell path gating through authorize", () => {
     // A request made after the refusal is asked as usual.
     assert.equal(await gate.request(req("c.ts")), "allow");
     assert.deepEqual(shown, ["a.ts", "c.ts"]);
+  });
+});
+
+describe("what a session remembers and falls back to", () => {
+  it("does not remember a protected path that full access let through unasked", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "lykos-protected-"));
+    mkdirSync(join(cwd, ".vscode"));
+    const file = join(cwd, ".vscode", "settings.json");
+    const human = new ScriptedGate("deny");
+    const gate = new ModeGate(human);
+    const write = buildWriteOperations(cwd, gate);
+    gate.setMode("full-access");
+    await write.writeFile(file, "{}");
+    assert.equal(human.seen.length, 0);
+    gate.setMode("accept-edits");
+    await rejects(write.writeFile(file, "{ }"));
+    assert.equal(human.seen.length, 1, "the person is asked once they are the one to answer");
+  });
+
+  it("keeps the shipped path rules when the config does not load", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "lykos-broken-config-"));
+    mkdirSync(join(cwd, ".lykos"));
+    writeFileSync(join(cwd, ".lykos", "config.yaml"), "path_rules: [unclosed\n");
+    const { rules, ctx } = await resolvePathRulesAndContext(cwd);
+    assert.equal(decidePath(join(cwd, ".env"), "read", rules, ctx).decision, "deny");
   });
 });

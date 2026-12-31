@@ -394,3 +394,15 @@ describe("wholeUtf8", () => {
     assert.equal(wholeUtf8(Buffer.from([0xe2])), 1);
   });
 });
+
+describe("a command that cannot be started", () => {
+  it("is told as ended once", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lykos-job-nostart-"));
+    const ends: string[] = [];
+    const jobs = new JobRegistry({ cwd: join(dir, "gone"), stateRoot: dir, onEnd: (r) => void ends.push(r.status) });
+    jobs.start({ command: "echo hi" });
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.deepEqual(ends, ["failed"]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+});

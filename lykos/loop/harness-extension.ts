@@ -25,6 +25,7 @@
 // an extension rather than the eleventh entry in a tool allowlist.
 //
 
+import { AGENT_TOOL_NAME, canonicalToolName } from "../tools/tool-surface.js";
 import { createHash } from "node:crypto";
 import type { InlineExtension, ToolResultEvent as EngineToolResultEvent } from "@lykos/coding-agent";
 import { ToolResultDiet, type ToolResultEvent } from "./prompt-diet.js";
@@ -209,6 +210,8 @@ export interface HarnessExtensionOpts {
    * gate did not: a tool an Engine package registered, reached by any route.
    */
   readOnly?: boolean;
+  /** The read-only session may start subagents, which are read-only too (`tools/spawn.ts`), so `agent` is not refused. */
+  readOnlyMaySpawn?: boolean;
   /** T199: the extension host for tool_call veto handlers (lykos-seal, etc.). */
   extensionHost?: LykosExtensionHost;
   /**
@@ -403,6 +406,7 @@ export function createHarnessExtension(opts: HarnessExtensionOpts): InlineExtens
         engine.on("tool_call", (event) => {
           const e = event as { toolName?: string; toolCallId?: string; parentToolCallId?: string; input?: unknown };
           const name = e.toolName ?? "?";
+          if (opts.readOnlyMaySpawn === true && canonicalToolName(name) === AGENT_TOOL_NAME) return undefined;
           if (isFileChangingCall(e.toolName, e.input) || tierForToolCall(name, e.input) !== "read") {
             const reason = readOnlyRefusal(resolveActualToolName(e.toolName, e.input) ?? name);
             if (e.parentToolCallId !== undefined && e.toolCallId !== undefined) {

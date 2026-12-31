@@ -76,7 +76,7 @@ async function parentAt(
     autoApprove: true,
     parentBrief: "brief",
     executionShape: "standalone",
-    allowSpawn: true,
+    depth: 0,
     executor: parent.executor,
     containment: parent.record,
     containmentDrivers: [runtime.driver],

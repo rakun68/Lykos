@@ -229,8 +229,17 @@ export interface LineSource {
    * successor's own first prompt (a context continuation's) included. Absent on a source that cannot tell.
    */
   readonly isEnded?: boolean;
+  /** The loop took the line `next()` gave. Absent on a source nobody waits on. */
+  taken?(): void;
+  /** Every line taken so far is dealt with, the turn it started or steered included. */
+  dealtWith?(): void;
   /** Wakes any pending `next()` with null — used by the idle-Ctrl-C handler. */
   close(): void;
+  /**
+   * The next line, for a question on screen: it goes ahead of a read that `next()` left waiting, which is the running
+   * turn's read for a steer. Absent on a source whose questions have a channel of their own.
+   */
+  answer?(): Promise<string | null>;
   /**
    * T263: put text in the input box, to edit and send — a rewound prompt. Absent on a
    * source with no input box (readline), where the loop prints the text instead.
@@ -249,36 +258,37 @@ export interface LineSource {
 export function createReadlineLineSource(input: NodeJS.ReadableStream = process.stdin): LineSource {
   const rl = createInterface({ input, terminal: false });
   const pending: Array<(v: string | null) => void> = [];
+  /** Reads that wait for the answer to a question on screen: the next line is theirs. */
+  const asking: Array<(v: string | null) => void> = [];
   const buffered: string[] = [];
   let closed = false;
+  const drain = (): void => {
+    for (const resolve of [...asking.splice(0), ...pending.splice(0)]) resolve(null);
+  };
+  const read = (queue: Array<(v: string | null) => void>): Promise<string | null> =>
+    new Promise((resolve) => {
+      if (buffered.length > 0) resolve(buffered.shift()!);
+      else if (closed) resolve(null);
+      else queue.push(resolve);
+    });
   rl.on("line", (line) => {
-    const resolve = pending.shift();
+    const resolve = asking.shift() ?? pending.shift();
     if (resolve) resolve(line);
     else buffered.push(line);
   });
   rl.on("close", () => {
     closed = true;
-    while (pending.length > 0) pending.shift()!(null);
+    drain();
   });
   return {
     // A terminal is typed into as the turn runs; piped input is read ahead and runs a turn per line.
     live: (input as { isTTY?: boolean }).isTTY === true,
-    next: () =>
-      new Promise((resolve) => {
-        if (buffered.length > 0) {
-          resolve(buffered.shift()!);
-          return;
-        }
-        if (closed) {
-          resolve(null);
-          return;
-        }
-        pending.push(resolve);
-      }),
+    next: () => read(pending),
+    answer: () => read(asking),
     close: () => {
       if (closed) return;
       closed = true;
-      while (pending.length > 0) pending.shift()!(null);
+      drain();
       rl.close();
     },
   };
@@ -699,6 +709,7 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
   }
   function consumeLine(): void {
     pendingRead = undefined;
+    lineSource.taken?.();
   }
 
   /** T263: a prompt back in the input box; the append-only surface, which has none, prints it. */
@@ -1597,6 +1608,8 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
   while (true) {
     let line: string | null = null;
     let automaticWakeText: string | undefined;
+    // A successor's first prompt goes on with the work of the line before it.
+    if (initialPrompt === undefined) lineSource.dealtWith?.();
 
     if (initialPrompt !== undefined) {
       // A closed tab sends no prompt, not even the one a continuation's successor starts with: it would be a paid
@@ -1748,14 +1761,14 @@ lykos: press Ctrl-C again within ${Math.round(CTRL_C_EXIT_WINDOW_MS / 1000)}s to
           state.humanInterventions += 1;
           continue;
         }
-        if (mid.kind !== "prompt" && mid.kind !== "bash" && mid.kind !== "continue" && mid.kind !== "init") {
+        if (mid.kind !== "prompt" && mid.kind !== "bash" && mid.kind !== "continue" && mid.kind !== "init" && mid.kind !== "skill") {
           if ((await handleOwned(mid)) === "exit") {
             endRequested = true;
             break;
           }
           continue;
         }
-        const steerText = mid.kind === "prompt" ? mid.text : mid.kind === "init" ? initPrompt(mid.args) : raced.line.trim();
+        const steerText = mid.kind === "prompt" ? mid.text : mid.kind === "init" ? initPrompt(mid.args) : mid.kind === "skill" ? skillPrompt(mid.skill, mid.args) : raced.line.trim();
         if (steerText.length === 0) continue;
         // T34.3: a line arriving while the turn is running is a steer, not a
         // new prompt — but it was never shown anywhere before this, which
@@ -1941,6 +1954,10 @@ export interface ResumePlan {
    * — which T56 warns about rather than passing off as inherited.
    */
   tools?: string[];
+  /** Whether the session could start subagents. Absent on one recorded before that was. */
+  subagents?: boolean;
+  /** How many sessions are above this one, for `delegation.subagent_depth`. Absent: none. */
+  spawnDepth?: number;
   /**
    * T238: the working tree as the preflight found it, when the earlier run did not end cleanly (killed, or a
    * tool call with no result). Written after the marker; its text is already in `replayText`.
@@ -1988,6 +2005,8 @@ export interface RunInteractiveStandaloneSessionInput {
   tools?: string[];
   /** T39: enable the Lykos-owned Agent tool. */
   subagents?: boolean;
+  /** How many sessions are above this one (`delegation.subagent_depth`). Absent: the resumed session's, else none. */
+  spawnDepth?: number;
   ledgerPath?: string;
   label?: string;
   /** Default: a shared `readline` interface on real stdin. */
@@ -2149,6 +2168,21 @@ export function readOnlyPosture(
   };
 }
 
+/** What a run that began as a resume hands its continuation: the tools, subagents and depth the resume settled. */
+export function inheritedFromResume(
+  input: { tools?: string[]; subagents?: boolean; spawnDepth?: number },
+  resume: ResumePlan | undefined,
+): { tools?: string[]; subagents?: boolean; spawnDepth?: number } {
+  const tools = input.tools ?? resume?.tools;
+  const subagents = input.subagents ?? resume?.subagents;
+  const spawnDepth = input.spawnDepth ?? resume?.spawnDepth;
+  return {
+    ...(tools !== undefined ? { tools } : {}),
+    ...(subagents !== undefined ? { subagents } : {}),
+    ...(spawnDepth !== undefined ? { spawnDepth } : {}),
+  };
+}
+
 export async function bootInteractiveSession(
   shared: StandaloneBootInputs,
   extras: {
@@ -2174,8 +2208,9 @@ export async function bootInteractiveSession(
     ...(shared.containment !== undefined
       ? { executor: shared.containment.executor, containment: shared.containment.record }
       : {}),
-    ...(input.tools !== undefined ? { tools: input.tools } : {}),
-    ...(input.subagents !== undefined ? { subagents: input.subagents } : {}),
+    ...((input.tools ?? input.resume?.tools) !== undefined ? { tools: (input.tools ?? input.resume?.tools)! } : {}),
+    ...((input.subagents ?? input.resume?.subagents) !== undefined ? { subagents: (input.subagents ?? input.resume?.subagents) === true } : {}),
+    ...((input.spawnDepth ?? input.resume?.spawnDepth) !== undefined ? { spawnDepth: (input.spawnDepth ?? input.resume?.spawnDepth)! } : {}),
     ...(input.specialist !== undefined ? { specialistName: input.specialist } : {}),
     ...(input.trustSource !== undefined ? { trustSource: input.trustSource } : {}),
     ...(extras.askHuman !== undefined ? { askHuman: extras.askHuman } : {}),
@@ -2344,13 +2379,15 @@ export async function runInteractiveStandaloneSession(
     // again (the engine server's) is the only way lines reach the successor, and its gate the only one with someone
     // to ask: both are kept. The successor is a new session: not the resume this one began as (its id and replay are
     // this session's), and in the project's mode now, not the one this session started in (`/mode` may have changed it).
-    const { lineSource, approvalGate, resume: _resumed, mode: _startMode, ...freshInput } = input;
+    // What the resume settled for the whole run goes with it.
+    const { lineSource, approvalGate, resume, mode: _startMode, ...freshInput } = input;
     const kept = lineSource?.reopen !== undefined ? lineSource : undefined;
     // Closed while this session ran to its boundary: no successor is booted.
     if (kept?.isEnded === true) return result;
     kept?.reopen?.();
     return runInteractiveStandaloneSession({
       ...freshInput,
+      ...inheritedFromResume(input, resume),
       ...(kept !== undefined ? { lineSource: kept, ...(approvalGate !== undefined ? { approvalGate } : {}) } : {}),
       continuation: result.continuation,
       ...(result.continuation.taskId !== undefined ? { taskId: result.continuation.taskId } : {}),

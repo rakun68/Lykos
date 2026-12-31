@@ -147,7 +147,8 @@ export interface ScriptedReply {
 }
 
 /** A response, or a function of what the model was sent that returns one. */
-export type ScriptStep = ScriptedReply | ((context: ModelContext) => ScriptedReply);
+/** A step may wait before it answers, for something another session does. */
+export type ScriptStep = ScriptedReply | ((context: ModelContext) => ScriptedReply | Promise<ScriptedReply>);
 
 /** Call any registered tool by its wire name. */
 export function call(tool: string, args: Record<string, unknown>, id?: string): ScriptedBlock {
@@ -446,7 +447,7 @@ async function scriptedModel(script: ScriptStep[], contextWindow: number | undef
   // kept and rethrown once the session is over.
   const errors: { step?: unknown } = {};
   handle.setResponses(
-    script.map((step, index) => (context: ModelContext, streamOptions?: { sessionId?: string; toolChoice?: string; transport?: string }) => {
+    script.map((step, index) => async (context: ModelContext, streamOptions?: { sessionId?: string; toolChoice?: string; transport?: string }) => {
       // T190: the request's cache key, tool choice and transport ride along, so a test can say what a call asked for.
       // Engine 1.6.1 sends the prompt and tools as system messages; a script reads the flat form.
       context = {
@@ -458,7 +459,7 @@ async function scriptedModel(script: ScriptStep[], contextWindow: number | undef
       // Tools carry TypeBox symbols and functions; keep only what was sent.
       sent.push(JSON.parse(JSON.stringify(context)) as ModelContext);
       try {
-        return toFaux(faux, typeof step === "function" ? step(context) : step);
+        return toFaux(faux, typeof step === "function" ? await step(context) : step);
       } catch (err) {
         errors.step ??= new Error(`scripted-session: script step ${index} threw: ${err instanceof Error ? err.message : String(err)}`, {
           cause: err,

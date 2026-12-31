@@ -2,14 +2,9 @@
 // with a Lykos identity and a Lykos transcript — `session/session.ts` called
 // recursively, not `engine-subagents`.
 //
-// The host path carries `noExtensions: true` (T33); the Agent tool on this
-// path is therefore a Lykos-owned `customTools` entry that shadows the name
-// T20 already justified for the hop-0 surface when subagents are opted in.
-// It runs foreground (blocks until the child finishes) so
-// `get_subagent_result` / `steer_subagent` are not needed and are not
-// registered — those exist for engine-subagents' background agents, which this
-// path deliberately does not use (T30: "the host path does not need that
-// extension at all").
+// `agent` blocks until the child finishes, or with `background: true` hands it to the
+// session's `JobRegistry` and returns: the answer then arrives as a job's notice does.
+// A child may start its own, down to `delegation.subagent_depth` levels.
 //
 // Cost: the child writes its own ledger rows via the same
 // `ingestDelegateSnapshot()` path; the parent does NOT also fold the
@@ -19,17 +14,30 @@
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
-import type { ResolvedConfig } from "../config/types.js";
-import { resolveSpecialist } from "../config/specialists.js";
+import type { ResolvedConfig, ThinkingLevel } from "../config/types.js";
+import { resolveSpecialist, THINKING_LEVELS } from "../config/specialists.js";
 import { applySpecialist, type SpecialistFields } from "../session/specialist-apply.js";
 import type { BootDeps } from "../session/boot.js";
 import { openLedger, openLedgerSync, type Ledger } from "../ledger/use.js";
 import { resolveProject } from "../session/identity.js";
-import { admit, finish } from "../delegate/ownership.js";
+import { admit, finish, giveBack, isLive, ownerLiveness, ownerRow, takeOver, type Admission } from "../delegate/ownership.js";
+import { confirmQuiescence } from "../process/quiescence.js";
+import { breakDeadClaim } from "../session/claim.js";
+import { INTERRUPTED_TURN } from "../session/interrupted.js";
+import type { SessionProgressEvent } from "../session/progress-events.js";
+import { prepareSubagentResume, type SubagentResume } from "../session/resume-plan.js";
+import type { AgentJournal } from "./agent-journal.js";
+import { childLineOf, type LineRefusal } from "./child-line.js";
+import { extractJsonText, type JsonValue } from "./json-text.js";
+import type { JobRegistry } from "./job-runner.js";
+import { checkAgainstSchema } from "./yield-tool.js";
+import { specCheckSpawnRefusal, type SpecCheckGate } from "../delegate/spec-check.js";
 import {
   guardToolCall,
   type BudgetVerdict,
 } from "../ledger/budget.js";
+import { parseProviderModel } from "../ledger/ingest.js";
+import { resolveCallAccounting } from "../config/providers.js";
 import { resolvePathRulesAndContext, type ApprovalGate } from "../gate/approval.js";
 import { getAllowedPatterns, getGateVerifyCommand, inheritPermissions, SubagentGate } from "../gate/delegated.js";
 import { isInteractionMode, type InteractionMode } from "../gate/modes.js";
@@ -45,52 +53,6 @@ import type { Provider } from "../session/model-runtime.js";
 import type { LiveSpend } from "../session/spend.js";
 import { stderrWrite } from "../io-mode.js";
 import type { WorkTree } from "../session/session.js";
-
-/**
- * P24 T324 (D10): per-project in-process FIFO semaphore bounding concurrent child sessions to
- * `delegation.max_sessions`. Calls past the cap queue in arrival order; slots held by other processes
- * are enforced separately by `delegate/ownership.ts` `admit`.
- */
-class ProjectChildSemaphore {
-  private active = 0;
-  private readonly waiters: Array<{ cap: number; grant: () => void }> = [];
-
-  acquire(cap: number): Promise<void> {
-    const limit = Math.max(1, cap);
-    if (this.active < limit && this.waiters.length === 0) {
-      this.active += 1;
-      return Promise.resolve();
-    }
-    return new Promise<void>((resolve) => {
-      this.waiters.push({ cap: limit, grant: resolve });
-      this.drain();
-    });
-  }
-
-  release(): void {
-    this.active = Math.max(0, this.active - 1);
-    this.drain();
-  }
-
-  private drain(): void {
-    while (this.waiters.length > 0 && this.active < this.waiters[0]!.cap) {
-      const next = this.waiters.shift()!;
-      this.active += 1;
-      next.grant();
-    }
-  }
-}
-
-const projectSemaphores = new Map<string, ProjectChildSemaphore>();
-
-function semaphoreForProject(key: string): ProjectChildSemaphore {
-  let sem = projectSemaphores.get(key);
-  if (!sem) {
-    sem = new ProjectChildSemaphore();
-    projectSemaphores.set(key, sem);
-  }
-  return sem;
-}
 
 /** Mutable handle shared by the parent session and every Agent call it makes. */
 export interface SpawnContext {
@@ -111,8 +73,18 @@ export interface SpawnContext {
   /** Brief the parent will ingest under — used when ensuring the parent row early. */
   parentBrief: string;
   executionShape: "standalone" | "subagent";
-  /** Set when this context itself belongs to a child — children do not get Agent. */
-  allowSpawn: boolean;
+  /** How many sessions are above this one. A context exists only while `delegation.subagent_depth` allows one more level. */
+  depth: number;
+  /** Whether the session is read-only now, so its subagents must be too. A plan the person accepts ends it. */
+  readOnly?: () => boolean;
+  /** The context of the session nobody spawned: the budget is the whole tree's. Absent, this is it. */
+  root?: SpawnContext;
+  /** Models of this tree's subagents the person was told no spend cap can stop. Read and written on the root. */
+  unpricedTold?: Set<string>;
+  /** A script's record of its subagents, so a script that died goes on (`tools/agent-journal.ts`). */
+  journal?: AgentJournal;
+  /** What this session's subagents do, as they do it. */
+  onEvent?: (event: SessionProgressEvent) => void;
   /**
    * P10.5 (ticket 17, D2): the peer bus of the session family this context
    * represents.
@@ -140,6 +112,8 @@ export interface SpawnContext {
   nativeProviders?: readonly Provider[];
   /** T194: the parent is a delegated session; its children are too, so the untrusted-project narrowing applies to them. */
   delegated?: boolean;
+  /** T259: the parent's spec check. Until it is recorded, a specialist that can write is not spawned. */
+  specCheck?: Pick<SpecCheckGate, "recorded">;
   /** T194: how the parent crossed the trust boundary, handed to every child. */
   trustSource?: TrustSource;
   /** Environment the child's credential check reads. Omitted = `process.env`. Tests only. */
@@ -232,10 +206,22 @@ export interface ChildRunRequest {
   prompt: string;
   /** Short label, used for the child's session name in the ledger and the UI. */
   description: string;
-  /** Specialist to run as. */
+  /** Specialist to run as. A continued child keeps the one it ran as. */
   role: string;
   /** `provider/modelId`. Omitted, the child inherits whatever the specialist and config resolve to. */
   model?: string;
+  /** Thinking effort. Omitted, the specialist's own, else the parent's. */
+  effort?: ThinkingLevel;
+  /** The id the child gets. Omitted, a new one. */
+  sessionId?: string;
+  /** The id of a child of this session to go on with, instead of a new one: `prompt` is its next message. */
+  continues?: string;
+  /** The continued child's process died while it ran: it is told so, and its crashed ownership is taken over. */
+  interrupted?: boolean;
+  /** Asked with each answer the child finishes on: text to send it back with, or undefined to accept the answer. */
+  followUp?: (answer: string) => string | undefined;
+  /** Whether the caller can use the answer the child finished on. Omitted, any will do. */
+  accepts?: (answer: string) => boolean;
   /** T182: the containment level the child is to run at. Omitted, it inherits the parent's, under the same floor. */
   containment?: ContainmentLevel;
   /** LIVE-6: notified whenever the child starts a tool call, so the `agent` tool can emit progress updates. */
@@ -250,10 +236,71 @@ export interface ChildRunRequest {
  * would reach it as a failed tool call with no structure.
  */
 export type ChildRunOutcome =
-  | { status: "refused"; message: string; details: Record<string, unknown> }
+  /** `lost`: the child to go on with never got a session, or its record cannot be read. Nothing of it runs. */
+  | { status: "refused"; message: string; details: Record<string, unknown>; lost?: true }
   | { status: "blocked"; message: string; details: Record<string, unknown> }
   | { status: "error"; message: string; details: Record<string, unknown> }
   | { status: "finished"; sessionId: string; role: string; text: string | undefined; peer?: string };
+
+/** What asking for a slot gave: the child's ids, or the outcome that ends the run. */
+type ChildEntry = { kind: "admitted"; taskId: string; projectId: string } | { kind: "stopped"; outcome: ChildRunOutcome };
+
+/** A child running in this process. `steer` answers false once it no longer reads messages. */
+interface LiveChild {
+  parent: string;
+  steer: (message: string) => boolean;
+}
+
+const liveChildren = new Map<string, LiveChild>();
+
+/** Sends a running child of this session a message. False: it is not running here, so it can be continued. */
+export function steerChild(ctx: SpawnContext, sessionId: string, message: string): boolean {
+  const child = liveChildren.get(sessionId);
+  return child !== undefined && child.parent === ctx.parentSessionId && child.steer(message);
+}
+
+/** Says once per model of a tree that the spend caps cannot see it: they count known prices only. */
+function tellUnpriced(ctx: SpawnContext, modelSpec: string): void {
+  const told = ((ctx.root ?? ctx).unpricedTold ??= new Set());
+  if (told.has(modelSpec)) return;
+  const { provider, model } = parseProviderModel(modelSpec);
+  if (resolveCallAccounting(provider, model, ctx.config.providers).priceBasis !== "unpriced") return;
+  told.add(modelSpec);
+  stderrWrite(
+    `lykos: warning: ${modelSpec} has no known price, so budget.per_run_usd and budget.per_day_usd cannot stop its subagents. ` +
+      "delegation.max_sessions limits how many run at once.\n",
+  );
+}
+
+/** What a continued child was: its specialist, or why it cannot go on. */
+function continuedChild(ctx: SpawnContext, sessionId: string): { role: string } | { refused: string; lost?: true } {
+  const ledger = openLedgerSync(ctx.ledgerPath);
+  try {
+    const row = ledger.db.prepare("SELECT parent_session_id, agent_role FROM sessions WHERE id = ?").get(sessionId) as
+      | { parent_session_id: string | null; agent_role: string | null }
+      | undefined;
+    if (row === undefined) return { refused: `lykos: no subagent session ${sessionId}`, lost: true };
+    if (row.parent_session_id !== ctx.parentSessionId) return { refused: `lykos: session ${sessionId} is not a subagent of this session` };
+    return { role: row.agent_role ?? "explore" };
+  } finally {
+    ledger.close();
+  }
+}
+
+/**
+ * Takes a child whose process died over, once all it started is confirmed gone. Undefined: it was not running. `undo`
+ * gives it back to its dead owner, for a run that is then refused.
+ */
+async function takeOverDead(ledger: Ledger, sessionId: string): Promise<{ undo: () => void } | { refused: string } | undefined> {
+  const row = ownerRow(ledger, sessionId);
+  if (row === undefined || !isLive(row.state) || ownerLiveness(row) !== "dead") return undefined;
+  const quiet = await confirmQuiescence(ledger, sessionId);
+  if (!quiet.quiet) return { refused: `lykos: what subagent ${sessionId} started before its process died is not confirmed stopped` };
+  const taken = takeOver(ledger, row);
+  if (!taken.ok) return { refused: `lykos: ${taken.reason}` };
+  breakDeadClaim(ledger.path, sessionId);
+  return { undo: () => void giveBack(ledger, row, taken.crashes) };
+}
 
 /**
  * Runs one child session to completion: specialist resolution, the budget
@@ -261,15 +308,18 @@ export type ChildRunOutcome =
  * `runStandaloneTask`. Everything a child run is, and no rendering.
  */
 export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): Promise<ChildRunOutcome> {
-  if (!ctx.allowSpawn) {
-    return {
-      status: "refused",
-      message: "lykos: Agent is not available on a subagent session (no recursive spawn from hop-1).",
-      details: { blocked: true },
-    };
-  }
+  return ctx.journal === undefined ? runChild(ctx, req) : ctx.journal.run(req, (next) => runChild(ctx, next));
+}
 
-  const role = req.role;
+async function runChild(ctx: SpawnContext, req: ChildRunRequest): Promise<ChildRunOutcome> {
+  let role = req.role;
+  if (req.continues !== undefined) {
+    const was = continuedChild(ctx, req.continues);
+    if ("refused" in was) {
+      return { status: "refused", message: was.refused, details: { error: was.refused }, ...(was.lost === true ? { lost: true } : {}) };
+    }
+    role = was.role;
+  }
   let resolvedSpecialist;
   try {
     resolvedSpecialist = resolveSpecialist(role, ctx.workspace);
@@ -280,6 +330,17 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
 
   if (resolvedSpecialist.file.delegate === false) {
     const msg = `lykos: specialist "${role}" declines to configure a delegated agent`;
+    return { status: "refused", message: msg, details: { error: msg } };
+  }
+
+  // T259: the child writes in the parent's tree and has no `spec_checked` of its own, so the parent's gate holds here.
+  const specialistReadOnly = resolvedSpecialist.file.read_only === true;
+  if (ctx.readOnly?.() === true && !specialistReadOnly) {
+    const msg = `lykos: this session is read-only, so its subagents must be: specialist "${role}" can change files. Use a read-only one, such as explore.`;
+    return { status: "refused", message: msg, details: { error: msg } };
+  }
+  if (!specialistReadOnly && ctx.specCheck !== undefined && !ctx.specCheck.recorded()) {
+    const msg = specCheckSpawnRefusal(role);
     return { status: "refused", message: msg, details: { error: msg } };
   }
 
@@ -333,70 +394,120 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
     defaultToolNames: [],
   });
 
-  const projectCap = Math.max(1, ctx.config.delegation.max_sessions ?? 4);
-  const semKey = ctx.ledgerPath === ":memory:" ? ctx.workspace : ctx.ledgerPath;
-  const sem = semaphoreForProject(semKey);
-  await sem.acquire(projectCap);
+  const projectCap = ctx.config.delegation.max_sessions;
+  const inMemory = ctx.ledgerPath === ":memory:";
+  const line = projectCap !== undefined ? childLineOf(inMemory ? ctx.workspace : ctx.ledgerPath) : undefined;
 
-  const childSessionId = randomUUID();
-  let admittedInLedger = false;
+  const childSessionId = req.continues ?? req.sessionId ?? randomUUID();
+  let admitted = false;
   let finalOwnerState: "done" | "error" | "stopped" = "error";
   let childMailbox: ReturnType<PeerBus["join"]> | undefined;
+  let resumed: SubagentResume | undefined;
 
   try {
-    const ledger = await openLedger(ctx.ledgerPath);
-    let taskId: string;
-    let projectId: string;
-    try {
-      ({ taskId, projectId } = ensureParentSessionForSpawn(ledger, ctx));
+    let warned = false;
+    const enter = async (): Promise<{ admitted: boolean; value: ChildEntry } | "full"> => {
+      const stopped = (outcome: ChildRunOutcome): { admitted: false; value: ChildEntry } => ({ admitted: false, value: { kind: "stopped", outcome } });
+      const ledger = await openLedger(ctx.ledgerPath);
+      try {
+        const ids = ensureParentSessionForSpawn(ledger, ctx);
 
-      // T39.4: the budget applies to the tree. The ledger holds finished sessions; the live parent adds its own calls,
-      // and its count of its children's calls holds those of a child still running.
-      const live = ctx.liveSpend?.();
-      const recordedUsd = ledger.taskCallTotals(ctx.parentSessionId).costUsd ?? 0;
-      const preflight: BudgetVerdict = guardToolCall({
-        toolName: "spawn",
-        args: { prompt: req.prompt, model: app.model ?? ctx.modelSpec },
-        ledgerPath: ctx.ledgerPath,
-        budget: ctx.config.budget,
-        defaultModel: ctx.modelSpec,
-        trippedSessions: new Set(),
-        taskSpentUsd: Math.max(recordedUsd + (live?.ownUsd ?? 0), live?.runUsd ?? 0),
-        ...(live !== undefined ? { unrecordedSpentUsd: live.todayUsd, liveSessionId: ctx.parentSessionId } : {}),
-      });
-      if (!preflight.tripped && preflight.warning !== undefined) stderrWrite(`lykos: warning: ${preflight.warning}\n`);
-      if (preflight.tripped) {
-        return {
-          status: "blocked",
-          message: `lykos: blocked — ${preflight.reason}`,
-          details: { blocked: true, capKind: preflight.capKind },
-        };
-      }
-
-      // P24 T324 (D10): cross-process ledger admission against `delegation.max_sessions`.
-      if (ctx.ledgerPath !== ":memory:") {
-        const admission = admit(ledger, {
-          sessionId: childSessionId,
-          owner: "run",
-          specialist: role,
-          projectCap,
+        // T39.4: the budget applies to the tree. The ledger holds finished sessions; the live parent adds its own calls,
+        // and its count of its children's calls holds those of a child still running.
+        const root = ctx.root ?? ctx;
+        const live = root.liveSpend?.();
+        const recordedUsd = ledger.taskCallTotals(root.parentSessionId).costUsd ?? 0;
+        const preflight: BudgetVerdict = guardToolCall({
+          toolName: "spawn",
+          args: { prompt: req.prompt, model: app.model ?? ctx.modelSpec },
+          ledgerPath: ctx.ledgerPath,
+          budget: root.config.budget,
+          defaultModel: ctx.modelSpec,
+          trippedSessions: new Set(),
+          taskSpentUsd: Math.max(recordedUsd + (live?.ownUsd ?? 0), live?.runUsd ?? 0),
+          ...(live !== undefined ? { unrecordedSpentUsd: live.todayUsd, liveSessionId: root.parentSessionId } : {}),
         });
-        if (!admission.ok) {
-          const reason =
-            admission.kind === "duplicate"
-              ? `session ${admission.sessionId} already admitted`
-              : admission.reason;
-          return {
-            status: "refused",
-            message: `lykos: delegation refused — ${reason}`,
-            details: { error: reason },
-          };
+        if (!preflight.tripped && preflight.warning !== undefined && !warned) {
+          warned = true;
+          stderrWrite(`lykos: warning: ${preflight.warning}\n`);
         }
-        admittedInLedger = true;
+        if (preflight.tripped) {
+          return stopped({
+            status: "blocked",
+            message: `lykos: blocked — ${preflight.reason}`,
+            details: { blocked: true, capKind: preflight.capKind },
+          });
+        }
+
+        // P24 T324 (D10): cross-process ledger admission, against `delegation.max_sessions` when it is set.
+        if (inMemory) {
+          if (projectCap !== undefined && line!.runningCount >= projectCap) return "full";
+        } else {
+          const tookOver = req.continues !== undefined ? await takeOverDead(ledger, childSessionId) : undefined;
+          if (tookOver !== undefined && "refused" in tookOver) {
+            return stopped({ status: "refused", message: tookOver.refused, details: { error: tookOver.refused } });
+          }
+          let admission: Admission;
+          try {
+            admission = admit(ledger, {
+              sessionId: childSessionId,
+              owner: "run",
+              specialist: role,
+              ...(projectCap !== undefined ? { projectCap } : {}),
+              ...(tookOver !== undefined ? { adopt: true } : {}),
+            });
+          } catch (err) {
+            tookOver?.undo();
+            throw err;
+          }
+          if (!admission.ok) {
+            tookOver?.undo();
+            if (admission.kind === "cap") {
+              capReason = admission.reason;
+              return "full";
+            }
+            const reason = admission.kind === "duplicate" ? `session ${admission.sessionId} already admitted` : admission.reason;
+            return stopped({ status: "refused", message: `lykos: delegation refused — ${reason}`, details: { error: reason } });
+          }
+        }
+        admitted = true;
+        if (req.continues !== undefined) {
+          const next = prepareSubagentResume(ledger, {
+            sessionId: req.continues,
+            workspace: ctx.workTree?.path ?? ctx.workspace,
+            ...(req.model !== undefined ? { model: req.model } : {}),
+          });
+          if ("refused" in next) {
+            finalOwnerState = "stopped";
+            const msg = `lykos: could not continue subagent ${req.continues}: ${next.refused}`;
+            return stopped({ status: "refused", message: msg, details: { error: msg }, ...(next.unreadable === true ? { lost: true } : {}) });
+          }
+          resumed = next;
+        }
+        return { admitted: true, value: { kind: "admitted", ...ids } };
+      } finally {
+        ledger.close();
       }
-    } finally {
-      ledger.close();
+    };
+
+    let capReason = `delegation.max_sessions (${String(projectCap)}) reached`;
+    const alone = async (): Promise<ChildEntry | LineRefusal> => {
+      const answer = await enter();
+      return answer === "full" ? answer : answer.value;
+    };
+    const entry = line === undefined ? await alone() : await line.enter(childSessionId, ctx.parentSessionId, enter, req.signal);
+    if (entry === "aborted") {
+      return { status: "error", message: "lykos: subagent error — stopped while it waited for a slot", details: { error: "aborted" } };
     }
+    if (entry === "full") {
+      return {
+        status: "refused",
+        message: `lykos: delegation refused — ${capReason}, and no slot can come free while this waits. Do this part here.`,
+        details: { error: capReason },
+      };
+    }
+    if (entry.kind === "stopped") return entry.outcome;
+    const { taskId, projectId } = entry;
 
     // P10.5 (ticket 17, D2): the child joins the family's bus under its
     // specialist's name before it boots, so the parent can address it and it
@@ -443,7 +554,6 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
         }
       }
     }
-    const specialistReadOnly = resolvedSpecialist.file.read_only === true;
 
     const inherited = inheritPermissions(
       { mode: parentMode, rules: parentRules, ctx: parentPathCtx },
@@ -463,13 +573,39 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
       verifyCommand: getGateVerifyCommand(ctx.gate),
     });
 
+    let steer: ((message: string) => boolean) | undefined;
+    const early: string[] = [];
+    liveChildren.set(childSessionId, {
+      parent: ctx.parentSessionId,
+      steer: (message) => {
+        if (steer !== undefined) return steer(message);
+        early.push(message);
+        return true;
+      },
+    });
+    ctx.onEvent?.({ type: "subagent_start", session: childSessionId, parent: ctx.parentSessionId, specialist: role, description: req.description });
+
+    // A specialist that names no effort runs at its parent's, whatever flag or specialist set that.
+    const effort = req.effort ?? (resolvedSpecialist.file.thinkingLevel === undefined ? ctx.config.thinkingLevel : undefined);
+    const model = resumed?.model ?? app.model;
+    tellUnpriced(ctx, model ?? ctx.modelSpec);
+    const prompt = req.interrupted === true ? `${INTERRUPTED_TURN}\n\nThe task, again: ${req.prompt}` : req.prompt;
     const result = await runStandaloneTask({
       sessionId: childSessionId,
       workspace: ctx.workspace,
       ...(ctx.workTree !== undefined ? { workTree: ctx.workTree } : {}),
-      prompt: req.prompt,
+      prompt,
       ...(req.signal !== undefined ? { signal: req.signal } : {}),
-      label: `${req.description} — ${role}`,
+      ...(resumed !== undefined ? { resume: resumed.plan } : { label: `${req.description} — ${role}` }),
+      spawnDepth: ctx.depth + 1,
+      spawnRoot: ctx.root ?? ctx,
+      ...(effort !== undefined ? { effort } : {}),
+      ...(req.followUp !== undefined ? { followUp: req.followUp } : {}),
+      onSteerable: (deliver) => {
+        steer = deliver;
+        for (const message of early.splice(0)) deliver(message);
+      },
+      ...(ctx.onEvent !== undefined ? { onEvent: ctx.onEvent } : {}),
       ledgerPath: ctx.ledgerPath,
       autoApprove: ctx.autoApprove,
       parentSessionId: ctx.parentSessionId,
@@ -500,7 +636,7 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
           }),
       ...(ctx.nativeProviders !== undefined ? { nativeProviders: ctx.nativeProviders } : {}),
       ...(ctx.env !== undefined ? { env: ctx.env } : {}),
-      ...(app.model !== undefined ? { model: app.model } : {}),
+      ...(model !== undefined ? { model } : {}),
       ...(app.modelSource !== undefined ? { modelSource: app.modelSource } : {}),
       ...(ctx.onChildCall !== undefined ? { onChildCall: ctx.onChildCall } : {}),
       ...(req.onToolStart !== undefined ? { onChildToolStart: req.onToolStart } : {}),
@@ -532,7 +668,11 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
     // teardown: a child that threw on its way up must still come off the
     // roster, or every later `send` to that name fails against a ghost.
     childMailbox?.leave();
-    if (admittedInLedger && ctx.ledgerPath !== ":memory:") {
+    resumed?.release();
+    if (liveChildren.delete(childSessionId)) {
+      ctx.onEvent?.({ type: "subagent_end", session: childSessionId, parent: ctx.parentSessionId, status: finalOwnerState });
+    }
+    if (admitted && !inMemory) {
       try {
         const ledger = await openLedger(ctx.ledgerPath);
         try {
@@ -541,30 +681,74 @@ export async function runChildSession(ctx: SpawnContext, req: ChildRunRequest): 
           ledger.close();
         }
       } catch {
-        // Best-effort ledger release; semaphore still releases below.
+        // Best-effort ledger release; the line still releases below.
       }
     }
-    sem.release();
+    line?.release(childSessionId);
   }
 }
+
+/** The seal disputes a child filed, as lines for its caller, or "" when it filed none. */
+function disputesOf(ledgerPath: string, sessionId: string): string {
+  try {
+    const ledger = openLedgerSync(ledgerPath);
+    try {
+      const disputes = ledger.db
+        .prepare("SELECT paths, detail FROM seal_events WHERE session_id = ? AND kind = 'dispute filed' ORDER BY id ASC")
+        .all(sessionId) as Array<{ paths: string; detail: string | null }>;
+      if (disputes.length === 0) return "";
+      const lines = disputes.map((d) => {
+        let said: { name?: string; reason?: string; evidence?: string } = {};
+        try {
+          said = JSON.parse(d.detail ?? "{}") as typeof said;
+        } catch {}
+        const reason = said.reason ? ` (reason: ${said.reason})` : "";
+        const evidence = said.evidence ? ` (evidence: ${said.evidence})` : "";
+        return `disputed test: ${said.name ?? d.paths}${reason}${evidence}`;
+      });
+      return `\n\nstatus: disputed\nDisputes:\n${lines.join("\n")}\n`;
+    } finally {
+      ledger.close();
+    }
+  } catch {
+    return "";
+  }
+}
+
+/** How often a child whose answer does not fit the schema is sent back, unless the call says. */
+export const SCHEMA_RETRIES = 2;
+
+function schemaBrief(prompt: string, schema: unknown): string {
+  return `${prompt}\n\nFinish with ONLY a JSON value matching this JSON Schema, with no text around it:\n${JSON.stringify(schema, null, 2)}`;
+}
+
+/** Checks a child's answer against the schema: the value, or what to tell the child. */
+function readAnswer(schema: unknown, answer: string): { ok: true; value: unknown } | { ok: false; problem: string } {
+  const check = checkAgainstSchema(schema, extractJsonText(answer));
+  if (check.status === "ok") return { ok: true, value: check.value };
+  return { ok: false, problem: check.status === "mismatch" ? `it does not match the schema:\n${check.errors.join("\n")}` : `it is not JSON: ${check.message}` };
+}
+
+const text = (s: string): Array<{ type: "text"; text: string }> => [{ type: "text", text: s }];
 
 /**
  * Lykos-owned spawn tool. The wire name is `agent`. `canonicalToolName`
  * still accepts Engine's `Agent` on an old allowlist. The implementation is
  * recursive `runStandaloneTask`, not engine-subagents.
  */
-export function buildAgentTool(ctx: SpawnContext): ToolDefinition {
+export function buildAgentTool(ctx: SpawnContext, jobs?: JobRegistry): ToolDefinition {
   return defineTool({
     name: "agent",
     label: "agent",
     description:
-      "Spawn a Lykos subagent as its own session (own transcript, own ledger rows, resumable). " +
-      "Runs to completion and returns the child's final answer. Prefer for open-ended search " +
-      "or investigation that should not flood this conversation — the child starts with a fresh " +
-      "context. Default tool surface is read-only (explore).",
+      "Start a Lykos subagent: its own session with a fresh context, so open-ended search and separate pieces of work " +
+      "stay out of this conversation. Returns its final answer. Calls made in one turn run at the same time. " +
+      "`background: true` returns at once, and the answer arrives by itself when it is ready. `session_id` sends " +
+      "`prompt` to a subagent you started: a running one reads it at its next step, a finished one goes on with it. " +
+      "`schema` makes the answer JSON of that shape. The default specialist, explore, is read-only.",
     promptSnippet: "Spawn a resumable Lykos subagent (fresh context, read-only by default)",
     parameters: Type.Object({
-      prompt: Type.String({ description: "The task for the subagent to perform." }),
+      prompt: Type.String({ description: "The task for the subagent to perform, or the message for the one `session_id` names." }),
       description: Type.String({
         description: "A short (3-5 word) description of the task (shown in UI).",
       }),
@@ -578,6 +762,22 @@ export function buildAgentTool(ctx: SpawnContext): ToolDefinition {
           description: 'Optional model override as "provider/modelId". Omit to inherit the parent.',
         }),
       ),
+      effort: Type.Optional(
+        Type.Union(
+          THINKING_LEVELS.map((level) => Type.Literal(level)),
+          { description: "Thinking effort. Omit for the specialist's own, else this session's." },
+        ),
+      ),
+      background: Type.Optional(Type.Boolean({ description: "Return now and get the answer as a notice when the subagent finishes." })),
+      session_id: Type.Optional(Type.String({ description: "The session id of a subagent of this session, to message or continue it instead of starting one." })),
+      schema: Type.Optional(
+        Type.Record(Type.String(), Type.Unknown(), {
+          description: "JSON Schema the final answer must match. A script gets the value itself, not text.",
+        }),
+      ),
+      retries: Type.Optional(
+        Type.Integer({ minimum: 0, maximum: 10, description: `With \`schema\`: how often an answer that does not match is sent back. Default ${SCHEMA_RETRIES}.` }),
+      ),
       containment: Type.Optional(
         Type.Union([Type.Literal("auto"), Type.Literal("required"), Type.Literal("off")], {
           description:
@@ -587,17 +787,95 @@ export function buildAgentTool(ctx: SpawnContext): ToolDefinition {
         }),
       ),
     }),
+    // A script gets `structuredContent` for a `schema` call and the text for any other.
+    outputSchema: Type.Unknown(),
     async execute(_toolCallId, params, signal, onUpdate, _ctx) {
-      const text = (s: string) => [{ type: "text" as const, text: s }];
-      let toolCount = 0;
+      const { schema, session_id: continues } = params;
+      const failed = (message: string, details: Record<string, unknown> = { error: message }) => ({ content: text(message), isError: true, details });
+      if (schema !== undefined) {
+        const check = checkAgainstSchema(schema, "null");
+        if (check.status === "unusable") return failed(`lykos: \`schema\` is not a usable JSON Schema: ${check.message}. Nothing was started.`);
+      }
+      const prompt = schema !== undefined ? schemaBrief(params.prompt, schema) : params.prompt;
+      if (continues !== undefined && steerChild(ctx, continues, prompt)) {
+        return { content: text(`subagent ${continues} is running and reads this at its next step.`), details: { sessionId: continues, steered: true } };
+      }
 
-      const outcome = await runChildSession(ctx, {
-        prompt: params.prompt,
+      const role = params.subagent_type ?? "explore";
+      let sendBacks = params.retries ?? SCHEMA_RETRIES;
+      const request: ChildRunRequest = {
+        prompt,
         description: params.description,
-        role: params.subagent_type ?? "explore",
-        ...(signal !== undefined ? { signal } : {}),
+        role,
+        ...(continues !== undefined ? { continues } : { sessionId: randomUUID() }),
         ...(params.model !== undefined ? { model: params.model } : {}),
+        ...(params.effort !== undefined ? { effort: params.effort } : {}),
         ...(params.containment !== undefined ? { containment: params.containment } : {}),
+        ...(schema !== undefined
+          ? {
+              followUp: (answer: string) => {
+                const read = readAnswer(schema, answer);
+                if (read.ok || sendBacks <= 0) return undefined;
+                sendBacks -= 1;
+                return `Your answer was not accepted: ${read.problem}\nAnswer again with ONLY the JSON value.`;
+              },
+              accepts: (answer: string) => readAnswer(schema, answer).ok,
+            }
+          : {}),
+      };
+
+      const finish = async (run: ChildRunRequest) => {
+        const outcome = await runChildSession(ctx, run);
+        if (outcome.status !== "finished") return failed(outcome.message, outcome.details);
+        const disputes = disputesOf(ctx.ledgerPath, outcome.sessionId);
+        const details = {
+          sessionId: outcome.sessionId,
+          role: outcome.role,
+          resumable: true,
+          ...(disputes !== "" ? { disputed: true } : {}),
+          ...(outcome.peer !== undefined ? { peer: outcome.peer } : {}),
+        };
+        if (schema !== undefined) {
+          const read = readAnswer(schema, outcome.text ?? "");
+          if (!read.ok) return failed(`lykos: subagent ${outcome.sessionId} finished, but ${read.problem}\n\nIts answer:\n${outcome.text ?? "(no answer)"}`, details);
+          return { content: text(JSON.stringify(read.value, null, 2) + disputes), structuredContent: read.value as JsonValue, details };
+        }
+        return {
+          content: text(
+            `subagent ${outcome.sessionId} (${outcome.role}) finished.\n` +
+              `resumable=1 — Lykos-spawned child (T39.3).\n\n` +
+              `${outcome.text ?? "(no answer)"}` +
+              disputes,
+          ),
+          details,
+        };
+      };
+
+      if (params.background === true) {
+        if (jobs === undefined) return failed("lykos: this session has no background jobs. Nothing was started.");
+        const stop = new AbortController();
+        const job = jobs.adopt({ kind: "agent", command: `${role}: ${params.description}`, kill: () => stop.abort() });
+        const id = continues ?? request.sessionId!;
+        void finish({ ...request, signal: stop.signal, onToolStart: (tool) => job.write(Buffer.from(`${tool}\n`)) }).then(
+          (result) => {
+            const answer = result.content.map((c) => c.text).join("\n");
+            job.end("isError" in result ? 1 : 0, `background subagent ${id} (${params.description}):\n${answer}`);
+          },
+          (err: unknown) => job.end(1, `background subagent ${id} (${params.description}) failed: ${err instanceof Error ? err.message : String(err)}`),
+        );
+        return {
+          content: text(
+            `subagent ${id} runs in the background as ${job.record.id}. Its answer arrives here when it is done; go on with other work. ` +
+              `Message it with \`session_id\`; \`hub\` stops ${job.record.id}.`,
+          ),
+          details: { sessionId: id, jobId: job.record.id, background: true },
+        };
+      }
+
+      let toolCount = 0;
+      return finish({
+        ...request,
+        ...(signal !== undefined ? { signal } : {}),
         onToolStart: () => {
           toolCount += 1;
           onUpdate?.({
@@ -606,61 +884,6 @@ export function buildAgentTool(ctx: SpawnContext): ToolDefinition {
           });
         },
       });
-
-      if (outcome.status !== "finished") {
-        return { content: text(outcome.message), details: outcome.details };
-      }
-
-      let disputeSummary = "";
-      if (ctx.ledgerPath && outcome.sessionId) {
-        try {
-          const ledger = openLedgerSync(ctx.ledgerPath);
-          try {
-            const disputes = ledger.db
-              .prepare(
-                "SELECT paths, detail FROM seal_events WHERE session_id = ? AND kind = 'dispute filed' ORDER BY id ASC",
-              )
-              .all(outcome.sessionId) as Array<{ paths: string; detail: string | null }>;
-            if (disputes.length > 0) {
-              const lines = disputes.map((d) => {
-                let name = d.paths;
-                let reason = "";
-                let evidence = "";
-                if (d.detail) {
-                  try {
-                    const parsed = JSON.parse(d.detail);
-                    name = parsed.name ?? name;
-                    reason = parsed.reason ?? "";
-                    evidence = parsed.evidence ?? "";
-                  } catch {}
-                }
-                const reasonPart = reason ? ` (reason: ${reason})` : "";
-                const evidencePart = evidence ? ` (evidence: ${evidence})` : "";
-                return `disputed test: ${name}${reasonPart}${evidencePart}`;
-              });
-              disputeSummary = `\n\nstatus: disputed\nDisputes:\n${lines.join("\n")}\n`;
-            }
-          } finally {
-            ledger.close();
-          }
-        } catch {}
-      }
-
-      return {
-        content: text(
-          `subagent ${outcome.sessionId} (${outcome.role}) finished.\n` +
-            `resumable=1 — Lykos-spawned child (T39.3).\n\n` +
-            `${outcome.text ?? "(no answer)"}` +
-            disputeSummary,
-        ),
-        details: {
-          sessionId: outcome.sessionId,
-          role: outcome.role,
-          resumable: true,
-          ...(disputeSummary ? { disputed: true } : {}),
-          ...(outcome.peer !== undefined ? { peer: outcome.peer } : {}),
-        },
-      };
     },
   }) as ToolDefinition;
 }

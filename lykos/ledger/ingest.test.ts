@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import {
   type DelegateToolCall,
   ingestDelegateSnapshot,
+  ingestJournalCalls,
   pricedSnapshotTotal,
   snapshotsFromMcpResult,
   tryIngestMcpJsonRpcLine,
@@ -2639,5 +2640,44 @@ describe("P14.6 ticket 06: the credential that served each call", () => {
       { credential_label: null, auth_mode: "gateway", price_basis: "unpriced" },
     ]);
     db.close();
+  });
+});
+
+describe("a session that made no call", () => {
+  it("is ingested once, however often its snapshot comes", () => {
+    const ledger = Ledger.open(":memory:");
+    const snap = { sessionId: "no-calls", label: "x", state: "error" as const, model: "deepseek/deepseek-v4-flash", finishedAt: OFF_PEAK.toISOString(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: [] } };
+    assert.equal(ingestDelegateSnapshot(ledger, snap), "no-calls");
+    assert.equal(ingestDelegateSnapshot(ledger, snap), null);
+    ledger.close();
+  });
+
+  it("is not one whose snapshot gives totals and no list of calls: that spend is refused aloud once the row has ended", () => {
+    const ledger = Ledger.open(":memory:");
+    ledger.closeSession(ledger.startSession({ id: "totals", model: "deepseek/deepseek-v4-flash" }));
+    const snap = { sessionId: "totals", label: "x", state: "done" as const, model: "deepseek/deepseek-v4-flash", finishedAt: OFF_PEAK.toISOString(), usage: { input: 1000, output: 200, cacheRead: 0, cacheWrite: 0 } };
+    assert.throws(() => ingestDelegateSnapshot(ledger, snap), /already ended/);
+    ledger.close();
+  });
+
+  it("is closed when the person closed it", () => {
+    const ledger = Ledger.open(":memory:");
+    ingestDelegateSnapshot(ledger, { ...nestedSnap, sessionId: "closed" }, { closedUtc: "2026-08-29T12:30:00.000Z" });
+    assert.deepEqual(ledger.db.prepare("SELECT closed_utc FROM sessions WHERE id = 'closed'").get(), { closed_utc: "2026-08-29T12:30:00.000Z" });
+    ledger.close();
+  });
+});
+
+describe("calls that reach the ledger after their session ended", () => {
+  it("count in the session's totals", () => {
+    const ledger = Ledger.open(":memory:");
+    ledger.closeSession(ledger.startSession({ id: "late", model: "deepseek/deepseek-v4-flash" }));
+    const call = { hop: "direct" as const, source: "assistant_message" as const, provider: "deepseek", model: "deepseek-v4-flash", input: 1000, output: 10, cacheRead: 0, cacheWrite: 0, ts: OFF_PEAK.toISOString() };
+    assert.equal(ingestJournalCalls(ledger, "late", [call]), 1);
+    const row = ledger.db.prepare("SELECT total_cost_usd AS cost, unpriced_calls AS unpriced FROM sessions WHERE id = 'late'").get() as { cost: number | null; unpriced: number | null };
+    assert.equal(row.cost, ledger.callTotals("late").costUsd);
+    assert.ok(row.cost! > 0);
+    assert.equal(row.unpriced, 0);
+    ledger.close();
   });
 });

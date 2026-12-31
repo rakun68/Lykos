@@ -146,6 +146,8 @@ function commitOnBranch(ws: string, id: string, files: Record<string, string>, m
 /** One reviewer invocation's script: the findings it records, or what it does instead. */
 interface ReviewerStep {
   findings?: FindingInput[];
+  /** Someone commits these files on the implementer's branch while the reviewer works. */
+  lands?: Record<string, string>;
   /** Asks the coordinator, then waits for the answer before recording anything. */
   question?: string;
   /** Asks and then waits for nobody: the run ends when the owner stops it. */
@@ -155,6 +157,10 @@ interface ReviewerStep {
 }
 interface FixerStep {
   files?: Record<string, string>;
+  /** The verification command that fails after the fix. */
+  verificationFails?: string;
+  /** Someone commits these files on the branch once the fixer is done, before the cycle reads its result. */
+  landsAfter?: Record<string, string>;
   fail?: string;
   /** Resolves when the fixer may finish. */
   until?: Promise<void>;
@@ -212,6 +218,7 @@ async function rig(script: Script = {}, ws = repo(), files: Record<string, strin
         await asks(step.unanswered, false);
         return { outcome: "error", message: "stopped", sessionId: id } as SessionOutcome;
       }
+      if (step.lands !== undefined) commitOnBranch(ws, implementer, step.lands, "by hand");
       const ledger = openLedgerSync(defaultLedgerPath(ws));
       try {
         for (const f of step.findings ?? []) recordFinding(ledger, id, f);
@@ -233,7 +240,17 @@ async function rig(script: Script = {}, ws = repo(), files: Record<string, strin
       await step.until.finally(() => clearInterval(alive));
     }
     if (step.files !== undefined) commitOnBranch(ws, req.sessionId!, step.files, "fix");
-    return { outcome: "ok", answer: "fixed", sessionId: req.sessionId, branch: `lykos/${req.sessionId}` } as SessionOutcome;
+    if (step.verificationFails !== undefined) {
+      const ledger = openLedgerSync(defaultLedgerPath(ws));
+      try {
+        ledger.recordOutcome({ id: req.sessionId!, outcome: "fail", outcomeSource: "verification_command", verificationCmd: step.verificationFails, verificationOutput: "red", verificationExitCode: 1 });
+      } finally {
+        ledger.close();
+      }
+    }
+    const sha = git(ws, "rev-parse", `lykos/${req.sessionId}`);
+    if (step.landsAfter !== undefined) commitOnBranch(ws, req.sessionId!, step.landsAfter, "by hand");
+    return { outcome: "ok", answer: "fixed", commits: [{ sha, subject: "fix" }], sessionId: req.sessionId, branch: `lykos/${req.sessionId}` } as SessionOutcome;
   };
   // The implementer: its change, on a branch of its own, and a ledger row with the model it ran on.
   const r = await runDelegated(
@@ -477,6 +494,30 @@ describe("T236 ACCEPTANCE: caps come from config only (G11, W3)", () => {
     const second = await cycle(r, first.cycle_id!);
     assert.equal(second.stop, "approve", JSON.stringify(second));
     assert.deepEqual(kinds(second).slice(-3), ["proof:done", "recheck:done", "judge:done"]);
+  });
+
+  const CHECK = `node -e "process.exit(require('fs').existsSync('src/late.js') ? 0 : 1)"`;
+  it("a commit that lands during the recheck and makes the failing verification pass closes it", async () => {
+    const lands = { "src/late.js": "export const late = 1;\n" };
+    const r = await rig({ reviews: [{ findings: [finding()] }, { lands }, {}], fixes: [{ files: FIXED_CLAMP, verificationFails: CHECK }] });
+    const res = await cycle(r, r.implementer);
+    assert.equal(res.stop, "approve", JSON.stringify(res));
+    assert.equal(res.fixes, 1);
+  });
+
+  it("so does one that lands before the cycle reads the fixer's result", async () => {
+    const landsAfter = { "src/late.js": "export const late = 1;\n" };
+    const r = await rig({ reviews: [{ findings: [finding()] }, {}, {}], fixes: [{ files: FIXED_CLAMP, verificationFails: CHECK, landsAfter }] });
+    const res = await cycle(r, r.implementer);
+    assert.equal(res.stop, "approve", JSON.stringify(res));
+    assert.equal(res.fixes, 1);
+  });
+
+  it("a commit that lands during the recheck and does not mend the verification leaves it to the fixer", async () => {
+    const lands = { "src/other.js": "export const other = 1;\n" };
+    const r = await rig({ reviews: [{ findings: [finding()] }, { lands }], fixes: [{ files: FIXED_CLAMP, verificationFails: CHECK }, {}] });
+    await cycle(r, r.implementer);
+    assert.match(r.calls.filter((c) => c.review !== true)[1]?.prompt ?? "", /verification command/);
   });
 
   it("a hand commit that does not fix it leaves the proven finding open", async () => {

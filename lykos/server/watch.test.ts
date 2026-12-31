@@ -3,15 +3,16 @@
 // steers it as `lykos steer` does, and an interrupt stops it as `lykos stop` does. An MCP owner's row lists the same.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { gzipSync } from "node:zlib";
 import { admit, finish } from "../delegate/ownership.js";
 import { ledgerViews } from "../delegate/views.js";
 import { defaultLedgerPath, withLedgerSync } from "../ledger/use.js";
-import { TranscriptWriter } from "../session/transcript.js";
+import { transcriptFilePath, TranscriptWriter } from "../session/transcript.js";
 import { engineAddress, readOrCreateKey } from "./address.js";
 import { connectEngine, type EngineConnection } from "./client.js";
 import type { DelegatedInfo, Event, SessionSummary } from "./protocol.js";
@@ -251,6 +252,35 @@ describe("a watch on a session that had already ended (AR-01 review)", () => {
     try {
       await sleep(200);
       assert.deepEqual(said, ["its owner is gone: lykos recover w4 takes it over"]);
+    } finally {
+      watch.kill();
+    }
+  });
+});
+
+describe("a watched session archived between two reads", () => {
+  it("shows the rest of its transcript, and says images were not sent", async () => {
+    const { DelegatedWatch } = await import("./watch.js");
+    const ws = mkdtempSync(join(tmpdir(), "lykos-watch-archived-"));
+    const ledger = defaultLedgerPath(ws);
+    withLedgerSync(ledger, (l) => admit(l, { sessionId: "w5", owner: "mcp", specialist: "general", projectCap: 10 }));
+    const writer = new TranscriptWriter(ledger, "w5");
+    writer.append({ kind: "user_message", text: "first" });
+    const said: string[] = [];
+    const watch = new DelegatedWatch({ workspace: ws, id: "w5", onMessage: (m) => void said.push(JSON.stringify(m)), onExit: () => {}, pollMs: 20 });
+    const heard = (text: string) => said.filter((m) => m.includes(text)).length;
+    watch.start();
+    try {
+      await until("the first message", () => heard("first") === 1);
+      writer.append({ kind: "user_message", text: "second" });
+      const raw = transcriptFilePath(ledger, "w5");
+      writeFileSync(`${raw}.gz`, gzipSync(readFileSync(raw)));
+      unlinkSync(raw);
+      await until("the message archived with the file", () => heard("second") === 1, 5_000);
+      await sleep(100);
+      assert.deepEqual([heard("first"), heard("second")], [1, 1], "each once");
+      watch.send({ kind: "prompt", text: "look", images: [{ path: "a.png", mimeType: "image/png", data: "AAAA" }] });
+      assert.equal(heard("images were not sent"), 1);
     } finally {
       watch.kill();
     }

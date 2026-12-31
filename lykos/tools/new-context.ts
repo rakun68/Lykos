@@ -81,7 +81,7 @@ interface NewContextResult {
 
 /** What a session with nowhere to spawn is told. Exported so the test asserts the sentence rather than a substring of it. */
 export const NO_SUB_CONTEXT_NOTICE =
-  "lykos: this session cannot open a sub-context — it is itself a subagent, or subagents are not enabled for it. " +
+  "lykos: this session cannot open a sub-context — it is at the subagent level limit, or subagents are switched off for it. " +
   "Nothing was started. Do the exploration here and keep it short, or ask the human to run this session with " +
   "subagents enabled.";
 

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import test from "node:test";
-import { ensureWorkspaceTrust, WorkspaceTrustError } from "./trust.js";
+import { ensureWorkspaceTrust, isWorkspaceTrusted, recordWorkspaceTrust, trustedAtPath, WorkspaceTrustError } from "./trust.js";
 
 function tempWorkspace(): string {
   return mkdtempSync(join(tmpdir(), "lykos-trust-"));
@@ -76,4 +76,30 @@ test("PR 88 finding 63: two processes trusting projects at once both keep theirs
   assert.deepEqual(await Promise.all([run("a"), run("b")]), [0, 0]);
   const stored = JSON.parse(readFileSync(trustPath, "utf8")) as { projects: Record<string, unknown> };
   assert.equal(Object.keys(stored.projects).length, 24);
+});
+
+test("the one-run flag does not make a project trusted", () => {
+  const workspace = tempWorkspace();
+  const saved = process.env.LYKOS_TRUST_WORKSPACE;
+  process.env.LYKOS_TRUST_WORKSPACE = "1";
+  try {
+    assert.equal(isWorkspaceTrusted(workspace, { trustPath: join(workspace, "trust.json"), registryPath: join(workspace, "projects.json") }), false);
+  } finally {
+    if (saved === undefined) delete process.env.LYKOS_TRUST_WORKSPACE;
+    else process.env.LYKOS_TRUST_WORKSPACE = saved;
+  }
+});
+
+test("a project whose remote only begins with a trusted one's is not that project", () => {
+  const workspace = tempWorkspace();
+  const trustPath = join(workspace, "trust.json");
+  const registryPath = join(workspace, "projects.json");
+  const root = join(workspace, "repo");
+  mkdirSync(root);
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  execFileSync("git", ["remote", "add", "origin", "https://example.com/me/app"], { cwd: root });
+  recordWorkspaceTrust(root, { trustPath, registryPath });
+  assert.equal(trustedAtPath(root, { trustPath, registryPath }), true);
+  execFileSync("git", ["remote", "set-url", "origin", "https://example.com/me/app-evil"], { cwd: root });
+  assert.equal(trustedAtPath(root, { trustPath, registryPath }), false);
 });

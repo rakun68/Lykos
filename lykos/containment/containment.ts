@@ -34,11 +34,12 @@ import type { ContainmentConfig } from "../config/types.js";
 import {
   collectPathRules,
   containmentPathPlan,
-  matchesRule,
+  isSecretPath,
   shippedPathRules,
   type ContainmentPathPlan,
   type PathContext,
   type PathRule,
+  type SecretPattern,
 } from "../gate/path-rules.js";
 import { exitCodeOfSignal, localExecutor, type ExecChild, type ExecSpawnOptions, type ProjectExecutor } from "../tools/executor.js";
 import { lykosVersion } from "../version.js";
@@ -174,10 +175,9 @@ export function candidateDrivers(config: ContainmentConfig, injected: readonly C
 /** The workspace's files and directories that match the deny list, outermost first. Symlinks are not followed or shadowed. */
 function findSecrets(
   workspace: string,
-  patterns: readonly string[],
-  exceptions: readonly string[] = [],
+  secrets: readonly SecretPattern[],
 ): { path: string; dir: boolean }[] {
-  if (patterns.length === 0) return [];
+  if (secrets.length === 0) return [];
   // Matched as the container sees it: a POSIX path under the workspace root, so a Windows host's
   // backslashes never reach matchesRule (which takes the name after the last "/").
   const pathCtx: PathContext = { cwd: "/work", home: "/home", extraDirs: [], outside: { read: "ask", write: "ask" } };
@@ -194,9 +194,7 @@ function findSecrets(
       const rel = relDir === "" ? entry.name : `${relDir}/${entry.name}`;
       const full = join(dir, entry.name);
       const inContainer = `${pathCtx.cwd}/${rel}`;
-      const isSecret = patterns.some((p) => matchesRule(p, inContainer, pathCtx));
-      const isExempt = exceptions.some((p) => matchesRule(p, inContainer, pathCtx));
-      if (isSecret && !isExempt) found.push({ path: full, dir: entry.isDirectory() });
+      if (isSecretPath(secrets, inContainer, pathCtx)) found.push({ path: full, dir: entry.isDirectory() });
       else if (entry.isDirectory() && !SCAN_SKIP.has(entry.name)) walk(full, rel);
     }
   };
@@ -356,7 +354,7 @@ export async function startContainment(input: StartContainmentInput): Promise<Co
             ? { readonlyMounts: [{ source: resolve(input.gitWorktree.commonDir), target: GIT_COMMON_IN_CONTAINER }] }
             : {}),
           // Looked for again: a replacement should hide a secret the session has written since the first start.
-          shadows: findSecrets(workspace, plan.secretPatterns, plan.secretExceptions),
+          shadows: findSecrets(workspace, plan.secrets),
         },
         abort.signal,
       );

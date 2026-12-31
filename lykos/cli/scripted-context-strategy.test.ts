@@ -18,6 +18,7 @@ import { rememberMode } from "../gate/permissions.js";
 import { openLedgerSync } from "../ledger/use.js";
 import { runResume } from "./resume.js";
 import { runInteractiveStandaloneSession, type LineSource } from "../session/interactive.js";
+import { runStandaloneTask } from "../session/session.js";
 import { call, reply, runScriptedSession, say, SCRIPTED_MODEL, scriptedWorld, type ScriptedSession, type ScriptedSessionOptions } from "./scripted-session.js";
 
 /** One turn that opens a two-item list and changes a file — continuation's preconditions — then a finish. */
@@ -276,6 +277,7 @@ describe("an interactive continuation keeps a source that can be read again (the
     });
     const run = (lines: string[], resume?: Parameters<typeof runInteractiveStandaloneSession>[0]["resume"]) =>
       runInteractiveStandaloneSession({
+        ...(resume === undefined ? { tools: ["read", "write", "todo"] } : {}),
         workspace: world.workspace,
         ledgerPath: world.ledgerPath,
         model: SCRIPTED_MODEL,
@@ -298,6 +300,9 @@ describe("an interactive continuation keeps a source that can be read again (the
     world.check();
     assert.equal(code, 0);
     assert.equal(world.unusedSteps(), 0, "the successor ran");
+    for (const [i, sent] of world.sent.entries()) {
+      assert.deepEqual((sent.tools ?? []).map((t) => t.name).filter((n) => ["bash", "edit", "agent"].includes(n)), [], `request ${i + 1} keeps the session's own tools`);
+    }
     const ledger = openLedgerSync(world.ledgerPath);
     try {
       const rows = ledger.db.prepare("SELECT id, resumed_from FROM sessions ORDER BY started_utc, rowid").all() as Array<{ id: string; resumed_from: string | null }>;
@@ -305,6 +310,48 @@ describe("an interactive continuation keeps a source that can be read again (the
       assert.notEqual(rows[1]!.id, resumedId);
       const calls = ledger.db.prepare("SELECT session_id, COUNT(*) AS n FROM calls GROUP BY session_id").all() as Array<{ session_id: string; n: number }>;
       assert.ok(calls.some((c) => c.session_id === rows[1]!.id && c.n > 0), `the successor's calls are its own: ${JSON.stringify(calls)}`);
+    } finally {
+      ledger.close();
+    }
+  });
+});
+
+describe("a resumed run that crosses the context boundary", () => {
+  it("keeps the session's own tools, and its successor is a session of its own that continues it", { timeout: 90_000 }, async () => {
+    const world = await scriptedWorld({
+      files: { "package.json": "{}\n" },
+      config: config("continue"),
+      script: [
+        reply(say("ready")),
+        TURN_ONE,
+        reply(call("write", { path: "b.txt", content: "b\n" }), call("todo", { done: [1, 2] })),
+        reply(say("done")),
+      ],
+    });
+    const run = { workspace: world.workspace, ledgerPath: world.ledgerPath, model: SCRIPTED_MODEL, nativeProviders: [world.provider], approvalGate: new AutoApproveGate() };
+    const tools = ["read", "write", "todo"];
+    const first = await runStandaloneTask({ ...run, prompt: "get ready", tools });
+    assert.equal(first.status, "ok", JSON.stringify(first));
+    const firstId = first.status === "ok" ? first.sessionId : "";
+    const code = await runResume(world.workspace, world.ledgerPath, firstId, {
+      yes: true,
+      launch: async (input) => {
+        const result = await runStandaloneTask({ ...run, prompt: "write a.txt and b.txt", resume: input.resume });
+        return result.status === "ok" ? { status: "ok", sessionId: result.sessionId } : { status: "error", message: JSON.stringify(result) };
+      },
+    });
+    world.check();
+    assert.equal(code, 0);
+    assert.equal(world.unusedSteps(), 0);
+    for (const [i, sent] of world.sent.entries()) {
+      assert.deepEqual((sent.tools ?? []).map((t) => t.name).filter((n) => ["bash", "edit", "agent"].includes(n)), [], `request ${i + 1}`);
+    }
+    const ledger = openLedgerSync(world.ledgerPath);
+    try {
+      const rows = ledger.db.prepare("SELECT id, resumed_from FROM sessions ORDER BY started_utc, rowid").all() as Array<{ id: string; resumed_from: string | null }>;
+      assert.equal(rows.length, 2, JSON.stringify(rows));
+      assert.notEqual(rows[1]!.id, firstId);
+      assert.equal(rows[1]!.resumed_from, firstId);
     } finally {
       ledger.close();
     }

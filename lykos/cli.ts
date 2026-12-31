@@ -36,7 +36,7 @@ async function main(argv: string[]): Promise<number> {
     }
   }
   const startsSession = command === "run" || command === "resume" || command === "mcp" || command === "session-child" || command === "server-session";
-  if ((startsSession || command === "serve" || command === "extensions" || command === "login" || command === "logout") &&
+  if ((startsSession || command === "serve" || command === "acp" || command === "extensions" || command === "login" || command === "logout") &&
       existsSync(join(lykosHome, LEGACY_HOST_DIRECTORY))) {
     try {
       const { migrateLegacyHome } = await import("./compat/legacy-home.js");

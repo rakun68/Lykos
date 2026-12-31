@@ -9,7 +9,9 @@
 // (`claimProtocolStream`): it hands this file the writer for frames and routes
 // every other write to stderr.
 
+import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { StringDecoder } from "node:string_decoder";
 import { runResume } from "./resume.js";
 import { sessionInput } from "./run.js";
 import { defaultLedgerPath, openLedger, withLedger, withLedgerSync } from "../ledger/use.js";
@@ -39,8 +41,10 @@ import { resolveSpecialist, DEFAULT_SPECIALIST } from "../config/specialists.js"
 import { activeSeals, type ActiveSeal } from "../seal/active.js";
 import { getBranchOrNull, resolveRef } from "../seal/git.js";
 import { resealAt, sealFromSpec } from "../seal/spec.js";
-import { baselineKey, ensureBaseline, recordSessionBaseline } from "../delegate/baseline.js";
+import type { SessionProgressEvent } from "../session/progress-events.js";
+import { baselineKey, ensureBaseline, recordSessionBaseline, sessionBaseline } from "../delegate/baseline.js";
 import { buildContextPack, recordContextPack } from "../delegate/context-pack.js";
+import { dietEnabledFromEnv, ingestContextFiles } from "../loop/prompt-diet.js";
 import { findSealedPathMatch } from "../extensions/defaults/lykos-seal.js";
 import { commandPathAccesses } from "../gate/bash-paths.js";
 import type { BootDeps } from "../session/boot.js";
@@ -83,6 +87,8 @@ function readInputStream(
 ): Promise<string | undefined> {
   return new Promise((resolve) => {
     let buffer = "";
+    // A chunk can end inside a character: the decoder keeps its first bytes for the next one.
+    const decoder = new StringDecoder("utf8");
     let requestResolved = false;
     let parentGoneFired = false;
 
@@ -122,7 +128,7 @@ function readInputStream(
     };
 
     const onData = (chunk: Buffer | string): void => {
-      buffer += String(chunk);
+      buffer += typeof chunk === "string" ? chunk : decoder.write(chunk);
       processBuffer();
     };
 
@@ -271,8 +277,9 @@ export async function runSessionChild(deps: SessionChildDeps): Promise<number> {
         pendingAskResolver = finish;
         const onAbort = () => finish(ASK_TIMEOUT_NOTICE);
         if (signal) {
-          if (signal.aborted) onAbort();
-          else signal.addEventListener("abort", onAbort, { once: true });
+          // Stopped already: nobody is asked.
+          if (signal.aborted) return onAbort();
+          signal.addEventListener("abort", onAbort, { once: true });
         }
         send({ type: "question", question });
       });
@@ -310,6 +317,7 @@ export async function runSessionChild(deps: SessionChildDeps): Promise<number> {
         claimTarget.ledgerPath = ledgerPath;
         claimTarget.sessionId = sessionId;
       },
+      (event) => send({ type: "event", event }),
     );
     send({
       type: "result",
@@ -424,6 +432,8 @@ async function withContextPack(
     files: request.context.files,
     task: request.prompt,
     ...(request.context.test !== undefined ? { test: request.context.test } : {}),
+    // What the boot puts in the head from this same tree (`session/boot.ts`); with the diet off the engine picks the files.
+    headFiles: dietEnabledFromEnv() ? ingestContextFiles({ cwd: root }).map((f) => f.content) : [],
   });
   await withLedger(ledgerPath, async (ledger) => recordContextPack(ledger, sessionId, pack));
   progress(`context pack: ${pack.entries.length} entries from ${pack.base.slice(0, 12)}`);
@@ -462,6 +472,15 @@ async function recordBaselineFor(
   );
 }
 
+/**
+ * The verification command a continued session was started with, from its recorded baseline. `root` is the session the
+ * call began, which the baseline is filed under: a context-limit successor has none of its own.
+ */
+async function startedWithCommand(request: SessionRequest, ledgerPath: string, root: string): Promise<string | undefined> {
+  if (request.sessionId === undefined || !existsSync(ledgerPath)) return undefined;
+  return withLedger(ledgerPath, async (ledger) => sessionBaseline(ledger, root)?.baseline.key.command);
+}
+
 function progressIntervalFromEnv(env: NodeJS.ProcessEnv): number {
   const raw = Number(env.LYKOS_SESSION_PROGRESS_MS);
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_PROGRESS_INTERVAL_MS;
@@ -476,6 +495,7 @@ async function runRequest(
   coordinator?: Coordinator,
   getGivenUpQuestion?: () => string | undefined,
   onSessionId?: (ledgerPath: string, sessionId: string) => void,
+  onEvent?: (event: SessionProgressEvent) => void,
 ): Promise<SessionOutcome> {
   let trustSource: TrustSource;
   try {
@@ -534,6 +554,7 @@ async function runRequest(
         progress,
       );
       await recordBaselineFor(request, ledgerPath, sessionId, env, progress);
+      const verifyCommand = readOnly ? undefined : (request.verifyCommand ?? (await startedWithCommand(request, ledgerPath, sessionId)));
       const existingCreateSession = deps.sessionExtras?.bootDeps?.createSession;
       const wrappedCreateSession: typeof createAgentSession = async (bootOpts) => {
         const create = existingCreateSession ?? createAgentSession;
@@ -564,18 +585,21 @@ async function runRequest(
             ...(request.cli?.taskId !== undefined ? { taskId: request.cli.taskId } : {}),
             ...(request.cli?.projectId !== undefined ? { projectId: request.cli.projectId } : {}),
             ...(request.cli?.autoApprove === true ? { autoApprove: true } : {}),
-            ...(request.cli?.subagents === true ? { subagents: true } : {}),
+            ...(request.effort !== undefined ? { effort: request.effort } : {}),
+            ...(request.cli?.subagents !== undefined ? { subagents: request.cli.subagents } : {}),
             ...(request.cli?.images !== undefined ? { images: request.cli.images } : {}),
           },
           trustSource,
         ),
         label: request.label,
         readOnly,
+        ...(verifyCommand !== undefined ? { verifyCommand } : {}),
         // A new session gets the id its branch was named from.
         ...(request.sessionId === undefined ? { sessionId } : {}),
         // T256: process records are filed under the owners row: the caller's id, which a continuation keeps.
         processOwnerId: request.sessionId ?? sessionId,
         ...(target.workTree !== undefined ? { workTree: target.workTree } : {}),
+        ...(onEvent !== undefined ? { onEvent } : {}),
         ...deps.sessionExtras,
         bootDeps,
         ...(coordinator !== undefined ? { coordinator } : {}),
@@ -860,9 +884,13 @@ async function outcomeOf(
 
   const record = (result.status === "ok" || result.status === "error") ? result.containment : undefined;
 
+  // On a branch of its own, git says what is on it. Writing in place, the commits are the ones the session made through `commit`.
+  const commits = work.branch !== undefined ? (work.commits ?? []) : (id !== undefined ? await commitsOf(ledgerPath, id) : []);
   // A call that did not finish still names its branch, its commits and its note: the work is there to find.
   const found = {
     ...workFields(work),
+    ...(commits.length > 0 ? { commits } : {}),
+    ...(work.inPlace === true ? { write_in_place: true as const } : {}),
     ...(result.status !== "ok" && result.skippedExtensions !== undefined ? { skipped_extensions: result.skippedExtensions } : {}),
     ...(disputes && disputes.length > 0 ? { disputes } : {}),
   };
@@ -879,8 +907,6 @@ async function outcomeOf(
       ...(result.denied && result.denied.length > 0 ? { denied: result.denied } : {}),
     };
   }
-  // On a branch of its own, git says what is on it. Writing in place, the commits are the ones the session made through `commit`.
-  const commits = work.branch !== undefined ? (work.commits ?? []) : (id !== undefined ? await commitsOf(ledgerPath, id) : []);
   if (givenUpQuestion !== undefined) {
     return {
       outcome: "needs_answer",

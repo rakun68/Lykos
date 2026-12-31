@@ -149,7 +149,8 @@ describe("engine server", () => {
       const watcher = await connectEngine(server.address, key);
       // Listening before subscribing: the replay can arrive in the same read as the subscribe response, and its
       // events are dispatched before the awaited response resumes this test.
-      const done = collect(watcher, idleAfterTurn);
+      // `prompt.done` is the last event of a prompt.
+      const done = collect(watcher, (ev) => ev.some((e) => e.event === "prompt.done"));
       await watcher.request("subscribe", { after: { [s.id]: seen } });
       await watcher.request("session.prompt", { session: s.id, text: "while you were away" });
       const all = await done;
@@ -943,6 +944,31 @@ describe("sessions, rename, archive, export and worktrees (P5 #42)", () => {
       const moved = await moving;
       const events = await turn;
       assert.equal(events.find((e) => e.event === "turn.end")?.session, moved.id);
+      assert.deepEqual((await c.request<SessionSummary[]>("sessions.list", {})).map((s) => s.id), [moved.id]);
+      c.close();
+    } finally {
+      await server.stop("test");
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it("a session that is moving is not opened a second time, and what is asked of it meanwhile is answered", async () => {
+    const cwd = project();
+    const elsewhere = mkdtempSync(join(tmpdir(), "lykos-move-"));
+    const { server, key } = setup(60, true, undefined, { LYKOS_TEST_CHILD_EXIT_DELAY_MS: "1000" });
+    await server.listen();
+    try {
+      const c = await connectEngine(server.address, key);
+      const first = await c.request<SessionSummary>("session.start", { cwd, resume: "s1" });
+      await c.request("session.options", { session: first.id, wake: true });
+      const moving = c.request<SessionSummary>("session.move", { session: first.id, cwd: elsewhere });
+      await new Promise((r) => setTimeout(r, 200));
+      const asked = c.request("session.options", { session: first.id });
+      asked.catch(() => {});
+      await assert.rejects(c.request("session.start", { cwd, resume: "s1" }), /already open/);
+      const moved = await moving;
+      await asked;
       assert.deepEqual((await c.request<SessionSummary[]>("sessions.list", {})).map((s) => s.id), [moved.id]);
       c.close();
     } finally {

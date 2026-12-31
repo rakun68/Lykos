@@ -76,15 +76,15 @@ describe("T211: removing a shipped default", () => {
 describe("T211: the container uses the same rules", () => {
   it("shadows the secret patterns and protects the protected dirs of the host rules", () => {
     const plan = containmentPathPlan(SHIPPED());
-    for (const p of ["*.env", ".npmrc", "*.pem", "*.key", "id_*"]) assert.ok(plan.secretPatterns.includes(p), p);
+    for (const p of ["*.env", ".npmrc", "*.pem", "*.key", "id_*"]) assert.ok(plan.secrets.some((s) => s.pattern === p), p);
     for (const d of [".git", ".lykos", ".pi", ".vscode", ".github/workflows"]) assert.ok(plan.protectedDirs.includes(d), d);
   });
 
   it("follows a removal and a user addition, from one config", () => {
     const rules = collectPathRules({ global: { remove: ["*.pem"], read: { "secrets.txt": "deny" } } }, true);
     const plan = containmentPathPlan(rules);
-    assert.ok(!plan.secretPatterns.includes("*.pem"));
-    assert.ok(plan.secretPatterns.includes("secrets.txt"));
+    assert.ok(!plan.secrets.some((s) => s.pattern === "*.pem"));
+    assert.ok(plan.secrets.some((s) => s.pattern === "secrets.txt"));
     assert.equal(decidePath("/work/proj/secrets.txt", "read", rules, CTX).decision, "deny");
     assert.equal(decidePath("/work/proj/a.pem", "read", rules, CTX).decision, "allow");
   });

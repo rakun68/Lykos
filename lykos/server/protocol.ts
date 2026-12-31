@@ -242,6 +242,8 @@ export type EventData =
   /** `note` says how it went in a few words: `exit 101`, `14 matches`. */
   | { type: "tool.end"; toolId: string; name: string; ok: boolean; note?: string; preview?: string; diff?: DiffData; parentId?: string; durationMs?: number }
   | { type: "turn.end" }
+  /** The oldest `count` prompts the session was sent and has not said this of are dealt with: answered, run, steered in or refused. */
+  | { type: "prompt.done"; count: number }
   /** A fork or a rewind continued in a successor: what the tab shows is replaced by the history that follows. */
   | { type: "transcript.reset" }
   /** The history a `transcript.reset` announced has all been sent: what follows is new. */
@@ -272,8 +274,8 @@ export interface JobInfo {
   status: "running" | "exited" | "stopped" | "capped" | "failed";
   startedAt: string;
   exitCode?: number | null;
-  /** P24 T317: `"shell"` or `"script"` (adopted background Code Mode scripts). */
-  kind?: "shell" | "script";
+  /** P24 T317: `"shell"`, `"script"` (adopted background Code Mode scripts) or `"agent"` (a background subagent). */
+  kind?: "shell" | "script" | "agent";
 }
 
 /** P5 #48: a shell call holding the turn, which `session.background` would move. */

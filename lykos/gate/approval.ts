@@ -44,7 +44,7 @@ import { alwaysOption, decideForMode, onceLabel, type AlwaysRemember, type Gated
 import { localExecutor, type ProjectExecutor } from "../tools/executor.js";
 import type { AdoptedJob, JobRegistry } from "../tools/job-runner.js";
 import { decideCommandPaths } from "./bash-paths.js";
-import { collectPathRules, decidePath, type PathAccess, type PathContext, type PathRule } from "./path-rules.js";
+import { collectPathRules, decidePath, shippedPathRules, type PathAccess, type PathContext, type PathRule } from "./path-rules.js";
 import { loadPermissions, rememberExtraDir } from "./permissions.js";
 import { isWorkspaceTrusted } from "./trust.js";
 import { isWithinRoot } from "./within-root.js";
@@ -198,6 +198,8 @@ export interface ApprovalGate {
    * the subagents it spawns.
    */
   refuses?(req: ApprovalRequest): boolean;
+  /** Would this gate allow the request without asking anyone? A yes nobody gave is never remembered as one. */
+  allowsUnasked?(req: ApprovalRequest): boolean;
   pathRules?: PathRule[] | undefined;
   pathContext?: PathContext | undefined;
   readonly inner?: ApprovalGate | undefined;
@@ -205,6 +207,11 @@ export interface ApprovalGate {
   mode?: InteractionMode | undefined;
   denied?: DeniedAction[] | undefined;
   refresh?(): void;
+}
+
+/** Whether `gate`, or the one it wraps, would allow `req` without asking anyone. */
+export function allowsUnasked(gate: ApprovalGate, req: ApprovalRequest): boolean {
+  return (gate.allowsUnasked?.(req) ?? unwrapGate(gate).allowsUnasked?.(req)) === true;
 }
 
 export function unwrapGate(gate: ApprovalGate): ApprovalGate {
@@ -251,6 +258,9 @@ export function pathDenialMessage(path: string, reason: string | undefined): str
   );
 }
 
+/** The path rules of the last config that loaded, by folder. */
+const lastRules = new Map<string, PathRule[]>();
+
 // `config/load` is imported on demand: it reaches `tools.ts` through the specialists, and
 // `tools.ts` reaches this module, so a static import here is a load-order cycle.
 export async function resolvePathRulesAndContext(cwd: string): Promise<{ rules: PathRule[]; ctx: PathContext }> {
@@ -262,14 +272,16 @@ export async function resolvePathRulesAndContext(cwd: string): Promise<{ rules: 
     extraDirs: perms.extraDirs,
     outside: perms.outside,
   };
-  let rules: PathRule[] = [];
+  let rules: PathRule[];
   try {
     const { loadConfig } = await import("../config/load.js");
     const { resolved } = loadConfig({ cwd });
     const trusted = isWorkspaceTrusted(cwd);
     rules = collectPathRules(resolved.path_rules, trusted);
+    lastRules.set(cwd, rules);
   } catch {
-    rules = [];
+    // A config broken while a session runs keeps the rules it had, and never drops the shipped ones.
+    rules = lastRules.get(cwd) ?? shippedPathRules();
   }
   return { rules, ctx };
 }
@@ -614,6 +626,7 @@ async function authorize(
     ...(pathAsk !== undefined ? { pathAsk } : {}),
     ...(folder !== undefined ? { folder } : {}),
   };
+  const unasked = isProtected && allowsUnasked(gate, sent);
   const decision = await gate.request(sent);
   if (decision === "allow-folder") {
     if (folder !== undefined) {
@@ -627,7 +640,7 @@ async function authorize(
   }
   if (decision === "allow-always") return;
   if (decision === "allow") {
-    if (isProtected) {
+    if (isProtected && !unasked) {
       const allowed = sessionAllowedProtectedPaths.get(gate) ?? new Set<string>();
       allowed.add(protectedPathKey(req.detail));
       sessionAllowedProtectedPaths.set(gate, allowed);

@@ -656,3 +656,21 @@ describe("P10.6: what github refuses locally, before spawning anything", () => {
     }
   });
 });
+
+describe("a repository on another host, and a machine without git", () => {
+  it("file_read asks that host's API", () => {
+    const args = ghArgsFor("file_read", { path: "a.ts", repo: "git.example.com/acme/widgets" });
+    assert.deepEqual(args.slice(0, 4), ["api", "--hostname", "git.example.com", "/repos/acme/widgets/contents/a.ts"]);
+  });
+
+  it("names git, not gh, when git is what is missing", async () => {
+    const h = harness((inv) => (inv.command === "git" ? { status: "missing", code: null, stdout: "", stderr: "", truncated: false } : ok("{}")));
+    try {
+      const res = await call(h, { op: "pr_push" });
+      assert.match(res.text, /git is not installed/);
+      assert.notEqual(res.text, GH_MISSING_NOTICE);
+    } finally {
+      h.dispose();
+    }
+  });
+});

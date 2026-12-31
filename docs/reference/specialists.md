@@ -163,7 +163,25 @@ imposes a ceiling at the approval gate that no interaction mode can lift.
 `decideForMode(mode, action, allowed, { readOnly })` in `gate/modes.ts` is the whole policy — when `readOnly` is true,
 every non-read action is denied outright, and remembered approvals cannot lift it. Reads and read-only commands
 continue to run. A read-only specialist that runs as a subagent keeps only `read`, `grep` and `glob` of its list, and
-runs no command.
+runs no command. A read-only session may start subagents, and only of read-only specialists.
+
+### The `agent` tool
+
+On in every session, to `delegation.subagent_depth` levels (default 2) and with no cap on how many run at once
+([ADR-0067](../adr/0067-subagents-are-on-by-default-two-levels-deep-and-uncapped.md)).
+
+| Parameter | Meaning |
+| --- | --- |
+| `prompt`, `description` | The task, and three to five words that name it |
+| `subagent_type` | The specialist. Default `explore` |
+| `model`, `effort` | Over the specialist's. Without an `effort` anywhere the subagent runs at its caller's |
+| `background` | Returns at once with the subagent's session id. Its answer arrives by itself, as a message or with the next tool result |
+| `session_id` | One of this session's own subagents. A running one reads `prompt` at its next step; a finished one goes on with everything it had read |
+| `schema`, `retries` | The answer must be JSON that matches this JSON Schema. A wrong one is sent back to the same subagent, `retries` times (default 2). A script gets the value itself |
+| `containment` | The containment level the subagent runs at |
+
+A call that is refused, blocked or fails is an error, and throws inside a script
+([ADR-0068](../adr/0068-a-subagent-that-fails-is-an-error-and-a-stopped-script-goes-on.md)). How to run many: [multi-agent.md](multi-agent.md).
 
 ---
 

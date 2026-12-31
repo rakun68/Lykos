@@ -54,6 +54,8 @@ export class DelegatedWatch {
   connected = true;
   private readonly path: string;
   private offset = 0;
+  /** The compressed transcript was read, and no raw one has come back since. */
+  private archivedRead = false;
   private partial = "";
   /** Holds a character the writer had only half written at the last read. */
   private readonly decoder = new StringDecoder("utf8");
@@ -81,6 +83,7 @@ export class DelegatedWatch {
     switch (msg.kind) {
       case "prompt": {
         const r = steerElsewhere(this.opts.workspace, this.opts.id, msg.text);
+        if ((msg.images?.length ?? 0) > 0) this.system("a watched session takes text only: the attached images were not sent");
         this.system(r?.steered === true ? `steer sent: the session reads it at its next step` : `not steered: the session is ${r?.state ?? "gone"}`);
         return true;
       }
@@ -186,12 +189,14 @@ export class DelegatedWatch {
   /** The transcript's lines written since the last read; a line still being written waits for the next. */
   private readTranscript(): void {
     if (!existsSync(this.path)) {
-      // Archived before the watch opened: the file is compressed and whole.
-      if (this.offset > 0 || !existsSync(`${this.path}.gz`)) return;
-      const bytes = readTranscriptBytes(`${this.path}.gz`);
-      this.offset = bytes.length;
-      return this.take(bytes);
+      // Archived, before the watch opened or between two reads: the file is compressed and whole.
+      if (this.archivedRead || !existsSync(`${this.path}.gz`)) return;
+      const rest = readTranscriptBytes(`${this.path}.gz`).subarray(this.offset);
+      this.archivedRead = true;
+      this.offset += rest.length;
+      return this.take(rest);
     }
+    this.archivedRead = false;
     const size = statSync(this.path).size;
     if (size <= this.offset) return;
     const fd = openSync(this.path, "r");

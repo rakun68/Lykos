@@ -260,12 +260,13 @@ export function completePartialJson(text: string): unknown {
 export function parseStreamingJson(partialJson: string | undefined): JsonObject {
   const trimmed = partialJson?.trimStart();
   if (!trimmed) return {};
+  let parsed: unknown;
   try {
-    return JSON.parse(trimmed) as JsonObject;
+    parsed = JSON.parse(trimmed);
   } catch {
-    const repaired = completePartialJson(trimmed);
-    return repaired !== null && typeof repaired === "object" && !Array.isArray(repaired) ? (repaired as JsonObject) : {};
+    parsed = completePartialJson(trimmed);
   }
+  return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as JsonObject) : {};
 }
 
 const STREAMING_JSON_PARSE_MIN_GROWTH = 256;

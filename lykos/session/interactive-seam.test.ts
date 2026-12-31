@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
 import { SHIPPED_DEFAULTS } from "../config/defaults.js";
 import { newRetryObservation } from "../loop/retry-observer.js";
 import type { StandaloneSessionState } from "./session.js";
-import { runInteractiveLoop, type InteractiveSession, type LineSource } from "./interactive.js";
+import { createReadlineLineSource, runInteractiveLoop, type InteractiveSession, type LineSource } from "./interactive.js";
 import type { AgentUi } from "../surface/s0.js";
 
 function state(): StandaloneSessionState {
@@ -73,5 +74,18 @@ describe("AgentUi seam", () => {
 
     assert.equal(result.runState, "done");
     assert.deepEqual(prompts, ["hello from a test surface", "prompt:hello from a test surface"]);
+  });
+});
+
+describe("a question asked while a turn runs", () => {
+  it("gets the next typed line, and the turn's own read gets the one after", async () => {
+    const input = new PassThrough();
+    const lines = createReadlineLineSource(input);
+    const steer = lines.next();
+    const answer = lines.answer!();
+    input.write("yes\ngo left\n");
+    assert.equal(await answer, "yes");
+    assert.equal(await steer, "go left");
+    lines.close();
   });
 });

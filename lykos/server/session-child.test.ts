@@ -105,6 +105,8 @@ describe("a real session on the engine server", () => {
       const turn = await until((e) => e.data.type === "turn.end", "turn.end");
       const reply = events.filter((e) => e.seq < turn.seq && e.data.type === "message.delta").map((e) => (e.data as { text: string }).text).join("");
       assert.match(reply, /pong/);
+      const dealt = await until((e) => e.data.type === "prompt.done", "prompt.done");
+      assert.ok(dealt.data.type === "prompt.done" && dealt.data.count === 1 && dealt.seq > turn.seq, "the prompt is done after its turn");
       // Each model call draws the status line; the run's end draws it last, after the turn ends.
       const usage = await until((e) => e.data.type === "usage" && e.seq > turn.seq, "usage");
       // P5 #53: the old footer's numbers ride the usage event, as the ledger's HUD read them.

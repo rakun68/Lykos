@@ -379,7 +379,10 @@ export function ghArgsFor(op: GithubOp, params: GithubParams, resolved: GhResolv
     case "repo_view":
       return ["repo", "view", ...(repo !== undefined ? [repo.trim()] : []), "--json", REPO_VIEW_FIELDS];
     case "file_read": {
-      const target = resolved.repo ?? repo ?? "";
+      // `HOST/OWNER/REPO`, as gh's own --repo takes it: `gh api` wants the host apart.
+      const parts = (resolved.repo ?? repo ?? "").trim().split("/");
+      const host = parts.length === 3 ? parts.shift() : undefined;
+      const target = parts.join("/");
       const encoded = (params.path ?? "")
         .split("/")
         .map((segment) => encodeURIComponent(segment))
@@ -387,6 +390,7 @@ export function ghArgsFor(op: GithubOp, params: GithubParams, resolved: GhResolv
       const ref = params.branch?.trim();
       return [
         "api",
+        ...(host !== undefined ? ["--hostname", host] : []),
         `/repos/${target}/contents/${encoded}`,
         "--method",
         "GET",
@@ -553,6 +557,7 @@ async function invoke(
     ...(signal !== undefined ? { signal } : {}),
   });
   if (result.status === "missing") {
+    if (command === "git") return { ok: false, out: failure("lykos github: git is not installed or not on PATH, and this operation needs it.", op) };
     return { ok: false, out: unavailable(GH_MISSING_NOTICE, op, `${command} is not installed`) };
   }
   if (result.timedOut === true && op === "run_watch") {

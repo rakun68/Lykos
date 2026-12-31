@@ -81,3 +81,38 @@ describe("PR 88 audit: an archived reply keeps its model and time (findings 38, 
     ]);
   });
 });
+
+describe("a transcript from before calls had ids", () => {
+  it("ends each parallel call with its own result", () => {
+    const out: EventData[] = [];
+    const events = new TranscriptEvents((d) => out.push(d));
+    for (const name of ["read", "bash"]) events.record({ ...at, kind: "tool_call", name, state: "running", args: { of: name } } as TranscriptRecord);
+    for (const name of ["read", "bash"]) events.record({ ...at, kind: "tool_result", name, state: "ok", result: name } as TranscriptRecord);
+    const ends = out.filter((e) => e.type === "tool.end") as Array<{ toolId: string; name: string }>;
+    assert.deepEqual(ends.map((e) => [e.toolId, e.name]), [["tool-1", "read"], ["tool-2", "bash"]]);
+  });
+});
+
+describe("a call whose large arguments are kept in a file", () => {
+  it("shows its name, not the pointer to the file", () => {
+    const out: EventData[] = [];
+    const events = new TranscriptEvents((d) => out.push(d));
+    const args = { truncated: true, bytes: 90_000, artifact: "artifacts/0001-write.json" };
+    events.record({ ...at, kind: "tool_call", name: "write", state: "running", tool_call_id: "c", args } as TranscriptRecord);
+    const start = out.find((e) => e.type === "tool.start") as { summary: string; args: unknown };
+    assert.deepEqual([start.summary, start.args], ["write", null]);
+  });
+});
+
+describe("a transcript from before calls had ids, with large arguments", () => {
+  it("ends the call whose arguments were spilled with its own result", () => {
+    const out: EventData[] = [];
+    const events = new TranscriptEvents((d) => out.push(d));
+    const spilled = { truncated: true, bytes: 90_000, artifact: "artifacts/1-args.json" };
+    events.record({ ...at, kind: "tool_call", name: "write", state: "running", result: spilled } as TranscriptRecord);
+    events.record({ ...at, kind: "tool_call", name: "bash", state: "running", args: {} } as TranscriptRecord);
+    for (const name of ["write", "bash"]) events.record({ ...at, kind: "tool_result", name, state: "ok", result: name } as TranscriptRecord);
+    const ends = out.filter((e) => e.type === "tool.end") as Array<{ toolId: string; name: string }>;
+    assert.deepEqual(ends.map((e) => [e.toolId, e.name]), [["tool-1", "write"], ["tool-2", "bash"]]);
+  });
+});

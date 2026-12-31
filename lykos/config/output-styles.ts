@@ -140,6 +140,9 @@ export function resolveOutputStyle(
   let targetPath: string | undefined;
   let source: OutputStyleSource | undefined;
 
+  // A name, never a path: a project's config must not read a file outside its styles folder into the prompt.
+  if (/[\\/]/.test(name)) throw new OutputStyleNotFoundError(name, discoverOutputStyles(cwd, globalDir, shippedDir).map((s) => s.name));
+
   if (existsSync(projectPath)) {
     targetPath = projectPath;
     source = "project";

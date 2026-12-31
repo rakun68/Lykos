@@ -69,6 +69,10 @@ describe("classifyCommandRisk", () => {
       "chmod -R 777 .",
       "dd if=/dev/zero of=/dev/sda",
       "git clean -fdx",
+      "git rm -r src",
+      "git rm -f a.ts",
+      "git rm -rf -- --cached src",
+      "git rm -rf -- -notes.txt src",
     ]) {
       assert.equal(classifyCommandRisk(cmd), "destructive", cmd);
     }
@@ -98,6 +102,8 @@ describe("classifyCommandRisk", () => {
     // `git clean` without -f does nothing destructive; `rm` of one file is
     // ordinary, not the recursive-force case the warning is for.
     assert.equal(classifyCommandRisk("git clean -n"), "ordinary");
+    assert.equal(classifyCommandRisk("git rm a.ts"), "ordinary");
+    assert.equal(classifyCommandRisk("git rm -r --cached dist"), "ordinary");
     assert.equal(classifyCommandRisk("rm one-file.txt"), "ordinary");
   });
 });
