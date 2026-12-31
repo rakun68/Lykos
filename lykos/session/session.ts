@@ -142,6 +142,7 @@ import {
   serializeFallbacks,
 } from "../loop/fallback.js";
 import { HANDOFF_USAGE_ENTRY_TYPE } from "../loop/self-compact.js";
+import { finishCheckMessage, wantsFinishCheck } from "../loop/finish-check.js";
 import { CompactionLatencyTracker, LatencyTracker } from "../loop/latency.js";
 import { stderrWrite } from "../io-mode.js";
 import { extensionFailureNotice, renderSessionEndReports, type ChildSessionResult, type SessionEndEvent } from "../extensions/api.js";
@@ -2059,6 +2060,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
     throwOnProviderError(session, booted.harnessObservation.unanswered);
     return true;
   };
+  let mayFinishCheck = input.delegated === true && !isChild && !readOnly;
   try {
     if (isStopped()) throw new Error(RUN_STOPPED);
     await session.prompt(input.prompt, promptImages !== undefined ? { images: promptImages } : undefined);
@@ -2081,6 +2083,16 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
         if (isStopped() || !notices || notices.length === 0) break;
         if (!(await goOn(notices.join("\n\n"), false))) break;
         continue;
+      }
+      // ADR-0069: asked once, before a caller's own check of the answer, which reads the last one. A session stopped at
+      // its context boundary is not asked: its successor finishes the task.
+      if (mayFinishCheck && !booted.continuationState.requested) {
+        mayFinishCheck = false;
+        const treeChanged = gitStatus(toolCwd) !== booted.continuationState.gitStatusAtBoot;
+        if (wantsFinishCheck({ enabled: config.gate.finish_check, toolCalls: state.toolCalls, treeChanged })) {
+          if (!(await goOn(finishCheckMessage(input.continuation?.originalPrompt ?? input.prompt), false))) break;
+          continue;
+        }
       }
       const correction = input.followUp?.(state.lastText);
       if (correction === undefined) break;

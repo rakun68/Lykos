@@ -178,6 +178,18 @@ describe("loadConfig", () => {
     assert.equal(resolved.compaction.supersede_reads, true);
   });
 
+  it("the finish check is on by default, and the project, then LYKOS_FINISH_CHECK, switch it", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "lykos-cfg-"));
+    const globalDir = mkdtempSync(join(tmpdir(), "lykos-cfg-"));
+    const check = (env: NodeJS.ProcessEnv): boolean | undefined => loadConfig({ cwd, globalDir, env }).resolved.gate.finish_check;
+    assert.equal(check({}), true);
+    assert.equal(check({ LYKOS_FINISH_CHECK: "off" }), false);
+    mkdirSync(join(cwd, ".lykos"));
+    writeFileSync(join(cwd, ".lykos", "config.yaml"), "gate:\n  finish_check: false\n");
+    assert.equal(check({}), false);
+    assert.equal(check({ LYKOS_FINISH_CHECK: "on" }), true);
+  });
+
   it("T19: LYKOS_COMPACTION_THRESHOLD overrides project config.yaml", () => {
     const cwd = tmp();
     const globalDir = tmp();

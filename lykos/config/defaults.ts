@@ -217,6 +217,7 @@ export const SHIPPED_DEFAULTS: ResolvedConfig = {
     gate_read_only_sessions: false,
     rerun_failures: true,
     rerun_command: "",
+    finish_check: true,
   },
   // T102 shipped a cap of twelve here. ADR-0029 removed it: no `max:` key
   // means every discovered skill loads, as in Engine, and

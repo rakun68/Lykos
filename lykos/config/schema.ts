@@ -88,6 +88,7 @@ const SECTIONS: { readonly [K in keyof Required<ConfigFile>]: Rule | Section } =
     gate_read_only_sessions: bool,
     rerun_failures: bool,
     rerun_command: text,
+    finish_check: bool,
   },
   skills: { enabled: bool, max: whole(0), roster: texts },
   edit: { require_read: bool },

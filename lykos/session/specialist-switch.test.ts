@@ -85,6 +85,20 @@ describe("resolveSpecialistSwitch", () => {
     assert.equal(model?.to, "anthropic/claude-sonnet-4-5");
   });
 
+  it("keeps the project's tools_remove, so a switch does not bring a removed tool back", () => {
+    const cwd = tmp();
+    const globalDir = tmp();
+    writeSpecialist(globalSpecialistsDir(globalDir), "minimal", "instructions: a\n");
+    mkdirSync(join(cwd, ".lykos"), { recursive: true });
+    writeFileSync(join(cwd, ".lykos", "config.yaml"), "tools_remove: [github, bash]\n");
+    const { resolved: currentConfig } = loadConfig({ cwd, globalDir, env: {} });
+    const result = resolveSpecialistSwitch({ name: "minimal", cwd, globalDir, env: {}, currentConfig });
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.ok(result.offLimitToolNames.includes("github"), "github is mounted, so no resident list names it");
+    assert.ok(result.offLimitToolNames.includes("bash"));
+  });
+
   it("a specialist that only sets instructions reports tools unchanged", () => {
     const cwd = tmp();
     const globalDir = tmp();

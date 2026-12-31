@@ -187,8 +187,9 @@ function reasoningOf(m: ProviderModelDecl, declared: boolean): Pick<EngineModelJ
 }
 
 /**
- * What a reply may use when the person's model entry does not say. The engine's own 16,384 is spent by a model that
- * thinks for long before it writes anything. A cap on the request, not a claim about the model.
+ * What a reply may use when nothing says what the model allows: neither the person's entry nor the built-in table. The
+ * engine's own 16,384 is spent by a model that thinks for long before it writes anything. Claude Code and OpenCode ask
+ * for 32,000 in the same case. A cap on the request, not a claim about the model.
  */
 export const UNDECLARED_MAX_TOKENS = 32_000;
 
@@ -207,8 +208,7 @@ function toEngineProvider(decl: ProviderDecl, declared: boolean): EngineProvider
       if (m.baseUrl !== undefined) model.baseUrl = m.baseUrl;
       Object.assign(model, reasoningOf(m, declared));
       if (m.contextWindow !== undefined) model.contextWindow = m.contextWindow;
-      if (m.maxTokens !== undefined) model.maxTokens = m.maxTokens;
-      else if (declared) model.maxTokens = UNDECLARED_MAX_TOKENS;
+      model.maxTokens = m.maxTokens ?? UNDECLARED_MAX_TOKENS;
       return model;
     });
   }

@@ -5,6 +5,7 @@
 // `streamSimple`, and the pasted-callback OAuth login and refresh. Engine is not patched.
 
 import { BUILTIN_PROVIDERS } from "../../config/provider-table.js";
+import { UNDECLARED_MAX_TOKENS } from "../../config/providers.js";
 import type { ProviderConfigInput } from "../google-cca/types.js";
 import { type GitLabDuoAgentOAuthDeps, loginGitLabDuoAgent, refreshGitLabDuoAgent } from "./oauth.js";
 import { createGitLabDuoAgentStreamSimple, GITLAB_DUO_WORKFLOW_API, type GitLabDuoAgentStreamDeps } from "./stream.js";
@@ -43,7 +44,7 @@ export function gitlabDuoAgentProvider(opts: GitLabDuoAgentProviderOptions = {})
       input: (m.input ?? ["text"]).filter((i): i is "text" | "image" => i === "text" || i === "image"),
       cost: { ...UNPRICED },
       contextWindow: m.contextWindow ?? 128_000,
-      maxTokens: m.maxTokens ?? 16_384,
+      maxTokens: m.maxTokens ?? UNDECLARED_MAX_TOKENS,
       baseUrl,
     })),
     oauth: {

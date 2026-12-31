@@ -3,11 +3,15 @@
 //     user's. LYKOS_TEST_HOME names it, and test files, which are child processes, share it.
 //   - a synchronous child process gets a time limit (AGENTS.md, rule 11). It blocks the event loop, so the runner's
 //     own per-test timeout cannot fire while it hangs.
+//   - the finish check is off, as one more message at the end of every headless session is not what its test scripts.
+//     lykos/loop/finish-check.test.ts unsets this and tests the default.
 import childProcess from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+process.env.LYKOS_FINISH_CHECK ??= "off";
 
 const SYNC_TIMEOUT_MS = 300_000;
 

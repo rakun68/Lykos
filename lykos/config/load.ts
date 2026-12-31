@@ -157,6 +157,9 @@ function envLayer(env: NodeJS.ProcessEnv): ConfigLayer {
   if (threshold !== undefined) compaction.threshold = threshold;
   if (Object.keys(compaction).length > 0) value.compaction = compaction;
 
+  const finishCheck = bool(env, "LYKOS_FINISH_CHECK");
+  if (finishCheck !== undefined) value.gate = { finish_check: finishCheck };
+
   const present = Object.keys(value).length > 0;
   return { name: "env", present, value };
 }
@@ -860,6 +863,9 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
   if (rerunProblem !== undefined) throw new Error(`lykos config: ${rerunProblem}`);
   if (typeof resolved.gate.rerun_failures !== "boolean") {
     throw new Error("lykos config: gate.rerun_failures must be true or false");
+  }
+  if (typeof resolved.gate.finish_check !== "boolean") {
+    throw new Error("lykos config: gate.finish_check must be true or false");
   }
   if (typeof resolved.edit.require_read !== "boolean") {
     throw new Error("lykos config: edit.require_read must be true or false");

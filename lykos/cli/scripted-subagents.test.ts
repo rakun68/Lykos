@@ -69,6 +69,25 @@ describe("subagents are on by default, to delegation.subagent_depth levels", () 
     });
   }
 
+  it("a tool the project removes is refused to the session and to its subagents, the mounted ones too", async () => {
+    const refusals: string[] = [];
+    const github = mounted("github", { op: "search_code", query: "q" });
+    const run = await runScriptedSession({
+      config: `${CONFIG}tools_remove: [github]\n`,
+      prompt: "ROOT",
+      script: route(6, (task, ctx) => {
+        const results = toolResults(ctx);
+        if (results.length === 0) return reply(github);
+        if (results.length === 1) refusals.push(results[0]!.text);
+        if (task.includes("CHILD") || results.length === 2) return reply(say("end"));
+        return reply(agent("CHILD", { subagent_type: "general" }));
+      }),
+    });
+    assert.equal(run.result.status, "ok", JSON.stringify(run.result));
+    assert.equal(refusals.length, 2, "the session and its subagent");
+    for (const text of refusals) assert.match(text, /does not allow github/);
+  });
+
   it("a read-only session has agent on the wire and may start only read-only ones", async () => {
     const refusals: string[] = [];
     const run = await runScriptedSession({

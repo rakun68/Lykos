@@ -444,6 +444,11 @@ cannot decide alone (none, when the task is clear) and asks each of the coordina
 and shell write until it is recorded. It is a step of the implementer, not a session of its own.
 _Avoid_: spec-check session, pre-flight
 
+**Finish check**:
+The one message a headless session gets before it ends when it changed something: test each requirement of the task, and fix
+what fails. It writes no outcome.
+_Avoid_: self-review, verification (that is the gate's command)
+
 **Ruling**:
 The coordinator's answer to a point of a spec check, or to a question a cycle's session asked. It binds the session that
 asked and, in a cycle, the fixer and every later reviewer, who are handed it and do not report a point as a defect because

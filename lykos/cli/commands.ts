@@ -916,7 +916,8 @@ export const COMMANDS: readonly Command[] = [
     name: "bench",
     help: [
       "  bench     `lykos bench import <instance> --out <dir>`: a SWE-bench-Live task as a repository at its base and a task file;",
-      "            `lykos bench check <instance> [--repo <dir>] [--ref <ref>]`: run its hidden tests on a finished branch, recorded in the ledger (JSON)",
+      "            `lykos bench check <instance> [--repo <dir>] [--ref <ref>]`: run its hidden tests on a finished branch, recorded in the ledger (JSON);",
+      "            `lykos bench report [<session>] --out <dir> [--ledger <path>]`: a finished run's trajectory.json (ATIF) and report.json (tokens, cost, network use)",
     ],
     run: async (rest, { cwd }) => {
       const { runBench } = await import("./bench.js");

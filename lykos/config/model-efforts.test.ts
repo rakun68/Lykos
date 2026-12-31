@@ -48,7 +48,7 @@ test("a declared model with no reasoning or efforts offers every effort; efforts
       models: [{ id: "plain" }, { id: "narrow", efforts: ["auto", "high"] }, { id: "flat", reasoning: false }, { id: "none", efforts: [] }],
     },
   } as ProvidersConfig;
-  const builtins = { table: { auth: "api_key", api: "openai-completions", baseUrl: "http://localhost:2/v1", models: [{ id: "t" }] } } as ProvidersConfig;
+  const builtins = { table: { auth: "api_key", api: "openai-completions", baseUrl: "http://localhost:2/v1", models: [{ id: "t" }, { id: "listed", maxTokens: 384_000 }] } } as ProvidersConfig;
   const result = generateProviderConfig({ providers, builtins, targetPath });
   assert.deepEqual(result.errors, []);
   const written = JSON.parse(readFileSync(targetPath, "utf8")) as { providers: Record<string, { models: Record<string, unknown>[] }> };
@@ -58,7 +58,7 @@ test("a declared model with no reasoning or efforts offers every effort; efforts
     { id: "flat", reasoning: false, maxTokens: UNDECLARED_MAX_TOKENS },
     { id: "none", reasoning: false, maxTokens: UNDECLARED_MAX_TOKENS },
   ]);
-  assert.deepEqual(written.providers.table!.models, [{ id: "t" }]);
+  assert.deepEqual(written.providers.table!.models, [{ id: "t", maxTokens: UNDECLARED_MAX_TOKENS }, { id: "listed", maxTokens: 384_000 }], "an unlisted limit is ours, a listed one is kept");
 });
 
 test("an effort Lykos does not know is a config error that names the model", () => {

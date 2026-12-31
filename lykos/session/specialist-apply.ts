@@ -137,7 +137,9 @@ export function applySpecialist(input: ApplySpecialistInput): SpecialistApplicat
     input.specialistToolNames !== undefined
       ? input.specialistToolNames
       : applyDeltas(baseTools, toolsAdd, toolsRemove);
-  const offLimitToolNames = input.defaultToolNames.filter(
+  // A removed tool that is not on the default surface is a mounted one (`github`): it is reachable through `tool_call`
+  // until it is named here.
+  const offLimitToolNames = [...new Set([...input.defaultToolNames, ...toolsRemove.map(canonicalToolName)])].filter(
     (name) => !residentToolNames.includes(name)
   );
 

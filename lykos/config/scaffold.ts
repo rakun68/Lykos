@@ -123,6 +123,9 @@ gate:
   # is derived when the test script is a \`node --test\` or \`tsx --test\` run.
   rerun_failures: true
   rerun_command: ""                # e.g. "npx vitest run {files}"; {files} is the failed files
+  # before a headless session that changed something ends, it is asked once to test
+  # each requirement of its task and fix what fails. false turns it off.
+  finish_check: true
 
 # \`edit\` and \`write\` to an existing file are rejected, with
 # nothing written, unless this session has read it (a partial read counts) and

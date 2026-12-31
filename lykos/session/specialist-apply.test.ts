@@ -460,4 +460,14 @@ describe("applySpecialist", () => {
     assert.deepEqual(res.requestToolNames, ["read", "write"]);
     assert.equal(res.tools.find((t) => t.name === "subagent_workflow"), undefined);
   });
+
+  it("tools_remove refuses a mounted tool, which no resident list names, and leaves the others", () => {
+    const res = applySpecialist({
+      context: "session-start",
+      defaultToolNames: ["read", "write"],
+      specialist: { tools_remove: ["github"] },
+    });
+    assert.deepEqual(res.offLimitToolNames, ["github"]);
+    assert.deepEqual(res.requestToolNames, ["read", "write"]);
+  });
 });
