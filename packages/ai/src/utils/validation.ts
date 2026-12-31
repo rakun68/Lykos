@@ -42,10 +42,35 @@ export function validateToolCall(tools: Tool[], toolCall: ToolCall): any {
 	return validateToolArguments(tool, toolCall);
 }
 
+/** A property that names files or folders: `path`, `paths`, `file_path`, `filePath`, `file`, `files`, `cwd`, ... */
+const PATH_KEY = /(?:^|_)(?:path|file|dir|directory|folder|cwd)s?$|[a-z](?:Path|File|Dir|Directory|Folder)s?$/;
+
+/** A path that ends in a markdown link to itself: `src/[notes.md](http://notes.md)`. */
+const SELF_LINK = /^([^\r\n]*?)\[([^\r\n[\]]+)\]\(https?:\/\/([^\r\n]+?)\/?\)$/i;
+
+/** `path` without the link a model's chat habit put around it; any other text, a real link included, as it is. */
+function unwrapSelfLink(path: string): string {
+	const link = SELF_LINK.exec(path);
+	return link !== null && link[2].toLowerCase() === link[3].toLowerCase() ? link[1] + link[2] : path;
+}
+
+/** Unwraps the self-links in the path properties of `value`, in place, at any depth. */
+function unwrapPaths(value: unknown, isPath = false): unknown {
+	if (typeof value === "string") return isPath ? unwrapSelfLink(value) : value;
+	if (Array.isArray(value)) {
+		for (let i = 0; i < value.length; i++) value[i] = unwrapPaths(value[i], isPath);
+	} else if (typeof value === "object" && value !== null) {
+		const object = value as Record<string, unknown>;
+		for (const key of Object.keys(object)) object[key] = unwrapPaths(object[key], PATH_KEY.test(key));
+	}
+	return value;
+}
+
 /**
  * Validates tool call arguments against the tool's JSON Schema (any JSON Schema: lykos-schema's builders, TypeBox, plain
  * objects). The arguments are coerced first (lykos-schema's `parse()`): models often send `"42"` for a number, a single
- * value for an array, or `null` for an omitted optional property.
+ * value for an array, a JSON text for an array or object, or `null` for an omitted optional property. A path given as a
+ * markdown link to itself is unwrapped. All of it happens before the tool-call hooks see the arguments.
  * @param tool The tool definition with its JSON Schema
  * @param toolCall The tool call from the LLM
  * @returns The validated (and potentially coerced) arguments
@@ -58,7 +83,7 @@ export function validateToolArguments(tool: Tool, toolCall: ToolCall): any {
 	// A copy, so tools that modify their arguments never modify the tool call in the transcript.
 	const result = getValidator(tool.parameters).parse(structuredClone(toolCall.arguments));
 	if (result.ok) {
-		return result.value;
+		return unwrapPaths(result.value);
 	}
 
 	const errors = result.errors.map((error) => `  - ${formatValidationPath(error.path)}: ${error.message}`).join("\n");

@@ -1,7 +1,8 @@
 // The reviewers' probes of the schema switch (round 1) as regression tests: TypeBox-built and plain JSON
 // (MCP-shaped) tool schemas with arguments through validateToolArguments. Each case's outcome is "ok <coerced
 // arguments>", "REJECT <first error line>" or "THROW <message>". Cases marked as TypeBox-only record the documented
-// differences from TypeBox (see the CHANGELOG): Refine. BigInt and Undefined convert as TypeBox converted them.
+// differences from TypeBox (see the CHANGELOG): Refine. BigInt and Undefined convert as TypeBox converted them. Null
+// never becomes text, and JSON text is parsed for an array or object: both differ from TypeBox on purpose.
 
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: TypeBox template literal syntax.
 // biome-ignore-all lint/suspicious/noThenProperty: JSON Schema's `then` keyword.
@@ -515,7 +516,7 @@ const expected: Record<string, string> = {
 	'mcp-ref-unresolved {"t":1}': "REJECT - t: unresolved reference #/definitions/Missing",
 	"mcp-ref-unresolved {}": "ok {}",
 	'mcp-ref-external {"t":1}': "REJECT - t: unresolved reference https://example.com/schemas/t.json",
-	'mcp-nullable-openapi {"s":null}': 'ok {"s":"null"}',
+	'mcp-nullable-openapi {"s":null}': "REJECT - s: expected string, got null",
 	'mcp-nullable-openapi {"s":"x"}': 'ok {"s":"x"}',
 	'mcp-draft7-tuple {"p":[1,"a"]}': 'ok {"p":[1,"a"]}',
 	'mcp-draft7-tuple {"p":[1,"a",3]}': "REJECT - p.2: no value is allowed here",
@@ -529,8 +530,8 @@ const expected: Record<string, string> = {
 	'mcp-type-integer-float-0 {"n":1}': 'ok {"n":1}',
 	'mcp-type-integer-float-0 {"n":1.5}': 'ok {"n":1}',
 	'mcp-format-unknown {"s":"xx"}': 'ok {"s":"xx"}',
-	'mcp-required-null-string {"q":null}': 'ok {"q":"null"}',
-	'mcp-array-json-string {"p":"[\\"a\\",\\"b\\"]"}': 'ok {"p":["[\\"a\\",\\"b\\"]"]}',
+	'mcp-required-null-string {"q":null}': "REJECT - q: expected string, got null",
+	'mcp-array-json-string {"p":"[\\"a\\",\\"b\\"]"}': 'ok {"p":["a","b"]}',
 	'mcp-integer-float {"n":3.7}': 'ok {"n":3}',
 	'mcp-integer-float {"n":"3.7"}': 'ok {"n":3}',
 	'mcp-empty-schema {"a":1}': 'ok {"a":1}',
@@ -598,8 +599,8 @@ const expected: Record<string, string> = {
 	"tree number": 'ok {"t":"5"}',
 	"tree [5]": 'ok {"t":["5"]}',
 	"json valid": 'ok {"data":{"a":[1,"x",{"b":true}]}}',
-	"json null": 'ok {"data":"null"}',
-	"json nested null": 'ok {"data":{"a":[1,"null"]}}',
+	"json null": "REJECT - data: expected string, got null",
+	"json nested null": "REJECT - data.a.1: expected string, got null",
 	"filter valid": 'ok {"where":{"and":[{"field":"a","eq":"b"}]}}',
 	"filter bad leaf": "REJECT - where.and.0.eq: expected string, got integer",
 	"filter deep bad": "REJECT - where.and.0.and.0.and.0.and.0.and.0.eq: missing",
@@ -671,7 +672,7 @@ describe("reviewer probes (Sol)", () => {
 			"StringEnum with an empty member from null",
 			Type.Object({ mode: Type.Unsafe({ type: "string", enum: ["", "x"] }) }),
 			{ mode: null },
-			'ok {"mode":""}',
+			"REJECT - mode: expected string, got null",
 		],
 		[
 			"Cyclic with named local definitions",

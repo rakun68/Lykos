@@ -205,7 +205,7 @@ describe("pass 2: TypeBox's conversion rules on JSON Schema", () => {
 
 	it("wraps a single value into an array and converts the items", () => {
 		expect(coerceValue({ type: "array", items: { type: "number" } }, "1")).toEqual([1]);
-		expect(coerceValue({ type: "array", items: { type: "string" } }, null)).toEqual(["null"]);
+		expect(coerceValue({ type: "array", items: { type: "string" } }, "foo")).toEqual(["foo"]);
 	});
 
 	it("converts tuple items in place and never wraps for a tuple", () => {
@@ -312,10 +312,6 @@ describe("pass 3: primitive coercion by type", () => {
 });
 
 describe("where the passes conflict, the conversion rules win", () => {
-	it("turns null into 'null' for a required string (pass 3 alone would give '')", () => {
-		expect(coerceValue({ type: "string" }, null)).toBe("null");
-	});
-
 	it("turns '' into 0 for a number (pass 3 leaves an empty string)", () => {
 		expect(coerceValue({ type: "number" }, "")).toBe(0);
 	});
@@ -330,6 +326,50 @@ describe("where the passes conflict, the conversion rules win", () => {
 
 	it("drops an optional null before converting it (pass 2 alone would give 'null')", () => {
 		expect(coerce(obj({ name: opt(str()) }), { name: null })).toEqual({});
+	});
+});
+
+describe("where coercion leaves TypeBox's rules", () => {
+	const strings = { type: "array", items: { type: "string" } };
+	const objects = { type: "array", items: { type: "object", properties: { n: { type: "number" } } } };
+
+	it("parses text holding a JSON array or object instead of wrapping it", () => {
+		expect(coerceValue(strings, '["a","b"]')).toEqual(["a", "b"]);
+		expect(coerceValue(strings, " []")).toEqual([]);
+		expect(coerceValue(objects, '[{"n":"1"}]')).toEqual([{ n: 1 }]);
+		expect(coerceValue(objects, '{"n":"1"}')).toEqual([{ n: 1 }]);
+		expect(coerceValue({ type: "object", properties: { n: { type: "number" } } }, '{"n":"1"}')).toEqual({ n: 1 });
+		expect(coerceValue({ type: ["array", "null"], items: { type: "number" } }, '["1"]')).toEqual([1]);
+		expect(coerceValue({ anyOf: [strings, { type: "null" }] }, '["a"]')).toEqual(["a"]);
+	});
+
+	it("drops the optional nulls inside parsed text too", () => {
+		expect(coerceValue(objects, '[{"n":null}]')).toEqual([{}]);
+		expect(coerceValue({ type: "array", items: objects.items }, '{"n":null}')).toEqual([{}]);
+	});
+
+	it("leaves JSON text alone where the schema takes text, and text that is not JSON", () => {
+		expect(coerceValue({ type: "string" }, '["a"]')).toBe('["a"]');
+		expect(coerceValue({ anyOf: [strings, { type: "string" }] }, '["a"]')).toBe('["a"]');
+		expect(coerceValue({ type: ["array", "string"] }, '["a"]')).toBe('["a"]');
+		expect(coerceValue({}, '["a"]')).toBe('["a"]');
+		expect(coerceValue({ properties: { n: { type: "number" } } }, '{"n":"1"}')).toBe('{"n":"1"}');
+		expect(coerceValue(strings, ['["a"]'])).toEqual(['["a"]']);
+		expect(coerceValue(strings, "[ab]*.ts")).toEqual(["[ab]*.ts"]);
+		expect(coerceValue(strings, '{"a":1}')).toEqual(['{"a":1}']);
+	});
+
+	it("never turns null into text, or into another branch's value where a branch takes text", () => {
+		expect(coerceValue({ type: "string" }, null)).toBe(null);
+		expect(coerceValue({ type: "string", enum: ["", "x"] }, null)).toBe(null);
+		expect(coerceValue({ type: ["string", "number"] }, null)).toBe(null);
+		expect(coerceValue({ anyOf: [{ type: "string" }, { type: "number" }] }, null)).toBe(null);
+		expect(compile(obj({ path: str() }), { coerce: true }).parse({ path: null }).ok).toBe(false);
+	});
+
+	it("drops an optional null whose $ref rejects null", () => {
+		const schema = { type: "object", properties: { a: { $ref: "#/$defs/S" } }, $defs: { S: { type: "string" } } };
+		expect(coerce(schema, { a: null })).toEqual({});
 	});
 });
 
@@ -361,10 +401,7 @@ describe("recursive schemas", () => {
 		expect(validator.parse({ t: ["a", ["b"]] })).toEqual({ ok: true, value: { t: ["a", ["b"]] } });
 		expect(validator.parse({ t: 5 })).toEqual({ ok: true, value: { t: "5" } });
 		expect(validator.parse({ t: [5] })).toEqual({ ok: true, value: { t: ["5"] } });
-		expect(compile(json, { coerce: true }).parse({ data: { a: [1, null] } })).toEqual({
-			ok: true,
-			value: { data: { a: [1, "null"] } },
-		});
+		expect(compile(json, { coerce: true }).parse({ data: { a: [1, null] } }).ok).toBe(false);
 	});
 
 	it("leave a value a recursive schema cannot convert as it is, for the check to report", () => {

@@ -90,6 +90,23 @@ describe("P10.2 tool_call transport", () => {
     );
   });
 
+  it("repairs the inner arguments before the hooks see the call, and leaves what it cannot repair", () => {
+    const probe = defineTool({
+      name: "probe",
+      label: "Probe",
+      description: "",
+      parameters: Type.Object({ paths: Type.Array(Type.String()), note: Type.Optional(Type.String()) }),
+      execute: async () => ({ content: [], details: {} }),
+    });
+    const prepare = buildToolCallTool({ tools: [probe] }).prepareArguments!;
+    const repaired = { name: "probe", arguments: { paths: ["a.ts", "b.ts"] } };
+    assert.deepEqual(prepare({ name: "probe", arguments: { paths: '["a.ts","[b.ts](http://b.ts)"]', note: null } }), repaired);
+    assert.deepEqual(prepare({ name: "probe", arguments: '{"paths":["a.ts","b.ts"]}' }), repaired);
+    for (const args of [{ name: "probe", arguments: { paths: [null] } }, { name: "nope", arguments: {} }, {}, null]) {
+      assert.equal(prepare(args), args);
+    }
+  });
+
   it("unknown tool name answers with what exists rather than a guess", async () => {
     const state = newTaskListState();
     const todoTool = buildTaskListTool({ state });

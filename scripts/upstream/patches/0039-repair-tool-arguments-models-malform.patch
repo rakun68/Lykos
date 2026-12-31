@@ -1,0 +1,402 @@
+diff --git a/packages/ai/src/utils/validation.ts b/packages/ai/src/utils/validation.ts
+index dc090436..a286cdcf 100644
+--- a/packages/ai/src/utils/validation.ts
++++ b/packages/ai/src/utils/validation.ts
+@@ -42,10 +42,35 @@ export function validateToolCall(tools: Tool[], toolCall: ToolCall): any {
+ 	return validateToolArguments(tool, toolCall);
+ }
+ 
++/** A property that names files or folders: `path`, `paths`, `file_path`, `filePath`, `file`, `files`, `cwd`, ... */
++const PATH_KEY = /(?:^|_)(?:path|file|dir|directory|folder|cwd)s?$|[a-z](?:Path|File|Dir|Directory|Folder)s?$/;
++
++/** A path that ends in a markdown link to itself: `src/[notes.md](http://notes.md)`. */
++const SELF_LINK = /^([^\r\n]*?)\[([^\r\n[\]]+)\]\(https?:\/\/([^\r\n]+?)\/?\)$/i;
++
++/** `path` without the link a model's chat habit put around it; any other text, a real link included, as it is. */
++function unwrapSelfLink(path: string): string {
++	const link = SELF_LINK.exec(path);
++	return link !== null && link[2].toLowerCase() === link[3].toLowerCase() ? link[1] + link[2] : path;
++}
++
++/** Unwraps the self-links in the path properties of `value`, in place, at any depth. */
++function unwrapPaths(value: unknown, isPath = false): unknown {
++	if (typeof value === "string") return isPath ? unwrapSelfLink(value) : value;
++	if (Array.isArray(value)) {
++		for (let i = 0; i < value.length; i++) value[i] = unwrapPaths(value[i], isPath);
++	} else if (typeof value === "object" && value !== null) {
++		const object = value as Record<string, unknown>;
++		for (const key of Object.keys(object)) object[key] = unwrapPaths(object[key], PATH_KEY.test(key));
++	}
++	return value;
++}
++
+ /**
+  * Validates tool call arguments against the tool's JSON Schema (any JSON Schema: lykos-schema's builders, TypeBox, plain
+  * objects). The arguments are coerced first (lykos-schema's `parse()`): models often send `"42"` for a number, a single
+- * value for an array, or `null` for an omitted optional property.
++ * value for an array, a JSON text for an array or object, or `null` for an omitted optional property. A path given as a
++ * markdown link to itself is unwrapped. All of it happens before the tool-call hooks see the arguments.
+  * @param tool The tool definition with its JSON Schema
+  * @param toolCall The tool call from the LLM
+  * @returns The validated (and potentially coerced) arguments
+@@ -58,7 +83,7 @@ export function validateToolArguments(tool: Tool, toolCall: ToolCall): any {
+ 	// A copy, so tools that modify their arguments never modify the tool call in the transcript.
+ 	const result = getValidator(tool.parameters).parse(structuredClone(toolCall.arguments));
+ 	if (result.ok) {
+-		return result.value;
++		return unwrapPaths(result.value);
+ 	}
+ 
+ 	const errors = result.errors.map((error) => `  - ${formatValidationPath(error.path)}: ${error.message}`).join("\n");
+diff --git a/packages/ai/test/validation-probes.test.ts b/packages/ai/test/validation-probes.test.ts
+index cccb2305..5c036bbc 100644
+--- a/packages/ai/test/validation-probes.test.ts
++++ b/packages/ai/test/validation-probes.test.ts
+@@ -1,7 +1,8 @@
+ // The reviewers' probes of the schema switch (round 1) as regression tests: TypeBox-built and plain JSON
+ // (MCP-shaped) tool schemas with arguments through validateToolArguments. Each case's outcome is "ok <coerced
+ // arguments>", "REJECT <first error line>" or "THROW <message>". Cases marked as TypeBox-only record the documented
+-// differences from TypeBox (see the CHANGELOG): Refine. BigInt and Undefined convert as TypeBox converted them.
++// differences from TypeBox (see the CHANGELOG): Refine. BigInt and Undefined convert as TypeBox converted them. Null
++// never becomes text, and JSON text is parsed for an array or object: both differ from TypeBox on purpose.
+ 
+ // biome-ignore-all lint/suspicious/noTemplateCurlyInString: TypeBox template literal syntax.
+ // biome-ignore-all lint/suspicious/noThenProperty: JSON Schema's `then` keyword.
+@@ -515,7 +516,7 @@ const expected: Record<string, string> = {
+ 	'mcp-ref-unresolved {"t":1}': "REJECT - t: unresolved reference #/definitions/Missing",
+ 	"mcp-ref-unresolved {}": "ok {}",
+ 	'mcp-ref-external {"t":1}': "REJECT - t: unresolved reference https://example.com/schemas/t.json",
+-	'mcp-nullable-openapi {"s":null}': 'ok {"s":"null"}',
++	'mcp-nullable-openapi {"s":null}': "REJECT - s: expected string, got null",
+ 	'mcp-nullable-openapi {"s":"x"}': 'ok {"s":"x"}',
+ 	'mcp-draft7-tuple {"p":[1,"a"]}': 'ok {"p":[1,"a"]}',
+ 	'mcp-draft7-tuple {"p":[1,"a",3]}': "REJECT - p.2: no value is allowed here",
+@@ -529,8 +530,8 @@ const expected: Record<string, string> = {
+ 	'mcp-type-integer-float-0 {"n":1}': 'ok {"n":1}',
+ 	'mcp-type-integer-float-0 {"n":1.5}': 'ok {"n":1}',
+ 	'mcp-format-unknown {"s":"xx"}': 'ok {"s":"xx"}',
+-	'mcp-required-null-string {"q":null}': 'ok {"q":"null"}',
+-	'mcp-array-json-string {"p":"[\\"a\\",\\"b\\"]"}': 'ok {"p":["[\\"a\\",\\"b\\"]"]}',
++	'mcp-required-null-string {"q":null}': "REJECT - q: expected string, got null",
++	'mcp-array-json-string {"p":"[\\"a\\",\\"b\\"]"}': 'ok {"p":["a","b"]}',
+ 	'mcp-integer-float {"n":3.7}': 'ok {"n":3}',
+ 	'mcp-integer-float {"n":"3.7"}': 'ok {"n":3}',
+ 	'mcp-empty-schema {"a":1}': 'ok {"a":1}',
+@@ -598,8 +599,8 @@ const expected: Record<string, string> = {
+ 	"tree number": 'ok {"t":"5"}',
+ 	"tree [5]": 'ok {"t":["5"]}',
+ 	"json valid": 'ok {"data":{"a":[1,"x",{"b":true}]}}',
+-	"json null": 'ok {"data":"null"}',
+-	"json nested null": 'ok {"data":{"a":[1,"null"]}}',
++	"json null": "REJECT - data: expected string, got null",
++	"json nested null": "REJECT - data.a.1: expected string, got null",
+ 	"filter valid": 'ok {"where":{"and":[{"field":"a","eq":"b"}]}}',
+ 	"filter bad leaf": "REJECT - where.and.0.eq: expected string, got integer",
+ 	"filter deep bad": "REJECT - where.and.0.and.0.and.0.and.0.and.0.eq: missing",
+@@ -671,7 +672,7 @@ describe("reviewer probes (Sol)", () => {
+ 			"StringEnum with an empty member from null",
+ 			Type.Object({ mode: Type.Unsafe({ type: "string", enum: ["", "x"] }) }),
+ 			{ mode: null },
+-			'ok {"mode":""}',
++			"REJECT - mode: expected string, got null",
+ 		],
+ 		[
+ 			"Cyclic with named local definitions",
+diff --git a/packages/ai/test/validation.test.ts b/packages/ai/test/validation.test.ts
+index 6c211f3d..104de56d 100644
+--- a/packages/ai/test/validation.test.ts
++++ b/packages/ai/test/validation.test.ts
+@@ -74,8 +74,6 @@ describe("validateToolArguments", () => {
+ 			{ schema: { type: "boolean" } as Tool["parameters"], input: "false", expected: false },
+ 			{ schema: { type: "boolean" } as Tool["parameters"], input: 1, expected: true },
+ 			{ schema: { type: "boolean" } as Tool["parameters"], input: 0, expected: false },
+-			// TypeBox's conversion rules come first: null is "null" for a required string.
+-			{ schema: { type: "string" } as Tool["parameters"], input: null, expected: "null" },
+ 			{ schema: { type: "string" } as Tool["parameters"], input: true, expected: "true" },
+ 			{ schema: { type: "null" } as Tool["parameters"], input: "", expected: null },
+ 			{ schema: { type: "null" } as Tool["parameters"], input: 0, expected: null },
+@@ -227,6 +225,36 @@ describe("validateToolArguments", () => {
+ 		expect(args).not.toBe(toolCall.arguments);
+ 	});
+ 
++	it("unwraps a path that is a markdown link to itself, in every path property", () => {
++		const tool: Tool = { name: "t", description: "", parameters: { type: "object" } as Tool["parameters"] };
++		const validate = (args: Record<string, JsonValue>) =>
++			validateToolArguments(tool, { type: "toolCall", id: "1", name: "t", arguments: args });
++		const link = "/p/[notes.md](http://notes.md)";
++		for (const key of ["path", "paths", "file_path", "filePath", "file", "files", "cwd", "workdir_path", "targetDir"]) {
++			expect(validate({ [key]: link })).toEqual({ [key]: "/p/notes.md" });
++		}
++		expect(validate({ paths: ["a.md", "[b.md](https://b.md/)"] })).toEqual({ paths: ["a.md", "b.md"] });
++		expect(validate({ files: [{ path: link, text: link }] })).toEqual({ files: [{ path: "/p/notes.md", text: link }] });
++		expect(validate({ arguments: { path: "app/(home)/[a.md](http://a.md)" } })).toEqual({
++			arguments: { path: "app/(home)/a.md" },
++		});
++	});
++
++	it("leaves real links, bracketed file names and other properties as they are", () => {
++		const tool: Tool = { name: "t", description: "", parameters: { type: "object" } as Tool["parameters"] };
++		const same = [
++			{ path: "[click](https://x.com)" },
++			{ path: "app/[id]/page.tsx" },
++			{ path: "app/(home)/[...slug].ts" },
++			{ content: "[notes.md](http://notes.md)" },
++			{ command: "cat [notes.md](http://notes.md)" },
++			{ profile: "[notes.md](http://notes.md)" },
++		];
++		for (const args of same) {
++			expect(validateToolArguments(tool, { type: "toolCall", id: "1", name: "t", arguments: args })).toEqual(args);
++		}
++	});
++
+ 	// #10897
+ 	it("reports malformed arguments JSON instead of validating empty arguments", () => {
+ 		const tool: Tool = {
+diff --git a/packages/schema/README.md b/packages/schema/README.md
+index b6e51898..d3ba9c42 100644
+--- a/packages/schema/README.md
++++ b/packages/schema/README.md
+@@ -159,7 +159,8 @@ Three passes run in order:
+    applies to a schema): `$ref` follows the reference; `const` and `enum` take the member the value converts to;
+    `anyOf`/`oneOf` keep a value one branch accepts, else take the first branch's conversion the whole schema
+    accepts; `allOf` converts with each member in turn; then by `type`:
+-   - `string`: numbers and booleans to their text, `null` to `"null"`.
++   - `string`: numbers and booleans to their text. Unlike in TypeBox, `null` stays `null` and fails the check, also in
++     a union with a string.
+    - `number`: numeric strings (`""` is 0), `"true"`/`"false"`, booleans to 1/0, `null` to 0.
+    - `integer`: as `number`, then truncated (`"3.5"` and `3.5` become 3).
+    - `boolean`: `"true"`/`"false"` (any case), `"1"`/`"0"`, 1/0, `null` to `false`.
+@@ -168,14 +169,14 @@ Three passes run in order:
+      booleans to 1n/0n, `null` to 0n.
+    - `undefined`: `"undefined"`, `"null"`, `""`, `"0"`, 0, 0n, `false` and `null`.
+    - `array`: a single value becomes a one-item array, then each item converts; a tuple (`prefixItems` or an `items`
+-     array) converts its items and never wraps.
+-   - `object`: each property converts by `properties`, `patternProperties` or `additionalProperties`.
++     array) converts its items and never wraps. Unlike in TypeBox, text holding a JSON array is parsed, not wrapped.
++   - `object`: text holding a JSON object is parsed (unlike in TypeBox), then each property converts by `properties`, `patternProperties` or `additionalProperties`.
+ 3. **Primitive coercion by type**, as Ajv's `coerceTypes`, for what pass 2 leaves (type arrays such as
+    `["integer", "null"]`): numbers from numeric strings and booleans, booleans from `"true"`/`"false"` and 1/0,
+-   strings from numbers and booleans, `null` from `""`, 0 and `false`, and `null` to `""`, 0 or `false`. A value that
++   strings from numbers and booleans, `null` from `""`, 0 and `false`, and `null` to 0 or `false`. A value that
+    already has one of a type array's types stays.
+ 
+-Where passes 2 and 3 disagree, pass 2 wins: `null` for a required string becomes `"null"`, not `""`. A union's
++Where passes 2 and 3 disagree, pass 2 wins: `""` for a number becomes 0. A union's
+ branches convert in order and only until one is accepted; a union node that also declares properties converts them into
+ each branch's candidate before checking it. A recursive schema (a tree through `$ref`) that meets a value it cannot
+ convert leaves the value as it is, so `check` reports it, and results through a `$ref` are reused within one call, so a
+diff --git a/packages/schema/src/coerce.ts b/packages/schema/src/coerce.ts
+index 108e38c8..bb7fd09b 100644
+--- a/packages/schema/src/coerce.ts
++++ b/packages/schema/src/coerce.ts
+@@ -6,8 +6,10 @@
+ // 1. Optional nulls: a `null` in an optional property whose schema rejects null is dropped, as if omitted.
+ // 2. Conversion rules ported from TypeBox 1.3.27's Value.Convert (MIT), keyed on JSON Schema structure (`$ref`, `const`,
+ //    `enum`, `anyOf`/`oneOf`, `allOf`, `type`, `items`/`prefixItems`, `properties`/`patternProperties`) instead of
+-//    TypeBox's kind marks: `null` becomes "null" for a string, `"3.5"` becomes 3 for an integer, a single value becomes
+-//    a one-item array, and a union takes the first branch whose conversion passes.
++//    TypeBox's kind marks: `"3.5"` becomes 3 for an integer, a single value becomes a one-item array, and a union takes
++//    the first branch whose conversion passes. Two rules differ from TypeBox's: `null` never becomes text (it would be
++//    the word "null", or a number in a union with one), and text holding a JSON array or object is parsed where the
++//    schema takes that type and no text, before a single value is wrapped (`'["a"]'` is `["a"]`, not `['["a"]']`).
+ // 3. Primitive coercion by `type` (also type arrays), as in Ajv's `coerceTypes`: what pass 2 left, for example a type
+ //    array `["integer", "null"]`, or `""` for `null`.
+ // A value that cannot be coerced is left as it is; the check then reports it.
+@@ -34,6 +36,8 @@ export class Coercer {
+ 	 * unchanged. Only those two points push, so schemas without references or wraps pay nothing.
+ 	 */
+ 	private readonly entered: unknown[] = [];
++	/** Whether pass 2 runs exactly as TypeBox's: only for convertOnly(). */
++	private asTypeBox = false;
+ 	/** How often a re-entry was cut short in this coerce() call; results computed across one are not memoized. */
+ 	private cuts = 0;
+ 	/**
+@@ -51,11 +55,20 @@ export class Coercer {
+ 	coerce(value: unknown): unknown {
+ 		const base = this.c.r.rootBase;
+ 		const withoutNulls = this.dropOptionalNulls(value, this.schema, base);
+-		return this.coerceTypes(this.convertOnly(withoutNulls), this.schema, base);
++		return this.coerceTypes(this.convertRoot(withoutNulls), this.schema, base);
+ 	}
+ 
+ 	/** Pass 2 alone, as TypeBox's `Value.Convert` (the TypeBox conformance tests run it). */
+ 	convertOnly(value: unknown): unknown {
++		this.asTypeBox = true;
++		try {
++			return this.convertRoot(value);
++		} finally {
++			this.asTypeBox = false;
++		}
++	}
++
++	private convertRoot(value: unknown): unknown {
+ 		try {
+ 			return this.convert(this.schema, this.c.r.rootBase, value);
+ 		} finally {
+@@ -137,8 +150,7 @@ export class Coercer {
+ 		};
+ 		for (const [key, property] of Object.entries(properties)) {
+ 			if (!Object.hasOwn(value, key)) continue;
+-			const isRef = isSchemaObject(property) && typeof property.$ref === "string";
+-			if (value[key] === null && !required.has(key) && !isRef && this.passes(property, b, null) === false) {
++			if (value[key] === null && !required.has(key) && this.passes(property, b, null) === false) {
+ 				out ??= { ...value };
+ 				delete out[key];
+ 				continue;
+@@ -193,9 +205,18 @@ export class Coercer {
+ 			for (const member of node.allOf) next = this.convert(member, b, next);
+ 			return this.convertMembers(node, b, next);
+ 		}
++		const parsed = this.asTypeBox ? undefined : parseContainer(value, typesOf(node));
++		if (parsed === undefined) return this.convertTyped(node, b, value);
++		// Pass 1 saw only the text.
++		const next = this.dropOptionalNulls(parsed, node, b);
++		return Array.isArray(next) ? this.convertArray(node, b, next) : this.convertObject(node, b, next);
++	}
++
++	/** The conversion by `type`, or by the members a schema without one declares. */
++	private convertTyped(node: SchemaObject, b: string, value: unknown): unknown {
+ 		switch (node.type) {
+ 			case "string":
+-				return orValue(tryString(value), value);
++				return value === null && !this.asTypeBox ? value : orValue(tryString(value), value);
+ 			case "number":
+ 				return orValue(tryNumber(value), value);
+ 			case "integer": {
+@@ -244,6 +265,7 @@ export class Coercer {
+ 	private convertUnion(node: SchemaObject, branches: readonly unknown[], base: string, value: unknown): unknown {
+ 		if (branches.some((branch) => this.passes(branch, base, value) === true))
+ 			return this.convertMembers(node, base, value);
++		if (!this.asTypeBox && isNullForText(value, branches)) return value;
+ 		for (const branch of branches) {
+ 			const candidate = this.convertMembers(node, base, this.convert(branch, base, value));
+ 			if (this.passes(node, base, candidate) === true) return candidate;
+@@ -324,7 +346,7 @@ export class Coercer {
+ 		if (Array.isArray(schema.oneOf)) next = this.coerceUnion(next, schema.oneOf, b);
+ 		const types = typesOf(schema);
+ 		const matchesUnionMember = types.length > 1 && types.some((type) => matchesType(next, type));
+-		if (types.length > 0 && !matchesUnionMember) {
++		if (types.length > 0 && !matchesUnionMember && !isNullForText(next, [schema])) {
+ 			for (const type of types) {
+ 				const candidate = coercePrimitive(next, type);
+ 				if (candidate !== next) {
+@@ -340,6 +362,7 @@ export class Coercer {
+ 
+ 	private coerceUnion(value: unknown, branches: readonly unknown[], base: string): unknown {
+ 		for (const branch of branches) if (this.passes(branch, base, value) === true) return value;
++		if (isNullForText(value, branches)) return value;
+ 		for (const branch of branches) {
+ 			const coerced = this.coerceTypes(value, branch, base);
+ 			if (this.passes(branch, base, coerced) === true) return coerced;
+@@ -532,6 +555,24 @@ function typesOf(schema: SchemaObject): string[] {
+ 	return [];
+ }
+ 
++/** Whether `value` is a null where one of `schemas` takes text: it stays null, for the check to report. */
++function isNullForText(value: unknown, schemas: readonly unknown[]): boolean {
++	return value === null && schemas.some((schema) => isSchemaObject(schema) && typesOf(schema).includes("string"));
++}
++
++/** The array or object a JSON text holds, when `types` has that type and not `string`; else undefined. */
++function parseContainer(value: unknown, types: readonly string[]): unknown[] | Record<string, unknown> | undefined {
++	if (typeof value !== "string" || types.includes("string")) return undefined;
++	const isArray = types.includes("array") && /^\s*\[/.test(value);
++	const isObject = types.includes("object") && /^\s*\{/.test(value);
++	if (!isArray && !isObject) return undefined;
++	try {
++		return JSON.parse(value);
++	} catch {
++		return undefined;
++	}
++}
++
+ function matchesType(value: unknown, type: string): boolean {
+ 	switch (type) {
+ 		case "number":
+diff --git a/packages/schema/test/coerce.test.ts b/packages/schema/test/coerce.test.ts
+index a2144a37..2ddb81e8 100644
+--- a/packages/schema/test/coerce.test.ts
++++ b/packages/schema/test/coerce.test.ts
+@@ -205,7 +205,7 @@ describe("pass 2: TypeBox's conversion rules on JSON Schema", () => {
+ 
+ 	it("wraps a single value into an array and converts the items", () => {
+ 		expect(coerceValue({ type: "array", items: { type: "number" } }, "1")).toEqual([1]);
+-		expect(coerceValue({ type: "array", items: { type: "string" } }, null)).toEqual(["null"]);
++		expect(coerceValue({ type: "array", items: { type: "string" } }, "foo")).toEqual(["foo"]);
+ 	});
+ 
+ 	it("converts tuple items in place and never wraps for a tuple", () => {
+@@ -312,10 +312,6 @@ describe("pass 3: primitive coercion by type", () => {
+ });
+ 
+ describe("where the passes conflict, the conversion rules win", () => {
+-	it("turns null into 'null' for a required string (pass 3 alone would give '')", () => {
+-		expect(coerceValue({ type: "string" }, null)).toBe("null");
+-	});
+-
+ 	it("turns '' into 0 for a number (pass 3 leaves an empty string)", () => {
+ 		expect(coerceValue({ type: "number" }, "")).toBe(0);
+ 	});
+@@ -333,6 +329,50 @@ describe("where the passes conflict, the conversion rules win", () => {
+ 	});
+ });
+ 
++describe("where coercion leaves TypeBox's rules", () => {
++	const strings = { type: "array", items: { type: "string" } };
++	const objects = { type: "array", items: { type: "object", properties: { n: { type: "number" } } } };
++
++	it("parses text holding a JSON array or object instead of wrapping it", () => {
++		expect(coerceValue(strings, '["a","b"]')).toEqual(["a", "b"]);
++		expect(coerceValue(strings, " []")).toEqual([]);
++		expect(coerceValue(objects, '[{"n":"1"}]')).toEqual([{ n: 1 }]);
++		expect(coerceValue(objects, '{"n":"1"}')).toEqual([{ n: 1 }]);
++		expect(coerceValue({ type: "object", properties: { n: { type: "number" } } }, '{"n":"1"}')).toEqual({ n: 1 });
++		expect(coerceValue({ type: ["array", "null"], items: { type: "number" } }, '["1"]')).toEqual([1]);
++		expect(coerceValue({ anyOf: [strings, { type: "null" }] }, '["a"]')).toEqual(["a"]);
++	});
++
++	it("drops the optional nulls inside parsed text too", () => {
++		expect(coerceValue(objects, '[{"n":null}]')).toEqual([{}]);
++		expect(coerceValue({ type: "array", items: objects.items }, '{"n":null}')).toEqual([{}]);
++	});
++
++	it("leaves JSON text alone where the schema takes text, and text that is not JSON", () => {
++		expect(coerceValue({ type: "string" }, '["a"]')).toBe('["a"]');
++		expect(coerceValue({ anyOf: [strings, { type: "string" }] }, '["a"]')).toBe('["a"]');
++		expect(coerceValue({ type: ["array", "string"] }, '["a"]')).toBe('["a"]');
++		expect(coerceValue({}, '["a"]')).toBe('["a"]');
++		expect(coerceValue({ properties: { n: { type: "number" } } }, '{"n":"1"}')).toBe('{"n":"1"}');
++		expect(coerceValue(strings, ['["a"]'])).toEqual(['["a"]']);
++		expect(coerceValue(strings, "[ab]*.ts")).toEqual(["[ab]*.ts"]);
++		expect(coerceValue(strings, '{"a":1}')).toEqual(['{"a":1}']);
++	});
++
++	it("never turns null into text, or into another branch's value where a branch takes text", () => {
++		expect(coerceValue({ type: "string" }, null)).toBe(null);
++		expect(coerceValue({ type: "string", enum: ["", "x"] }, null)).toBe(null);
++		expect(coerceValue({ type: ["string", "number"] }, null)).toBe(null);
++		expect(coerceValue({ anyOf: [{ type: "string" }, { type: "number" }] }, null)).toBe(null);
++		expect(compile(obj({ path: str() }), { coerce: true }).parse({ path: null }).ok).toBe(false);
++	});
++
++	it("drops an optional null whose $ref rejects null", () => {
++		const schema = { type: "object", properties: { a: { $ref: "#/$defs/S" } }, $defs: { S: { type: "string" } } };
++		expect(coerce(schema, { a: null })).toEqual({});
++	});
++});
++
+ describe("recursive schemas", () => {
+ 	const tree = {
+ 		type: "object",
+@@ -361,10 +401,7 @@ describe("recursive schemas", () => {
+ 		expect(validator.parse({ t: ["a", ["b"]] })).toEqual({ ok: true, value: { t: ["a", ["b"]] } });
+ 		expect(validator.parse({ t: 5 })).toEqual({ ok: true, value: { t: "5" } });
+ 		expect(validator.parse({ t: [5] })).toEqual({ ok: true, value: { t: ["5"] } });
+-		expect(compile(json, { coerce: true }).parse({ data: { a: [1, null] } })).toEqual({
+-			ok: true,
+-			value: { data: { a: [1, "null"] } },
+-		});
++		expect(compile(json, { coerce: true }).parse({ data: { a: [1, null] } }).ok).toBe(false);
+ 	});
+ 
+ 	it("leave a value a recursive schema cannot convert as it is, for the check to report", () => {

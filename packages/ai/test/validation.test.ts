@@ -74,8 +74,6 @@ describe("validateToolArguments", () => {
 			{ schema: { type: "boolean" } as Tool["parameters"], input: "false", expected: false },
 			{ schema: { type: "boolean" } as Tool["parameters"], input: 1, expected: true },
 			{ schema: { type: "boolean" } as Tool["parameters"], input: 0, expected: false },
-			// TypeBox's conversion rules come first: null is "null" for a required string.
-			{ schema: { type: "string" } as Tool["parameters"], input: null, expected: "null" },
 			{ schema: { type: "string" } as Tool["parameters"], input: true, expected: "true" },
 			{ schema: { type: "null" } as Tool["parameters"], input: "", expected: null },
 			{ schema: { type: "null" } as Tool["parameters"], input: 0, expected: null },
@@ -225,6 +223,36 @@ describe("validateToolArguments", () => {
 		const args = validateToolArguments(tool, toolCall);
 		expect(args).toEqual({ value: "x" });
 		expect(args).not.toBe(toolCall.arguments);
+	});
+
+	it("unwraps a path that is a markdown link to itself, in every path property", () => {
+		const tool: Tool = { name: "t", description: "", parameters: { type: "object" } as Tool["parameters"] };
+		const validate = (args: Record<string, JsonValue>) =>
+			validateToolArguments(tool, { type: "toolCall", id: "1", name: "t", arguments: args });
+		const link = "/p/[notes.md](http://notes.md)";
+		for (const key of ["path", "paths", "file_path", "filePath", "file", "files", "cwd", "workdir_path", "targetDir"]) {
+			expect(validate({ [key]: link })).toEqual({ [key]: "/p/notes.md" });
+		}
+		expect(validate({ paths: ["a.md", "[b.md](https://b.md/)"] })).toEqual({ paths: ["a.md", "b.md"] });
+		expect(validate({ files: [{ path: link, text: link }] })).toEqual({ files: [{ path: "/p/notes.md", text: link }] });
+		expect(validate({ arguments: { path: "app/(home)/[a.md](http://a.md)" } })).toEqual({
+			arguments: { path: "app/(home)/a.md" },
+		});
+	});
+
+	it("leaves real links, bracketed file names and other properties as they are", () => {
+		const tool: Tool = { name: "t", description: "", parameters: { type: "object" } as Tool["parameters"] };
+		const same = [
+			{ path: "[click](https://x.com)" },
+			{ path: "app/[id]/page.tsx" },
+			{ path: "app/(home)/[...slug].ts" },
+			{ content: "[notes.md](http://notes.md)" },
+			{ command: "cat [notes.md](http://notes.md)" },
+			{ profile: "[notes.md](http://notes.md)" },
+		];
+		for (const args of same) {
+			expect(validateToolArguments(tool, { type: "toolCall", id: "1", name: "t", arguments: args })).toEqual(args);
+		}
 	});
 
 	// #10897
