@@ -54,9 +54,10 @@ export class BenchError extends Error {}
  * search or fetch the web can read the answer (FrontierHarness Eval v1.1 found 163 of 216 reward-hacking trials were
  * online lookups). The import writes them into the repository's `.lykos/config.yaml` as `tools_remove`, which the
  * specialist guard refuses whether called directly or through `tool_call`, trusted project or not.
- * Not covered: `github` (mounted, so `tools_remove` does not reach it) and network commands in `bash`/`powershell`.
+ * Not covered: network commands in `bash`/`powershell`, which a task may need for its packages. `lykos bench report`
+ * lists them.
  */
-export const BENCH_WEB_TOOLS = ["web_search", "web_fetch"] as const;
+export const BENCH_WEB_TOOLS = ["web_search", "web_fetch", "github"] as const;
 
 const REQUIRED_STRINGS = ["instance_id", "repo", "base_commit", "problem_statement", "test_patch", "log_parser"] as const;
 const REQUIRED_LISTS = ["rebuild_cmds", "test_cmds", "print_cmds", "FAIL_TO_PASS", "PASS_TO_PASS"] as const;

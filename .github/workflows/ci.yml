@@ -36,6 +36,13 @@ jobs:
       - run: node scripts/upstream/verify-clean.mjs
       - run: npm run build
       - run: npm run typecheck
+      # What a benchmark container installs (docs/reference/benchmark.md), run by the Harbor adapter against a local
+      # scripted model: no benchmark task, no model call.
+      - run: node bench/harbor/pack.mjs --no-build
+      - run: npx tsx scripts/test-run.ts lykos/bench/harbor-adapter.test.ts
+        env:
+          LYKOS_BENCH_INSTALL_TEST: ${{ github.workspace }}/bench/harbor/out/lykos-bench.tar.gz
+          LYKOS_TEST_CAP_MIN: "10"
 
   sync:
     runs-on: ubuntu-latest

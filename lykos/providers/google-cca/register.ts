@@ -6,6 +6,7 @@
 // the OAuth login/refresh. Engine is not patched (AGENTS.md rule 7).
 
 import { BUILTIN_PROVIDERS } from "../../config/provider-table.js";
+import { UNDECLARED_MAX_TOKENS } from "../../config/providers.js";
 import { type GoogleOAuthDeps, loginGoogle, refreshGoogle, structuredApiKey } from "./oauth.js";
 import { GOOGLE_OAUTH_RULES } from "./rules.js";
 import { createCcaStreamSimple } from "./stream.js";
@@ -34,7 +35,7 @@ function modelsFor(provider: GoogleCcaProviderId): ModelInput[] {
     input: (m.input ?? ["text"]).filter((i): i is "text" | "image" => i === "text" || i === "image"),
     cost: { ...UNPRICED },
     contextWindow: m.contextWindow ?? 128_000,
-    maxTokens: m.maxTokens ?? 16_384,
+    maxTokens: m.maxTokens ?? UNDECLARED_MAX_TOKENS,
   }));
 }
 

@@ -6,6 +6,7 @@
 // credential asks for a new login). Engine is not patched.
 
 import { BUILTIN_PROVIDERS } from "../../config/provider-table.js";
+import { UNDECLARED_MAX_TOKENS } from "../../config/providers.js";
 import type { ProviderConfigInput } from "../google-cca/types.js";
 import { type DevinOAuthDeps, loginDevin, refreshDevin } from "./oauth.js";
 import { createDevinStreamSimple, type DevinStreamDeps } from "./stream.js";
@@ -45,7 +46,7 @@ export function devinProvider(opts: DevinProviderOptions = {}): ProviderConfigIn
       input: (m.input ?? ["text"]).filter((i): i is "text" | "image" => i === "text" || i === "image"),
       cost: { ...UNPRICED },
       contextWindow: m.contextWindow ?? 128_000,
-      maxTokens: m.maxTokens ?? 16_384,
+      maxTokens: m.maxTokens ?? UNDECLARED_MAX_TOKENS,
       baseUrl,
     })),
     oauth: {

@@ -26,6 +26,7 @@ describe("a config file's keys", () => {
       ["budget:\n  on_exceed: downgrade\n", /budget\.on_exceed must be one of stop, warn; got "downgrade"/],
       ["budget: 5\n", /budget must be a map of settings; got 5/],
       ["gate:\n  enabled: 'no'\n", /gate\.enabled must be true or false; got "no"/],
+      ["gate:\n  finish_check: 'no'\n", /gate\.finish_check must be true or false/],
       ["compaction:\n  model_overrides:\n    a/b:\n      reserve: 5\n", /compaction\.model_overrides must be/],
     ];
     for (const [yaml, error] of bad) assert.throws(() => load(yaml), error, yaml);

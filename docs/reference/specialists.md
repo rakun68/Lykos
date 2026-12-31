@@ -72,7 +72,7 @@ These five are the fields Engine's own `Preset` shape shares. A specialist's `pr
 | `feedback` | Whether the post-edit feedback loop runs |
 | `gate` | Whether the verification gate runs at session end |
 | `tools_add` | Tools to make resident on top of the default set |
-| `tools_remove` | Tools to drop from the resident set |
+| `tools_remove` | Tools this specialist may not use: dropped from the resident set, and refused through `tool_call` when they are mounted, like `github`. The config's own `tools_remove` holds for every specialist and subagent that sets no list itself |
 | `description` | One line, shown when listing and read by a coordinator choosing a delegate |
 | `prompt_mode` | Whether instructions append to or replace the default prompt head (`append` or `override`) |
 | `tools_mode` | Whether disallowed tools are kept in request or removed (`append` or `override`) |

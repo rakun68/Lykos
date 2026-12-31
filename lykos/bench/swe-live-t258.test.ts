@@ -16,6 +16,7 @@ import { loadConfig } from "../config/load.js";
 import { openLedgerSync } from "../ledger/use.js";
 import { applySpecialist } from "../session/specialist-apply.js";
 import { applyToolDeltas, resolveStandaloneTools } from "../tools/session-tools.js";
+import { TOOL_REGISTRY } from "../tools/tool-surface.js";
 import { createSpecialistGuardHandler } from "../tools/specialist-guard-extension.js";
 import {
   asInstance,
@@ -173,10 +174,11 @@ describe("T258: import", () => {
     // which refuses an off-limits tool both called directly and through `tool_call`.
     const { resolved } = loadConfig({ cwd: res.repoDir, globalDir: scratch(), env: {} });
     const defaults = resolveStandaloneTools({ isChild: false });
-    for (const name of BENCH_WEB_TOOLS) assert.ok(defaults.includes(name), `${name} is on the default surface, so withholding it is real`);
+    for (const name of BENCH_WEB_TOOLS) assert.ok(TOOL_REGISTRY.some((t) => t.name === name && t.residency !== "off"), `${name} is reachable by default, so withholding it is real`);
     const app = applySpecialist({
       context: "session-start",
       defaultToolNames: defaults,
+      specialist: { tools_remove: resolved.tools_remove! },
       specialistToolNames: applyToolDeltas(defaults, resolved.tools_add, resolved.tools_remove),
     });
     const guard = createSpecialistGuardHandler({ restriction: { offLimitTools: app.offLimitToolNames }, registryOffTools: [] });

@@ -31,7 +31,7 @@ function fenced(body: string, info = ""): string {
 }
 
 /** A tool result as text: Engine's `{ content: [...] }` blocks joined, anything else as JSON. */
-function resultText(result: unknown): string {
+export function resultText(result: unknown): string {
   if (typeof result === "string") return result;
   const content = (result as { content?: unknown } | null)?.content;
   if (Array.isArray(content)) {

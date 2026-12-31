@@ -202,6 +202,11 @@ export interface GateConfigFile {
    * nothing is rerun.
    */
   rerun_command?: string;
+  /**
+   * ADR-0069: a headless session that changed something is asked once, before it ends, to test each requirement of its
+   * task. On by default.
+   */
+  finish_check?: boolean;
 }
 
 /**

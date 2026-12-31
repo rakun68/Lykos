@@ -208,6 +208,7 @@ export interface SpecialistFile {
     gate_read_only_sessions?: boolean;
     rerun_failures?: boolean;
     rerun_command?: string;
+    finish_check?: boolean;
   };
   tools_add?: string[];
   tools_remove?: string[];
@@ -629,6 +630,9 @@ export function resolveSpecialist(
     }
     if (file.gate.rerun_failures !== undefined && typeof file.gate.rerun_failures !== "boolean") {
       fail(name, path, "gate.rerun_failures must be a boolean");
+    }
+    if (file.gate.finish_check !== undefined && typeof file.gate.finish_check !== "boolean") {
+      fail(name, path, "gate.finish_check must be a boolean");
     }
     if (file.gate.rerun_command !== undefined) {
       const err = gateRerunCommandProblem(file.gate.rerun_command);

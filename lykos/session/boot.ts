@@ -1840,7 +1840,10 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
   // own option because it predates this band and every caller already passes it;
   // everything else about what a specialist MEANS travels in here.
   const specialistFields: SpecialistFields | undefined =
-    input.specialist ??
+    // A subagent's fields come from its caller; what the config removes is removed for it too.
+    (input.specialist !== undefined && config.tools_remove !== undefined
+      ? { ...input.specialist, tools_remove: config.tools_remove }
+      : input.specialist) ??
     (config.prompt_mode !== undefined ||
     config.tools_mode !== undefined ||
     config.provider !== undefined ||

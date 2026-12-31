@@ -182,8 +182,11 @@ export function resolveSpecialistSwitch(opts: ResolveSpecialistSwitchOpts): Spec
     specialistVal?.tools_mode !== undefined ||
     specialistVal?.provider !== undefined ||
     specialistVal?.model !== undefined ||
-    specialistVal?.instructions !== undefined
+    specialistVal?.instructions !== undefined ||
+    config.tools_remove !== undefined
       ? {
+          // The one field from the merged config: a tool the project removes stays removed whatever the specialist.
+          ...(config.tools_remove !== undefined ? { tools_remove: config.tools_remove } : {}),
           // Every field comes from the SPECIALIST LAYER, never from the merged
           // config. A project's own `model:` or a --model flag would otherwise be
           // reported as the specialist's preferred model and refused adoption it

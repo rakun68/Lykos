@@ -8,7 +8,8 @@
 ## 0. Telemetry Principles
 
 Lykos has no benchmark budget. There are no paid baseline runs or artificial benchmark suites. A public
-benchmark task runs only when a person asks for it (`lykos bench`, T258), and its outcome is a ledger row like any other.
+benchmark task runs only when a person asks for it (`lykos bench`, T258, or a harness, [benchmark.md](benchmark.md)), and
+its outcome is a ledger row like any other.
 Measurement is built directly into ordinary agent execution.
 
 > **Record enough per call that the counterfactual is computable, and every real task becomes a free measurement.**
