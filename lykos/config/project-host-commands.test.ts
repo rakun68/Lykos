@@ -110,6 +110,21 @@ describe("withoutUntrustedProjectContainmentLowering (T194)", () => {
     }
   });
 
+  it("an untrusted project cannot ask for the weaker sandbox runtime; a trusted one and the user can", () => {
+    for (const [user, trusted, runtime, skipped] of [
+      ["{ runtime: podman }", false, "podman", ["project containment.runtime: sandbox withheld (kept podman)"]],
+      ["{ level: auto }", false, "auto", ["project containment.runtime: sandbox withheld (kept auto)"]],
+      ["{ runtime: sandbox }", false, "sandbox", []],
+      ["{ runtime: podman }", true, "sandbox", []],
+    ] as const) {
+      const w = setup("containment: { runtime: sandbox }\n", `containment: ${user}\n`);
+      const l = loadConfig({ cwd: w.cwd, globalDir: w.globalDir, env: {} });
+      const out = withoutUntrustedProjectContainmentLowering({ config: l.resolved, layers: l.layers, cwd: w.cwd, trusted });
+      assert.equal(out.config.containment.runtime, runtime);
+      assert.deepEqual(out.skipped.map(skippedLabel), skipped);
+    }
+  });
+
   it("a caller's flag and a trusted project are never touched", () => {
     const w = setup("containment: { level: off }\n", "");
     const flagged = loadConfig({ cwd: w.cwd, globalDir: w.globalDir, env: {}, flags: { containment: { level: "off" } } });

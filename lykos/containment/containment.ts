@@ -42,6 +42,7 @@ import {
 } from "../gate/path-rules.js";
 import { localExecutor, type ExecChild, type ExecSpawnOptions, type ProjectExecutor } from "../tools/executor.js";
 import { defaultCredentialDbPath } from "../credentials/db.js";
+import { getSealKeysDir } from "../seal/crypto.js";
 import { lykosVersion } from "../version.js";
 import { ImageResolutionError, resolveImage } from "./image.js";
 import { pathTranslator, WORKSPACE_IN_CONTAINER, type PathTranslator } from "./paths.js";
@@ -260,14 +261,14 @@ function sandboxWanted(config: ContainmentConfig): boolean {
 
 /**
  * What the OS sandbox hides wherever it is, which a container never sees: the read denies that name a place
- * (`~/.ssh/**`, `/etc/secrets`) and the credential store wherever it is. A bare name (`*.pem`) is hidden in the
+ * (`~/.ssh/**`, `/etc/secrets`), the credential store and the seal's signing keys. A bare name (`*.pem`) is hidden in the
  * workspace only.
  */
 function deniedPlaces(rules: readonly PathRule[]): string[] {
   const denied = rules
     .filter((r) => r.access === "read" && r.decision === "deny" && (r.pattern.startsWith("~/") || isAbsolute(r.pattern)))
     .map((r) => r.pattern.replace(/^~(?=\/)/, homedir()).replace(/\/\*\*$/, ""));
-  return [...new Set([...denied, `${defaultCredentialDbPath()}*`])];
+  return [...new Set([...denied, `${defaultCredentialDbPath()}*`, getSealKeysDir()])];
 }
 
 export async function startContainment(input: StartContainmentInput): Promise<Containment> {

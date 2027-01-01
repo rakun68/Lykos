@@ -500,7 +500,7 @@ path_rules:
 #     the file. An `auto` that finds no runtime counts as `off`, so under a floor of `auto` or
 #     `required` it refuses too. Unset or `off` is no floor.
 #   A delegated session whose project the user store does not trust (#49) ignores a project
-#     `level` below what the user's layers give (`off` when none names one), and the project's
+#     `level` below what the user's layers give (`off` when none names one), its `runtime: sandbox`, and the project's
 #     `hooks[].command`, `feedback.command`, `gate.command`, `gate.rerun_command`, `lsp.servers.*`,
 #     `mcp_servers.*` and `eval.python`; it lists each in `skipped_extensions`. `--containment` and ~/.lykos/config.yaml
 #     can still choose `off`. Trusting the project (the trust prompt) restores them.

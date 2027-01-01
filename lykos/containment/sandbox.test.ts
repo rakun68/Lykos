@@ -44,6 +44,7 @@ describe("containment picks the OS sandbox", () => {
     await startContainment({ workspace: homedir(), config: { level: "auto" }, plan: { secrets: [], protectedDirs: [] }, drivers: [absent], sandbox: standIn(seen) });
     assert.ok(seen[1]?.denyRead.some((p) => p.replaceAll("\\", "/").endsWith("/.ssh")), "also where the workspace is the home folder");
     assert.ok(seen[0]?.denyRead.some((p) => p.replaceAll("\\", "/").endsWith("/.ssh")), JSON.stringify(seen[0]?.denyRead));
+    assert.ok(seen[0]?.denyRead.some((p) => p.endsWith("seal-keys")));
     assert.ok(seen[0]?.denyWrite.includes(join(workspace, ".git")));
   });
 
