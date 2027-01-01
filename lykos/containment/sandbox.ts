@@ -13,6 +13,7 @@
 import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
+import { BlockList, isIP } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -76,17 +77,45 @@ function libraryVersion(): string {
 let shared: { network: NetworkMode; users: number; ready: Promise<typeof Manager> } | undefined;
 let closing: Promise<void> = Promise.resolve();
 
+/** Where the sandbox reaches nothing by address even when the network is open: this machine, and cloud metadata. */
+const ownAddresses = new BlockList();
+ownAddresses.addSubnet("127.0.0.0", 8, "ipv4");
+ownAddresses.addSubnet("0.0.0.0", 8, "ipv4");
+ownAddresses.addSubnet("169.254.0.0", 16, "ipv4");
+ownAddresses.addAddress("::", "ipv6");
+ownAddresses.addAddress("::1", "ipv6");
+ownAddresses.addSubnet("fe80::", 10, "ipv6");
+
+/** The library checks what a name resolves to, and leaves an address to this. */
+export function reachable(host: string): boolean {
+  const address = host.replace(/^\[|\]$/g, "");
+  const family = isIP(address);
+  return family === 0 || !ownAddresses.check(address, family === 4 ? "ipv4" : "ipv6");
+}
+
+/**
+ * The library ends its proxies at the first SIGINT or SIGTERM. Lykos's Ctrl+C stops a turn and not the session, and a
+ * listener keeps SIGTERM from ending the process. A session disposes its sandbox itself.
+ */
+function dropSignalHandlers(): void {
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    for (const listener of process.listeners(signal)) if (listener.name === "cleanupHandler") process.removeListener(signal, listener);
+  }
+}
+
 async function load(network: NetworkMode): Promise<typeof Manager> {
   await closing;
   const { SandboxManager } = await import("@anthropic-ai/sandbox-runtime");
   await SandboxManager.initialize(
     {
-      // `open`: every host is allowed, through the proxy, which still refuses this machine's own addresses.
+      // `open`: every host is allowed, through the proxy. On macOS there is no network namespace, so a command that
+      // may start a server of its own (a test suite) also reaches this machine's.
       network: { allowedDomains: [], deniedDomains: network === "none" ? ["*"] : [], allowLocalBinding: network === "open" },
       filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
     },
-    network === "open" ? async () => true : undefined,
+    network === "open" ? async ({ host }) => reachable(host) : undefined,
   );
+  dropSignalHandlers();
   return SandboxManager;
 }
 
@@ -203,7 +232,13 @@ const libraryDenies = (): string[] => (process.platform === "darwin" ? LIBRARY_W
 
 const HOST_NAMES = ["PATH", "LANG", "LC_ALL", "USER", "LOGNAME", "SHELL"] as const;
 
-function sandboxExecutor(manager: typeof Manager, spec: SandboxSpec, scratch: string, base: ProjectExecutor, ended: () => boolean): ProjectExecutor {
+/** One session's hold on the sandbox: what runs in it, and whether it is over. */
+interface Live {
+  ended: boolean;
+  children: Set<SandboxChild>;
+}
+
+function sandboxExecutor(manager: typeof Manager, spec: SandboxSpec, scratch: string, base: ProjectExecutor, live: Live): ProjectExecutor {
   const fixed: Record<string, string> = { TERM: "dumb", HOME: scratch, GIT_OPTIONAL_LOCKS: "0" };
   for (const name of HOST_NAMES) if (process.env[name] !== undefined) fixed[name] = process.env[name];
   const allowed = {
@@ -211,11 +246,11 @@ function sandboxExecutor(manager: typeof Manager, spec: SandboxSpec, scratch: st
     denyRead: [...spec.denyRead],
   };
   const start = (argv: readonly string[], options: ExecSpawnOptions): ExecChild => {
-    if (ended()) throw new Error("lykos: this session's sandbox has ended");
+    if (live.ended) throw new Error("lykos: this session's sandbox has ended");
     const filesystem = { ...allowed, denyWrite: [...spec.denyWrite, ...libraryDenies()].map((path) => ({ path, literal: true as const })) };
     // The library points TMPDIR at a folder every sandbox shares; the command gets its own.
     const command = `export TMPDIR=${quote(scratch)}; exec ${argv.map(quote).join(" ")}`;
-    return new SandboxChild(
+    const child = new SandboxChild(
       manager.wrapWithSandbox(command, undefined, { filesystem }),
       (line) => {
         const bash = bashCommandLine(line);
@@ -231,6 +266,10 @@ function sandboxExecutor(manager: typeof Manager, spec: SandboxSpec, scratch: st
       },
       () => manager.cleanupAfterCommand(),
     );
+    live.children.add(child);
+    const gone = (): void => void live.children.delete(child);
+    child.once("close", gone).once("error", gone);
+    return child;
   };
   return {
     name: SANDBOX_RUNTIME,
@@ -271,14 +310,16 @@ export const osSandbox: SandboxDriver = {
       await release();
       throw err;
     }
-    let disposed = false;
+    const live: Live = { ended: false, children: new Set() };
     const dispose = async (): Promise<void> => {
-      if (disposed) return;
-      disposed = true;
+      if (live.ended) return;
+      live.ended = true;
+      // First its commands, one still starting too: the library forgets them all at once when the last session goes.
+      await Promise.all([...live.children].map((child) => killExecChild(child)));
       await release();
       rmSync(scratch, { recursive: true, force: true });
     };
-    const over = (base: ProjectExecutor): ProjectExecutor => sandboxExecutor(manager, spec, scratch, base, () => disposed);
+    const over = (base: ProjectExecutor): ProjectExecutor => sandboxExecutor(manager, spec, scratch, base, live);
     const executor = over(localExecutor);
     try {
       await trial(executor, spec.workspace);

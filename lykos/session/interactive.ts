@@ -53,7 +53,7 @@ import { sessionRoleModel } from "../config/roles.js";
 import { startContainment, type Containment } from "../containment/containment.js";
 import { collectPathRules } from "../gate/path-rules.js";
 import { isStoreTrusted, isWorkspaceTrusted } from "../gate/trust.js";
-import { skippedLabel, withoutUntrustedProjectMcpServers } from "../config/project-extensions.js";
+import { skippedLabel, withoutUntrustedProjectMcpServers, withoutUntrustedProjectSandbox } from "../config/project-extensions.js";
 import { resolveContainmentRequest } from "../containment/request.js";
 import type { ContainerRuntimeDriver } from "../containment/runtime.js";
 import { randomUUID } from "node:crypto";
@@ -2286,9 +2286,11 @@ export async function runInteractiveStandaloneSession(
   // T180: the floor applies to a conversation too; only the delegated default and the caller's argument are not here.
   const request = resolveContainmentRequest({ config, layers, delegated: false });
   if (!request.ok) return { status: "error", message: request.message };
-  const mcp = withoutUntrustedProjectMcpServers({ config: request.config, layers, cwd, trusted: isStoreTrusted(input.trustSource) });
+  const trusted = isStoreTrusted(input.trustSource);
+  const runtime = withoutUntrustedProjectSandbox({ config: request.config, layers, cwd, trusted });
+  const mcp = withoutUntrustedProjectMcpServers({ config: runtime.config, layers, cwd, trusted });
   config = input.mcpServers === undefined ? mcp.config : { ...mcp.config, mcp_servers: withClientMcpServers(mcp.config.mcp_servers, input.mcpServers) };
-  for (const item of mcp.skipped) stderrWrite(`lykos: ${skippedLabel(item)}: this project is not trusted\n`);
+  for (const item of [...runtime.skipped, ...mcp.skipped]) stderrWrite(`lykos: ${skippedLabel(item)}: this project is not trusted\n`);
   // PR 88 finding 12: a resume runs at the effort the session last ran at, not the configured default.
   const resumedEffort = input.resume?.effort;
   if (resumedEffort !== undefined && (EFFORT_LEVELS as readonly string[]).includes(resumedEffort)) {

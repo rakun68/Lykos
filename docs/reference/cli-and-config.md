@@ -514,7 +514,8 @@ path_rules:
 #   - A command sees this machine's files and tools, at their own paths. It writes only in the project and in a
 #     home and temporary folder of its own, removed when the session ends. `.git`, `.lykos` and the other
 #     protected folders stay read-only, and the read denies of path_rules are hidden.
-#   - `network: open` goes through a proxy: a program that ignores HTTP_PROXY / ALL_PROXY reaches nothing. All the
+#   - `network: open` goes through a proxy: a program that ignores HTTP_PROXY / ALL_PROXY reaches nothing. This machine's
+#     own addresses are refused, except on macOS, where a command may start a server and so reaches local ones. All the
 #     sandboxed sessions of one process share one `network` value; a second one that differs is refused.
 #   - `memory`, `cpus` and the project's devcontainer do not apply, and a config with `image` needs a container.
 #   - For a project the user store does not trust, a delegated session's own gate command stays withheld and a

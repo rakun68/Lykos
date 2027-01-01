@@ -65,7 +65,8 @@ import {
   COORDINATOR_ASK_TOOL_NAME,
   COORDINATOR_GIVE_UP_TOOL_NAME,
 } from "./coordinator.js";
-import type { SpecialistRestriction } from "./specialist-guard-extension.js";
+import { DEFAULT_REGISTRY_OFF_TOOLS } from "../config/extensions.js";
+import { isOffLimits, type SpecialistRestriction } from "./specialist-guard-extension.js";
 import { TOOL_CALL_TOOL_NAME, buildToolCallTool } from "./tool-call.js";
 import { TOOL_SEARCH_TOOL_NAME, buildToolSearchTool } from "./tool-search.js";
 import {
@@ -725,7 +726,8 @@ export function loadTools(names: readonly string[], deps: LoadToolsDeps): Loaded
   const note = () => deps.mcp?.hub.note();
   if (names.includes(TOOL_SEARCH_TOOL_NAME)) {
     customTools.push(buildToolSearchTool({
-        tools: transportTargets,
+        // `tool_call` refuses what the specialist may not use, so it is not listed either.
+        tools: () => transportTargets().filter((t) => !isOffLimits(t.name, deps.restriction) && !DEFAULT_REGISTRY_OFF_TOOLS.includes(t.name)),
         note,
         ...(deps.isMountedExtensionTool !== undefined ? { isMountedExtensionTool: deps.isMountedExtensionTool } : {}),
       }));

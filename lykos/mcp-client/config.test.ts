@@ -9,7 +9,7 @@ import { loadConfig, type LoadedConfig } from "../config/load.js";
 import { skippedLabel, withoutUntrustedProjectHostCommands } from "../config/project-extensions.js";
 import { McpHub } from "./hub.js";
 import { writeFixtureServer } from "./server.fixture.js";
-import { mcpServersFromAcp, withClientMcpServers } from "./config.js";
+import { checkedMcpServers, mcpServersFromAcp, withClientMcpServers } from "./config.js";
 
 function load(project: string, global = ""): LoadedConfig & { cwd: string; globalDir: string } {
   const cwd = mkdtempSync(join(tmpdir(), "lykos-mcpc-ws-"));
@@ -115,11 +115,20 @@ describe("the servers an ACP client passes", () => {
     ["a server with no name", [{ command: "x" }], /needs a name/],
     ["a server with no command", [{ name: "s", args: [], env: [] }], /needs either "command"/],
     ["the SSE transport", [{ type: "sse", name: "s", url: "https://example.test/sse", headers: [] }], /SSE transport is not supported/],
+    ["SSE named on a command", [{ type: "sse", name: "s", command: "x" }], /./],
     ["an env that is a map", [{ name: "s", command: "x", args: [], env: { A: "b" } }], /list of \{name, value\}/],
     ["two names that become one", [{ name: "a b", command: "x" }, { name: "a_b", command: "y" }], /mcp__a_b__/],
   ] as const) {
     it(`refuse ${what}`, () => assert.throws(() => mcpServersFromAcp(list), message));
   }
+
+  it("sent to the engine server directly are checked like config entries", () => {
+    const good = { s: { command: "x" } };
+    assert.deepEqual(checkedMcpServers(good), good);
+    for (const bad of [[], "x", { s: [] }, { s: { enabled: true } }, { s: { type: "http", url: "https://example.test/mcp", auth: { provider: "anthropic" } } }]) {
+      assert.throws(() => checkedMcpServers(bad), JSON.stringify(bad));
+    }
+  });
 
   it("go over a configured server whose tools would have the same names, and beside the others", () => {
     const declared = { "a-b": { config: { command: "old" }, source: "f" }, c: { config: { command: "c" }, source: "f" } };

@@ -100,7 +100,6 @@ jobs:
       - run: npm run test:full
         env:
           LYKOS_REQUIRE_SANDBOX: ${{ runner.os == 'Windows' && '0' || '1' }}
-        env:
           LYKOS_TEST_CAP_MIN: "100"
 
   test-engine:

@@ -86,7 +86,7 @@ export function mcpServersFromAcp(list: unknown): Record<string, McpServerConfig
     const entry =
       "url" in raw
         ? { type: raw.type, url: raw.url, headers: literalPairs(raw.headers, `mcpServers: ${raw.name}: headers`) }
-        : { command: raw.command, args: raw.args ?? [], env: literalPairs(raw.env, `mcpServers: ${raw.name}: env`) };
+        : { ...(raw.type !== undefined ? { type: raw.type } : {}), command: raw.command, args: raw.args ?? [], env: literalPairs(raw.env, `mcpServers: ${raw.name}: env`) };
     const checked = mcpPackage().validateMcpServerConfig(name, entry);
     if (checked.kind === "invalid") throw new Error(`mcpServers: ${checked.error}`);
     const prefix = mcpPackage().mcpNamespace(name);
@@ -95,6 +95,18 @@ export function mcpServersFromAcp(list: unknown): Record<string, McpServerConfig
     servers[name] = checked.config;
   }
   return servers;
+}
+
+/** The servers of a `session.start`, each checked like a config entry. Throws on one that is wrong. */
+export function checkedMcpServers(servers: unknown): Record<string, McpServerConfig> {
+  if (!isRecord(servers)) throw new Error("mcpServers must be a map of servers by name");
+  return Object.fromEntries(
+    Object.entries(servers).map(([name, raw]): [string, McpServerConfig] => {
+      const entry = readEntry(name, raw, "");
+      if ("override" in entry) throw new Error(`mcpServers.${name}: needs a command or a url`);
+      return [name, entry.server];
+    }),
+  );
 }
 
 /** `declared` with the client's servers over it: a declared server whose tools would have the same names gives way. */

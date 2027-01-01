@@ -10,6 +10,7 @@
 // session that crashes cannot take the server down, and nothing a session
 // writes can reach the MCP transport's stdout.
 
+import { isStoreTrusted } from "../gate/trust.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, unlinkSync } from "node:fs";
 import { lykosHomeDir } from "../config/home.js";
@@ -156,7 +157,7 @@ const TaskInputShape = {
     .optional()
     .describe(
       "Where the session's commands run. off: on this machine. auto: contained when Docker, Podman or the OS sandbox works, else on this machine. " +
-        "required: in a container, or refuse to start. A floor in the user's or project's config.containment.minimum cannot be lowered here. " +
+        "required: contained, or refuse to start. A floor in the user's or project's config.containment.minimum cannot be lowered here. " +
         "Default: off.",
     ),
   session_id: z.string().min(1).optional().describe("Continue this earlier session (the sessionId of a previous result) instead of starting a new one."),
@@ -188,7 +189,7 @@ const StartInputShape = {
     .optional()
     .describe(
       "Where the session's commands run. off: on this machine. auto: contained when Docker, Podman or the OS sandbox works, else on this machine. " +
-        "required: in a container, or refuse to start. A floor in the user's or project's config.containment.minimum cannot be lowered here. " +
+        "required: contained, or refuse to start. A floor in the user's or project's config.containment.minimum cannot be lowered here. " +
         "Default: off.",
     ),
   session_id: z.string().min(1).optional().describe("Continue this earlier session instead of starting a new one."),
@@ -260,7 +261,7 @@ const SpecialistInputShape = {
     .optional()
     .describe(
       "Where the session's commands run. off: on this machine. auto: contained when Docker, Podman or the OS sandbox works, else on this machine. " +
-        "required: in a container, or refuse to start. A floor in the user's or project's config.containment.minimum cannot be lowered here. " +
+        "required: contained, or refuse to start. A floor in the user's or project's config.containment.minimum cannot be lowered here. " +
         "Default: off.",
     ),
   session_id: z.string().min(1).optional().describe("Continue this earlier session (the sessionId of a previous result) instead of starting one."),
@@ -813,6 +814,7 @@ async function buildSessionOutcomeResult(
             creator: "mcp",
             specialist: runSpecialist,
             containmentLevel: containmentChoice,
+            trusted: isStoreTrusted(trustSource),
             ledgerPath: defaultLedgerPath(workspace),
             env: sealEnv,
           });

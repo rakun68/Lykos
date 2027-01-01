@@ -299,7 +299,7 @@ export async function startContainment(input: StartContainmentInput): Promise<Co
   // The lighter way, when it is asked for or no container runtime answers. It has no image, so a config that names one wants a container.
   const sandboxDriver = input.sandbox ?? (input.drivers === undefined ? osSandbox : undefined);
   if (driver === undefined && sandboxDriver !== undefined && sandboxWanted(input.config)) {
-    if (input.config.image !== undefined && input.config.image !== "") {
+    if ((input.config.image ?? input.config.global_image ?? "") !== "") {
       failures.push("sandbox: containment.image needs a container");
     } else {
       const secrets = findSecrets(workspace, plan.secrets).map((s) => s.path);

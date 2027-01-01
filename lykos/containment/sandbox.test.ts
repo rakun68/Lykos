@@ -9,7 +9,7 @@ import { after, afterEach, describe, it } from "node:test";
 import { localExecutor, type ProjectExecutor } from "../tools/executor.js";
 import { startContainment, type Containment } from "./containment.js";
 import type { ContainerRuntimeDriver } from "./runtime.js";
-import { osSandbox, probeSandbox, unsupportedReason, type SandboxDriver, type SandboxSpec } from "./sandbox.js";
+import { osSandbox, probeSandbox, reachable, unsupportedReason, type SandboxDriver, type SandboxSpec } from "./sandbox.js";
 
 const roots: string[] = [];
 function folder(): string {
@@ -52,6 +52,7 @@ describe("containment picks the OS sandbox", () => {
     const seen: SandboxSpec[] = [];
     await assert.rejects(startContainment({ workspace: folder(), config: { level: "required", runtime: "podman" }, drivers: [absent], sandbox: standIn(seen) }), /no container runtime or OS sandbox/);
     await assert.rejects(startContainment({ workspace: folder(), config: { level: "required", image: "x:1" }, drivers: [absent], sandbox: standIn(seen) }), /containment\.image needs a container/);
+    await assert.rejects(startContainment({ workspace: folder(), config: { level: "required", global_image: "x:1" }, drivers: [absent], sandbox: standIn(seen) }), /containment\.image needs a container/);
     assert.equal(seen.length, 0);
   });
 
@@ -60,6 +61,11 @@ describe("containment picks the OS sandbox", () => {
     const c = await startContainment({ workspace: folder(), config: { level: "auto" }, drivers: [absent], sandbox });
     assert.equal(c.record.used, "off");
     assert.match(c.notice ?? "", /sandbox: bwrap is missing/);
+  });
+
+  it("refuses this machine's own addresses, and no other", () => {
+    for (const host of ["127.0.0.1", "127.9.9.9", "0.0.0.0", "169.254.169.254", "::1", "[::1]", "::ffff:127.0.0.1", "fe80::1"]) assert.equal(reachable(host), false, host);
+    for (const host of ["1.1.1.1", "192.168.1.5", "example.com", "2606:4700::1111"]) assert.equal(reachable(host), true, host);
   });
 
   it("says why a platform has none", () => {
@@ -185,6 +191,42 @@ describe("live OS sandbox", { skip: probe.available ? false : probe.reason, time
     const c = await start(workspace);
     const run = await bash(c.executor, workspace, "curl -sS -o /dev/null -w '%{http_code}' https://registry.npmjs.org/");
     assert.match(run.output, /200$/);
+  });
+
+  it("network open does not reach a server of this machine", { skip: process.platform === "darwin" ? "macOS has no network namespace (ADR-0071)" : false }, async () => {
+    const server = createServer((_req, res) => res.end("reached-4471")).listen(0, "127.0.0.1");
+    await new Promise((done) => server.once("listening", done));
+    const { port } = server.address() as { port: number };
+    try {
+      const workspace = folder();
+      const c = await start(workspace);
+      for (const noProxy of ["", "--noproxy '*'"]) {
+        const run = await bash(c.executor, workspace, `NO_PROXY= no_proxy= curl -sS -m 5 ${noProxy} http://127.0.0.1:${port}/`);
+        assert.doesNotMatch(run.output, /reached-4471/);
+      }
+    } finally {
+      server.close();
+    }
+  });
+
+  it("leaves SIGINT and SIGTERM to Lykos", async () => {
+    const before = (["SIGINT", "SIGTERM"] as const).map((s) => process.listenerCount(s));
+    await start(folder());
+    assert.deepEqual((["SIGINT", "SIGTERM"] as const).map((s) => process.listenerCount(s)), before);
+  });
+
+  it("dispose ends what still runs, and a command that is only starting", async () => {
+    const workspace = folder();
+    const c = await start(workspace);
+    const running = c.executor.spawn("bash", ["-c", "echo up; sleep 3; echo late > late.txt"], { cwd: workspace });
+    await new Promise((done) => running.stdout?.once("data", done));
+    const starting = c.executor.spawn("bash", ["-c", "echo late > starting.txt"], { cwd: workspace });
+    const ended = Promise.all([running, starting].map((child) => new Promise((done) => child.once("close", done))));
+    await c.dispose();
+    await ended;
+    await new Promise((done) => setTimeout(done, 3200));
+    assert.equal(existsSync(join(workspace, "late.txt")), false);
+    assert.equal(existsSync(join(workspace, "starting.txt")), false);
   });
 
   it("gives a command the allowed environment and its caller's, not this process's", async () => {

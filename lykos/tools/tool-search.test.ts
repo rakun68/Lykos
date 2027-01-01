@@ -183,6 +183,18 @@ describe("P10.2 tool_search BM25 ranking", () => {
     assert.notEqual((await call(search, { query: "ext_resident" })).details?.kind, "exact");
   });
 
+  it("leaves out a tool the specialist may not use", async () => {
+    const load = (off: string[]) => loadTools(["read", TOOL_SEARCH_TOOL_NAME, "todo"], {
+      cwd: process.cwd(), gate: new AutoApproveGate(), denials: new DenialLog(), modelProvider: "deepseek", modelId: "deepseek-v4-flash",
+      mcp: { tools: () => [{ ...lsTool, name: "mcp__docs__find" } as ToolDefinition], hub: { note: () => undefined } } as never,
+      restriction: { specialistName: "reviewer", offLimitTools: off, allowedTools: ["read"] },
+    }).customTools.find((t) => t.name === TOOL_SEARCH_TOOL_NAME)!;
+    assert.equal((await call(load([]), { query: "mcp__docs__find" })).details?.kind, "exact");
+    const hidden = await call(load(["mcp__docs__*"]), { query: "mcp__docs__find" });
+    assert.notEqual(hidden.details?.kind, "exact");
+    assert.ok(!(hidden.details?.exists as string[] | undefined)?.includes("mcp__docs__find"));
+  });
+
   it("ranked results carry full schemas in rank order", async () => {
     const search = buildToolSearchTool({ tools: mounted });
     const res = await call(search, { query: "list directory contents alphabetically" });

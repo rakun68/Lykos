@@ -54,6 +54,7 @@ import { EventLog } from "./event-log.js";
 import { headOf } from "../text-cut.js";
 import { onUtf8 } from "../utf8.js";
 import type { McpServerConfig } from "@lykos/mcp";
+import { checkedMcpServers } from "../mcp-client/config.js";
 import { stderrWrite } from "../io-mode.js";
 
 export interface EngineServerOptions {
@@ -744,8 +745,7 @@ export class EngineServer {
     if (typeof params.cwd !== "string" || params.cwd === "") throw new Error("session.start needs cwd");
     const cwd = resolvePath(params.cwd);
     const ledgerPath = ledgerPathOverride ?? ledgerFor(cwd);
-    // Checked where they are used: by `lykos acp`, which makes them, and by the hub that connects them.
-    const mcpServers = typeof params.mcpServers === "object" && params.mcpServers !== null ? (params.mcpServers as Record<string, McpServerConfig>) : undefined;
+    const mcpServers = params.mcpServers === undefined ? undefined : checkedMcpServers(params.mcpServers);
     const rawResume = typeof params.resume === "string" && params.resume !== "" ? params.resume : undefined;
     const resolvedResume = rawResume !== undefined ? resolveResumeId(ledgerPath, rawResume) : undefined;
     const resume = resolvedResume !== undefined && params.fork !== true ? resolvedResume : undefined;

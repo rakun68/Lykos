@@ -21,6 +21,7 @@
 // never `failed`: `failed` is reserved for a check that ran and found the claim false.
 
 import { SANDBOX_RUNTIME } from "../containment/sandbox.js";
+import { withoutUntrustedProjectSandbox } from "../config/project-extensions.js";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, sep } from "node:path";
 import { Worker } from "node:worker_threads";
@@ -298,8 +299,9 @@ class CheckContext {
 
   /** The project's containment, started over a worktree. */
   private startContained = async (worktreeDir: string, level: ContainmentChoice): Promise<Containment> => {
-    const { resolved } = loadConfig({ cwd: this.input.repo });
-    return startWorktreeContainment({ worktreeDir, level, config: resolved.containment, env: this.env, log: () => {} });
+    const { resolved, layers } = loadConfig({ cwd: this.input.repo });
+    const { config } = withoutUntrustedProjectSandbox({ config: resolved, layers, cwd: this.input.repo, trusted: this.trusted() });
+    return startWorktreeContainment({ worktreeDir, level, config: config.containment, env: this.env, log: () => {} });
   };
 
   private guardedHostExecutor(key: string): ProjectExecutor {

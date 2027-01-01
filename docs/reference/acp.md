@@ -43,7 +43,8 @@ choices is asked the same way. ACP version 1 has no free-text question: the assu
 
 The `mcpServers` a client sends with a session (stdio and HTTP) are connected for that session, beside those of
 `mcp_servers:` ([cli-and-config.md](cli-and-config.md) §3.0). They are the person's own, so they need no stored trust,
-and one goes over a configured server of the same name. Their values are used as sent: nothing is run or filled in. An
+and one goes over a configured server of the same name. Their values are used as sent: nothing is run or filled in,
+except that a command or argument `~` or `~/...` is the home folder. An
 SSE server is refused. Every call is still asked about.
 
 ## Limits

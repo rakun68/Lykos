@@ -3389,7 +3389,10 @@ impl App {
             self.dialog = None;
         }
         let images = self.queue_images.drain(..).flatten().collect();
-        (self.queue.drain(..).collect::<Vec<_>>().join("\n"), images)
+        // Prompts first: text that starts with `!` is run by the shell, all of it.
+        let (commands, mut lines): (Vec<_>, Vec<_>) = self.queue.drain(..).partition(|t| shell_command(t).is_some());
+        lines.extend(commands);
+        (lines.join("\n"), images)
     }
 
     /// Keeps a prompt's clipboard images for when its text comes back from the history or the stash.
@@ -4106,6 +4109,10 @@ impl App {
                     let idle = self.store.sessions.get(&session).is_some_and(|s| s.summary.status == SessionStatus::Idle && !s.is_compacting());
                     if shell_command(&self.queue[selected]).is_some() && (!idle || self.shell_running.is_some()) {
                         self.toast(ToastKind::Info, "The command runs when the turn ends".into());
+                        return Vec::new();
+                    }
+                    if self.shell_running.as_deref() == Some(session.as_str()) {
+                        self.toast(ToastKind::Info, "It goes when the command ends, with its output".into());
                         return Vec::new();
                     }
                     let (text, images) = self.pop_queue(selected);
@@ -5038,7 +5045,9 @@ impl App {
         self.expect_report(&text);
         if let (Some(id), Some(SessionStatus::Idle | SessionStatus::Running | SessionStatus::Waiting)) = (self.session.clone(), self.status()) {
             // A `!` command still running holds the prompt, so the command's output goes with it.
-            if self.link == Link::Ready && !self.compacting() && self.shell_running.as_deref() != Some(id.as_str()) {
+            // With no turn to steer, a queued `!` command goes first: it may wait for another tab's.
+            let behind = self.status() == Some(SessionStatus::Idle) && self.queue_here().iter().any(|q| shell_command(q).is_some());
+            if self.link == Link::Ready && !self.compacting() && !behind && self.shell_running.as_deref() != Some(id.as_str()) {
                 return vec![Action::Prompt { session: id, text, images }];
             }
         }
@@ -5167,7 +5176,7 @@ impl App {
         self.menu = None;
         self.scroll = 0;
         // Claude Code: typed while the session works, it waits for the turn to end, in order with the queued prompts.
-        if self.status() != Some(SessionStatus::Idle) || self.compacting() || self.shell_running.is_some() || !self.queue_here().is_empty() {
+        if self.link != Link::Ready || self.status() != Some(SessionStatus::Idle) || self.compacting() || self.shell_running.is_some() || !self.queue_here().is_empty() {
             self.enqueue(line, Vec::new());
             return self.flush();
         }
@@ -8257,6 +8266,41 @@ two
         assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![]);
         assert_eq!(app.shell_running.as_deref(), Some("s2"), "still the one that runs");
         assert_eq!(app.on_shell("s2", Ok(())), vec![Action::Shell { session: "s1".into(), command: "ls".into() }]);
+    }
+
+    #[test]
+    fn a_prompt_does_not_pass_a_queued_bang_line() {
+        let mut app = idle();
+        app.shell_running = Some("s2".into());
+        typed(&mut app, "!ls");
+        press(&mut app, key(KeyCode::Enter));
+        typed(&mut app, "what is here?");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![]);
+        assert_eq!(app.queue_here(), ["!ls", "what is here?"]);
+        assert_eq!(app.on_shell("s2", Ok(())), vec![Action::Shell { session: "s1".into(), command: "ls".into() }]);
+        // Nor does the dialog send it while the command still runs.
+        app.dialog = Some(Dialog::Queue { selected: 0 });
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![]);
+        assert_eq!(app.queue_here(), ["what is here?"]);
+        app.dialog = None;
+        assert_eq!(app.on_shell("s1", Ok(())), vec![Action::Prompt { session: "s1".into(), text: "what is here?".into(), images: Vec::new() }]);
+    }
+
+    #[test]
+    fn a_returned_queue_never_gives_a_prompt_to_the_shell() {
+        let mut app = idle();
+        app.queue = vec!["!npm test".into(), "fix it".into()];
+        app.queue_images = vec![Vec::new(), Vec::new()];
+        assert_eq!(app.queue_take_all().0, "fix it\n!npm test");
+    }
+
+    #[test]
+    fn a_bang_line_waits_for_the_connection() {
+        let mut app = idle();
+        app.link = Link::Connecting;
+        typed(&mut app, "!ls");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![]);
+        assert_eq!(app.queue_here(), ["!ls"]);
     }
 
     #[test]
