@@ -46,6 +46,8 @@
 // session with exact, scripted timing, with no network call and no real
 // terminal.
 
+import type { McpServerConfig } from "@lykos/mcp";
+import { withClientMcpServers } from "../mcp-client/config.js";
 import type { ExtensionUIContext } from "@lykos/coding-agent";
 import { sessionRoleModel } from "../config/roles.js";
 import { startContainment, type Containment } from "../containment/containment.js";
@@ -2076,6 +2078,8 @@ export interface RunInteractiveStandaloneSessionInput {
   projectId?: string;
   /** T117: trust source established before config/head loading. */
   trustSource?: "stored" | "flag" | "prompt";
+  /** MCP servers the client gives this session, over the configured ones. They are the person's, so no trust is asked. */
+  mcpServers?: Readonly<Record<string, McpServerConfig>>;
   /** T109: internal successor-session state; absent on the root run. */
   continuation?: ContinuationPlan;
   /**
@@ -2283,7 +2287,7 @@ export async function runInteractiveStandaloneSession(
   const request = resolveContainmentRequest({ config, layers, delegated: false });
   if (!request.ok) return { status: "error", message: request.message };
   const mcp = withoutUntrustedProjectMcpServers({ config: request.config, layers, cwd, trusted: isStoreTrusted(input.trustSource) });
-  config = mcp.config;
+  config = input.mcpServers === undefined ? mcp.config : { ...mcp.config, mcp_servers: withClientMcpServers(mcp.config.mcp_servers, input.mcpServers) };
   for (const item of mcp.skipped) stderrWrite(`lykos: ${skippedLabel(item)}: this project is not trusted\n`);
   // PR 88 finding 12: a resume runs at the effort the session last ran at, not the configured default.
   const resumedEffort = input.resume?.effort;
