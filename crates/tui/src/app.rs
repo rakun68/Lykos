@@ -170,6 +170,11 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// The provider list's first row: not a provider name (one starts with a letter or digit), so none can clash with it.
 pub(crate) const CUSTOM_PROVIDER: &str = "+custom";
 
+/// The command of a queued `!` line; `None` for a prompt.
+fn shell_command(text: &str) -> Option<&str> {
+    text.strip_prefix('!').map(str::trim).filter(|c| !c.is_empty())
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
     /// OpenCode `session.queued_prompts`.
@@ -3302,12 +3307,14 @@ impl App {
         // The queue goes to the session it was typed for, whichever tab is shown.
         if let Some(owner) = self.queue_owner.clone() {
             match self.store.sessions.get(&owner).map(|s| (s.summary.status, s.is_compacting())) {
+                // One `!` command at a time, in whichever tab: `on_shell` flushes again when it ends.
+                Some((SessionStatus::Idle, false)) if self.shell_running.is_some() && shell_command(&self.queue[0]).is_some() => return Vec::new(),
                 Some((SessionStatus::Idle, false)) if self.shell_running.as_deref() != Some(owner.as_str()) => {
                     let (text, images) = self.pop_queue(0);
                     if self.queue.is_empty() {
                         self.queue_owner = None;
                     }
-                    return vec![Action::Prompt { session: owner, text, images }];
+                    return self.send_queued(owner, text, images);
                 }
                 // Closed: what was queued for it comes back to the prompt rather than going to another session.
                 Some((SessionStatus::Closed, _)) => {
@@ -3328,6 +3335,18 @@ impl App {
         self.starting = true;
         self.opening = false;
         vec![Action::Start { model: self.next_model.clone() }]
+    }
+
+    /// Sends one entry of the queue: a `!` line runs as the person's command, anything else is a prompt.
+    fn send_queued(&mut self, session: String, text: String, images: Vec<PastedImage>) -> Vec<Action> {
+        match shell_command(&text) {
+            Some(command) => {
+                let command = command.to_string();
+                self.shell_running = Some(session.clone());
+                vec![Action::Shell { session, command }]
+            }
+            None => vec![Action::Prompt { session, text, images }],
+        }
     }
 
     /// The queued prompts of the session shown: another tab's show in their own.
@@ -4083,8 +4102,14 @@ impl App {
                     let Some(session) = self.queue_owner.clone().or_else(|| self.session.clone()).filter(|_| self.link == Link::Ready) else {
                         return Vec::new();
                     };
+                    // A `!` command cannot steer a turn: it stays queued until the turn ends.
+                    let idle = self.store.sessions.get(&session).is_some_and(|s| s.summary.status == SessionStatus::Idle && !s.is_compacting());
+                    if shell_command(&self.queue[selected]).is_some() && (!idle || self.shell_running.is_some()) {
+                        self.toast(ToastKind::Info, "The command runs when the turn ends".into());
+                        return Vec::new();
+                    }
                     let (text, images) = self.pop_queue(selected);
-                    return vec![Action::Prompt { session, text, images }];
+                    return self.send_queued(session, text, images);
                 } else if has("queued_prompt.undo") {
                     // Back into the prompt box.
                     let (text, images) = self.pop_queue(selected);
@@ -5124,7 +5149,7 @@ impl App {
         self.editor.text().starts_with('!')
     }
 
-    /// Runs the `!` line in the open, idle session; its output shows as a shell call and goes with the next message.
+    /// Runs the `!` line in the open session, once it is idle; its output shows as a shell call and goes with the next message.
     fn run_shell(&mut self) -> Vec<Action> {
         let typed = self.editor.expanded();
         let command = typed.trim()[1..].trim().to_string();
@@ -5136,18 +5161,16 @@ impl App {
             self.toast(ToastKind::Info, "No conversation yet: send a message first".into());
             return Vec::new();
         };
-        if self.status() != Some(SessionStatus::Idle) {
-            self.toast(ToastKind::Info, "A turn is running: run the command when it ends".into());
-            return Vec::new();
-        }
-        if self.shell_running.is_some() {
-            self.toast(ToastKind::Info, "A command is still running: esc stops it".into());
-            return Vec::new();
-        }
-        self.history.append(&format!("!{command}"));
+        let line = format!("!{command}");
+        self.history.append(&line);
         self.editor.reset();
         self.menu = None;
         self.scroll = 0;
+        // Claude Code: typed while the session works, it waits for the turn to end, in order with the queued prompts.
+        if self.status() != Some(SessionStatus::Idle) || self.compacting() || self.shell_running.is_some() || !self.queue_here().is_empty() {
+            self.enqueue(line, Vec::new());
+            return self.flush();
+        }
         self.shell_running = Some(session.clone());
         vec![Action::Shell { session, command }]
     }
@@ -8196,18 +8219,55 @@ two
         assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![Action::Shell { session: "s1".into(), command: "ls -la".into() }]);
         assert!(app.editor.is_empty() && !app.shell_mode());
         assert!(app.animating(), "its call's spinner turns");
-        // One at a time; Esc stops it without arming the exit.
+        // One at a time: the next waits in the queue. Esc stops the running one without arming the exit.
         typed(&mut app, "!pwd");
         assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![]);
-        assert_eq!(app.editor.text(), "!pwd", "kept to run later");
+        assert_eq!(app.queue_here(), ["!pwd"]);
         assert_eq!(press(&mut app, key(KeyCode::Esc)), vec![Action::StopShell { session: "s1".into() }]);
-        app.on_shell("s1", Err("the session ended".into()));
-        assert!(app.shell_running.is_none());
+        let next = app.on_shell("s1", Err("the session ended".into()));
+        assert_eq!(next, vec![Action::Shell { session: "s1".into(), command: "pwd".into() }]);
         assert!(app.toasts.iter().any(|t| t.text == "! failed: the session ended"));
-        // A running turn: the command waits for it.
+        assert_eq!(app.on_shell("s1", Ok(())), vec![]);
+        assert!(app.shell_running.is_none());
+    }
+
+    #[test]
+    fn a_bang_line_typed_during_a_turn_runs_when_it_ends_in_order_with_queued_prompts() {
+        let mut app = idle();
         status(&mut app, 2, SessionStatus::Running);
+        typed(&mut app, "!npm test");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![], "never sent to the model as text");
+        assert!(app.editor.is_empty());
+        app.enqueue("fix the failures".into(), Vec::new());
+        typed(&mut app, "!git status");
         assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![]);
-        assert_eq!(app.editor.text(), "!pwd");
+        assert_eq!(app.queue_here(), ["!npm test", "fix the failures", "!git status"]);
+        // The turn ends: the command runs first, and the prompt waits for its output.
+        assert_eq!(status(&mut app, 3, SessionStatus::Idle), vec![Action::Shell { session: "s1".into(), command: "npm test".into() }]);
+        assert!(matches!(&app.on_shell("s1", Ok(()))[..], [Action::Prompt { text, .. }] if text == "fix the failures"));
+        status(&mut app, 4, SessionStatus::Running);
+        assert_eq!(status(&mut app, 5, SessionStatus::Idle), vec![Action::Shell { session: "s1".into(), command: "git status".into() }]);
+    }
+
+    #[test]
+    fn a_queued_bang_line_waits_for_the_command_of_another_tab() {
+        let mut app = idle();
+        app.shell_running = Some("s2".into());
+        typed(&mut app, "!ls");
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![]);
+        assert_eq!(app.shell_running.as_deref(), Some("s2"), "still the one that runs");
+        assert_eq!(app.on_shell("s2", Ok(())), vec![Action::Shell { session: "s1".into(), command: "ls".into() }]);
+    }
+
+    #[test]
+    fn the_queue_dialog_does_not_steer_a_turn_with_a_bang_line() {
+        let mut app = idle();
+        status(&mut app, 2, SessionStatus::Running);
+        typed(&mut app, "!ls");
+        press(&mut app, key(KeyCode::Enter));
+        app.dialog = Some(Dialog::Queue { selected: 0 });
+        assert_eq!(press(&mut app, key(KeyCode::Enter)), vec![]);
+        assert_eq!(app.queue_here(), ["!ls"], "still waiting for the turn");
     }
 
     #[test]
