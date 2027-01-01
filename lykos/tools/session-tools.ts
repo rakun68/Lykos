@@ -229,6 +229,8 @@ export interface LoadToolsDeps {
   lspServers?: Record<string, LspServerDecl>;
   /** ADR-0070: the external MCP tools, which come and go while the session runs. */
   mcp?: Pick<McpSession, "tools" | "hub">;
+  /** Whether a Lykos extension registered this tool as mounted, so `tool_search` lists it. */
+  isMountedExtensionTool?: (name: string) => boolean;
   /** T171: the project is trusted, so a language server binary inside it may start. Absent means not. */
   workspaceTrusted?: boolean;
   /**
@@ -722,7 +724,11 @@ export function loadTools(names: readonly string[], deps: LoadToolsDeps): Loaded
   ];
   const note = () => deps.mcp?.hub.note();
   if (names.includes(TOOL_SEARCH_TOOL_NAME)) {
-    customTools.push(buildToolSearchTool({ tools: transportTargets, note }));
+    customTools.push(buildToolSearchTool({
+        tools: transportTargets,
+        note,
+        ...(deps.isMountedExtensionTool !== undefined ? { isMountedExtensionTool: deps.isMountedExtensionTool } : {}),
+      }));
   }
   if (names.includes(TOOL_CALL_TOOL_NAME)) {
     customTools.push(

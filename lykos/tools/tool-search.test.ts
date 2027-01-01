@@ -12,6 +12,7 @@ import {
   SettingsManager,
 } from "@lykos/coding-agent";
 import { Type, type TSchema } from "typebox";
+import type { ToolDefinition } from "@lykos/coding-agent";
 import { TOOL_CATALOG } from "../ledger/tool-catalog.js";
 import { measureToolset } from "../ledger/tool-schema.js";
 import { AutoApproveGate, DenialLog } from "../gate/approval.js";
@@ -171,6 +172,15 @@ describe("P10.2 tool_search BM25 ranking", () => {
     const hit = searchMountedTools("ls", mounted);
     assert.equal(hit.kind, "exact");
     if (hit.kind === "exact") assert.equal(hit.tool.name, "ls");
+  });
+
+  it("finds a tool a Lykos extension mounted, by name and by words, and not its resident one", async () => {
+    const ext = (name: string, description: string): ToolDefinition => ({ ...lsTool, name, description }) as ToolDefinition;
+    const tools = [...mounted, ext("deploy_preview", "Deploy a preview of the site"), ext("ext_resident", "Declared already")];
+    const search = buildToolSearchTool({ tools, isMountedExtensionTool: (name) => name === "deploy_preview" });
+    assert.equal((await call(search, { query: "deploy_preview" })).details?.kind, "exact");
+    assert.equal(((await call(search, { query: "deploy the site" })).details?.names as string[])[0], "deploy_preview");
+    assert.notEqual((await call(search, { query: "ext_resident" })).details?.kind, "exact");
   });
 
   it("ranked results carry full schemas in rank order", async () => {
