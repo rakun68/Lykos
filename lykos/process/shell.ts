@@ -65,7 +65,7 @@ class GuardedChild extends EventEmitter implements ExecChild {
 /** Starts `command` behind a guard and returns it as an `ExecChild`. */
 export function guardedChild(command: string, args: readonly string[], options: ExecSpawnOptions, record: RecordGuard): ExecChild {
   const stdin = Array.isArray(options.stdio) ? options.stdio[0] : "pipe";
-  const label = [command, ...args].join(" ");
+  const label = options.label ?? [command, ...args].join(" ");
   const g = startGuard(command, args, {
     cwd: options.cwd ?? process.cwd(),
     ...(options.env !== undefined ? { env: options.env } : {}),

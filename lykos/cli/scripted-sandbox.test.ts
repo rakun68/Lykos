@@ -32,6 +32,7 @@ describe("a delegated session under the OS sandbox", { skip: probe.available ? f
       const kinds = ledger.processRecords();
       assert.ok(kinds.some((r) => r.kind === "guard" && String(r.command).includes("made.txt")), JSON.stringify(kinds));
       assert.ok(!kinds.some((r) => r.kind === "container"));
+      assert.doesNotMatch(JSON.stringify(kinds), /@localhost|bwrap/, "the wrapper, with its proxy token, is not kept");
     } finally {
       ledger.close();
     }

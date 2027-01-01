@@ -216,6 +216,8 @@ function sandboxExecutor(manager: typeof Manager, spec: SandboxSpec, scratch: st
           cwd: options.cwd ?? spec.workspace,
           env: { ...fixed, ...spec.env, ...setByCaller(options.env) },
           stdio: options.stdio ?? "pipe",
+          // The wrapped line holds the proxy's token, and a record is kept.
+          label: argv.join(" "),
           ...TREE_KILL_SPAWN_OPTIONS,
         });
       },
