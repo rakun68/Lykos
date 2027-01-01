@@ -91,7 +91,15 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run setup:test-tools
+      # The OS sandbox's live tests (ADR-0071). Ubuntu 24.04 refuses bubblewrap the user namespaces it needs.
+      - name: what the OS sandbox needs on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y bubblewrap socat ripgrep
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: npm run test:full
+        env:
+          LYKOS_REQUIRE_SANDBOX: ${{ runner.os == 'Windows' && '0' || '1' }}
         env:
           LYKOS_TEST_CAP_MIN: "100"
 

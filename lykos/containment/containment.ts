@@ -27,9 +27,8 @@ import { StringDecoder } from "node:string_decoder";
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { BashOperations } from "@lykos/coding-agent";
 import type { ContainmentConfig } from "../config/types.js";
 import {
   collectPathRules,
@@ -41,11 +40,14 @@ import {
   type PathRule,
   type SecretPattern,
 } from "../gate/path-rules.js";
-import { exitCodeOfSignal, localExecutor, type ExecChild, type ExecSpawnOptions, type ProjectExecutor } from "../tools/executor.js";
+import { localExecutor, type ExecChild, type ExecSpawnOptions, type ProjectExecutor } from "../tools/executor.js";
+import { defaultCredentialDbPath } from "../credentials/db.js";
 import { lykosVersion } from "../version.js";
 import { ImageResolutionError, resolveImage } from "./image.js";
 import { pathTranslator, WORKSPACE_IN_CONTAINER, type PathTranslator } from "./paths.js";
 import { cliRuntime, containerPathOf, type ContainerRuntimeDriver, type MountMode, type NetworkMode, type RuntimeName } from "./runtime.js";
+import { osSandbox, SANDBOX_RUNTIME, type Sandbox, type SandboxDriver } from "./sandbox.js";
+import { shellOperationsOver } from "./shell-operations.js";
 
 export type ContainmentLevel = "off" | "auto" | "required";
 
@@ -55,8 +57,8 @@ export interface ContainmentRecord {
   requested: ContainmentLevel;
   /** `off` when the commands ran on this machine, whatever was asked; otherwise the level that was met. */
   used: ContainmentLevel;
-  /** Present only when a container was used. */
-  runtime?: RuntimeName;
+  /** Present only when the commands were contained: the container runtime, or the OS sandbox (ADR-0071). */
+  runtime?: RuntimeName | typeof SANDBOX_RUNTIME;
   runtimeVersion?: string;
   image?: string;
   network?: NetworkMode;
@@ -69,6 +71,8 @@ export interface Containment {
   record: ContainmentRecord;
   /** One line to show the person when the request was not met in full (`auto` with no runtime). */
   notice?: string;
+  /** The OS sandbox only: its commands are processes of this machine, and this starts them through another executor. */
+  over?(base: ProjectExecutor): ProjectExecutor;
   /** Removes the container. Safe to call more than once. */
   dispose(): Promise<void>;
 }
@@ -87,6 +91,8 @@ export interface StartContainmentInput {
   mount?: MountMode;
   /** The runtimes to consider, in preference order. Default: Podman, then Docker. Tests pass stand-ins. */
   drivers?: readonly ContainerRuntimeDriver[];
+  /** The OS sandbox. Default: this machine's, unless `drivers` replaces the runtimes. */
+  sandbox?: SandboxDriver;
   /** The Dockerfile for the default image. Default: the one Lykos ships. */
   dockerfile?: string;
   /** Progress lines (an image build can take minutes). */
@@ -164,9 +170,10 @@ function resolveNetwork(config: ContainmentConfig): NetworkMode {
 
 export function candidateDrivers(config: ContainmentConfig, injected: readonly ContainerRuntimeDriver[] | undefined): ContainerRuntimeDriver[] {
   const wanted = config.runtime ?? "auto";
-  if (wanted !== "auto" && wanted !== "docker" && wanted !== "podman") {
-    throw new ContainmentError(`lykos: containment.runtime must be auto, docker or podman; got ${JSON.stringify(wanted)}`);
+  if (wanted !== "auto" && wanted !== "docker" && wanted !== "podman" && wanted !== SANDBOX_RUNTIME) {
+    throw new ContainmentError(`lykos: containment.runtime must be auto, docker, podman or sandbox; got ${JSON.stringify(wanted)}`);
   }
+  if (wanted === SANDBOX_RUNTIME) return [];
   // Podman first: when both answer and nothing is configured, it is the one that needs no root daemon.
   const all = injected ?? [cliRuntime("podman"), cliRuntime("docker")];
   return wanted === "auto" ? [...all] : all.filter((d) => d.name === wanted);
@@ -232,6 +239,38 @@ async function removeOrphans(driver: ContainerRuntimeDriver): Promise<void> {
   }
 }
 
+/** The path rules in force, with `containment.secret_paths` among them. */
+function rulesInForce(input: StartContainmentInput): readonly PathRule[] {
+  const secretPaths = input.config.secret_paths;
+  if (input.rules === undefined) return collectPathRules({ global: secretPaths !== undefined ? { secret_paths: secretPaths } : {} }, false);
+  const existing = new Set(input.rules.map((r) => r.pattern));
+  const added = (secretPaths ?? [])
+    .filter((p) => !existing.has(p))
+    .flatMap((pattern): PathRule[] => [
+      { pattern, decision: "deny", access: "read", source: "config" },
+      { pattern, decision: "deny", access: "write", source: "config" },
+    ]);
+  return added.length > 0 ? [...input.rules, ...added] : input.rules;
+}
+
+function sandboxWanted(config: ContainmentConfig): boolean {
+  const wanted = config.runtime ?? "auto";
+  return wanted === "auto" || wanted === SANDBOX_RUNTIME;
+}
+
+/**
+ * What the OS sandbox hides outside the workspace, which a container never sees: the read denies that name a place
+ * (`~/.ssh/**`, `/etc/secrets`) and the credential store wherever it is. A bare name (`*.pem`) is hidden in the
+ * workspace only.
+ */
+function deniedOutside(rules: readonly PathRule[], workspace: string): string[] {
+  const denied = rules
+    .filter((r) => r.access === "read" && r.decision === "deny" && (r.pattern.startsWith("~/") || isAbsolute(r.pattern)))
+    .map((r) => r.pattern.replace(/^~(?=\/)/, homedir()).replace(/\/\*\*$/, ""))
+    .filter((p) => containerPathOf(workspace, p) === undefined);
+  return [...new Set([...denied, `${defaultCredentialDbPath()}*`])];
+}
+
 export async function startContainment(input: StartContainmentInput): Promise<Containment> {
   const requested = resolveLevel(input.config);
   const network = resolveNetwork(input.config);
@@ -250,14 +289,48 @@ export async function startContainment(input: StartContainmentInput): Promise<Co
     failures.push(`${candidate.name}: ${probed.reason}`);
   }
 
+  const mount: MountMode = input.mount ?? "rw";
+  const workspace = resolve(input.workspace);
+  const rules = rulesInForce(input);
+  const planCtx: PathContext = { cwd: workspace, home: homedir(), extraDirs: [], outside: { read: "ask", write: "ask" } };
+  // Unified containment path plan from path rules, respecting shipped rules, user config, and secret_paths.
+  const plan: ContainmentPathPlan = input.plan ?? containmentPathPlan(rules, planCtx);
+
+  // The lighter way, when it is asked for or no container runtime answers. It has no image, so a config that names one wants a container.
+  const sandboxDriver = input.sandbox ?? (input.drivers === undefined ? osSandbox : undefined);
+  if (driver === undefined && sandboxDriver !== undefined && sandboxWanted(input.config)) {
+    if (input.config.image !== undefined && input.config.image !== "") {
+      failures.push("sandbox: containment.image needs a container");
+    } else {
+      const secrets = findSecrets(workspace, plan.secrets).map((s) => s.path);
+      let sandbox: Sandbox | undefined;
+      try {
+        sandbox = await sandboxDriver.start({
+          workspace,
+          mount,
+          network,
+          denyRead: [...secrets, ...deniedOutside(rules, workspace)],
+          denyWrite: [...secrets, ...plan.protectedDirs.map((name) => join(workspace, name))],
+          env: allowedEnv(input.config, input.hostEnv ?? process.env),
+        });
+      } catch (err) {
+        failures.push(`sandbox: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (sandbox !== undefined) {
+        const { executor, over, version: sandboxVersion, dispose } = sandbox;
+        return { executor, over, dispose, record: { requested, used: requested, runtime: SANDBOX_RUNTIME, runtimeVersion: sandboxVersion, network, mount } };
+      }
+    }
+  }
+
   if (driver === undefined) {
     const why = failures.length > 0 ? ` (${failures.join("; ")})` : ` (${input.config.runtime ?? "auto"} is not installed)`;
     if (requested === "required") {
-      throw new ContainmentError(`lykos: containment.level is "required" but no container runtime is available${why}`);
+      throw new ContainmentError(`lykos: containment.level is "required" but no container runtime or OS sandbox is available${why}`);
     }
     if (input.minimum !== undefined) {
       throw new ContainmentError(
-        `lykos: containment.minimum is "${input.minimum.level}" (set in ${input.minimum.source}) and no container runtime is available${why}; ` +
+        `lykos: containment.minimum is "${input.minimum.level}" (set in ${input.minimum.source}) and no container runtime or OS sandbox is available${why}; ` +
           `an "auto" that falls back to this machine counts as "off", which is below it`,
       );
     }
@@ -265,7 +338,7 @@ export async function startContainment(input: StartContainmentInput): Promise<Co
       executor: localExecutor,
       dispose: async () => {},
       record: { requested, used: "off" },
-      notice: `lykos: containment.level is "auto" and no container runtime is available${why}; commands run on this machine`,
+      notice: `lykos: containment.level is "auto" and no container runtime or OS sandbox is available${why}; commands run on this machine`,
     };
   }
 
@@ -283,8 +356,6 @@ export async function startContainment(input: StartContainmentInput): Promise<Co
     throw err;
   }
   const image = resolved.image;
-  const mount: MountMode = input.mount ?? "rw";
-  const workspace = resolve(input.workspace);
 
   await removeOrphans(driver);
   // A named image is the runtime's to find or pull. The default image is built once, by its content tag. A devcontainer's Dockerfile is built on every start and left to the runtime's layer cache (see `alwaysBuild`).
@@ -296,34 +367,6 @@ export async function startContainment(input: StartContainmentInput): Promise<Co
     );
     await driver.buildImage(image, resolved.build.dockerfile, resolved.build.context);
   }
-
-  const planCtx: PathContext = { cwd: workspace, home: homedir(), extraDirs: [], outside: { read: "ask", write: "ask" } };
-  // Unified containment path plan from path rules, respecting shipped rules, user config, and secret_paths.
-  const plan: ContainmentPathPlan =
-    input.plan ??
-    (input.rules !== undefined
-      ? (() => {
-          let rules = input.rules;
-          if (input.config.secret_paths && input.config.secret_paths.length > 0) {
-            const existingPatterns = new Set(rules.map((r) => r.pattern));
-            const extra = input.config.secret_paths.filter((p) => !existingPatterns.has(p));
-            if (extra.length > 0) {
-              const added: PathRule[] = extra.flatMap((pattern) => [
-                { pattern, decision: "deny" as const, access: "read" as const, source: "config" },
-                { pattern, decision: "deny" as const, access: "write" as const, source: "config" },
-              ]);
-              rules = [...rules, ...added];
-            }
-          }
-          return containmentPathPlan(rules, planCtx);
-        })()
-      : containmentPathPlan(
-          collectPathRules(
-            { global: input.config.secret_paths !== undefined ? { secret_paths: input.config.secret_paths } : {} },
-            false,
-          ),
-          planCtx,
-        ));
 
   const timeoutMs = input.startupTimeoutMs ?? 120_000;
   const labels: Record<string, string> = {
@@ -483,6 +526,12 @@ function containerEnv(
     env.GIT_CONFIG_KEY_1 = "safe.directory";
     env.GIT_CONFIG_VALUE_1 = GIT_COMMON_IN_CONTAINER;
   }
+  return { ...env, ...allowedEnv(config, host) };
+}
+
+/** The `containment.env_allowlist` names this machine has. */
+function allowedEnv(config: ContainmentConfig, host: NodeJS.ProcessEnv): Record<string, string> {
+  const env: Record<string, string> = {};
   for (const name of config.env_allowlist ?? []) {
     const value = host[name];
     if (value !== undefined) env[name] = value;
@@ -658,38 +707,6 @@ function containerExecutor(container: SessionContainer, workspace: string, env: 
     },
     spawn: (command: string, args: readonly string[], options: ExecSpawnOptions) =>
       start(options.shell === true ? ["sh", "-c", command] : [command, ...args], options.cwd, false, options.containerPaths ?? false),
-    shellOperations: (shell): BashOperations => ({
-      async exec(command, cwd, { onData, signal, timeout }) {
-        if (signal?.aborted) throw new Error("aborted");
-        const child = start(shell === "bash" ? ["bash", "-c", command] : ["pwsh", "-NoProfile", "-Command", command], cwd, true);
-        let timedOut = false;
-        const timer =
-          timeout !== undefined
-            ? setTimeout(() => {
-                timedOut = true;
-                child.kill("SIGKILL");
-              }, timeout * 1000)
-            : undefined;
-        const onAbort = () => child.kill("SIGKILL");
-        signal?.addEventListener("abort", onAbort, { once: true });
-        child.stdout?.on("data", onData);
-        child.stderr?.on("data", onData);
-        try {
-          const ended = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((done, fail) => {
-            child.once("error", fail);
-            child.once("close", (code, sig) => done({ code, signal: sig }));
-          });
-          if (signal?.aborted) throw new Error("aborted");
-          if (timedOut) throw new Error(`timeout:${timeout}`);
-          if (ended.code !== null) return { exitCode: ended.code };
-          // Killed by a signal. The bash tool reads a null exit code as success, so say what happened and give a code that is not 0.
-          onData(Buffer.from(`\n[killed by ${ended.signal ?? "a signal"}]\n`));
-          return { exitCode: exitCodeOfSignal(ended.signal) };
-        } finally {
-          if (timer) clearTimeout(timer);
-          signal?.removeEventListener("abort", onAbort);
-        }
-      },
-    }),
+    shellOperations: (shell) => shellOperationsOver(shell, (argv, cwd) => start(argv, cwd, true)),
   };
 }

@@ -48,14 +48,14 @@ It runs three ways:
   watching, and the coordinator answers or rules on disputes.
 - **Model access.** Pools of API keys and OAuth logins per provider, with rotation and cooldown when
   a credential hits its limit.
-- **Optional containment.** Run a session's commands inside Docker or Podman. Off unless you ask.
+- **Optional containment.** Run a session's commands inside Docker, Podman, or the lighter OS sandbox on macOS and Linux. Off unless you ask.
 - **Memory.** The agent may propose a lesson; only you accept it.
 
 ## Requirements
 
 - Node.js 22.19 or newer, with npm 11 or newer (`npm install -g npm@11`; Node.js 22 ships npm 10)
 - git
-- Docker or Podman, only if you want containment
+- Only if you want containment: Docker or Podman, or on Linux `bubblewrap`, `socat` and `ripgrep` (macOS needs nothing)
 
 Lykos is developed on Windows. Other platforms are less tested.
 

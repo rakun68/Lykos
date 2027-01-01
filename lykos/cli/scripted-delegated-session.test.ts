@@ -146,7 +146,7 @@ describe("the containment level of a delegated session (T180, stories 29-33)", (
     assert.deepEqual(run.result.status === "ok" ? run.result.containment : undefined, { requested: "auto", used: "off" });
     assert.equal(run.session().containment_requested, "auto");
     assert.equal(run.session().containment_used, "off");
-    assert.match(run.stderr, /containment\.level is "auto" and no container runtime is available/);
+    assert.match(run.stderr, /containment\.level is "auto" and no container runtime or OS sandbox is available/);
   });
 
   it("a standalone session still defaults to off and never looks for a runtime", async () => {
@@ -163,7 +163,7 @@ describe("the containment level of a delegated session (T180, stories 29-33)", (
       script: [reply(say("never reached"))],
     });
     assert.equal(run.result.status, "error");
-    assert.match(messageOf(run), /containment\.level is "required" but no container runtime is available/);
+    assert.match(messageOf(run), /containment\.level is "required" but no container runtime or OS sandbox is available/);
     assert.equal(run.modelCalls, 0);
   });
 
@@ -267,7 +267,7 @@ describe("containment.minimum, the floor (T180, stories 34-35)", () => {
       script: [reply(say("never reached"))],
     });
     assert.equal(run.result.status, "error");
-    assert.match(messageOf(run), /containment\.minimum is "auto" \(set in .*config\.yaml\) and no container runtime is available.*counts as "off"/);
+    assert.match(messageOf(run), /containment\.minimum is "auto" \(set in .*config\.yaml\) and no container runtime or OS sandbox is available.*counts as "off"/);
     assert.equal(run.modelCalls, 0);
 
     const withRuntime = await runScriptedSession({

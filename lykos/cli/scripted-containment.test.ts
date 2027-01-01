@@ -91,7 +91,7 @@ describe("containment (T173)", () => {
       script: [reply(say("never reached"))],
     });
     assert.equal(s.result.status, "error");
-    assert.match(s.result.status === "error" ? s.result.message : "", /containment\.level is "required" but no container runtime is available \(podman: podman is not installed\)/);
+    assert.match(s.result.status === "error" ? s.result.message : "", /containment\.level is "required" but no container runtime or OS sandbox is available \(podman: podman is not installed\)/);
     assert.equal(s.modelCalls, 0, "the model was never asked");
     assert.deepEqual(runtime.operations.map((o) => o.op), ["probe"], "nothing was built or started");
   });
@@ -117,7 +117,7 @@ describe("containment (T173)", () => {
     });
     assert.equal(s.result.status, "ok", JSON.stringify(s.result));
     assert.equal(existsSync(join(s.workspace, "LOCAL-auto")), true);
-    assert.match(s.stderr, /containment\.level is "auto" and no container runtime is available/);
+    assert.match(s.stderr, /containment\.level is "auto" and no container runtime or OS sandbox is available/);
     assert.equal(s.session().containment_requested, "auto");
     assert.equal(s.session().containment_used, "off");
   });
@@ -396,7 +396,7 @@ describe("containment in an interactive session (T173)", () => {
     const runtime = standInRuntime({ available: false });
     const { world, result } = await run("  level: required\n", runtime, [reply(say("never"))]);
     assert.equal(result.status, "error");
-    assert.match(result.status === "error" ? result.message : "", /"required" but no container runtime is available/);
+    assert.match(result.status === "error" ? result.message : "", /"required" but no container runtime or OS sandbox is available/);
     assert.equal(world.modelCalls(), 0);
   });
 

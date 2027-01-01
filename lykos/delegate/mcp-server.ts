@@ -155,7 +155,7 @@ const TaskInputShape = {
     .enum(["off", "auto", "required"])
     .optional()
     .describe(
-      "Where the session's commands run. off: on this machine. auto: in a container when Docker or Podman works, else on this machine. " +
+      "Where the session's commands run. off: on this machine. auto: contained when Docker, Podman or the OS sandbox works, else on this machine. " +
         "required: in a container, or refuse to start. A floor in the user's or project's config.containment.minimum cannot be lowered here. " +
         "Default: off.",
     ),
@@ -187,7 +187,7 @@ const StartInputShape = {
     .enum(["off", "auto", "required"])
     .optional()
     .describe(
-      "Where the session's commands run. off: on this machine. auto: in a container when Docker or Podman works, else on this machine. " +
+      "Where the session's commands run. off: on this machine. auto: contained when Docker, Podman or the OS sandbox works, else on this machine. " +
         "required: in a container, or refuse to start. A floor in the user's or project's config.containment.minimum cannot be lowered here. " +
         "Default: off.",
     ),
@@ -259,7 +259,7 @@ const SpecialistInputShape = {
     .enum(["off", "auto", "required"])
     .optional()
     .describe(
-      "Where the session's commands run. off: on this machine. auto: in a container when Docker or Podman works, else on this machine. " +
+      "Where the session's commands run. off: on this machine. auto: contained when Docker, Podman or the OS sandbox works, else on this machine. " +
         "required: in a container, or refuse to start. A floor in the user's or project's config.containment.minimum cannot be lowered here. " +
         "Default: off.",
     ),

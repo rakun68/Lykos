@@ -491,7 +491,7 @@ path_rules:
 # With no paths it commits the workspace's changes (not the repository above it) and never
 # `.lykos/` or `.pi/`; it is absent from a surface without `edit` or `write`.
 #   level: off       commands run here (default)
-#          auto      a container when a runtime answers; otherwise run here and say so
+#          auto      contained when a runtime or the OS sandbox works; otherwise run here and say so
 #          required  refuse to start when no runtime answers
 #   minimum: a floor on level (off < auto < required), T180. Read from ~/.lykos/config.yaml and
 #     .lykos/config.yaml only; the higher of the two applies, so a project cannot lower the user's.
@@ -504,8 +504,21 @@ path_rules:
 #     `hooks[].command`, `feedback.command`, `gate.command`, `gate.rerun_command`, `lsp.servers.*`,
 #     `mcp_servers.*` and `eval.python`; it lists each in `skipped_extensions`. `--containment` and ~/.lykos/config.yaml
 #     can still choose `off`. Trusting the project (the trust prompt) restores them.
-#   runtime: auto prefers Podman when both answer; docker / podman forces one.
+#   runtime: auto takes Podman, then Docker, then the OS sandbox, whichever works first; docker, podman
+#     or sandbox forces one.
 #   network: none is the runtime's no-network mode.
+# The OS sandbox (`sandbox`, ADR-0071) needs no image and no daemon: Seatbelt on macOS, bubblewrap with a
+# seccomp filter on Linux and WSL2 (install `bubblewrap`, `socat` and `ripgrep`; Ubuntu 24.04 also needs an
+# AppArmor profile that lets bwrap make user namespaces). Native Windows has none: use Docker or Podman, or run
+# Lykos in WSL2. `lykos doctor` says whether it works here. It is a weaker boundary than a container:
+#   - A command sees this machine's files and tools, at their own paths. It writes only in the project and in a
+#     home and temporary folder of its own, removed when the session ends. `.git`, `.lykos` and the other
+#     protected folders stay read-only, and the read denies of path_rules are hidden.
+#   - `network: open` goes through a proxy: a program that ignores HTTP_PROXY / ALL_PROXY reaches nothing. All the
+#     sandboxed sessions of one process share one `network` value; a second one that differs is refused.
+#   - `memory`, `cpus` and the project's devcontainer do not apply, and a config with `image` needs a container.
+#   - For a project the user store does not trust, a delegated session's own gate command stays withheld and a
+#     claim check does not run, as on this machine.
 # The first contained session builds a toolchain image (Node, git, Python,
 # common Unix tools) from the Dockerfile Lykos ships, tagged by a hash of that
 # file; a changed Dockerfile is a new tag and a rebuild. Each session records

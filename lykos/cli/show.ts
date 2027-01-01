@@ -508,7 +508,8 @@ function formatContainment(c: SessionMeta["containment"]): string | undefined {
   if (c === undefined) return undefined;
   const asked = c.requested === c.used ? c.requested : `${c.requested} (ran ${c.used})`;
   if (c.runtime === undefined) return asked;
-  return `${asked}  ${c.runtime} ${c.runtimeVersion ?? "?"}  image ${c.image ?? "?"}  network=${c.network ?? "?"} mount=${c.mount ?? "?"}`;
+  const image = c.runtime === "sandbox" ? "" : `  image ${c.image ?? "?"}`;
+  return `${asked}  ${c.runtime} ${c.runtimeVersion ?? "?"}${image}  network=${c.network ?? "?"} mount=${c.mount ?? "?"}`;
 }
 
 function sanitizeControl(str: unknown): string {

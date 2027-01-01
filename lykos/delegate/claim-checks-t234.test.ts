@@ -348,7 +348,7 @@ describe("T234: without containment a trusted project's check runs on the host, 
     const [r] = await checkClaims(
       inputFor(p, [claim({ kind: "command", command: writes(file), exit: 0 })], {
         containment: "required",
-        deps: { startContained: async () => { throw new Error('containment.level is "required" but no container runtime is available'); } },
+        deps: { startContained: async () => { throw new Error('containment.level is "required" but no container runtime or OS sandbox is available'); } },
       }),
     );
     assert.equal(r?.verdict, "unchecked");

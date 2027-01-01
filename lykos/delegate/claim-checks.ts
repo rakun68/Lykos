@@ -20,6 +20,7 @@
 // file does not load) is `unchecked`,
 // never `failed`: `failed` is reserved for a check that ran and found the claim false.
 
+import { SANDBOX_RUNTIME } from "../containment/sandbox.js";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, sep } from "node:path";
 import { Worker } from "node:worker_threads";
@@ -242,11 +243,17 @@ class CheckContext {
         } catch (err) {
           return { ran: false, reason: `containment could not start: ${err instanceof Error ? err.message : String(err)}` };
         }
+        // Under the OS sandbox an untrusted project's code could still read this machine's files and send them away.
+        if (contained.record.runtime === SANDBOX_RUNTIME && !this.trusted()) {
+          await contained.dispose();
+          contained = undefined;
+          return { ran: false, reason: "the project is not trusted and only the OS sandbox is available: a claim of an untrusted project is checked in a container only" };
+        }
         if (contained.record.used === "off") {
           await contained.dispose();
           contained = undefined;
           if (!this.trusted()) {
-            return { ran: false, reason: "no container runtime is available, the project is not trusted and containment is off: nothing the claim runs is run on this machine" };
+            return { ran: false, reason: "no container runtime or OS sandbox is available, the project is not trusted and containment is off: nothing the claim runs is run on this machine" };
           }
         }
       }

@@ -129,6 +129,12 @@ hop. The session itself stays outside it. Distinct from the gate, which decides 
 containment decides what is possible.
 _Avoid_: sandbox (unqualified), isolation, jail, container
 
+**OS sandbox**:
+The containment runtime that confines each command on this machine with the operating system's own
+means (Seatbelt, bubblewrap), with no container. Weaker than a container: a command still sees this
+machine's files, except the denied ones.
+_Avoid_: sandbox (unqualified), native containment
+
 **Containment floor**:
 The lowest containment level (`off` < `auto` < `required`) that user or project config allows a
 session to ask for. A request below it is refused, and a request for `auto` that finds no runtime

@@ -412,7 +412,7 @@ describe("T178 container runtime check (spec #22 story 62)", () => {
     const lines = checkContainerRuntime(result, { platform: "linux", level: "auto" });
     assert.equal(lines.length, 1);
     assert.equal(lines[0]!.status, "fail");
-    assert.match(lines[0]!.label, /containment.runtime must be auto, docker or podman/);
+    assert.match(lines[0]!.label, /containment.runtime must be auto, docker, podman or sandbox/);
   });
 
   it("prints each fix step as one line a PowerShell 5.1 or Git Bash user can paste", () => {
