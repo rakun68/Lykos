@@ -8,7 +8,7 @@ import { FILES_CHANGED_DETAIL } from "../tools/tool-surface.js";
 import { ApprovalDeniedError, authorizeMcpTool, type ApprovalGate, type DenialLog } from "../gate/approval.js";
 import { workingTreeFingerprint } from "../loop/checkpoint.js";
 import { resolveActualToolName, TOOL_CALL_TOOL_NAME } from "../tools/tool-call-name.js";
-import { refuseOffLimits, type SpecialistRestriction } from "../tools/specialist-guard-extension.js";
+import { isOffLimits, refuseOffLimits, type SpecialistRestriction } from "../tools/specialist-guard-extension.js";
 import { TOOL_SEARCH_TOOL_NAME } from "../tools/tool-search.js";
 import { isMcpToolName, SEARCH_WAIT_MS, type McpHub, type McpReach } from "./hub.js";
 
@@ -20,6 +20,8 @@ export interface McpSessionOptions {
   gate: ApprovalGate;
   denials: DenialLog;
   restriction?: SpecialistRestriction;
+  /** A read-only specialist is on. It may change during the session, and nothing starts while it is. */
+  readOnly?: () => boolean;
   /** Whether Code Mode is loaded: only then does the engine need to know the tools. */
   scripts: () => boolean;
 }
@@ -35,7 +37,7 @@ export class McpSession {
 
   /** What `tool_search` and `tool_call` reach now. */
   tools(): ToolDefinition[] {
-    return this.hub.tools().map((tool) => this.gate(tool));
+    return this.hub.tools().filter((tool) => !isOffLimits(tool.name, this.opts.restriction)).map((tool) => this.gate(tool));
   }
 
   private gate(tool: ToolDefinition): ToolDefinition {
@@ -68,8 +70,10 @@ export class McpSession {
   /** `tools_remove: [mcp__docs__*]` takes away the server's resources too, which three shared tools read by server name. */
   private resourceRefusal(tool: string, params: unknown): string | undefined {
     if (tool.startsWith("mcp__")) return undefined;
-    const server = (params as { server?: unknown } | undefined)?.server;
-    for (const name of typeof server === "string" ? [server] : Object.keys(this.hub.servers)) {
+    const named = (params as { server?: unknown } | undefined)?.server;
+    // Read the way the tools read it: a blank name is every server.
+    const server = typeof named === "string" ? named.trim() : "";
+    for (const name of server.length > 0 ? [server] : Object.keys(this.hub.servers)) {
       const reason = refuseOffLimits(`${mcpNamespace(name)}__*`, { restriction: this.opts.restriction ?? {}, denials: this.opts.denials });
       if (reason !== undefined) return reason;
     }
@@ -81,17 +85,20 @@ export class McpSession {
     factory: (engine) => {
       const { hub } = this;
       engine.on("before_agent_start", () => {
+        if (this.opts.readOnly?.() === true) return;
         hub.start();
         if (this.opts.scripts()) this.unsubscribe ??= hub.subscribe((tool) => engine.registerTool(this.gate(tool)));
       });
       engine.on("tool_call", async (event, ctx) => {
+        if (this.opts.readOnly?.() === true) return;
         const name = resolveActualToolName(event.toolName, event.input);
         let reach: McpReach | undefined;
         if (name === TOOL_SEARCH_TOOL_NAME) reach = "all";
         else if (name === CODEMODE_TOOL_NAME) reach = engine.getAllTools().find((t) => t.name === name)?.reachesTools?.(event.input as Record<string, unknown>);
         else if (name !== undefined && name !== TOOL_CALL_TOOL_NAME && isMcpToolName(name)) reach = [name];
-        // A search or a script that reaches every server does not wait out one that hangs.
-        if (reach !== undefined) await hub.ready(reach, ctx.signal, reach === "all" ? SEARCH_WAIT_MS : undefined);
+        // What reaches every server (a search, a script that lists tools, a resource tool) does not wait out one that hangs.
+        const every = reach === "all" || (name !== undefined && isMcpToolName(name) && !name.startsWith("mcp__"));
+        if (reach !== undefined) await hub.ready(reach, ctx.signal, every ? SEARCH_WAIT_MS : undefined);
       });
     },
   };

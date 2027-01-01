@@ -39,6 +39,7 @@ describe("McpHub", () => {
     const { starts, ...server } = writeFixtureServer(home);
     const { hub, said } = hubOf(t, { docs: { ...server, env: { FIXTURE_ENV: "set" } } });
     assert.equal(existsSync(starts), false);
+    assert.equal(hub.note(), undefined, "a hub nobody started has nothing to wait for");
     await hub.ready(["mcp__docs__echo"]);
     assert.deepEqual(hub.tools().map((tool) => tool.name).sort(), ["mcp__docs__echo", "mcp__docs__write_note"]);
     assert.match(textOf(await run(hub.tools().find((tool) => tool.name === "mcp__docs__echo"), { text: "hi" })), /echo: \{"text":"hi"\} env=set/);
@@ -102,6 +103,7 @@ describe("McpHub", () => {
     await hub.ready("all", undefined, 1500);
     assert.ok(Date.now() - began < 10_000);
     assert.match(hub.note() ?? "", /still connecting: slow/);
+    assert.match(await hub.command("", 200), /^Waiting for slow\. The answer follows\.$/);
     const pid = Number(readFileSync(starts, "utf8").trim());
     await hub.close();
     assert.equal(alive(pid), false);
@@ -142,13 +144,14 @@ describe("McpSession", () => {
     const { starts: _starts, ...server } = writeFixtureServer(dir(), "resources");
     const { hub } = hubOf(t, { docs: server }, cwd);
     await hub.ready("all");
-    const read = async (offLimitTools: string[]): Promise<string> => {
+    const read = async (offLimitTools: string[], server = "docs"): Promise<string> => {
       const view = new McpSession({ hub, owned: true, cwd, gate: new AutoApproveGate(), denials: new DenialLog(), restriction: { offLimitTools }, scripts: () => false });
-      return textOf(await run(view.tools().find((tool) => tool.name === "read_mcp_resource"), { server: "docs", uri: "doc://one" }));
+      return textOf(await run(view.tools().find((tool) => tool.name === "read_mcp_resource"), { server, uri: "doc://one" }));
     };
     assert.match(await read([]), /the page/);
     assert.match(await read(["mcp__docs__*"]), /does not allow mcp__docs__\*/);
     assert.match(await read(["mcp__*"]), /does not allow/);
+    for (const server of [" docs ", "", " "]) assert.match(await read(["mcp__docs__*"], server), /does not allow/, JSON.stringify(server));
   });
 
   it("a call that changed the working tree counts as an edit, and one that did not does not", async (t) => {

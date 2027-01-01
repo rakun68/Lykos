@@ -25,7 +25,7 @@ const OAUTH_KEYS: readonly string[] = ["clientId", "clientSecret", "callbackPort
 type McpPackage = typeof import("@lykos/mcp");
 let cached: McpPackage | undefined;
 /** Loaded only for a config that declares a server: the import costs about 50 ms, and `loadConfig` runs at every start. */
-function mcpPackage(): McpPackage {
+export function mcpPackage(): McpPackage {
   cached ??= createRequire(import.meta.url)("@lykos/mcp") as McpPackage;
   return cached;
 }
@@ -42,7 +42,9 @@ function readEntry(name: string, raw: unknown, where: string): { server: McpServ
     throw new Error(`lykos config: mcp_servers.${name}: ${problem}${where}`);
   };
   const mcp = mcpPackage();
-  const overrides = isRecord(raw) && mcp.isMcpServerOverride(raw) && Object.keys(raw).length > 0 && unknownKey(raw, SHARED_KEYS) === undefined;
+  const overrides = isRecord(raw) && mcp.isMcpServerOverride(raw) && Object.keys(raw).length > 0;
+  const misspelled = overrides ? unknownKey(raw, SHARED_KEYS) : undefined;
+  if (misspelled !== undefined) refuse(`unknown key "${misspelled}" (without a command or url an entry may set: ${SHARED_KEYS.join(", ")})`);
   // The shared validator checks a whole entry, so an override is checked with a command it does not have.
   const checked = mcp.validateMcpServerConfig(name, overrides ? { ...raw, command: "-" } : raw);
   if (checked.kind === "invalid") throw new Error(`lykos config: mcp_servers: ${checked.error}${where}`);

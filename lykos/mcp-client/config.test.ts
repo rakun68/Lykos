@@ -49,6 +49,7 @@ describe("mcp_servers", () => {
   for (const [what, yaml, message] of [
     ["an empty entry", "docs: {}", /docs/],
     ["a misspelled key", "docs: { command: x, arg: [a] }", /unknown key "arg"/],
+    ["a misspelled key of an override", "docs: { enable: false }", /unknown key "enable"/],
     ["a key of the other transport", "docs: { url: 'https://example.test/mcp', env: { A: b } }", /unknown key "env"/],
     ["an engine key Lykos does not honour", "docs: { command: x, exposure: direct }", /unknown key "exposure"/],
     ["a server name with a space", "'my docs': { command: x }", /my docs/],

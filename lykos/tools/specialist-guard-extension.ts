@@ -45,12 +45,17 @@ export interface SpecialistGuardHandlerOpts {
   denials?: DenialLog;
 }
 
+/** Whether the specialist's off-limit list names the tool, itself or by a pattern. */
+export function isOffLimits(toolName: string, restriction: SpecialistRestriction | undefined): boolean {
+  // `mcp__docs__*`: the tools of an MCP server are not known when the config is read.
+  const named = (entry: string): boolean => entry === toolName || (entry.endsWith("*") && toolName.startsWith(entry.slice(0, -1)));
+  return restriction?.offLimitTools?.some(named) === true;
+}
+
 /** The refusal of a tool the specialist or the registry switches off, recorded in `denials`; undefined when it may run. */
 export function refuseOffLimits(toolName: string, opts: SpecialistGuardHandlerOpts): string | undefined {
   const { restriction } = opts;
-  // `mcp__docs__*`: the tools of an MCP server are not known when the config is read.
-  const named = (entry: string): boolean => entry === toolName || (entry.endsWith("*") && toolName.startsWith(entry.slice(0, -1)));
-  const off = restriction?.offLimitTools?.some(named) === true || (opts.registryOffTools ?? DEFAULT_REGISTRY_OFF_TOOLS).includes(toolName);
+  const off = isOffLimits(toolName, restriction) || (opts.registryOffTools ?? DEFAULT_REGISTRY_OFF_TOOLS).includes(toolName);
   if (!off) return undefined;
   const specialist = restriction?.specialistName ?? "unnamed";
   opts.denials?.record("specialist_restricted", toolName, specialist);

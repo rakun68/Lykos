@@ -626,7 +626,7 @@ seal:
   resolver: "test-writer"     # specialist resolving test disputes ("test-writer" in standalone, caller/orchestrator in delegated mode)
   escalate_after: 1           # cycles before escalating dispute to orchestrator
 
-# External MCP servers a session may use (ADR-0070, §3.1). Not to be confused with `mcp:` below, which is Lykos as a
+# External MCP servers a session may use (ADR-0070, §3.0). Not to be confused with `mcp:` below, which is Lykos as a
 # server. An entry has the shape other MCP clients use under `mcpServers`.
 mcp_servers:
   docs:
@@ -708,10 +708,10 @@ tui:
   colors: {}
 ```
 
-### 3.1 External MCP servers (ADR-0070)
+### 3.0 External MCP servers (ADR-0070)
 
-`mcp_servers:` names the MCP servers a session may use, in `~/.lykos/config.yaml`, the project's `.lykos/config.yaml`
-or a specialist. An entry has a `command` (a program on stdio) or a `url` (streamable HTTP). `env` and `headers` may
+`mcp_servers:` names the MCP servers a session may use, in `~/.lykos/config.yaml` or the project's
+`.lykos/config.yaml`. An entry has a `command` (a program on stdio) or a `url` (streamable HTTP). `env` and `headers` may
 name variables as `${NAME}`. An unknown key is refused when the config loads.
 
 - **Layers.** An entry with a `command` or `url` replaces a lower layer's entry of the same name whole. One that sets
@@ -730,9 +730,10 @@ name variables as `${NAME}`. An unknown key is refused when the config loads.
 - **Subagents** use their session's connections and add none of their own.
 - **Taking tools away.** `tools_remove` takes `mcp__docs__search`, `mcp__docs__*` or `mcp__*`. A server's resources go with `mcp__docs__*`.
 - **Sign-in.** `/mcp login <server>` opens the browser for a server that asks for OAuth. Tokens are kept in
-  `~/.lykos/mcp-auth.json`, and the servers' stderr goes to `~/.lykos/mcp.log`.
+  `~/.lykos/mcp-auth.json`. Log messages a server sends go to `~/.lykos/mcp.log`; what it writes to stderr is shown
+  by `/mcp` when it fails to connect.
 
-`lykos prompt` prints the block a session would get.
+`lykos prompt` prints the block an interactive session gets.
 
 ---
 

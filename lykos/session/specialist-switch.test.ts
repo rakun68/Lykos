@@ -53,6 +53,22 @@ function makeState(model = "test/model"): StandaloneSessionState {
 }
 
 describe("resolveSpecialistSwitch", () => {
+  it("keeps the config's removed MCP tools off limits, and takes the new specialist's", () => {
+    const cwd = tmp();
+    const globalDir = tmp();
+    writeSpecialist(globalSpecialistsDir(globalDir), "plain", "instructions: a\n");
+    writeSpecialist(globalSpecialistsDir(globalDir), "strict", "tools_remove: [mcp__tracker__*]\n");
+    writeFileSync(join(globalDir, "config.yaml"), "tools_remove: [mcp__docs__*]\n");
+    const { resolved: currentConfig } = loadConfig({ cwd, globalDir, env: {} });
+    const offLimits = (name: string): string[] => {
+      const result = resolveSpecialistSwitch({ cwd, globalDir, env: {}, name, currentConfig });
+      assert.ok(result.ok);
+      return result.offLimitToolNames.filter((tool) => tool.startsWith("mcp__"));
+    };
+    assert.deepEqual(offLimits("plain"), ["mcp__docs__*"]);
+    assert.ok(offLimits("strict").includes("mcp__tracker__*"));
+  });
+
   it("switching to a nonexistent specialist fails and names the ones that exist, changing nothing", () => {
     const cwd = tmp();
     const globalDir = tmp();

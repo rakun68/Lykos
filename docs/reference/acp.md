@@ -44,5 +44,5 @@ choices is asked the same way. ACP version 1 has no free-text question: the assu
 ## Limits
 
 - `mcpServers` of a session are not connected, and their names go to stderr. Declare a server under `mcp_servers:`
-  in `~/.lykos/config.yaml` instead ([cli-and-config.md](cli-and-config.md) §3.1).
+  in `~/.lykos/config.yaml` instead ([cli-and-config.md](cli-and-config.md) §3.0).
 - The client's own file and terminal methods are not used: Lykos reads, writes and runs commands itself, under its gate.

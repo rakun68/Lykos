@@ -30,6 +30,7 @@ import {
   type SpecialistFields,
 } from "../session/specialist-apply.js";
 import { withoutUntrustedProjectMcpServers } from "../config/project-extensions.js";
+import { resolveCodemode } from "../codemode/settings.js";
 import { isWorkspaceTrusted } from "../gate/trust.js";
 import { applyToolDeltas, resolveStandaloneTools } from "../tools.js";
 import { specialistStreamMessage } from "../session/specialist-stream.js";
@@ -223,6 +224,7 @@ export async function runPrompt(cwd: string, opts: PromptOptions = {}): Promise<
     repoMap: resolved.retrieval.repo_map,
     skills: resolved.skills,
     mcpServers: resolved.mcp_servers,
+    codemode: resolveCodemode(resolved).enabled,
     ...(resolved.instructions ? { specialistInstructions: resolved.instructions } : {}),
     ...(opts.tools !== undefined ? { tools: opts.tools } : {}),
     ...(opts.subagents !== undefined ? { subagents: opts.subagents } : {}),
@@ -267,6 +269,7 @@ export async function runPrompt(cwd: string, opts: PromptOptions = {}): Promise<
     ...(specialistFields !== undefined ? { specialist: specialistFields } : {}),
     context,
     defaultToolNames,
+    configToolsRemove: resolved.tools_remove,
     ...(specialistToolNames !== undefined ? { specialistToolNames } : {}),
   });
 

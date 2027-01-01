@@ -170,6 +170,8 @@ export interface BuildHeadViewOpts {
   outputStyleText?: string;
   /** T215: neutral head for human-driven sessions. */
   neutralHead?: boolean;
+  /** Whether the session has Code Mode, whose scripts reach MCP tools without `tool_call`. */
+  codemode?: boolean;
   /** The external MCP servers of the resolved config. */
   mcpServers?: Record<string, DeclaredMcpServer>;
   /** T215: specialist name for stream message in head view. */
@@ -264,7 +266,7 @@ export function buildHeadView(opts: BuildHeadViewOpts): HeadView {
   // loaded roster.
   const planText = formatPlanAgainstSkillBlock(loadedSkills);
   const mountedCatalogHead = assembleMountedCatalogHead();
-  const mcpServersHead = toolNames.includes(TOOL_CALL_TOOL_NAME) ? assembleMcpServersHead(opts.mcpServers ?? {}) : "";
+  const mcpServersHead = toolNames.includes(TOOL_CALL_TOOL_NAME) || opts.codemode === true ? assembleMcpServersHead(opts.mcpServers ?? {}) : "";
   const projectRoot = resolve(opts.stateRoot ?? hostCwd);
   const outputStyleName = opts.outputStyleName ?? "default";
   const outputStyleText =

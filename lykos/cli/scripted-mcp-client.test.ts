@@ -25,7 +25,7 @@ const TRUSTED = { trustSource: "stored" } as const;
 const isChild = (context: ModelContext): boolean => JSON.stringify(context.messages).includes("CHILD TASK") && !JSON.stringify(context.messages).includes("PARENT TASK");
 const head = (context: ModelContext | undefined): string => JSON.stringify([context?.systemPrompt, context?.tools]);
 
-async function interactive(config: string, typed: string[], trustSource: "stored" | "flag"): Promise<{ out: string }> {
+async function interactive(config: string, typed: string[], trustSource: "stored" | "flag", specialist?: string): Promise<{ out: string }> {
   const scripted = await scriptedWorld({ config, script: [reply(say("done"))] });
   let out = "";
   const write = process.stdout.write.bind(process.stdout);
@@ -42,6 +42,7 @@ async function interactive(config: string, typed: string[], trustSource: "stored
       lineSource: { next: async () => typed.shift() ?? null, close: () => undefined },
       approvalGate: new AutoApproveGate(),
       trustSource,
+      ...(specialist !== undefined ? { specialist } : {}),
     });
     assert.equal(result.status, "ok", JSON.stringify(result));
   } finally {
@@ -97,13 +98,49 @@ describe("a session with an MCP server", () => {
   it("the session's gate is asked, with the tool named, before anything is sent", async () => {
     const { config } = world();
     const asked: ApprovalRequest[] = [];
-    await runScriptedSession({
+    const run = await runScriptedSession({
       config,
       autoApprove: false,
       extra: { ...TRUSTED, gate: { request: async (req) => (asked.push(req), "deny") } },
       script: [reply(mounted(ECHO, { text: "hi" })), reply(say("done"))],
     });
+    assert.equal(run.result.status, "ok", JSON.stringify(run.result));
     assert.deepEqual(asked.map((req) => [req.kind, req.detail]), [["mcp", ECHO]]);
+    assert.doesNotMatch(toolResults(run.sent[1]!)[0]!.text, /echo: /);
+  });
+
+  it("a Code Mode script meets the same gate", async () => {
+    const { config } = world("engine: { codemode: { enabled: true } }\n");
+    const asked: ApprovalRequest[] = [];
+    const run = await runScriptedSession({
+      config,
+      autoApprove: false,
+      extra: { ...TRUSTED, gate: { request: async (req) => (asked.push(req), "deny") } },
+      script: [reply(call("codemode", { code: `text(JSON.stringify(await tools.${ECHO}({ text: "hi" })));` })), reply(say("done"))],
+    });
+    assert.equal(run.result.status, "ok", JSON.stringify(run.result));
+    assert.ok(asked.some((req) => req.kind === "mcp" && req.detail === ECHO), JSON.stringify(asked));
+    assert.doesNotMatch(toolResults(run.sent[1]!)[0]!.text, /echo: /);
+  });
+
+  it("a removed server's tools are not found, and a subagent does not get them back", async () => {
+    const { config } = world("tools_remove: [mcp__docs__*]\nmodels: { delegate: parent }\n");
+    const saw: string[] = [];
+    const answer = (context: ModelContext) => {
+      const results = toolResults(context);
+      if (isChild(context)) {
+        if (results.length === 0) return reply(mounted(ECHO, { text: "child" }));
+        saw.push(results[0]!.text);
+        return reply(say("child done"));
+      }
+      if (results.length === 0) return reply(call("tool_search", { query: "say text back echo" }));
+      if (results.length === 1) return reply(mounted("agent", { subagent_type: "general", description: "echo", prompt: "CHILD TASK" }));
+      return reply(say("done"));
+    };
+    const run = await runScriptedSession({ config, prompt: "PARENT TASK", extra: TRUSTED, script: [answer, answer, answer, answer, answer] });
+    assert.equal(run.unusedSteps, 0, JSON.stringify(run.result));
+    assert.doesNotMatch(toolResults(run.sent[1]!)[0]!.text, /mcp__docs__echo/);
+    assert.match(saw[0] ?? "", /does not allow mcp__docs__echo/);
   });
 
   it("tools_remove takes a server's tools away by pattern", async () => {
@@ -148,7 +185,8 @@ describe("a session with an MCP server", () => {
 
   it("--trust-workspace alone does not start the project's server, in a headless or an interactive session", async () => {
     const { config, pids } = world();
-    await runScriptedSession({ config, extra: { trustSource: "flag" }, script: [reply(mounted(ECHO, { text: "hi" })), reply(say("done"))] });
+    const run = await runScriptedSession({ config, extra: { trustSource: "flag" }, script: [reply(mounted(ECHO, { text: "hi" })), reply(say("done"))] });
+    assert.equal(run.result.status, "ok", JSON.stringify(run.result));
     const { out } = await interactive(config, ["hello", "/mcp", "/exit"], "flag");
     assert.match(out, /No MCP servers are configured/);
     assert.deepEqual(pids(), []);
@@ -164,7 +202,9 @@ describe("a session with an MCP server", () => {
 
   it("a read-only session starts none", async () => {
     const { config, pids } = world();
-    await runScriptedSession({ config, extra: { ...TRUSTED, readOnly: true }, script: [reply(call("read", { path: ".gitignore" })), reply(say("done"))] });
+    const run = await runScriptedSession({ config, extra: { ...TRUSTED, readOnly: true }, script: [reply(call("read", { path: ".gitignore" })), reply(say("done"))] });
+    assert.equal(run.result.status, "ok", JSON.stringify(run.result));
+    await interactive(config, ["look around", "/exit"], "stored", "plan");
     assert.deepEqual(pids(), []);
   });
 

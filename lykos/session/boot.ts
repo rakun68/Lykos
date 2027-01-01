@@ -168,7 +168,7 @@ import { applySpecialist, type SpecialistApplication, type SpecialistContext, ty
 import { assembleMcpServersHead } from "./mcp-servers-head.js";
 import type { DeclaredMcpServer } from "../mcp-client/config.js";
 import { TOOL_CALL_TOOL_NAME } from "../tools/tool-call-name.js";
-import { enabledMcpServers, isMcpToolName, MCP_TOOL_PATTERNS, McpHub } from "../mcp-client/hub.js";
+import { isMcpToolName, MCP_TOOL_PATTERNS, McpHub } from "../mcp-client/hub.js";
 import { McpSession } from "../mcp-client/session-tools.js";
 import { assembleMountedCatalogHead } from "./mounted-catalog-head.js";
 import { DEFAULT_SPECIALIST } from "../config/specialists.js";
@@ -767,6 +767,7 @@ interface AssembleOpts {
   lspServers?: Record<string, LspServerDecl>;
   /** ADR-0070: the external MCP servers of the resolved config. */
   mcpServers?: Record<string, DeclaredMcpServer>;
+  configToolsRemove?: readonly string[] | undefined;
   /** The hub of the session that spawned this one, which owns it. */
   mcpHub?: McpHub;
   /** T171: whether the project is trusted; gates a workspace-local language server. */
@@ -1040,6 +1041,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
       : {}),
     context: opts.specialistContext ?? "session-start",
     defaultToolNames: [...bootArtifacts.toolNames],
+    configToolsRemove: opts.configToolsRemove,
     ...(opts.specialistToolNames !== undefined ? { specialistToolNames: opts.specialistToolNames } : {}),
   });
 
@@ -1197,7 +1199,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
   // A subagent has its parent's servers, whatever its own config says: they are one set of connections.
   const mcpServers = opts.mcpHub?.servers ?? opts.mcpServers ?? {};
   const mcp =
-    opts.readOnly !== true && enabledMcpServers(mcpServers).length > 0
+    opts.readOnly !== true && Object.keys(mcpServers).length > 0
       ? new McpSession({
           hub: opts.mcpHub ?? new McpHub({ servers: mcpServers, cwd, notify: (text) => stderrWrite(`lykos: ${text}\n`) }),
           owned: opts.mcpHub === undefined,
@@ -1205,6 +1207,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
           gate: sessionGate,
           denials,
           restriction,
+          ...(opts.isPlanning !== undefined ? { readOnly: opts.isPlanning } : {}),
           scripts: () => codemodeExtension !== undefined,
         })
       : undefined;
@@ -1936,6 +1939,7 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
     // configuration into a session.
     lspServers: config.lsp.servers,
     mcpServers: config.mcp_servers,
+    configToolsRemove: config.tools_remove,
     ...(input.mcpHub !== undefined ? { mcpHub: input.mcpHub } : {}),
     // #22: trusted means the user-level store, which `prompt` writes. `flag` is a
     // per-run override and does not trust a project's own binaries.

@@ -1,7 +1,7 @@
 # The MCP contract
 
 This page is about Lykos as an MCP **server**. For the external servers a session uses as a client, see
-[cli-and-config.md](cli-and-config.md) §3.1.
+[cli-and-config.md](cli-and-config.md) §3.0.
 
 `lykos mcp` serves Lykos as an MCP worker over standard IO. This file is the contract: what a caller may
 send, what it gets back, and how the server and the process behind each call talk. Decisions:

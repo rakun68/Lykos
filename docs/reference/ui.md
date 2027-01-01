@@ -74,7 +74,7 @@ Commands are dispatched locally without incurring LLM turns:
 - `/close-session`: Mark current session closed and exit.
 - `/new`, `/clear`: Start a fresh session (`/clear` is an alias of `/new`).
 - `/skill:<name>`: Load and invoke a specific registered skill; `/<name>` too when no built-in owns the word (`/handoff`).
-- `/mcp [login|logout|reconnect <server>]`: Show each external MCP server, its state, its tools and the file that declares it (bare); sign in to one in the browser, sign out, or connect again ([cli-and-config.md](cli-and-config.md) §3.1).
+- `/mcp [login|logout|reconnect <server>]`: Show each external MCP server, its state, its tools and the file that declares it (bare); sign in to one in the browser, sign out, or connect again ([cli-and-config.md](cli-and-config.md) §3.0).
 - `/context`: What the context holds: the usage Engine measures, the system prompt, context files, skills and tools.
 - `/followup <text>`: Send `text` as the next prompt; typed while a turn runs, it is queued for after it.
 - `! <command>` / `!! <command>`: Run a shell command locally without starting a model turn and show its output in the transcript. `!` records the command and output in context once so the next prompt carries it (as Claude Code does); `!!` excludes it from context.

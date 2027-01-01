@@ -8,7 +8,7 @@ import { createMcpExtension, type ExtensionAPI, type ExtensionContext, type McpS
 import { mcpNamespace } from "@lykos/mcp";
 import type { DeclaredMcpServer } from "./config.js";
 
-/** How long a search waits for servers that are still connecting, before it answers without them. */
+/** How long a search, or `/mcp`, waits for servers that are still connecting, before it answers without them. */
 export const SEARCH_WAIT_MS = 10_000;
 /** How long `/mcp login` waits for the browser. */
 const SIGN_IN_WAIT_MS = 5 * 60_000;
@@ -136,6 +136,7 @@ export class McpHub {
 
   /** What a search that found nothing, or too little, should know of servers with no tools. */
   note(): string | undefined {
+    if (this.state !== "started") return undefined;
     const connecting = this.enabled.filter((name) => !this.settled.has(name));
     const silent = this.enabled.filter((name) => this.settled.has(name) && !this.tools().some((t) => t.namespace?.name === mcpNamespace(name)));
     const lines = [
@@ -147,9 +148,9 @@ export class McpHub {
 
   /**
    * `/mcp` and its `login`, `logout` and `reconnect`. A sign-in answers as soon as the browser is open, so the person can
-   * go on working; how it ended comes through `notify`.
+   * go on working, and so does any command that waits for a server that hangs; how it ended comes through `notify`.
    */
-  async command(args: string): Promise<string> {
+  async command(args: string, limitMs: number = SEARCH_WAIT_MS): Promise<string> {
     if (Object.keys(this.opts.servers).length === 0) return NO_SERVERS;
     this.start();
     const lines: string[] = [];
@@ -161,8 +162,14 @@ export class McpHub {
         resolve();
       };
     });
+    // The engine prints each server's exposure, which is the same for all of them here. Its file is what one needs.
+    const withSource = (text: string): string =>
+      text.replace(/^([A-Za-z0-9_-]+)(: .*) \(deferred\)$/gm, (line, name: string, rest: string) => {
+        const source = this.opts.servers[name]?.source;
+        return source === undefined ? line : `${name}${rest} (${source})`;
+      });
     const ui: HubUi = {
-      notify: (text) => (detached ? this.notify(text) : void lines.push(text)),
+      notify: (text) => (detached ? this.notify(withSource(text)) : void lines.push(withSource(text))),
       // Nobody is asked to paste the redirect here: the browser's own callback answers, or the wait ends.
       input: (_title, _placeholder, { signal }) => {
         detach();
@@ -179,12 +186,14 @@ export class McpHub {
     const done = (this.runCommand?.(args, this.context(ui)) ?? Promise.resolve()).catch((err: unknown) =>
       ui.notify(err instanceof Error ? err.message : String(err)),
     );
+    const slow = setTimeout(() => {
+      const connecting = this.enabled.filter((name) => !this.settled.has(name));
+      lines.push(`Waiting for ${connecting.length > 0 ? connecting.join(", ") : "the server"}. The answer follows.`);
+      detach();
+    }, limitMs);
     await Promise.race([done, waiting]);
-    // The engine prints each server's exposure, which is the same for all of them here. Its file is what one needs.
-    return lines.join("\n").replace(/^([A-Za-z0-9_-]+)(: .*) \(deferred\)$/gm, (line, name: string, rest: string) => {
-      const source = this.opts.servers[name]?.source;
-      return source === undefined ? line : `${name}${rest} (${source})`;
-    });
+    clearTimeout(slow);
+    return lines.join("\n");
   }
 
   /** Close every connection and stop every server this hub started. */
