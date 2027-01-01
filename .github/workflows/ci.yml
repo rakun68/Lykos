@@ -91,12 +91,19 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run setup:test-tools
-      # The OS sandbox's live tests (ADR-0071). Ubuntu 24.04 refuses bubblewrap the user namespaces it needs.
+      # The OS sandbox's live tests (ADR-0071), first because a broken sandbox should not take a full run to show.
+      # Ubuntu restricts user namespaces, and its own profile for bwrap takes the capabilities from what bwrap starts.
       - name: what the OS sandbox needs on Linux
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update && sudo apt-get install -y bubblewrap socat ripgrep
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          ls /etc/apparmor.d | grep -i bwrap || echo "no AppArmor profile for bwrap"
+          if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
+      - if: runner.os != 'Windows'
+        run: npx tsx scripts/test-run.ts lykos/containment/sandbox.test.ts lykos/cli/scripted-sandbox.test.ts
+        env:
+          LYKOS_REQUIRE_SANDBOX: "1"
       - run: npm run test:full
         env:
           LYKOS_REQUIRE_SANDBOX: ${{ runner.os == 'Windows' && '0' || '1' }}

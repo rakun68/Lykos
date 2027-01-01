@@ -11,6 +11,7 @@ import { openLedgerSync } from "../ledger/use.js";
 import { call, reply, runScriptedSession, say, toolResults } from "./scripted-session.js";
 
 const probe = await probeSandbox(tmpdir());
+if (process.env.LYKOS_REQUIRE_SANDBOX === "1" && !probe.available) throw new Error(`the OS sandbox does not work here: ${probe.reason}`);
 
 describe("a delegated session under the OS sandbox", { skip: probe.available ? false : probe.reason }, () => {
   it("confines bash, records a guard for each command and no container", async () => {
