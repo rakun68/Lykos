@@ -57,6 +57,72 @@ function readEntry(name: string, raw: unknown, where: string): { server: McpServ
   return { server: checked.config };
 }
 
+/** Keeps `value` as it is where the engine would fill in `$NAME` or run a leading `!command`. */
+const literal = (value: string): string => value.replaceAll("$", "$$$$").replace(/^!/, "$!");
+
+/** ACP's `[{name, value}]` as the map a config entry has, each value literal. */
+function literalPairs(list: unknown, what: string): Record<string, string> {
+  if (list === undefined) return {};
+  if (!Array.isArray(list)) throw new Error(`${what} must be a list of {name, value}`);
+  const pairs = list.map((item: unknown): [string, string] => {
+    if (!isRecord(item) || typeof item.name !== "string" || typeof item.value !== "string") throw new Error(`${what} must be a list of {name, value}`);
+    return [item.name, literal(item.value)];
+  });
+  return Object.fromEntries(pairs);
+}
+
+/**
+ * The servers an ACP client names in `mcpServers`, as config entries. ACP lets a server have any name; a tool name
+ * does not, so other characters become `_`. Throws on an entry that is wrong, and on two that end up with one name.
+ */
+export function mcpServersFromAcp(list: unknown): Record<string, McpServerConfig> {
+  if (list === undefined || list === null) return {};
+  if (!Array.isArray(list)) throw new Error("mcpServers must be a list");
+  const servers: Record<string, McpServerConfig> = {};
+  const prefixes = new Set<string>();
+  for (const raw of list as unknown[]) {
+    if (!isRecord(raw) || typeof raw.name !== "string" || raw.name === "") throw new Error("mcpServers: every server needs a name");
+    const name = raw.name.replace(/[^A-Za-z0-9_-]/g, "_");
+    const entry =
+      "url" in raw
+        ? { type: raw.type, url: raw.url, headers: literalPairs(raw.headers, `mcpServers: ${raw.name}: headers`) }
+        : { ...(raw.type !== undefined ? { type: raw.type } : {}), command: raw.command, args: raw.args ?? [], env: literalPairs(raw.env, `mcpServers: ${raw.name}: env`) };
+    const checked = mcpPackage().validateMcpServerConfig(name, entry);
+    if (checked.kind === "invalid") throw new Error(`mcpServers: ${checked.error}`);
+    const prefix = mcpPackage().mcpNamespace(name);
+    if (prefixes.has(prefix)) throw new Error(`mcpServers: two servers would both name their tools ${prefix}__*; rename one`);
+    prefixes.add(prefix);
+    servers[name] = checked.config;
+  }
+  return servers;
+}
+
+/** The servers of a `session.start`, each checked like a config entry. Throws on one that is wrong. */
+export function checkedMcpServers(servers: unknown): Record<string, McpServerConfig> {
+  if (!isRecord(servers)) throw new Error("mcpServers must be a map of servers by name");
+  return Object.fromEntries(
+    Object.entries(servers).map(([name, raw]): [string, McpServerConfig] => {
+      const entry = readEntry(name, raw, "");
+      if ("override" in entry) throw new Error(`mcpServers.${name}: needs a command or a url`);
+      return [name, entry.server];
+    }),
+  );
+}
+
+/** `declared` with the client's servers over it: a declared server whose tools would have the same names gives way. */
+export function withClientMcpServers(
+  declared: Readonly<Record<string, DeclaredMcpServer>>,
+  client: Readonly<Record<string, McpServerConfig>>,
+): Record<string, DeclaredMcpServer> {
+  const names = Object.keys(client);
+  if (names.length === 0) return { ...declared };
+  const taken = new Set(names.map((name) => mcpPackage().mcpNamespace(name)));
+  return {
+    ...Object.fromEntries(Object.entries(declared).filter(([name]) => !taken.has(mcpPackage().mcpNamespace(name)))),
+    ...Object.fromEntries(names.map((name) => [name, { config: client[name]!, source: "the ACP client" }])),
+  };
+}
+
 /** The servers `layers` declare, lowest layer first. Throws on an entry that is wrong, naming its file. */
 export function resolveMcpServers(layers: readonly ConfigLayer[]): Record<string, DeclaredMcpServer> {
   const servers: Record<string, DeclaredMcpServer> = {};

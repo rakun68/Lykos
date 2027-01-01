@@ -46,6 +46,8 @@ export interface ExecChild {
 }
 
 export interface ExecSpawnOptions {
+  /** What a process record says was run, where the command line itself is a wrapper. */
+  label?: string;
   cwd?: string;
   /** `true` runs `command` as a shell line (`args` is then empty); absent runs it as a program with `args`. */
   shell?: boolean;

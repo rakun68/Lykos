@@ -36,6 +36,7 @@ import type { ProvidersConfig } from "../config/types.js";
 import { candidateDrivers, type ContainmentLevel } from "../containment/containment.js";
 import type { ContainmentConfig } from "../config/types.js";
 import type { ContainerRuntimeDriver, LimitedStart, RuntimeName } from "../containment/runtime.js";
+import { probeSandbox, SANDBOX_RUNTIME } from "../containment/sandbox.js";
 import { currentPriceTable } from "../ledger/prices.js";
 import { noBashMessage, resolveHostBash } from "../process/host-bash.js";
 
@@ -396,7 +397,7 @@ export function checkProviderMatrix(
 // (`probeContainerRuntimes`) and hands the reports in, as it does for VT.
 
 export interface RuntimeReport {
-  name: RuntimeName;
+  name: RuntimeName | typeof SANDBOX_RUNTIME;
   probe: { available: true; version: string } | { available: false; reason: string };
   /** Present only for the runtime containment would pick, and only when it answered. */
   limited?: LimitedStart;
@@ -456,9 +457,16 @@ function wslPodmanFix(host: { rootless: boolean; cgroupManager: string } | undef
 export async function probeConfiguredRuntimes(
   config: ContainmentConfig,
   image: string,
+  cwd: string = process.cwd(),
 ): Promise<RuntimeReport[] | { error: string }> {
   try {
-    return await probeContainerRuntimes(candidateDrivers(config, undefined), image);
+    const wanted = config.runtime ?? "auto";
+    const reports = await probeContainerRuntimes(candidateDrivers(config, undefined), image);
+    // Asked only when a session would use it: with a container runtime, `auto` never gets to the sandbox.
+    if (wanted === SANDBOX_RUNTIME || (wanted === "auto" && !reports.some((r) => r.probe.available))) {
+      reports.push({ name: SANDBOX_RUNTIME, probe: await probeSandbox(cwd) });
+    }
+    return reports;
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
@@ -476,7 +484,7 @@ export function checkContainerRuntime(
       {
         status: opts.level === "required" ? "fail" : "warn",
         label:
-          `no container runtime answers${why.length > 0 ? ` (${why.join("; ")})` : ""}: ` +
+          `nothing can contain commands here${why.length > 0 ? ` (${why.join("; ")})` : ""}: ` +
           "containment `auto` falls back to running commands on this machine, and `required` refuses to start",
       },
     ];
@@ -484,7 +492,9 @@ export function checkContainerRuntime(
   const checks: Check[] = [];
   for (const r of reports) {
     checks.push(
-      r.probe.available
+      r.name === SANDBOX_RUNTIME && r.probe.available
+        ? { status: "ok", label: `containment uses the OS sandbox (${r.probe.version}): a command ran in it` }
+        : r.probe.available
         ? { status: "ok", label: `container runtime ${r.name} ${r.probe.version}` }
         : { status: "warn", label: `container runtime ${r.name} not available: ${r.probe.reason}` },
     );

@@ -9,6 +9,7 @@
  */
 import { readFileSync, statSync } from "node:fs";
 import { createTwoFilesPatch } from "diff";
+import type { McpServerConfig } from "@lykos/mcp";
 import { projectIdForCwd } from "../gate/project-id.js";
 import { TerminalApprovalGate, type ApprovalRequest } from "../gate/approval.js";
 import { holdGitAnswers, resolveProject } from "../session/identity.js";
@@ -68,6 +69,8 @@ export interface ChildStartParams {
   trustSource: "stored" | "flag" | "prompt";
   /** false: the client shows the conversation already (the server read it from the transcript), so a resume does not. */
   history?: false;
+  /** The MCP servers the client gives this session, beside the configured ones (an ACP client's `mcpServers`). */
+  mcpServers?: Record<string, McpServerConfig>;
 }
 
 /** A line source the server feeds. */
@@ -503,6 +506,7 @@ export async function runSessionChild(
       ...(input.resume?.tools !== undefined ? { tools: input.resume.tools } : {}),
       ...(input.resume !== undefined ? { resume: input.resume } : {}),
       trustSource: params.trustSource,
+      ...(params.mcpServers !== undefined ? { mcpServers: params.mcpServers } : {}),
       lineSource: lines,
       approvalGate: gate,
       askHuman: ask,

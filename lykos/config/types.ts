@@ -525,8 +525,11 @@ export interface ContainmentConfig {
    * (the default) is no floor.
    */
   minimum?: "off" | "auto" | "required";
-  /** Which runtime to drive. `auto` prefers Podman when both answer. */
-  runtime?: "auto" | "docker" | "podman";
+  /**
+   * What contains the commands. `auto` takes Podman, then Docker, then the OS sandbox, whichever works first.
+   * `sandbox` is Seatbelt on macOS and bubblewrap on Linux: no image and no daemon, a weaker boundary (ADR-0071).
+   */
+  runtime?: "auto" | "docker" | "podman" | "sandbox";
   /** `none` is the runtime's no-network mode. */
   network?: "open" | "none";
   /** The container's memory cap, in the runtime's own notation (`4g`). */

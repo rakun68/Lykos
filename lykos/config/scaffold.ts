@@ -181,11 +181,12 @@ reviewer:
 
 # where this session's commands run. The session itself stays on this
 # machine; bash, eval, background jobs, the post-edit check and the gate's test
-# command run in a Docker or Podman container with the project at /work.
+# command run in a Docker or Podman container with the project at /work, or in
+# the lighter OS sandbox (macOS, Linux and WSL2), which has no image.
 #   off       run commands here (default)
-#   auto      use a container runtime when one answers; say so and run here when none does
+#   auto      use what works; say so and run here when nothing does
 #   required  refuse to start without one
-# runtime: auto prefers Podman when both answer. network: none cuts the
+# runtime: auto takes podman, then docker, then sandbox. network: none cuts the
 # container off. The first contained session builds a toolchain image (Node,
 # git, Python, common Unix tools) from a Dockerfile Lykos ships.
 containment:

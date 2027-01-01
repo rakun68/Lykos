@@ -87,6 +87,23 @@ describe("lykos acp", () => {
     }
   });
 
+  it("hands the client's MCP servers to the session, and refuses one it cannot read", async () => {
+    const c = await client();
+    try {
+      const init = await c.call("initialize", { protocolVersion: 1 });
+      assert.deepEqual((init.result?.agentCapabilities as { mcpCapabilities: unknown }).mcpCapabilities, { http: true, sse: false });
+      const bad = await c.call("session/new", { cwd: process.cwd(), mcpServers: [{ name: "x", args: [], env: [] }] });
+      assert.equal(bad.error?.code, -32602);
+      assert.match(bad.error?.message ?? "", /"command"/);
+      const mcpServers = [{ name: "My docs", command: "/bin/docs", args: ["--stdio"], env: [{ name: "KEY", value: "k" }] }];
+      assert.equal((await c.call("session/new", { cwd: process.cwd(), mcpServers })).result?.sessionId, "ledger-1");
+      await c.call("session/prompt", { sessionId: "ledger-1", prompt: [{ type: "text", text: "what servers" }] });
+      assert.match(JSON.stringify(c.seen), /My_docs.*\/bin\/docs.*--stdio.*KEY/, "the child was started with them");
+    } finally {
+      await c.stop();
+    }
+  });
+
   it("shows a tool call and the context's size", async () => {
     const c = await client();
     try {

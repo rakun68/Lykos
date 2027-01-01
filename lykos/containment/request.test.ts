@@ -62,7 +62,7 @@ describe("the containment line of a result (T180)", () => {
     );
   });
   it("says so when an auto fell back", () => {
-    assert.match(formatContainmentResult({ requested: "auto", used: "off" }), /off \(requested auto; no container runtime was available/);
+    assert.match(formatContainmentResult({ requested: "auto", used: "off" }), /off \(requested auto; no container runtime or OS sandbox was available/);
   });
 });
 

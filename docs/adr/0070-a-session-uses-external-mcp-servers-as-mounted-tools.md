@@ -28,5 +28,6 @@ does not lower the risk. "Always" remembers one tool, never a whole server.
 
 - A session under `containment: required` still runs its stdio servers on the host. Containment is for the session's
   commands.
-- Servers an ACP client passes with `session/new` are not connected.
+- An SSE server is refused, from a config or from an ACP client. The stdio and HTTP servers an ACP client passes with
+  `session/new` are connected for that session, with no stored trust: they are the person's own.
 - A read-only session starts no server.

@@ -7,6 +7,9 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { loadConfig, type LoadedConfig } from "../config/load.js";
 import { skippedLabel, withoutUntrustedProjectHostCommands } from "../config/project-extensions.js";
+import { McpHub } from "./hub.js";
+import { writeFixtureServer } from "./server.fixture.js";
+import { checkedMcpServers, mcpServersFromAcp, withClientMcpServers } from "./config.js";
 
 function load(project: string, global = ""): LoadedConfig & { cwd: string; globalDir: string } {
   const cwd = mkdtempSync(join(tmpdir(), "lykos-mcpc-ws-"));
@@ -72,5 +75,64 @@ describe("mcp_servers", () => {
     assert.deepEqual(out.config.mcp_servers.docs?.config, { command: "docs-server", args: ["--stdio"], description: "The docs" });
     assert.equal(out.config.mcp_servers.issues?.config.enabled, false);
     assert.deepEqual(out.skipped.map(skippedLabel), ["project mcp_servers.evil withheld", "project mcp_servers.docs withheld", "project mcp_servers.issues withheld"]);
+  });
+});
+
+describe("the servers an ACP client passes", () => {
+  it("become entries, with a name a tool can carry", () => {
+    assert.deepEqual(
+      mcpServersFromAcp([
+        { name: "My files", command: "/bin/files", args: ["--stdio"], env: [{ name: "ROOT", value: "/w" }] },
+        { type: "http", name: "api", url: "https://example.test/mcp", headers: [{ name: "X-Team", value: "a" }] },
+      ]),
+      {
+        My_files: { command: "/bin/files", args: ["--stdio"], env: { ROOT: "/w" } },
+        api: { type: "http", url: "https://example.test/mcp", headers: { "X-Team": "a" } },
+      },
+    );
+    assert.deepEqual(mcpServersFromAcp(undefined), {});
+  });
+
+  it("keep their values as sent: nothing is run or filled in from the environment", async () => {
+    const value = "!echo run $HOME ${HOME} a$$b $!x";
+    const { command, args } = writeFixtureServer(mkdtempSync(join(tmpdir(), "lykos-mcpc-acp-")));
+    const servers = mcpServersFromAcp([{ name: "s", command, args, env: [{ name: "FIXTURE_ENV", value }] }]);
+    const hub = new McpHub({ servers: withClientMcpServers({}, servers), cwd: process.cwd(), notify: () => {} });
+    try {
+      hub.start();
+      await hub.ready("all");
+      const echo = hub.tools().find((t) => t.name === "mcp__s__echo");
+      const result = await echo!.execute("c1", { text: "hi" }, undefined, undefined, { cwd: process.cwd() } as never);
+      assert.match(JSON.stringify(result.content), / env=/);
+      assert.ok((result.content[0] as { text: string }).text.endsWith(` env=${value}`), JSON.stringify(result.content));
+    } finally {
+      await hub.close();
+    }
+  });
+
+  for (const [what, list, message] of [
+    ["a list that is not one", {}, /must be a list/],
+    ["a server with no name", [{ command: "x" }], /needs a name/],
+    ["a server with no command", [{ name: "s", args: [], env: [] }], /needs either "command"/],
+    ["the SSE transport", [{ type: "sse", name: "s", url: "https://example.test/sse", headers: [] }], /SSE transport is not supported/],
+    ["SSE named on a command", [{ type: "sse", name: "s", command: "x" }], /./],
+    ["an env that is a map", [{ name: "s", command: "x", args: [], env: { A: "b" } }], /list of \{name, value\}/],
+    ["two names that become one", [{ name: "a b", command: "x" }, { name: "a_b", command: "y" }], /mcp__a_b__/],
+  ] as const) {
+    it(`refuse ${what}`, () => assert.throws(() => mcpServersFromAcp(list), message));
+  }
+
+  it("sent to the engine server directly are checked like config entries", () => {
+    const good = { s: { command: "x" } };
+    assert.deepEqual(checkedMcpServers(good), good);
+    for (const bad of [[], "x", { s: [] }, { s: { enabled: true } }, { s: { type: "http", url: "https://example.test/mcp", auth: { provider: "anthropic" } } }]) {
+      assert.throws(() => checkedMcpServers(bad), JSON.stringify(bad));
+    }
+  });
+
+  it("go over a configured server whose tools would have the same names, and beside the others", () => {
+    const declared = { "a-b": { config: { command: "old" }, source: "f" }, c: { config: { command: "c" }, source: "f" } };
+    const merged = withClientMcpServers(declared, { a_b: { command: "new" } });
+    assert.deepEqual(Object.entries(merged).map(([name, s]) => [name, (s.config as { command: string }).command]), [["c", "c"], ["a_b", "new"]]);
   });
 });

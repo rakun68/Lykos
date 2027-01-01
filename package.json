@@ -28,6 +28,7 @@
     "npm": ">=11"
   },
   "dependencies": {
+    "@anthropic-ai/sandbox-runtime": "0.0.84",
     "@ast-grep/napi": "0.45.3",
     "@lykos/agent-core": "1.6.1",
     "@lykos/ai": "1.6.1",

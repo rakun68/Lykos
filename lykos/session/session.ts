@@ -36,6 +36,7 @@
 // and the host's answer to a full context is the context strategy
 // (`loop/context-strategy.ts`).
 
+import { SANDBOX_RUNTIME } from "../containment/sandbox.js";
 import { CODEMODE_BREAKER_REASON } from "../codemode/breaker.js";
 import { useConfiguredShellPath } from "../process/host-bash.js";
 import { sessionRoleModel } from "../config/roles.js";
@@ -1693,7 +1694,9 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
   // and is taken when the gate resolves, in the folder its command runs in (`toolCwd`), so a script that exists only
   // in the worktree, or was added during the session, is withheld too.
   const usedLevel = containment !== undefined ? containment.record.used : input.containmentRecord?.used;
-  const withholdGateDiscovery = input.delegated === true && !projectTrusted && (usedLevel === undefined || usedLevel === "off");
+  // The OS sandbox does not count: a command in it reads this machine's files and, by default, reaches the network.
+  const sandboxed = (containment?.record ?? input.containmentRecord)?.runtime === SANDBOX_RUNTIME;
+  const withholdGateDiscovery = input.delegated === true && !projectTrusted && (usedLevel === undefined || usedLevel === "off" || sandboxed);
   const resolveSessionGatePolicy = (): ReturnType<typeof resolveGatePolicy> => {
     if (!withholdGateDiscovery) return resolveGatePolicy(toolCwd, config.gate);
     const narrowed = withoutUntrustedProjectGateDiscovery({ config, cwd: toolCwd, trusted: false });
@@ -1758,14 +1761,14 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
 
   // T247: a delegated session that runs on this machine starts every process behind a recorded guard, and its
   // shell lines in the resolved bash. A contained session's commands run in its container; a child runs on its
-  // parent's executor.
+  // parent's executor. Under the OS sandbox they run on this machine too, so the guard holds the sandboxed process.
   const guardedSession: { id?: string } = input.processOwnerId !== undefined ? { id: input.processOwnerId } : {};
   const recordOwnProcesses = (sessionId: string): void => {
     const ledger = openLedgerSync(ledgerPath);
     try {
       ledger.recordProcess({ kind: "child", sessionId, pid: process.pid, command: "session-child" });
       const runtime = containment?.record.runtime;
-      if (runtime !== undefined && containment?.record.used !== "off") {
+      if (runtime !== undefined && runtime !== SANDBOX_RUNTIME && containment?.record.used !== "off") {
         ledger.recordProcess({ kind: "container", sessionId, pid: 0, command: containerRecordCommand(runtime) });
       }
     } finally {
@@ -1779,7 +1782,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
   // T247: one shell. A delegated session has no `powershell` tool unless `delegation.powershell` turns it on.
   const withheldTools = input.delegated === true && config.delegation.powershell !== true ? ["powershell"] : [];
   const hostExecutor =
-    input.delegated === true && (containment === undefined || containment.record.used === "off") && input.executor === undefined
+    input.delegated === true && (containment === undefined || containment.record.used === "off" || containment.over !== undefined) && input.executor === undefined
       ? createGuardedExecutor({
           shellPath: config.delegation.shell_path,
           record: (guardPid, command) => {
@@ -1838,7 +1841,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
     ...(input.specialistContext !== undefined ? { specialistContext: input.specialistContext } : {}),
     ...(readOnly ? { readOnly: true } : {}),
     ...(containment !== undefined
-      ? { executor: hostExecutor ?? containment.executor, containment: containment.record }
+      ? { executor: (hostExecutor !== undefined ? containment.over?.(hostExecutor) : undefined) ?? hostExecutor ?? containment.executor, containment: containment.record }
       : input.executor !== undefined
         ? { executor: input.executor, ...(input.containmentRecord !== undefined ? { containment: input.containmentRecord } : {}) }
         : hostExecutor !== undefined

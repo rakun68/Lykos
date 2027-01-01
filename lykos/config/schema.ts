@@ -105,7 +105,7 @@ const SECTIONS: { readonly [K in keyof Required<ConfigFile>]: Rule | Section } =
   containment: {
     level: oneOf(...CONTAINMENT_LEVELS),
     minimum: oneOf(...CONTAINMENT_LEVELS),
-    runtime: oneOf("auto", "docker", "podman"),
+    runtime: oneOf("auto", "docker", "podman", "sandbox"),
     network: oneOf("open", "none"),
     memory: text,
     cpus: textOrNumber,

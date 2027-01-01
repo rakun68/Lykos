@@ -146,7 +146,7 @@ export function formatContainmentResult(record: ContainmentRecord): string {
   if (record.used === "off") {
     return record.requested === "off"
       ? "containment: off (commands ran on this machine)"
-      : `containment: off (requested ${record.requested}; no container runtime was available, commands ran on this machine)`;
+      : `containment: off (requested ${record.requested}; no container runtime or OS sandbox was available, commands ran on this machine)`;
   }
   const runtime = record.runtime !== undefined ? ` in ${record.runtime}${record.runtimeVersion !== undefined ? ` ${record.runtimeVersion}` : ""}` : "";
   return `containment: ${record.used}${runtime}${record.image !== undefined ? `, image ${record.image}` : ""}`;

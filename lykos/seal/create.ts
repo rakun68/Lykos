@@ -24,6 +24,9 @@ import {
   resolveBase,
   resolveRef,
 } from "./git.js";
+import type { Containment } from "../containment/containment.js";
+import { SANDBOX_RUNTIME } from "../containment/sandbox.js";
+import { withoutUntrustedProjectSandbox } from "../config/project-extensions.js";
 import { startWorktreeContainment } from "./contained-worktree.js";
 import { matchAnyGlob } from "./matcher.js";
 import { detectAdapter, runRedCheck, type RedOutcome } from "./runner.js";
@@ -41,6 +44,8 @@ export interface SealCreateOptions {
   ledgerPath?: string | undefined;
   branch?: string | undefined;
   containmentLevel?: ContainmentChoice | undefined;
+  /** False for a project the user store does not trust: `required` then needs a container (ADR-0071). Default true. */
+  trusted?: boolean | undefined;
   /**
    * T254: the sealed test files, named. Absent, the writer commit's changed files matching `seal.test_globs`. Every
    * path must exist at the writer commit.
@@ -101,7 +106,8 @@ export async function sealCreate(opts: SealCreateOptions): Promise<SealCreateRes
       }
     } catch {}
   }
-  const { resolved: config } = loadConfig({ cwd, ...(env ? { env } : {}) });
+  const { resolved, layers } = loadConfig({ cwd, ...(env ? { env } : {}) });
+  const { config } = withoutUntrustedProjectSandbox({ config: resolved, layers, cwd, trusted: opts.trusted !== false });
   useConfiguredShellPath(config.delegation.shell_path);
   const baseBranch = opts.base !== undefined && opts.base !== "" ? opts.base : (configBase && configBase.length > 0) ? configBase : detectDefaultBase(cwd);
   const baseSha = resolveBase(baseBranch, cwd, env);
@@ -245,7 +251,7 @@ export async function sealCreate(opts: SealCreateOptions): Promise<SealCreateRes
   if (opts.red !== false) {
     // Execute red check in temporary worktree of writerCommit
     const worktree = createTemporaryWorktree(cwd, writerCommit, env);
-    let containment: { executor: ProjectExecutor; notice?: string; dispose: () => Promise<void> } | undefined;
+    let containment: Containment | undefined;
     try {
       const containmentLevel = opts.containmentLevel ?? config.containment.level ?? "off";
       let executor: ProjectExecutor = localExecutor;
@@ -260,6 +266,10 @@ export async function sealCreate(opts: SealCreateOptions): Promise<SealCreateRes
         });
         if (containment.notice !== undefined) {
           stderrWrite(`${containment.notice}\n`);
+        }
+        // Its test command is the project's own code, which in the OS sandbox still reads this machine's files.
+        if (containmentLevel === "required" && opts.trusted === false && containment.record.runtime === SANDBOX_RUNTIME) {
+          return { ok: false, errors: ["the project is not trusted and containment is required: the red check needs a container, and only the OS sandbox is available"] };
         }
         executor = containment.executor;
       }

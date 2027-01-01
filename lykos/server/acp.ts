@@ -5,6 +5,8 @@
  * An ACP session id is the ledger's, so `lykos show` and `lykos resume` take it too. The reference is
  * `docs/reference/acp.md`.
  */
+import type { McpServerConfig } from "@lykos/mcp";
+import { mcpServersFromAcp } from "../mcp-client/config.js";
 import { isAbsolute, resolve } from "node:path";
 import { INTERACTION_MODES, MODE_INFO, type InteractionMode } from "../gate/modes.js";
 import type { EngineConnection } from "./client.js";
@@ -125,7 +127,7 @@ export class AcpAgent {
           agentCapabilities: {
             loadSession: true,
             promptCapabilities: { image: true, audio: false, embeddedContext: true },
-            mcpCapabilities: { http: false, sse: false },
+            mcpCapabilities: { http: true, sse: false },
             sessionCapabilities: { list: {}, close: {} },
           },
           authMethods: [],
@@ -168,10 +170,11 @@ export class AcpAgent {
   private async open(params: Json, resume: string | undefined): Promise<Json> {
     const cwd = text(params, "cwd");
     if (!isAbsolute(cwd)) throw new RpcError(INVALID_PARAMS, `cwd must be an absolute path, not ${cwd}`);
-    const servers = params.mcpServers;
-    if (Array.isArray(servers) && servers.length > 0) {
-      const names = servers.map((s: Json) => String(s.name)).join(", ");
-      this.opts.log?.(`the MCP servers an ACP client passes are not used: ${names}. Declare them under mcp_servers: in ~/.lykos/config.yaml`);
+    let mcpServers: Record<string, McpServerConfig>;
+    try {
+      mcpServers = mcpServersFromAcp(params.mcpServers);
+    } catch (err) {
+      throw new RpcError(INVALID_PARAMS, err instanceof Error ? err.message : String(err));
     }
     this.ready ??= this.opts.engine.request("subscribe");
     await this.ready;
@@ -186,6 +189,7 @@ export class AcpAgent {
         ...(this.opts.model !== undefined && resume === undefined ? { model: this.opts.model } : {}),
         ...(this.opts.autoApprove === true ? { autoApprove: true } : {}),
         ...(resume !== undefined ? { resume } : {}),
+        ...(Object.keys(mcpServers).length > 0 ? { mcpServers } : {}),
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

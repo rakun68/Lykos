@@ -1260,6 +1260,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
     executor,
     ...(opts.lspServers !== undefined ? { lspServers: opts.lspServers } : {}),
     ...(mcp !== undefined ? { mcp } : {}),
+    isMountedExtensionTool: (name) => extensionHost.toolRegistryRows().some((r) => r.name === name && r.residency === "mounted"),
     ...(opts.workspaceTrusted === true ? { workspaceTrusted: true } : {}),
     ...(opts.evalPython !== undefined ? { evalPython: opts.evalPython } : {}),
     ...(opts.editRequireRead !== undefined ? { editRequireRead: opts.editRequireRead } : {}),

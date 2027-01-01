@@ -28,6 +28,8 @@ export const TOOL_SEARCH_PARAMETERS = Type.Object({
 
 export interface ToolSearchToolOpts {
   tools?: readonly ToolDefinition[] | (() => readonly ToolDefinition[]);
+  /** Is `name` an extension tool that is mounted? It has no `TOOL_REGISTRY` row, so the registry cannot say. */
+  isMountedExtensionTool?: (name: string) => boolean;
   /** What the model should know of tools that are missing now (an MCP server still connecting). */
   note?: () => string | undefined;
 }
@@ -38,10 +40,10 @@ export type ToolSearchHit =
   | { kind: "empty"; names: string[] }
   | { kind: "rejected"; reason: string };
 
-function mountedFrom(toolList: readonly ToolDefinition[]): ToolDefinition[] {
+function mountedFrom(toolList: readonly ToolDefinition[], isMountedExtensionTool: (name: string) => boolean): ToolDefinition[] {
   return toolList.filter((t) => {
     const entry = TOOL_REGISTRY.find((e) => e.name === t.name);
-    return entry?.residency === "mounted" || isMcpToolName(t.name);
+    return entry?.residency === "mounted" || isMcpToolName(t.name) || isMountedExtensionTool(t.name);
   });
 }
 
@@ -57,6 +59,7 @@ export function searchMountedTools(
   query: string,
   toolList: readonly ToolDefinition[],
   limit: number = TOOL_SEARCH_DEFAULT_LIMIT,
+  isMountedExtensionTool: (name: string) => boolean = () => false,
 ): ToolSearchHit {
   const trimmed = query.trim();
   if (trimmed.length === 0) {
@@ -65,7 +68,7 @@ export function searchMountedTools(
   if (!(limit > 0)) {
     return { kind: "rejected", reason: "lykos: tool_search limit must be greater than 0." };
   }
-  const searchable = mountedFrom(toolList);
+  const searchable = mountedFrom(toolList, isMountedExtensionTool);
   const names = searchable.map((t) => t.name);
   const exact = searchable.find((t) => t.name === trimmed);
   if (exact) return { kind: "exact", tool: exact };
@@ -88,7 +91,7 @@ export function buildToolSearchTool(opts: ToolSearchToolOpts = {}): ToolDefiniti
       const text = (s: string) => [{ type: "text" as const, text: note === undefined ? s : `${s}\n\n${note}` }];
       const toolList = typeof opts.tools === "function" ? opts.tools() : (opts.tools ?? []);
       const limit = params.limit !== undefined ? params.limit : TOOL_SEARCH_DEFAULT_LIMIT;
-      const hit = searchMountedTools(params.query, toolList, limit);
+      const hit = searchMountedTools(params.query, toolList, limit, opts.isMountedExtensionTool);
       if (hit.kind === "rejected") {
         return { content: text(hit.reason), details: { rejected: true } };
       }

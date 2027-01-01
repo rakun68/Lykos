@@ -53,6 +53,8 @@ import { LineReader, send, serverHandshake } from "./wire.js";
 import { EventLog } from "./event-log.js";
 import { headOf } from "../text-cut.js";
 import { onUtf8 } from "../utf8.js";
+import type { McpServerConfig } from "@lykos/mcp";
+import { checkedMcpServers } from "../mcp-client/config.js";
 import { stderrWrite } from "../io-mode.js";
 
 export interface EngineServerOptions {
@@ -88,6 +90,8 @@ interface LiveSession {
   exited: Promise<void>;
   /** The ledger the session writes, fixed when it starts: a later `session.cd` moves its cwd, never its ledger. */
   ledgerPath: string;
+  /** The client's own MCP servers for this session: a process that takes it over gets them too. */
+  mcpServers?: Record<string, McpServerConfig>;
   /** `session.aside` and `session.options` calls waiting on the child, by id. */
   asides: Map<string, (msg: Extract<FromChild, { kind: "aside" | "options" | "job" | "shell" }>) => void>;
   /** What the child is sent while it starts, until it is ready to take it. */
@@ -603,7 +607,7 @@ export class EngineServer {
         try {
           gone = await closing;
           if (!gone) throw new Error("its process has not ended");
-          const summary = await this.start({ resume: id, model, origin, cwd }, s.ledgerPath, trustSource, title, s);
+          const summary = await this.start({ resume: id, model, origin, cwd, ...(s.mcpServers !== undefined ? { mcpServers: s.mcpServers } : {}) }, s.ledgerPath, trustSource, title, s);
           moved = this.sessions.get(summary.id);
           // An opened session has no process until it is asked for something: whether it can run there is known once it
           // answers.
@@ -741,6 +745,7 @@ export class EngineServer {
     if (typeof params.cwd !== "string" || params.cwd === "") throw new Error("session.start needs cwd");
     const cwd = resolvePath(params.cwd);
     const ledgerPath = ledgerPathOverride ?? ledgerFor(cwd);
+    const mcpServers = params.mcpServers === undefined ? undefined : checkedMcpServers(params.mcpServers);
     const rawResume = typeof params.resume === "string" && params.resume !== "" ? params.resume : undefined;
     const resolvedResume = rawResume !== undefined ? resolveResumeId(ledgerPath, rawResume) : undefined;
     const resume = resolvedResume !== undefined && params.fork !== true ? resolvedResume : undefined;
@@ -783,6 +788,7 @@ export class EngineServer {
       events: new EventLog(summary.id),
       exited: new Promise((resolve) => (exited = resolve)),
       ledgerPath,
+      ...(mcpServers !== undefined ? { mcpServers } : {}),
       asides: new Map(),
     };
     this.sessions.set(id, live);
@@ -795,6 +801,7 @@ export class EngineServer {
       ...(typeof params.model === "string" && params.model !== "" ? { model: params.model } : {}),
       ...(typeof params.mode === "string" ? { mode: params.mode as InteractionMode } : {}),
       ...(params.autoApprove === true ? { autoApprove: true } : {}),
+      ...(mcpServers !== undefined ? { mcpServers } : {}),
     };
     const ended = (): void => {
       for (const [id, settle] of [...live.asides]) {
@@ -842,7 +849,7 @@ export class EngineServer {
       if (id === null) return;
       live.exited = new Promise((resolve) => (exited = resolve));
       // Its folder and model as they are now. The mode is the project's stored one, never the one it was started with.
-      shelve({ cwd: summary.cwd, trustSource, ledgerPath, resume: id, ...(summary.model !== "" ? { model: summary.model } : {}), history: false });
+      shelve({ cwd: summary.cwd, trustSource, ledgerPath, resume: id, ...(summary.model !== "" ? { model: summary.model } : {}), ...(mcpServers !== undefined ? { mcpServers } : {}), history: false });
       this.setStatus(live, "idle");
     };
     if (resume !== undefined) {

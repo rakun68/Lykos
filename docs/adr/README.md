@@ -34,3 +34,4 @@ number that is not published here.
 - [0067](0067-subagents-are-on-by-default-two-levels-deep-and-uncapped.md) Subagents are on by default, two levels deep, with no cap
 - [0068](0068-a-subagent-that-fails-is-an-error-and-a-stopped-script-goes-on.md) A subagent that fails is an error, and a stopped script goes on
 - [0070](0070-a-session-uses-external-mcp-servers-as-mounted-tools.md) A session uses external MCP servers as mounted tools
+- [0071](0071-an-os-sandbox-contains-commands-where-no-container-runtime-answers.md) An OS sandbox contains commands where no container runtime answers

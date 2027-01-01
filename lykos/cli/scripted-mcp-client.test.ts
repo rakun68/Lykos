@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import type { McpServerConfig } from "@lykos/mcp";
 import { AutoApproveGate, type ApprovalRequest } from "../gate/approval.js";
 import { alive, writeFixtureServer } from "../mcp-client/server.fixture.js";
 import { call, lastToolResult, mounted, reply, runScriptedSession, say, SCRIPTED_MODEL, scriptedWorld, toolResults, type ModelContext } from "./scripted-session.js";
@@ -25,7 +26,7 @@ const TRUSTED = { trustSource: "stored" } as const;
 const isChild = (context: ModelContext): boolean => JSON.stringify(context.messages).includes("CHILD TASK") && !JSON.stringify(context.messages).includes("PARENT TASK");
 const head = (context: ModelContext | undefined): string => JSON.stringify([context?.systemPrompt, context?.tools]);
 
-async function interactive(config: string, typed: string[], trustSource: "stored" | "flag", specialist?: string): Promise<{ out: string }> {
+async function interactive(config: string, typed: string[], trustSource: "stored" | "flag", specialist?: string, mcpServers?: Record<string, McpServerConfig>): Promise<{ out: string }> {
   const scripted = await scriptedWorld({ config, script: [reply(say("done"))] });
   let out = "";
   const write = process.stdout.write.bind(process.stdout);
@@ -43,6 +44,7 @@ async function interactive(config: string, typed: string[], trustSource: "stored
       approvalGate: new AutoApproveGate(),
       trustSource,
       ...(specialist !== undefined ? { specialist } : {}),
+      ...(mcpServers !== undefined ? { mcpServers } : {}),
     });
     assert.equal(result.status, "ok", JSON.stringify(result));
   } finally {
@@ -198,6 +200,16 @@ describe("a session with an MCP server", () => {
     assert.match(out, /docs: connected, 2 tools \(.*config\.yaml\)/);
     assert.equal(pids().length, 1);
     assert.equal(alive(pids()[0]!), false);
+  });
+
+  it("the client's own servers connect beside the configured ones, with no stored trust", async () => {
+    const { config, pids } = world();
+    const own = writeFixtureServer(mkdtempSync(join(tmpdir(), "lykos-mcp-own-")));
+    const { out } = await interactive(config, ["/mcp", "/exit"], "flag", undefined, { editor: { command: own.command, args: own.args } });
+    assert.match(out, /editor: connected, 2 tools \(the ACP client\)/);
+    assert.doesNotMatch(out, /docs: connected/, "the untrusted project's own server stays off");
+    assert.deepEqual(pids(), []);
+    assert.equal(alive(Number(readFileSync(own.starts, "utf8").trim())), false);
   });
 
   it("a read-only session starts none", async () => {

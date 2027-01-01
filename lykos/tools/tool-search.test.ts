@@ -12,6 +12,7 @@ import {
   SettingsManager,
 } from "@lykos/coding-agent";
 import { Type, type TSchema } from "typebox";
+import type { ToolDefinition } from "@lykos/coding-agent";
 import { TOOL_CATALOG } from "../ledger/tool-catalog.js";
 import { measureToolset } from "../ledger/tool-schema.js";
 import { AutoApproveGate, DenialLog } from "../gate/approval.js";
@@ -171,6 +172,27 @@ describe("P10.2 tool_search BM25 ranking", () => {
     const hit = searchMountedTools("ls", mounted);
     assert.equal(hit.kind, "exact");
     if (hit.kind === "exact") assert.equal(hit.tool.name, "ls");
+  });
+
+  it("finds a tool a Lykos extension mounted, by name and by words, and not its resident one", async () => {
+    const ext = (name: string, description: string): ToolDefinition => ({ ...lsTool, name, description }) as ToolDefinition;
+    const tools = [...mounted, ext("deploy_preview", "Deploy a preview of the site"), ext("ext_resident", "Declared already")];
+    const search = buildToolSearchTool({ tools, isMountedExtensionTool: (name) => name === "deploy_preview" });
+    assert.equal((await call(search, { query: "deploy_preview" })).details?.kind, "exact");
+    assert.equal(((await call(search, { query: "deploy the site" })).details?.names as string[])[0], "deploy_preview");
+    assert.notEqual((await call(search, { query: "ext_resident" })).details?.kind, "exact");
+  });
+
+  it("leaves out a tool the specialist may not use", async () => {
+    const load = (off: string[]) => loadTools(["read", TOOL_SEARCH_TOOL_NAME, "todo"], {
+      cwd: process.cwd(), gate: new AutoApproveGate(), denials: new DenialLog(), modelProvider: "deepseek", modelId: "deepseek-v4-flash",
+      mcp: { tools: () => [{ ...lsTool, name: "mcp__docs__find" } as ToolDefinition], hub: { note: () => undefined } } as never,
+      restriction: { specialistName: "reviewer", offLimitTools: off, allowedTools: ["read"] },
+    }).customTools.find((t) => t.name === TOOL_SEARCH_TOOL_NAME)!;
+    assert.equal((await call(load([]), { query: "mcp__docs__find" })).details?.kind, "exact");
+    const hidden = await call(load(["mcp__docs__*"]), { query: "mcp__docs__find" });
+    assert.notEqual(hidden.details?.kind, "exact");
+    assert.ok(!(hidden.details?.exists as string[] | undefined)?.includes("mcp__docs__find"));
   });
 
   it("ranked results carry full schemas in rank order", async () => {

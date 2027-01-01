@@ -23,6 +23,7 @@ let shellAbort: AbortController | undefined;
 /** Prints a line every 200 ms until it is killed. */
 const ticking = `${JSON.stringify(process.execPath)} -e "let n=0;setInterval(()=>console.log('tick '+(++n)+' pid '+process.pid),200)"`;
 let holding = false;
+let mcpServers: unknown;
 let asked: string | undefined;
 let ledgerSessionId = "ledger-1";
 
@@ -48,6 +49,7 @@ process.on("message", (msg: ToChild) => {
       watchJobs(jobs, (data) => send({ kind: "event", data }));
       send({ kind: "status", status: "idle", ledgerSessionId, model: msg.params.model ?? "faux/scripted" });
       send({ kind: "event", data: { type: "system", text: `ledger ${msg.params.ledgerPath}` } });
+      mcpServers = msg.params.mcpServers;
       // A resume the server already showed the history of is told not to show it again.
       if (msg.params.history === false) send({ kind: "event", data: { type: "system", text: "history shown by the server" } });
       send({ kind: "event", data: { type: "commands", commands: [{ name: "/help", description: "list commands", source: "builtin" }, { name: "/skill:tdd", description: "test first", source: "skill" }] } });
@@ -126,6 +128,13 @@ process.on("message", (msg: ToChild) => {
       }
       send({ kind: "status", status: "running" });
       send({ kind: "event", data: { type: "message.user", text: msg.text } });
+      if (msg.text === "what servers") {
+        send({ kind: "event", data: { type: "message.delta", text: JSON.stringify(mcpServers) } });
+        send({ kind: "event", data: { type: "message.end" } });
+        send({ kind: "event", data: { type: "turn.end" } });
+        send({ kind: "status", status: "idle" });
+        break;
+      }
       if (msg.text === "hold") {
         holding = true;
         break;

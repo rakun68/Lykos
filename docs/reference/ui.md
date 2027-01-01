@@ -218,10 +218,11 @@ terminal whose `COLORFGBG` says its background is light starts in the light pale
 
 **`!` shell mode** (Claude Code's bash mode, OpenCode's shell mode): a prompt that starts with `!` draws its box and
 metadata row in the error colour, `Shell  runs here; its output goes with your next message`. `Enter` runs the rest of
-the line in the session's folder through its executor (`session.shell`), with no approval and no model call, while the
-session is idle and one at a time; `Esc` stops it. It shows as `! <command>` with its output, standing alone, never
-folded into the turn's activity. Its command and output go on the front of the next prompt the person sends, as
-`<bash-input>` / `<bash-stdout>` (`<bash-exit-code>` when it failed), so the transcript keeps them in that prompt's text.
+the line in the session's folder through its executor (`session.shell`), with no approval and no model call, one at a
+time; typed while a turn runs, it waits in the queue and runs in its place when the turn ends. `Esc` stops it. It shows
+as `! <command>` with its output, standing alone, never folded into the turn's activity. Its command and output go on
+the front of the next prompt the person sends, as `<bash-input>` / `<bash-stdout>` (`<bash-exit-code>` when it failed),
+so the transcript keeps them in that prompt's text.
 
 **Esc with no turn running** (Claude Code): Esc twice within 800 ms clears a typed prompt into history (`up` brings it
 back), and on an empty prompt sends `/rewind`, whose picker goes back to an earlier prompt. The first Esc says which:

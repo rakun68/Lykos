@@ -65,7 +65,8 @@ import {
   COORDINATOR_ASK_TOOL_NAME,
   COORDINATOR_GIVE_UP_TOOL_NAME,
 } from "./coordinator.js";
-import type { SpecialistRestriction } from "./specialist-guard-extension.js";
+import { DEFAULT_REGISTRY_OFF_TOOLS } from "../config/extensions.js";
+import { isOffLimits, type SpecialistRestriction } from "./specialist-guard-extension.js";
 import { TOOL_CALL_TOOL_NAME, buildToolCallTool } from "./tool-call.js";
 import { TOOL_SEARCH_TOOL_NAME, buildToolSearchTool } from "./tool-search.js";
 import {
@@ -229,6 +230,8 @@ export interface LoadToolsDeps {
   lspServers?: Record<string, LspServerDecl>;
   /** ADR-0070: the external MCP tools, which come and go while the session runs. */
   mcp?: Pick<McpSession, "tools" | "hub">;
+  /** Whether a Lykos extension registered this tool as mounted, so `tool_search` lists it. */
+  isMountedExtensionTool?: (name: string) => boolean;
   /** T171: the project is trusted, so a language server binary inside it may start. Absent means not. */
   workspaceTrusted?: boolean;
   /**
@@ -722,7 +725,12 @@ export function loadTools(names: readonly string[], deps: LoadToolsDeps): Loaded
   ];
   const note = () => deps.mcp?.hub.note();
   if (names.includes(TOOL_SEARCH_TOOL_NAME)) {
-    customTools.push(buildToolSearchTool({ tools: transportTargets, note }));
+    customTools.push(buildToolSearchTool({
+        // `tool_call` refuses what the specialist may not use, so it is not listed either.
+        tools: () => transportTargets().filter((t) => !isOffLimits(t.name, deps.restriction) && !DEFAULT_REGISTRY_OFF_TOOLS.includes(t.name)),
+        note,
+        ...(deps.isMountedExtensionTool !== undefined ? { isMountedExtensionTool: deps.isMountedExtensionTool } : {}),
+      }));
   }
   if (names.includes(TOOL_CALL_TOOL_NAME)) {
     customTools.push(

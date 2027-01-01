@@ -37,7 +37,8 @@ export type SkippedItem =
   /** The post-edit check Lykos would have found in the project's `package.json` when no command was configured. */
   | { kind: "post-edit-discovery"; command: string }
   | { kind: "gate-discovery"; command: string }
-  | { kind: "containment-level"; asked: string; kept: string };
+  | { kind: "containment-level"; asked: string; kept: string }
+  | { kind: "containment-runtime"; asked: string; kept: string };
 
 /** The project config keys that hold one command (or interpreter) each. */
 export type CommandField = "feedback.command" | "gate.command" | "gate.rerun_command" | "eval.python";
@@ -69,6 +70,8 @@ export function skippedLabel(item: SkippedItem): string {
       return `project gate check "${item.command}" (discovered from the project) withheld (commands run on the host)`;
     case "containment-level":
       return `project containment.level: ${item.asked} withheld (kept ${item.kept})`;
+    case "containment-runtime":
+      return `project containment.runtime: ${item.asked} withheld (kept ${item.kept})`;
   }
 }
 
@@ -321,10 +324,34 @@ export function withoutUntrustedProjectHostCommands(input: ProjectExtensionsInpu
  * default `off` when none names one) is the level kept for an untrusted project; a project layer asking for less has
  * its `level` removed, so the session resolves, and says so, as if the project had not set it. The caller's own
  * argument (the flags layer) and the user's layers are not the project's, and can still choose `off`.
+ * `runtime: sandbox` is a lowering too.
  */
 export function withoutUntrustedProjectContainmentLowering(
   input: ProjectExtensionsInput,
 ): ProjectExtensionsResult & { layers: ConfigLayer[] } {
+  const level = withoutUntrustedProjectLevel(input);
+  const runtime = withoutUntrustedProjectSandbox({ ...input, config: level.config, layers: level.layers });
+  return { ...runtime, skipped: [...level.skipped, ...runtime.skipped] };
+}
+
+/** ADR-0071: an untrusted project's `runtime: sandbox` would take a user with Podman or Docker to a weaker boundary. */
+export function withoutUntrustedProjectSandbox(input: ProjectExtensionsInput): ProjectExtensionsResult & { layers: ConfigLayer[] } {
+  const won = input.trusted ? undefined : projectWinner(input.layers, input.cwd, (l) => l.value.containment?.runtime);
+  if (won?.project !== "sandbox" || won.outside === "sandbox") return { config: input.config, layers: [...input.layers], skipped: [] };
+  const kept = won.outside ?? "auto";
+  const layers = input.layers.map((layer) => {
+    if (!isProjectLayer(layer, input.cwd) || layer.value.containment?.runtime === undefined) return layer;
+    const { runtime: _dropped, ...containment } = layer.value.containment;
+    return { ...layer, value: { ...layer.value, containment } };
+  });
+  return {
+    config: { ...input.config, containment: { ...input.config.containment, runtime: kept } },
+    layers,
+    skipped: [{ kind: "containment-runtime", asked: won.project, kept }],
+  };
+}
+
+function withoutUntrustedProjectLevel(input: ProjectExtensionsInput): ProjectExtensionsResult & { layers: ConfigLayer[] } {
   const unchanged = { config: input.config, layers: [...input.layers], skipped: [] };
   if (input.trusted) return unchanged;
   const rank = (level: unknown): number => CONTAINMENT_LEVELS.indexOf(level as ContainmentLevel);
