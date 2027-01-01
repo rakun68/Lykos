@@ -28,7 +28,7 @@ const tools = [
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined || mode === "hang") continue;
-  const send = (rest) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, ...rest }) + "\\n");
+  const send = (rest) => console.log(JSON.stringify({ jsonrpc: "2.0", id, ...rest }));
   if (method === "initialize") send({ result: { protocolVersion: "2025-06-18", capabilities: mode === "resources" ? { tools: {}, resources: {} } : { tools: {} }, serverInfo: { name: "fixture", version: "1" } } });
   else if (method === "tools/list") send({ result: { tools } });
   else if (method === "resources/list") send({ result: { resources: [{ uri: "doc://one", name: "one" }] } });
