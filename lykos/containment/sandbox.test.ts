@@ -41,6 +41,8 @@ describe("containment picks the OS sandbox", () => {
     assert.deepEqual(c.record, { requested: "required", used: "required", runtime: "sandbox", runtimeVersion: "1", network: "open", mount: "rw" });
     assert.deepEqual(seen[0]?.env, { KEEP: "a" });
     assert.ok(seen[0]?.denyRead.includes(join(workspace, ".env")));
+    await startContainment({ workspace: homedir(), config: { level: "auto" }, plan: { secrets: [], protectedDirs: [] }, drivers: [absent], sandbox: standIn(seen) });
+    assert.ok(seen[1]?.denyRead.some((p) => p.replaceAll("\\", "/").endsWith("/.ssh")), "also where the workspace is the home folder");
     assert.ok(seen[0]?.denyRead.some((p) => p.replaceAll("\\", "/").endsWith("/.ssh")), JSON.stringify(seen[0]?.denyRead));
     assert.ok(seen[0]?.denyWrite.includes(join(workspace, ".git")));
   });
@@ -122,6 +124,33 @@ describe("live OS sandbox", { skip: probe.available ? false : probe.reason, time
       rmSync(key);
       if (madeSsh !== undefined) rmSync(madeSsh, { recursive: true });
     }
+  });
+
+  it("keeps the folders the library leaves writable for everyone read-only", async () => {
+    const shared = "/tmp/claude";
+    const made = mkdirSync(shared, { recursive: true });
+    const workspace = folder();
+    const c = await start(workspace);
+    const name = `lykos-${process.pid}`;
+    try {
+      await bash(c.executor, workspace, `echo x > ${shared}/${name}; mkdir -p '${homedir()}/.npm/_logs' && echo x > '${homedir()}/.npm/_logs/${name}'`);
+      assert.equal(existsSync(join(shared, name)), false);
+      assert.equal(existsSync(join(homedir(), ".npm/_logs", name)), false);
+    } finally {
+      if (made !== undefined) rmSync(made, { recursive: true });
+    }
+  });
+
+  it("a SIGKILL after a SIGTERM the command ignores still ends it, and nothing starts after dispose", async () => {
+    const workspace = folder();
+    const c = await start(workspace);
+    const child = c.executor.spawn("bash", ["-c", "trap '' TERM; echo up; while :; do sleep 0.2; done"], { cwd: workspace });
+    await new Promise((done) => child.stdout?.once("data", done));
+    child.kill("SIGTERM");
+    setTimeout(() => child.kill("SIGKILL"), 300);
+    await new Promise((done) => child.once("close", done));
+    await c.dispose();
+    assert.throws(() => c.executor.spawn("true", [], { cwd: workspace }), /has ended/);
   });
 
   it("a read-only mount writes nothing in the workspace", async () => {

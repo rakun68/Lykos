@@ -11,9 +11,9 @@
 // `containment.network`; a second one that differs is refused.
 
 import { EventEmitter } from "node:events";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import type { SandboxManager as Manager } from "@anthropic-ai/sandbox-runtime";
@@ -180,9 +180,10 @@ class SandboxChild extends EventEmitter implements ExecChild {
 
   kill(signal: NodeJS.Signals | number = "SIGTERM"): boolean {
     if (this.closed) return false;
-    this.killedBy ??= typeof signal === "string" ? signal : "SIGTERM";
-    // The command is a tree: the shell, the sandbox and what runs in it.
-    if (this.inner !== undefined) void killExecChild(this.inner, this.killedBy);
+    const name = typeof signal === "string" ? signal : "SIGTERM";
+    this.killedBy ??= name;
+    // The command is a tree: the shell, the sandbox and what runs in it. A SIGKILL after a SIGTERM is still sent.
+    if (this.inner !== undefined) void killExecChild(this.inner, name);
     return true;
   }
 }
@@ -194,17 +195,24 @@ function setByCaller(env: NodeJS.ProcessEnv | undefined): Record<string, string>
   return added;
 }
 
+/** What the library keeps writable for every sandbox of the machine, and Lykos does not. */
+const LIBRARY_WRITABLE = ["/tmp/claude", "/private/tmp/claude", join(homedir(), ".npm/_logs"), join(homedir(), ".claude/debug")];
+
+/** On Linux a deny is a mount, and one on a missing path leaves a file behind; a missing path is not writable there anyway. */
+const libraryDenies = (): string[] => (process.platform === "darwin" ? LIBRARY_WRITABLE : LIBRARY_WRITABLE.filter((path) => existsSync(path)));
+
 const HOST_NAMES = ["PATH", "LANG", "LC_ALL", "USER", "LOGNAME", "SHELL"] as const;
 
-function sandboxExecutor(manager: typeof Manager, spec: SandboxSpec, scratch: string, base: ProjectExecutor): ProjectExecutor {
+function sandboxExecutor(manager: typeof Manager, spec: SandboxSpec, scratch: string, base: ProjectExecutor, ended: () => boolean): ProjectExecutor {
   const fixed: Record<string, string> = { TERM: "dumb", HOME: scratch, GIT_OPTIONAL_LOCKS: "0" };
   for (const name of HOST_NAMES) if (process.env[name] !== undefined) fixed[name] = process.env[name];
-  const filesystem = {
+  const allowed = {
     allowWrite: [...(spec.mount === "rw" ? [{ path: spec.workspace, literal: true as const }] : []), { path: scratch, literal: true as const }],
     denyRead: [...spec.denyRead],
-    denyWrite: spec.denyWrite.map((path) => ({ path, literal: true as const })),
   };
   const start = (argv: readonly string[], options: ExecSpawnOptions): ExecChild => {
+    if (ended()) throw new Error("lykos: this session's sandbox has ended");
+    const filesystem = { ...allowed, denyWrite: [...spec.denyWrite, ...libraryDenies()].map((path) => ({ path, literal: true as const })) };
     // The library points TMPDIR at a folder every sandbox shares; the command gets its own.
     const command = `export TMPDIR=${quote(scratch)}; exec ${argv.map(quote).join(" ")}`;
     return new SandboxChild(
@@ -256,7 +264,13 @@ export const osSandbox: SandboxDriver = {
     const unsupported = unsupportedReason();
     if (unsupported !== undefined) throw new Error(unsupported);
     const manager = await acquire(spec.network);
-    const scratch = realpathSync(mkdtempSync(join(tmpdir(), "lykos-sandbox-")));
+    let scratch: string;
+    try {
+      scratch = realpathSync(mkdtempSync(join(tmpdir(), "lykos-sandbox-")));
+    } catch (err) {
+      await release();
+      throw err;
+    }
     let disposed = false;
     const dispose = async (): Promise<void> => {
       if (disposed) return;
@@ -264,7 +278,7 @@ export const osSandbox: SandboxDriver = {
       await release();
       rmSync(scratch, { recursive: true, force: true });
     };
-    const over = (base: ProjectExecutor): ProjectExecutor => sandboxExecutor(manager, spec, scratch, base);
+    const over = (base: ProjectExecutor): ProjectExecutor => sandboxExecutor(manager, spec, scratch, base, () => disposed);
     const executor = over(localExecutor);
     try {
       await trial(executor, spec.workspace);

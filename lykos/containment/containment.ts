@@ -259,15 +259,14 @@ function sandboxWanted(config: ContainmentConfig): boolean {
 }
 
 /**
- * What the OS sandbox hides outside the workspace, which a container never sees: the read denies that name a place
+ * What the OS sandbox hides wherever it is, which a container never sees: the read denies that name a place
  * (`~/.ssh/**`, `/etc/secrets`) and the credential store wherever it is. A bare name (`*.pem`) is hidden in the
  * workspace only.
  */
-function deniedOutside(rules: readonly PathRule[], workspace: string): string[] {
+function deniedPlaces(rules: readonly PathRule[]): string[] {
   const denied = rules
     .filter((r) => r.access === "read" && r.decision === "deny" && (r.pattern.startsWith("~/") || isAbsolute(r.pattern)))
-    .map((r) => r.pattern.replace(/^~(?=\/)/, homedir()).replace(/\/\*\*$/, ""))
-    .filter((p) => containerPathOf(workspace, p) === undefined);
+    .map((r) => r.pattern.replace(/^~(?=\/)/, homedir()).replace(/\/\*\*$/, ""));
   return [...new Set([...denied, `${defaultCredentialDbPath()}*`])];
 }
 
@@ -309,7 +308,7 @@ export async function startContainment(input: StartContainmentInput): Promise<Co
           workspace,
           mount,
           network,
-          denyRead: [...secrets, ...deniedOutside(rules, workspace)],
+          denyRead: [...secrets, ...deniedPlaces(rules)],
           denyWrite: [...secrets, ...plan.protectedDirs.map((name) => join(workspace, name))],
           env: allowedEnv(input.config, input.hostEnv ?? process.env),
         });

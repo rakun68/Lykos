@@ -257,7 +257,9 @@ class CheckContext {
           }
         }
       }
-      const executor = trackingExecutor(contained?.executor ?? this.guardedHostExecutor(key), children);
+      // A sandboxed command is a process of this machine, so it is guarded and proven stopped like one.
+      const onHost = contained === undefined || contained.over !== undefined;
+      const executor = trackingExecutor(contained === undefined ? this.guardedHostExecutor(key) : (contained.over?.(this.guardedHostExecutor(key)) ?? contained.executor), children);
       try {
         outcome = { ran: true, value: await body({ dir: worktree.dir, executor }), uncontained: contained === undefined };
       } finally {
@@ -265,7 +267,7 @@ class CheckContext {
         removable = false;
         try {
           await Promise.all(children.map((child) => killExecChild(child).catch(() => undefined)));
-          if (contained === undefined) {
+          if (onHost) {
             const notStopped = await this.proveStopped(key);
             if (notStopped.length > 0) {
               kept = `a process of the check was not proven stopped (${notStopped.map(describeNotStopped).join(", ")}); its worktree was kept at ${worktree.dir}`;
