@@ -19,10 +19,12 @@ describe("a delegated session under the OS sandbox", { skip: probe.available ? f
     const outside = join(realpathSync(tmpdir()), `lykos-escape-${process.pid}`);
     const run = await runScriptedSession({
       config: "containment:\n  runtime: sandbox\n",
-      extra: { gate: new AutoApproveGate(), delegated: true, containmentLevel: "required", processOwnerId: "owner-1" },
+      // Trusted: an untrusted project's `runtime: sandbox` is withheld, and Podman or Docker would contain it instead.
+      extra: { gate: new AutoApproveGate(), delegated: true, trustSource: "stored", containmentLevel: "required", processOwnerId: "owner-1" },
       script: [reply(call("bash", { command: `echo in > made.txt; d=$(dirname "$HOME"); echo out > "$d/lykos-escape-${process.pid}"; echo "home=$HOME"` })), reply(say("done"))],
     });
     assert.equal(run.result.status, "ok", JSON.stringify(run.result));
+    assert.equal(run.session().container_runtime, "sandbox");
     assert.equal(existsSync(join(run.workspace, "made.txt")), true);
     assert.equal(existsSync(outside), false);
     assert.match(JSON.stringify(toolResults(run.sent[1]!)), /Read-only file system|Operation not permitted/);

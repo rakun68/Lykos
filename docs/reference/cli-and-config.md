@@ -508,8 +508,10 @@ path_rules:
 #     or sandbox forces one.
 #   network: none is the runtime's no-network mode.
 # The OS sandbox (`sandbox`, ADR-0071) needs no image and no daemon: Seatbelt on macOS, bubblewrap with a
-# seccomp filter on Linux and WSL2 (install `bubblewrap`, `socat` and `ripgrep`; Ubuntu 24.04 also needs an
-# AppArmor profile that lets bwrap make user namespaces). Native Windows has none: use Docker or Podman, or run
+# seccomp filter on Linux and WSL2 (install `bubblewrap`, `socat` and `ripgrep`; Ubuntu 24.04 and
+# later also block it: `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, and where
+# /etc/apparmor.d/bwrap-userns-restrict exists, `sudo apparmor_parser -R` with that file. Both loosen a system-wide
+# protection and last until a restart). Native Windows has none: use Docker or Podman, or run
 # Lykos in WSL2. `lykos doctor` says whether it works here. It is a weaker boundary than a container:
 #   - A command sees this machine's files and tools, at their own paths. It writes only in the project and in a
 #     home and temporary folder of its own, removed when the session ends. `.git`, `.lykos` and the other
