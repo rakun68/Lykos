@@ -157,3 +157,30 @@ describe("permission modes prompt or allow, never deny outright", () => {
     }
   });
 });
+
+describe("an MCP tool", () => {
+  const search = { kind: "mcp", tool: "mcp__docs__search" } as const;
+  const none = new Set<string>();
+  const yes = new Set([search.tool]);
+
+  it("is asked about in every mode but Full Access, and always remembers the exact tool", () => {
+    for (const mode of ["manual", "accept-edits", "auto"] as const) {
+      const decision = decideForMode(mode, search, none);
+      assert.equal(decision.verdict, "ask", mode);
+      assert.equal(decision.tier, "hard-write");
+      assert.deepEqual(decision.always, { scope: "project", patterns: ["mcp__docs__search"] });
+    }
+    assert.equal(decideForMode("full-access", search, none).verdict, "allow");
+  });
+
+  it("runs unasked once that tool was approved, and no other does", () => {
+    assert.equal(decideForMode("manual", search, none, { approved: yes }).verdict, "allow");
+    assert.equal(decideForMode("accept-edits", search, none, { approved: yes }).verdict, "allow");
+    assert.equal(decideForMode("auto", search, yes).verdict, "allow");
+    assert.equal(decideForMode("auto", { kind: "mcp", tool: "mcp__docs__delete" }, yes).verdict, "ask");
+  });
+
+  it("a read-only posture refuses it, approved or not", () => {
+    assert.equal(decideForMode("auto", search, yes, { readOnly: true, approved: yes }).verdict, "deny");
+  });
+});

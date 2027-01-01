@@ -49,6 +49,7 @@ import type { RawPathRules } from "../gate/path-rules.js";
 import { REVIEW_ENGINES } from "./types.js";
 import { CONTAINMENT_LEVELS } from "../containment/request.js";
 import type { ContainmentLevel } from "../containment/containment.js";
+import { resolveMcpServers } from "../mcp-client/config.js";
 import { defaultSearchEndpoint, defaultSearchKeyEnv } from "../tools/web-search-providers.js";
 
 export interface LoadConfigOptions {
@@ -293,6 +294,8 @@ function applyLayer(current: ResolvedConfig, layer: ConfigFile): ResolvedConfig 
     seal: mergeSeal(current.seal, layer.seal),
     // P10.4 (ticket 15): by key, not by section — see `mergeLsp`.
     lsp: mergeLsp(current.lsp, layer.lsp),
+    // Resolved from all layers at once, below.
+    mcp_servers: current.mcp_servers,
     // P10.6 (ticket 19): one scalar, a plain field merge.
     // A layer that says nothing about `eval:` inherits the interpreter below
     // it rather than resetting it to unconfigured.
@@ -853,7 +856,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
       },
     },
   };
-  resolved = applyContainmentFloor(resolved, layers);
+  resolved = { ...applyContainmentFloor(resolved, layers), mcp_servers: resolveMcpServers(layers) };
   // T167: a rerun command with no `{files}` would rerun something other than
   // the failed files; refused here rather than quietly never rerunning.
   const rerunProblem = gateRerunCommandProblem(resolved.gate.rerun_command);

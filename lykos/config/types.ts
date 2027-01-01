@@ -10,6 +10,8 @@ export type { ExtensionDecl } from "./extensions.js";
 import type { ExtensionDecl } from "./extensions.js";
 import type { InteractionMode } from "../gate/modes.js";
 import type { RawPathRules } from "../gate/path-rules.js";
+import type { McpServerConfig } from "@lykos/mcp";
+import type { DeclaredMcpServer, McpServerOverride } from "../mcp-client/config.js";
 
 /**
  * Specialists ticket 02 (ADR-0015): the thinking-level vocabulary Engine's own
@@ -677,6 +679,8 @@ export interface ConfigFile {
   seal?: SealConfig;
   /** P10.4 (ticket 15): which language server serves which extensions. Merged by key across layers. */
   lsp?: LspConfig;
+  /** The external MCP servers a session may use, by name (`mcp-client/config.ts`). Merged by name across layers. `mcp:` is the worker server's. */
+  mcp_servers?: Record<string, McpServerConfig | McpServerOverride>;
   /** P10.6 (ticket 19): the evaluation cell's backends. Empty `python` is the shipped default and means "unconfigured". */
   eval?: EvalConfig;
   /** P10.7 (ticket 12): the search provider declaration. Merged one level deep, like `retrieval.repo_map`. */
@@ -808,6 +812,8 @@ export interface ResolvedConfig {
   seal: Required<Omit<SealConfig, "resolver">> & Pick<SealConfig, "resolver">;
   /** P10.4 (ticket 15). Always resolved; `servers: {}` is a session with no language server at all, which is a choice a project can make. */
   lsp: Required<LspConfig>;
+  /** Always resolved; `{}` is the shipped default. Each server carries the file that declares it. */
+  mcp_servers: Record<string, DeclaredMcpServer>;
   /** P10.6 (ticket 19). Always resolved; `python: ""` is the shipped default and is what makes `eval` report the key rather than an unknown language. */
   eval: Required<EvalConfig>;
   /** P10.7 (ticket 12). Always resolved; the shipped declaration names a provider and an endpoint and no key, which is what makes `web_search` report the setting rather than fail. */

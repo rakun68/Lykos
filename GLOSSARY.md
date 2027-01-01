@@ -135,6 +135,11 @@ session to ask for. A request below it is refused, and a request for `auto` that
 counts as `off`.
 _Avoid_: minimum containment, policy (the config key is spelled `containment.minimum`; say floor everywhere else)
 
+**MCP server**:
+An external program or address whose tools a session may use, declared under `mcp_servers:`. Lykos
+as a server (`lykos mcp`) is the **MCP worker**.
+_Avoid_: plugin, connector, integration
+
 **Delegated session**:
 A session started by another agent through MCP or `lykos run`. It is an ordinary session, and its
 caller chooses its containment. Each MCP call runs one in a process of its own, and a later call can

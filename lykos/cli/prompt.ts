@@ -29,6 +29,9 @@ import {
   type SpecialistContext,
   type SpecialistFields,
 } from "../session/specialist-apply.js";
+import { withoutUntrustedProjectMcpServers } from "../config/project-extensions.js";
+import { resolveCodemode } from "../codemode/settings.js";
+import { isWorkspaceTrusted } from "../gate/trust.js";
 import { applyToolDeltas, resolveStandaloneTools } from "../tools.js";
 import { specialistStreamMessage } from "../session/specialist-stream.js";
 import { MODE_INFO, type InteractionMode } from "../gate/modes.js";
@@ -202,11 +205,12 @@ export function renderHeadView(
 }
 
 export async function runPrompt(cwd: string, opts: PromptOptions = {}): Promise<number> {
-  const { resolved, layers } = loadConfig({
+  const { resolved: loaded, layers } = loadConfig({
     cwd,
     ...(opts.specialist !== undefined ? { specialistName: opts.specialist } : {}),
     ...(opts.outputStyle !== undefined ? { flags: { output_style: opts.outputStyle } } : {}),
   });
+  const resolved = withoutUntrustedProjectMcpServers({ config: loaded, layers, cwd, trusted: isWorkspaceTrusted(cwd) }).config;
   const context: SpecialistContext = opts.context ?? "session-start";
   const neutralHead = context !== "subagent" && context !== "switch";
 
@@ -219,6 +223,8 @@ export async function runPrompt(cwd: string, opts: PromptOptions = {}): Promise<
     repoMapDeclared: resolveExtensions(resolved.extensions).extensions.some((e) => e.name === REPO_MAP_EXTENSION),
     repoMap: resolved.retrieval.repo_map,
     skills: resolved.skills,
+    mcpServers: resolved.mcp_servers,
+    codemode: resolveCodemode(resolved).enabled,
     ...(resolved.instructions ? { specialistInstructions: resolved.instructions } : {}),
     ...(opts.tools !== undefined ? { tools: opts.tools } : {}),
     ...(opts.subagents !== undefined ? { subagents: opts.subagents } : {}),
@@ -263,6 +269,7 @@ export async function runPrompt(cwd: string, opts: PromptOptions = {}): Promise<
     ...(specialistFields !== undefined ? { specialist: specialistFields } : {}),
     context,
     defaultToolNames,
+    configToolsRemove: resolved.tools_remove,
     ...(specialistToolNames !== undefined ? { specialistToolNames } : {}),
   });
 

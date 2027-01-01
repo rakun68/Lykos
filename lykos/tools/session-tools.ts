@@ -3,6 +3,7 @@
 // path, the CLI reporters, the schema-tax catalog) come through here rather
 // than reading the registry.
 
+import type { McpSession } from "../mcp-client/session-tools.js";
 import type { ToolDefinition } from "@lykos/coding-agent";
 import type { ApprovalGate, DenialLog } from "../gate/approval.js";
 import type { InteractionMode } from "../gate/modes.js";
@@ -226,6 +227,8 @@ export interface LoadToolsDeps {
    * entry Lykos ships rather than no language server at all.
    */
   lspServers?: Record<string, LspServerDecl>;
+  /** ADR-0070: the external MCP tools, which come and go while the session runs. */
+  mcp?: Pick<McpSession, "tools" | "hub">;
   /** T171: the project is trusted, so a language server binary inside it may start. Absent means not. */
   workspaceTrusted?: boolean;
   /**
@@ -713,15 +716,19 @@ export function loadTools(names: readonly string[], deps: LoadToolsDeps): Loaded
         ]
       : []),
   ];
-  const transportTargets = () =>
-    customTools.filter((t) => t.name !== TOOL_CALL_TOOL_NAME && t.name !== TOOL_SEARCH_TOOL_NAME);
+  const transportTargets = () => [
+    ...customTools.filter((t) => t.name !== TOOL_CALL_TOOL_NAME && t.name !== TOOL_SEARCH_TOOL_NAME),
+    ...(deps.mcp?.tools() ?? []),
+  ];
+  const note = () => deps.mcp?.hub.note();
   if (names.includes(TOOL_SEARCH_TOOL_NAME)) {
-    customTools.push(buildToolSearchTool({ tools: transportTargets }));
+    customTools.push(buildToolSearchTool({ tools: transportTargets, note }));
   }
   if (names.includes(TOOL_CALL_TOOL_NAME)) {
     customTools.push(
       buildToolCallTool({
         tools: transportTargets,
+        note,
         gate: deps.gate,
         ...(deps.denials !== undefined ? { denials: deps.denials } : {}),
         ...(deps.restriction !== undefined ? { restriction: deps.restriction } : {}),

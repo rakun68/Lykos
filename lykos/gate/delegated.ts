@@ -11,7 +11,6 @@ import {
   type ApprovalRequest,
   type ApprovalDecision,
   type DeniedAction,
-  type GatedToolKind,
   parseExtensionRequest,
   unwrapGate,
 } from "./approval.js";
@@ -54,7 +53,8 @@ function actionOf(req: ApprovalRequest): GatedAction {
     return { kind: "bash", command: req.detail };
   }
   if (req.kind === "read") return { kind: "read", site: req.site };
-  return { kind: req.kind as Exclude<GatedToolKind, "bash"> };
+  if (req.kind === "mcp") return { kind: "mcp", tool: req.detail };
+  return { kind: req.kind };
 }
 
 export class DelegatedGate implements ApprovalGate {

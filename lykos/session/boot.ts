@@ -165,6 +165,11 @@ import { assemblePonytailHead, resolvePonytailAndSpecialistHeads, resolveSpecial
 import { specialistStreamMessage } from "./specialist-stream.js";
 import { isInteractionMode, MODE_INFO } from "../gate/modes.js";
 import { applySpecialist, type SpecialistApplication, type SpecialistContext, type SpecialistFields } from "./specialist-apply.js";
+import { assembleMcpServersHead } from "./mcp-servers-head.js";
+import type { DeclaredMcpServer } from "../mcp-client/config.js";
+import { TOOL_CALL_TOOL_NAME } from "../tools/tool-call-name.js";
+import { isMcpToolName, MCP_TOOL_PATTERNS, McpHub } from "../mcp-client/hub.js";
+import { McpSession } from "../mcp-client/session-tools.js";
 import { assembleMountedCatalogHead } from "./mounted-catalog-head.js";
 import { DEFAULT_SPECIALIST } from "../config/specialists.js";
 import { createSpecialistGuardExtension, type SpecialistRestriction } from "../tools/specialist-guard-extension.js";
@@ -254,6 +259,8 @@ export function buildAppendSystemPromptOverride(
      * (`lykos prompt --show`, which boots no session).
      */
     finalToolNames?: () => readonly string[];
+    /** ADR-0070: the external MCP servers this session can reach. Read with `finalToolNames`, once the tools are known. */
+    mcpServersHead?: () => string;
     /** T217: output style instructions text. Omitted or empty adds no output style head block. */
     outputStyleText?: string;
     /** T215: neutral head for human-driven sessions. Omit specialist blocks and off-limits notices. */
@@ -342,6 +349,8 @@ export function buildAppendSystemPromptOverride(
     if (opts.promptDietEnabled) parts.push(dietHead);
     if (opts.outputDietEnabled) parts.push(outputDietHead);
     if (mountedCatalogHead.length > 0) parts.push(mountedCatalogHead);
+    const mcpServersHead = opts.mcpServersHead?.() ?? "";
+    if (mcpServersHead.length > 0) parts.push(mcpServersHead);
     if (memoryHead.length > 0) parts.push(memoryHead);
     if (ponytailHead.length > 0) parts.push(ponytailHead);
     if (planAgainstSkillHead.length > 0) parts.push(planAgainstSkillHead);
@@ -375,6 +384,8 @@ export interface BootedStandaloneSession {
    * that ends everything else.
    */
   lsp: LspServerPool;
+  /** ADR-0070: this session's view of its external MCP servers, closed in the same two places. Absent when it has none. */
+  mcp?: McpSession;
   /**
    * P10.5 (ticket 16, D6): this session's background jobs.
    *
@@ -599,6 +610,8 @@ export interface BootConfig {
   parentBrief?: string;
   taskId?: string;
   projectId?: string;
+  /** ADR-0070: the MCP connections of the session that spawned this one. Absent, the session makes its own. */
+  mcpHub?: McpHub;
   /**
    * P10.5 (ticket 17, D2): the seat on an existing session family's peer bus,
    * passed by the `Agent` call that spawned this session. Absent on a session
@@ -752,6 +765,11 @@ interface AssembleOpts {
   skills?: SkillsConfig;
   /** P10.4 (ticket 15): the resolved `lsp.servers` table. Absent means the shipped default. */
   lspServers?: Record<string, LspServerDecl>;
+  /** ADR-0070: the external MCP servers of the resolved config. */
+  mcpServers?: Record<string, DeclaredMcpServer>;
+  configToolsRemove?: readonly string[] | undefined;
+  /** The hub of the session that spawned this one, which owns it. */
+  mcpHub?: McpHub;
   /** T171: whether the project is trusted; gates a workspace-local language server. */
   workspaceTrusted?: boolean;
   /** T183: false withholds project engine settings and resource discovery. */
@@ -1023,6 +1041,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
       : {}),
     context: opts.specialistContext ?? "session-start",
     defaultToolNames: [...bootArtifacts.toolNames],
+    configToolsRemove: opts.configToolsRemove,
     ...(opts.specialistToolNames !== undefined ? { specialistToolNames: opts.specialistToolNames } : {}),
   });
 
@@ -1061,6 +1080,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
     ...(opts.skills !== undefined ? { skills: opts.skills } : {}),
     app,
     finalToolNames: () => finalToolNames(),
+    mcpServersHead: () => (mcp !== undefined && mcpReachable() ? assembleMcpServersHead(mcp.hub.servers) : ""),
   });
   const frozenContextFiles = promptDietEnabled ? ingestContextFiles({ cwd }) : [];
 
@@ -1158,7 +1178,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
             cwd,
             events,
             session: () => sessionHolder.id?.(),
-            isExtensionTool: (name: string) => extensionHost.hasTool(name),
+            isExtensionTool: (name: string) => extensionHost.hasTool(name) || isMcpToolName(name),
           },
         }
       : {}),
@@ -1175,6 +1195,25 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
   // process cannot see each other's mailboxes however hard they try.
   const mailbox = opts.mailbox ?? newPeerFamily();
 
+  // ADR-0070: nothing starts here. The servers start at the first prompt, or at `/mcp`.
+  // A subagent has its parent's servers, whatever its own config says: they are one set of connections.
+  const mcpServers = opts.mcpHub?.servers ?? opts.mcpServers ?? {};
+  const mcp =
+    opts.readOnly !== true && Object.keys(mcpServers).length > 0
+      ? new McpSession({
+          hub: opts.mcpHub ?? new McpHub({ servers: mcpServers, cwd, notify: (text) => stderrWrite(`lykos: ${text}\n`) }),
+          owned: opts.mcpHub === undefined,
+          cwd,
+          gate: sessionGate,
+          denials,
+          restriction,
+          ...(opts.isPlanning !== undefined ? { readOnly: opts.isPlanning } : {}),
+          scripts: () => codemodeExtension !== undefined,
+        })
+      : undefined;
+  /** A session whose tool list has neither `tool_call` nor Code Mode has no way to an MCP tool. */
+  const mcpReachable = (): boolean => mcp !== undefined && (activeToolNames.includes(TOOL_CALL_TOOL_NAME) || codemodeExtension !== undefined);
+
   const spawnContext: SpawnContext | undefined =
     opts.spawn
       ? {
@@ -1182,6 +1221,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
           gate: humanDenialGate,
           parentSessionId: opts.spawn.parentSessionId ?? "",
           bus: mailbox.bus,
+          ...(mcp !== undefined ? { mcpHub: mcp.hub } : {}),
           ...(opts.coordinator?.specCheck !== undefined && opts.readOnly !== true ? { specCheck: opts.coordinator.specCheck } : {}),
         }
       : undefined;
@@ -1219,6 +1259,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
     modelId: opts.model.id ?? "",
     executor,
     ...(opts.lspServers !== undefined ? { lspServers: opts.lspServers } : {}),
+    ...(mcp !== undefined ? { mcp } : {}),
     ...(opts.workspaceTrusted === true ? { workspaceTrusted: true } : {}),
     ...(opts.evalPython !== undefined ? { evalPython: opts.evalPython } : {}),
     ...(opts.editRequireRead !== undefined ? { editRequireRead: opts.editRequireRead } : {}),
@@ -1391,6 +1432,8 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
     extensionFactories: [
       createSpecialistGuardExtension({ restriction, denials }),
       harnessExtension,
+      // Before Code Mode, so a script starts with the tools of the servers it names.
+      ...(mcp !== undefined && mcpReachable() ? [mcp.extension] : []),
       ...(codemodeExtension !== undefined ? [codemodeExtension] : []),
     ],
     noExtensions: true,
@@ -1453,7 +1496,8 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
     model,
     modelRuntime,
     sessionManager: SessionManager.inMemory(cwd),
-    tools: activeFinal,
+    // An MCP tool arrives after boot and only for scripts: it is admitted by name here and never declared.
+    tools: mcp !== undefined && codemodeExtension !== undefined ? [...activeFinal, ...MCP_TOOL_PATTERNS] : activeFinal,
     customTools,
     resourceLoader,
     agentDir,
@@ -1574,6 +1618,7 @@ async function assembleSession(opts: AssembleOpts): Promise<BootedStandaloneSess
     denials,
     restriction,
     lsp,
+    ...(mcp !== undefined ? { mcp } : {}),
     jobs,
     jobWake,
     executor,
@@ -1893,6 +1938,9 @@ export async function boot(input: BootConfig, deps?: BootDeps): Promise<BootedSt
     // `lsp.servers` reaches the pool through the one place that turns
     // configuration into a session.
     lspServers: config.lsp.servers,
+    mcpServers: config.mcp_servers,
+    configToolsRemove: config.tools_remove,
+    ...(input.mcpHub !== undefined ? { mcpHub: input.mcpHub } : {}),
     // #22: trusted means the user-level store, which `prompt` writes. `flag` is a
     // per-run override and does not trust a project's own binaries.
     workspaceTrusted: isStoreTrusted(input.trustSource),

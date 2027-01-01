@@ -37,6 +37,8 @@ export interface SpecialistFields {
 }
 
 export interface ApplySpecialistInput {
+  /** `tools_remove` of the resolved config: its `mcp__` entries hold whatever the specialist is. */
+  configToolsRemove?: readonly string[] | undefined;
   name?: string;
   specialist?: SpecialistFields;
   context: SpecialistContext;
@@ -137,9 +139,12 @@ export function applySpecialist(input: ApplySpecialistInput): SpecialistApplicat
     input.specialistToolNames !== undefined
       ? input.specialistToolNames
       : applyDeltas(baseTools, toolsAdd, toolsRemove);
-  const offLimitToolNames = input.defaultToolNames.filter(
-    (name) => !residentToolNames.includes(name)
-  );
+  const offLimitToolNames = [
+    ...input.defaultToolNames.filter((name) => !residentToolNames.includes(name)),
+    // An MCP tool is never in the default list, so removing one is the refusal itself. It comes from the resolved
+    // config, because a subagent and a `/specialist` switch hand over the specialist's own fields without it.
+    ...new Set([...toolsRemove, ...(input.configToolsRemove ?? [])].filter((name) => name.startsWith("mcp__"))),
+  ];
 
   const addedToolNames = residentToolNames.filter(
     (name) => !input.defaultToolNames.includes(name)

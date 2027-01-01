@@ -17,6 +17,7 @@ import { assembleSpecialistHead, SPECIALIST_HEADING } from "./specialist-head.js
 import { assemblePonytailHead, PONYTAIL_ATTRIBUTION, PONYTAIL_HEADING, PONYTAIL_REPLACE_MARKER } from "./ponytail-head.js";
 import { SKILLS_HEADING } from "./skills.js";
 import { PLAN_AGAINST_SKILL_HEADING } from "./plan-against-skill.js";
+import { MCP_SERVERS_HEADING } from "./mcp-servers-head.js";
 import { assembleMountedCatalogHead, MOUNTED_CATALOG_HEADING } from "./mounted-catalog-head.js";
 import { OUTPUT_STYLE_HEADING, assembleOutputStyleHead } from "../config/output-styles.js";
 
@@ -74,7 +75,7 @@ describe("buildHeadView — blocks are what the session gets, in assembly order"
       const view = buildHeadView({ cwd: dir, env: ENV, gitHead: HEAD });
       assert.deepEqual(
         view.blocks.map((b) => b.heading),
-        [BOOT_HEADING, IDENTITY_HEADING, DIET_HEADING, OUTPUT_DIET_HEADING, MOUNTED_CATALOG_HEADING, MEMORY_HEADING, PONYTAIL_HEADING, SKILLS_HEADING, PLAN_AGAINST_SKILL_HEADING, SPECIALIST_HEADING, OUTPUT_STYLE_HEADING, REPO_MAP_HEADING],
+        [BOOT_HEADING, IDENTITY_HEADING, DIET_HEADING, OUTPUT_DIET_HEADING, MOUNTED_CATALOG_HEADING, MCP_SERVERS_HEADING, MEMORY_HEADING, PONYTAIL_HEADING, SKILLS_HEADING, PLAN_AGAINST_SKILL_HEADING, SPECIALIST_HEADING, OUTPUT_STYLE_HEADING, REPO_MAP_HEADING],
       );
       const memoryBlock = view.blocks.find((b) => b.heading === MEMORY_HEADING);
       assert.equal(memoryBlock?.enabled, false, "a workspace with no memory entries injects none");

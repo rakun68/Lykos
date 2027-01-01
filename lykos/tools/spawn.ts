@@ -14,6 +14,7 @@
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
+import type { McpHub } from "../mcp-client/hub.js";
 import type { ResolvedConfig, ThinkingLevel } from "../config/types.js";
 import { resolveSpecialist, THINKING_LEVELS } from "../config/specialists.js";
 import { applySpecialist, type SpecialistFields } from "../session/specialist-apply.js";
@@ -97,6 +98,8 @@ export interface SpawnContext {
    * that are actually running.
    */
   bus?: PeerBus;
+  /** ADR-0070: the parent's MCP connections. A child uses them through its own gate and never closes them. */
+  mcpHub?: McpHub;
   bootDeps?: BootDeps;
   /** T172: the parent's executor, inherited by every child it spawns so a child's commands run where the parent's do. */
   executor?: ProjectExecutor;
@@ -620,6 +623,7 @@ async function runChild(ctx: SpawnContext, req: ChildRunRequest): Promise<ChildR
       interactionMode: inherited.mode,
       ...(specialistReadOnly ? { readOnly: true } : {}),
       ...(childMailbox !== undefined ? { mailbox: childMailbox } : {}),
+      ...(ctx.mcpHub !== undefined ? { mcpHub: ctx.mcpHub } : {}),
       ...(ctx.bootDeps !== undefined ? { bootDeps: ctx.bootDeps } : {}),
       ...(ctx.delegated === true ? { delegated: true } : {}),
       ...(ctx.trustSource !== undefined ? { trustSource: ctx.trustSource } : {}),

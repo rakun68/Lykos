@@ -146,6 +146,7 @@ On first run for a project, the permission mode defaults to **Manual**.
 
 - **Manual**: runs reads without asking; asks before edits, writes, and commands, and once before `web_fetch` opens a new site. In a delegated run, where nobody can answer, that fetch is refused.
 - **Accept Edits**: runs reads, file writes, edits, and file operations (`mkdir`, `touch`, `mv`, `cp`) without asking; asks before removals and commands.
+- **An MCP tool** is asked about in all three. "Always" remembers that one tool, by its full name, for the project; Auto, Manual and Accept Edits all honour it. In a delegated run, where nobody can answer, it is refused unless Auto finds it remembered.
 - **Auto**: runs reads, file writes, edits, read-only commands, the session's own non-destructive verification command (ADR-0057), and remembered patterns without asking; asks once before other ordinary commands to offer remembering the pattern; always asks before destructive commands.
 
 **Permission modes cannot be set in `config.yaml`**. Setting `mode` or `permissions.mode` in global or project `config.yaml` is rejected during configuration loading with an error directing the user to `/permissions` or `--mode`.
@@ -155,7 +156,7 @@ In interactive sessions, the `/permissions` slash command (and `/mode`) manages 
 - `/permissions mode <manual|accept-edits|auto|full-access>`: set and persist the project's permission mode.
 - `/permissions outside <read|write> <ask|allow|deny>`: set and persist rule for access outside project root.
 - `/permissions dir <add|remove> <path>`: add or remove an extra allowed directory for this project.
-- `/permissions revoke <pattern|all>`: revoke remembered approvals for this project: a command pattern, or a site as `web_fetch:<host>`.
+- `/permissions revoke <pattern|all>`: revoke remembered approvals for this project: a command pattern, a site as `web_fetch:<host>`, or an MCP tool by its name.
 - `Shift+Tab` is reserved and no longer cycles modes (reserved for specialist cycling in T216).
 
 ---
@@ -500,8 +501,8 @@ path_rules:
 #     `required` it refuses too. Unset or `off` is no floor.
 #   A delegated session whose project the user store does not trust (#49) ignores a project
 #     `level` below what the user's layers give (`off` when none names one), and the project's
-#     `hooks[].command`, `feedback.command`, `gate.command`, `gate.rerun_command`, `lsp.servers.*`
-#     and `eval.python`; it lists each in `skipped_extensions`. `--containment` and ~/.lykos/config.yaml
+#     `hooks[].command`, `feedback.command`, `gate.command`, `gate.rerun_command`, `lsp.servers.*`,
+#     `mcp_servers.*` and `eval.python`; it lists each in `skipped_extensions`. `--containment` and ~/.lykos/config.yaml
 #     can still choose `off`. Trusting the project (the trust prompt) restores them.
 #   runtime: auto prefers Podman when both answer; docker / podman forces one.
 #   network: none is the runtime's no-network mode.
@@ -625,6 +626,20 @@ seal:
   resolver: "test-writer"     # specialist resolving test disputes ("test-writer" in standalone, caller/orchestrator in delegated mode)
   escalate_after: 1           # cycles before escalating dispute to orchestrator
 
+# External MCP servers a session may use (ADR-0070, §3.0). Not to be confused with `mcp:` below, which is Lykos as a
+# server. An entry has the shape other MCP clients use under `mcpServers`.
+mcp_servers:
+  docs:
+    command: npx              # a program on stdio: command, args, env, cwd
+    args: ["-y", "@example/docs-mcp@1.2.3"]
+    env: { DOCS_TOKEN: "${DOCS_TOKEN}" }
+    description: "Product docs: search and read"  # the model reads this; say what the server is for
+    enabled: false            # default: true
+  tracker:
+    url: https://mcp.example.com/mcp   # streamable HTTP: url, headers, oauth
+    headers: { Authorization: "Bearer ${TRACKER_TOKEN}" }
+    enabled: false
+
 # MCP worker server settings (T223, T224, T226)
 mcp:
   max_sessions: 8             # Maximum concurrent live sessions served by `lykos mcp` (default: no cap)
@@ -692,6 +707,33 @@ tui:
   # subtle, text, error, warning, success, accent, selection, keybind; each "#rrggbb" or "#rgb".
   colors: {}
 ```
+
+### 3.0 External MCP servers (ADR-0070)
+
+`mcp_servers:` names the MCP servers a session may use, in `~/.lykos/config.yaml` or the project's
+`.lykos/config.yaml`. An entry has a `command` (a program on stdio) or a `url` (streamable HTTP). `env` and `headers` may
+name variables as `${NAME}`. An unknown key is refused when the config loads.
+
+- **Layers.** An entry with a `command` or `url` replaces a lower layer's entry of the same name whole. One that sets
+  only `enabled`, `description` or `timeout` changes that much of it, and is ignored when no layer below declares
+  the server.
+- **Finding a tool.** Tools are named `mcp__<server>__<tool>`. They are not part of the request: the model finds them
+  with `tool_search` and calls them with `tool_call` or from a Code Mode script. The system prompt holds one line for
+  each enabled server, with its `description`, so the cached prefix does not depend on which servers answer.
+- **When they start.** At the session's first prompt, or at `/mcp`, in the background. A search waits up to 10 s for a
+  server that still connects, then answers and names it. They stop when the session ends.
+- **Permission.** Each call goes through the session's gate (§2.2), which shows the arguments. A read-only session
+  starts no server.
+- **Trust.** A server is a program with your rights, and containment does not hold it. A project's own entries count
+  only when you trusted the project through the trust prompt: `--trust-workspace` and `LYKOS_TRUST_WORKSPACE` do not
+  start them. What was left out is said on stderr, and in `skipped_extensions` of a delegated session.
+- **Subagents** use their session's connections and add none of their own.
+- **Taking tools away.** `tools_remove` takes `mcp__docs__search`, `mcp__docs__*` or `mcp__*`. A server's resources go with `mcp__docs__*`.
+- **Sign-in.** `/mcp login <server>` opens the browser for a server that asks for OAuth. Tokens are kept in
+  `~/.lykos/mcp-auth.json`. Log messages a server sends go to `~/.lykos/mcp.log`; what it writes to stderr is shown
+  by `/mcp` when it fails to connect.
+
+`lykos prompt` prints the block an interactive session gets.
 
 ---
 

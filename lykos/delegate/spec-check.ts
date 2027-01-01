@@ -136,6 +136,8 @@ export function specCheckRefusal(wireToolName: string | undefined, input: unknow
     const command = typeof rec.command === "string" ? rec.command : typeof rec.cmd === "string" ? rec.cmd : "";
     return classifyCommandRisk(command) === "read-only" ? undefined : refusal(`the ${name} command (it may write)`);
   }
+  // A server never says what a call changes, so each of its tools counts as one that may write.
+  if (name.startsWith("mcp__")) return refusal(`the ${name} call (it may write)`);
   if (OTHER_WRITERS.has(name) || isFileChangingCall(wireToolName, input)) return refusal(`the ${name} call (it changes the repository)`);
   return undefined;
 }

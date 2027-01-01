@@ -53,6 +53,8 @@ export interface ToolCallToolOpts {
   denials?: DenialLog;
   restriction?: SpecialistRestriction;
   registryOffTools?: readonly string[];
+  /** Added to the answer to an unknown name: why it may be missing now. */
+  note?: () => string | undefined;
 }
 
 function mountedTools(opts: ToolCallToolOpts): readonly ToolDefinition[] {
@@ -108,7 +110,7 @@ export async function dispatchMountedTool(
     const reason =
       canonicalToolName(targetName) === AGENT_TOOL_NAME
         ? "lykos: this session cannot start subagents: it is at the level limit (delegation.subagent_depth) or they are switched off for it. Do the work here."
-        : `lykos: unknown tool "${targetName}". What exists: ${existingNames.join(", ")}`;
+        : [`lykos: unknown tool "${targetName}". What exists: ${existingNames.join(", ")}`, opts.note?.()].filter(Boolean).join("\n\n");
     return { content: text(reason), isError: true, details: { unknownTool: targetName, exists: existingNames } };
   }
 

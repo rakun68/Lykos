@@ -204,6 +204,7 @@ export function resolveSpecialistSwitch(opts: ResolveSpecialistSwitchOpts): Spec
     ...(runningModel !== undefined ? { parentModel: runningModel } : {}),
     defaultToolNames: requestToolNames,
     specialistToolNames: afterTools,
+    configToolsRemove: config.tools_remove,
   });
 
   const changed: SpecialistChangeLine[] = [];

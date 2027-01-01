@@ -539,7 +539,8 @@ export function resolveSpecialist(
     if (list === undefined) return undefined;
     if (!isStringArray(list)) fail(name, path, `${field} must be a list of tool names`);
     const names = list.map(canonicalToolName);
-    const unknown = names.filter((t) => !knownTools.has(t));
+    // An MCP tool (`mcp__docs__search`, `mcp__docs__*`) is known only once its server connects.
+    const unknown = names.filter((t) => !knownTools.has(t) && !(field === "tools_remove" && t.startsWith("mcp__")));
     if (unknown.length > 0) {
       fail(name, path, `${field} names tool(s) that do not exist in the tool registry: ${unknown.join(", ")} — registry tools: ${[...knownTools].sort().join(", ")}`);
     }
