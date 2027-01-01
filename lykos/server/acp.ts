@@ -171,7 +171,7 @@ export class AcpAgent {
     const servers = params.mcpServers;
     if (Array.isArray(servers) && servers.length > 0) {
       const names = servers.map((s: Json) => String(s.name)).join(", ");
-      this.opts.log?.(`Lykos sessions do not connect to MCP servers; not used: ${names}`);
+      this.opts.log?.(`the MCP servers an ACP client passes are not used: ${names}. Declare them under mcp_servers: in ~/.lykos/config.yaml`);
     }
     this.ready ??= this.opts.engine.request("subscribe");
     await this.ready;

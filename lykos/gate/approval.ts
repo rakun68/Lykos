@@ -91,13 +91,13 @@ import { isWithinRoot } from "./within-root.js";
  * extension tool is what makes "all of them are hard-write" a property of the
  * type rather than a rule somebody has to remember.
  */
-export type GatedToolKind = "write" | "edit" | "bash" | "read" | "github" | "eval" | "extension";
+export type GatedToolKind = "write" | "edit" | "bash" | "read" | "github" | "eval" | "extension" | "mcp";
 
 export interface ApprovalRequest {
   kind: GatedToolKind;
   /** One-line human-readable summary of what's about to happen. */
   summary: string;
-  /** The absolute path (write/edit) or the command text (bash). */
+  /** The absolute path (write/edit), the command text (bash) or the full tool name (mcp). */
   detail: string;
   /**
    * P10.4 (ticket 13, D3): which shell a `bash`-kind request is actually for.
@@ -364,7 +364,9 @@ export class PostureGate implements ApprovalGate {
         ? req.shell === "powershell"
           ? { kind: "powershell" }
           : { kind: "bash", command: req.detail }
-        : { kind: req.kind };
+        : req.kind === "mcp"
+          ? { kind: "mcp", tool: req.detail }
+          : { kind: req.kind };
     return decideForMode("manual", action, NO_ALLOWLIST, { readOnly: true });
   }
 
@@ -493,6 +495,7 @@ export class TerminalApprovalGate implements ApprovalGate {
         this.output.write(
           `\nlykos approval — ${req.kind}: ${req.summary}\n` +
             `  ${req.detail}\n` +
+            (req.bodyKind === "text" && req.body !== undefined ? `${req.body}\n` : "") +
             `  [y] ${onceLabel(req.always).replace(/^A/, "a")}   [n] deny (default)${alwaysHint}${folderHint}\n`,
         );
       }
@@ -1013,6 +1016,14 @@ export async function authorizeExtensionTool(
   denials?: DenialLog,
 ): Promise<void> {
   await authorize(cwd, gate, { kind: "extension", summary, detail, body }, { isPath: false }, denials);
+}
+
+/**
+ * The one gate call for a tool of an external MCP server (`mcp-client/session-tools.ts`). `tool` is the full name, which
+ * "always" remembers; `body` is the arguments in full, because they leave this machine or run a program on it.
+ */
+export async function authorizeMcpTool(cwd: string, gate: ApprovalGate, tool: string, body: string, denials?: DenialLog): Promise<void> {
+  await authorize(cwd, gate, { kind: "mcp", summary: `call the MCP tool ${tool}`, detail: tool, body, bodyKind: "text" }, { isPath: false }, denials);
 }
 
 export function buildEditOperations(cwd: string, gate: ApprovalGate, denials?: DenialLog): EditOperations {

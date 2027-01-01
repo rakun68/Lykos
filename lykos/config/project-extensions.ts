@@ -16,6 +16,7 @@ import { discoverGateCommand } from "../gate/verify-gate.js";
 import { discoverPostEditCommand } from "../loop/post-edit.js";
 import { LYKOS_EXTENSIONS_KEY, resolveExtensions } from "./extensions.js";
 import type { ConfigLayer, ResolvedConfig } from "./types.js";
+import { resolveMcpServers } from "../mcp-client/config.js";
 
 type ListKey = "extensions" | typeof LYKOS_EXTENSIONS_KEY;
 
@@ -32,6 +33,7 @@ export type SkippedItem =
   | { kind: "config-command"; field: CommandField }
   | { kind: "hook"; index: number; event: string }
   | { kind: "lsp-server"; key: string }
+  | { kind: "mcp-server"; key: string }
   /** The post-edit check Lykos would have found in the project's `package.json` when no command was configured. */
   | { kind: "post-edit-discovery"; command: string }
   | { kind: "gate-discovery"; command: string }
@@ -59,6 +61,8 @@ export function skippedLabel(item: SkippedItem): string {
       return `project hooks[${item.index}] (${item.event}): command withheld`;
     case "lsp-server":
       return `project lsp.servers.${item.key}: command withheld`;
+    case "mcp-server":
+      return `project mcp_servers.${item.key} withheld`;
     case "post-edit-discovery":
       return `project post-edit check "${item.command}" (discovered from the project) withheld`;
     case "gate-discovery":
@@ -228,11 +232,27 @@ function projectWinner<T>(layers: readonly ConfigLayer[], cwd: string, get: (lay
 const nonEmpty = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
 
 /**
+ * ADR-0070: a project's MCP server is a program on the host, or an address that gets the headers `${NAME}` fills from
+ * the user's environment, and its override can switch one of the user's back on. So an untrusted project's layers are
+ * left out whole, in every session: `--trust-workspace` alone does not trust a project's own programs (as for `lsp`).
+ */
+export function withoutUntrustedProjectMcpServers(input: ProjectExtensionsInput): ProjectExtensionsResult {
+  if (input.trusted) return { config: input.config, skipped: [] };
+  const own = (layer: ConfigLayer): boolean => isProjectLayer(layer, input.cwd);
+  const keys = new Set(input.layers.filter(own).flatMap((l) => Object.keys(l.value.mcp_servers ?? {})));
+  if (keys.size === 0) return { config: input.config, skipped: [] };
+  return {
+    config: { ...input.config, mcp_servers: resolveMcpServers(input.layers.filter((l) => !own(l))) },
+    skipped: [...keys].map((key) => ({ kind: "mcp-server", key })),
+  };
+}
+
+/**
  * T194 (#49, spec #22 story 75): the project's own command fields. Each runs on the session's executor, which is
  * the host when containment is off, so an untrusted delegated session drops what the project layer set and falls
  * back to what the user's and the shipped layers give. Dropped: `hooks[].command`, `feedback.command` (the
  * post-edit check), `gate.command` and `gate.rerun_command`, every `lsp.servers.*` entry the project declared
- * (whatever its path), and `eval.python`.
+ * (whatever its path), every `mcp_servers.*` entry of the project, and `eval.python`.
  *
  * The post-edit check Lykos finds in `package.json` when no command is set (`npm run typecheck`, `npx tsc`) is
  * the project's own script or binary, so it is withheld too (the loop is switched off, since a configured command
@@ -277,6 +297,10 @@ export function withoutUntrustedProjectHostCommands(input: ProjectExtensionsInpu
     else delete servers[key];
   }
   if (keys.size > 0) config = { ...config, lsp: { ...config.lsp, servers } };
+
+  const mcp = withoutUntrustedProjectMcpServers({ ...input, config });
+  config = mcp.config;
+  skipped.push(...mcp.skipped);
 
   dropProjectCommand("eval.python");
 

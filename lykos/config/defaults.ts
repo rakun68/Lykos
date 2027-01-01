@@ -264,6 +264,8 @@ export const SHIPPED_DEFAULTS: ResolvedConfig = {
       },
     },
   },
+  // No external MCP server ships: each one is a program or an address the user chooses.
+  mcp_servers: {},
   // P10.6 (ticket 19, D6): JavaScript ships and needs no configuration — it
   // runs under this process's own Node. Python is declared and unconfigured,
   // and the empty string is what "unconfigured" looks like: `eval` with

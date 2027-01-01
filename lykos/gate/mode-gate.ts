@@ -23,6 +23,7 @@ export interface ModeGateOptions {
 /** The mode's request as `decideForMode` reads it. A `powershell` request is `kind: "bash"` with `shell` set. */
 function actionOf(req: ApprovalRequest): GatedAction {
   if (req.kind === "read") return { kind: "read", site: req.site };
+  if (req.kind === "mcp") return { kind: "mcp", tool: req.detail };
   if (req.kind !== "bash") return { kind: req.kind };
   return req.shell === "powershell" ? { kind: "powershell" } : { kind: "bash", command: req.detail };
 }

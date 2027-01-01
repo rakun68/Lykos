@@ -5,6 +5,7 @@ import { Type } from "typebox";
 import { defineTool, type ToolDefinition } from "@lykos/coding-agent";
 import { TOOL_REGISTRY } from "./tool-surface.js";
 import { renderMountedToolSchema } from "./tool-call.js";
+import { isMcpToolName } from "../mcp-client/hub.js";
 import { rankByBm25, searchTextForTool } from "./tool-search-bm25.js";
 
 export const TOOL_SEARCH_TOOL_NAME = "tool_search";
@@ -27,6 +28,8 @@ export const TOOL_SEARCH_PARAMETERS = Type.Object({
 
 export interface ToolSearchToolOpts {
   tools?: readonly ToolDefinition[] | (() => readonly ToolDefinition[]);
+  /** What the model should know of tools that are missing now (an MCP server still connecting). */
+  note?: () => string | undefined;
 }
 
 export type ToolSearchHit =
@@ -38,7 +41,7 @@ export type ToolSearchHit =
 function mountedFrom(toolList: readonly ToolDefinition[]): ToolDefinition[] {
   return toolList.filter((t) => {
     const entry = TOOL_REGISTRY.find((e) => e.name === t.name);
-    return entry?.residency === "mounted";
+    return entry?.residency === "mounted" || isMcpToolName(t.name);
   });
 }
 
@@ -81,7 +84,8 @@ export function buildToolSearchTool(opts: ToolSearchToolOpts = {}): ToolDefiniti
     promptSnippet: "Search mounted tools by name or query and return their full schema",
     parameters: TOOL_SEARCH_PARAMETERS,
     async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
-      const text = (s: string) => [{ type: "text" as const, text: s }];
+      const note = opts.note?.();
+      const text = (s: string) => [{ type: "text" as const, text: note === undefined ? s : `${s}\n\n${note}` }];
       const toolList = typeof opts.tools === "function" ? opts.tools() : (opts.tools ?? []);
       const limit = params.limit !== undefined ? params.limit : TOOL_SEARCH_DEFAULT_LIMIT;
       const hit = searchMountedTools(params.query, toolList, limit);

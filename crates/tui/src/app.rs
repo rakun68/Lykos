@@ -4152,7 +4152,7 @@ impl App {
         // `command-palette.tsx` leaves the palette's own action out.
         let mut actions: Vec<PaletteRow> = keymap::DEFS
             .iter()
-            // Lykos connects to no MCP server: `/mcps` still says so when asked, the palette does not list it.
+            // The session's own `/mcp` shows its servers; `/mcps` only points there, so the palette does not list it.
             .filter(|d| keymap::in_palette(d.group) && d.id != "command.palette.show" && d.id != "mcp.list")
             .map(|d| {
                 let (title, value) = match self.setting(d.id) {

@@ -137,9 +137,11 @@ export function applySpecialist(input: ApplySpecialistInput): SpecialistApplicat
     input.specialistToolNames !== undefined
       ? input.specialistToolNames
       : applyDeltas(baseTools, toolsAdd, toolsRemove);
-  const offLimitToolNames = input.defaultToolNames.filter(
-    (name) => !residentToolNames.includes(name)
-  );
+  const offLimitToolNames = [
+    ...input.defaultToolNames.filter((name) => !residentToolNames.includes(name)),
+    // An MCP tool is never in the default list, so removing one is the refusal itself.
+    ...toolsRemove.filter((name) => name.startsWith("mcp__")),
+  ];
 
   const addedToolNames = residentToolNames.filter(
     (name) => !input.defaultToolNames.includes(name)

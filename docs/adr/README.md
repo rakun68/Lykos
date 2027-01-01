@@ -33,3 +33,4 @@ number that is not published here.
 - [0066](0066-code-mode-loads-the-engine-runtime-under-lykos-guards.md) Code mode loads the engine runtime under Lykos guards
 - [0067](0067-subagents-are-on-by-default-two-levels-deep-and-uncapped.md) Subagents are on by default, two levels deep, with no cap
 - [0068](0068-a-subagent-that-fails-is-an-error-and-a-stopped-script-goes-on.md) A subagent that fails is an error, and a stopped script goes on
+- [0070](0070-a-session-uses-external-mcp-servers-as-mounted-tools.md) A session uses external MCP servers as mounted tools

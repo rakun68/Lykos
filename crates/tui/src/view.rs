@@ -1023,7 +1023,7 @@ fn dialog(app: &App, buf: &mut Buffer) {
             let row = |a: &str, b: String| pair(a, b, theme::muted(), theme::text());
             let unknown = || "unknown".to_string();
             let usage = app.current().and_then(|s| s.usage.clone()).unwrap_or_default();
-            let no_mcp = vec![line("No MCP servers", theme::text()), line("A Lykos session connects to none; Lykos is one itself (lykos mcp).", theme::muted())];
+            let no_mcp = vec![line("Type /mcp in a session to see its MCP servers", theme::text()), line("Declare them under mcp_servers: in config.yaml.", theme::muted())];
             match info {
                 Info::Status => {
                     let link = match &app.link {

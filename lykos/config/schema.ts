@@ -93,6 +93,8 @@ const SECTIONS: { readonly [K in keyof Required<ConfigFile>]: Rule | Section } =
   edit: { require_read: bool },
   seal: any,
   lsp: { servers: map },
+  // Each entry is checked in `mcp-client/config.ts`.
+  mcp_servers: map,
   eval: { python: text },
   web: { search: { provider: text, endpoint: text, key_env: text } },
   // An unknown strategy falls back to `engine` and says so (`loop/context-strategy.ts`).

@@ -8,7 +8,7 @@
 //!
 //! Sections: Context (`context.tsx`: tokens, % used, $ spent), Todo (`todo.tsx`: the `todo` tool's last list,
 //! collapsible past two items) and Modified Files (a Lykos addition: each file the session's tools changed, with its
-//! added and removed lines). MCP is left out: a Lykos session connects to no MCP server.
+//! added and removed lines). MCP is left out: the session's `/mcp` shows its servers.
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 

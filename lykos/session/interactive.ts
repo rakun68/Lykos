@@ -50,7 +50,8 @@ import type { ExtensionUIContext } from "@lykos/coding-agent";
 import { sessionRoleModel } from "../config/roles.js";
 import { startContainment, type Containment } from "../containment/containment.js";
 import { collectPathRules } from "../gate/path-rules.js";
-import { isWorkspaceTrusted } from "../gate/trust.js";
+import { isStoreTrusted, isWorkspaceTrusted } from "../gate/trust.js";
+import { skippedLabel, withoutUntrustedProjectMcpServers } from "../config/project-extensions.js";
 import { resolveContainmentRequest } from "../containment/request.js";
 import type { ContainerRuntimeDriver } from "../containment/runtime.js";
 import { randomUUID } from "node:crypto";
@@ -2247,6 +2248,7 @@ export async function bootInteractiveSession(
     sessionId: () => booted.session.sessionId,
     config,
     gate: posture.gate,
+    ...(booted.mcp !== undefined ? { mcpHub: booted.mcp.hub } : {}),
     ...(input.nativeProviders !== undefined ? { nativeProviders: input.nativeProviders } : {}),
   });
   booted.readOnlyPosture = posture.posture;
@@ -2280,7 +2282,9 @@ export async function runInteractiveStandaloneSession(
   // T180: the floor applies to a conversation too; only the delegated default and the caller's argument are not here.
   const request = resolveContainmentRequest({ config, layers, delegated: false });
   if (!request.ok) return { status: "error", message: request.message };
-  config = request.config;
+  const mcp = withoutUntrustedProjectMcpServers({ config: request.config, layers, cwd, trusted: isStoreTrusted(input.trustSource) });
+  config = mcp.config;
+  for (const item of mcp.skipped) stderrWrite(`lykos: ${skippedLabel(item)}: this project is not trusted\n`);
   // PR 88 finding 12: a resume runs at the effort the session last ran at, not the configured default.
   const resumedEffort = input.resume?.effort;
   if (resumedEffort !== undefined && (EFFORT_LEVELS as readonly string[]).includes(resumedEffort)) {
@@ -2634,6 +2638,8 @@ export async function finishInteractiveSession(opts: {
   const activeTools = session.getActiveToolNames();
   const sessionId = session.sessionId;
   session.dispose();
+  // ADR-0070: first, with nothing awaited between: a tool that arrives now must not reach a disposed session.
+  await booted.mcp?.close();
   // P10.4 (ticket 15, D5): the session's language servers die with the
   // session, beside `dispose()` rather than in a lifecycle of their own. A
   // server that outlives its session is a process the user has to find and

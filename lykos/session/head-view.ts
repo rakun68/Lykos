@@ -65,6 +65,9 @@ import { assemblePonytailHead, PONYTAIL_HEADING, resolvePonytailAndSpecialistHea
 import { specialistStreamMessage } from "./specialist-stream.js";
 import { formatSkillsBlockText, resolveLoadedSkills, SKILLS_HEADING } from "./skills.js";
 import { formatPlanAgainstSkillBlock, PLAN_AGAINST_SKILL_HEADING, shouldDropPlanAgainstSkill } from "./plan-against-skill.js";
+import { assembleMcpServersHead, MCP_SERVERS_HEADING } from "./mcp-servers-head.js";
+import type { DeclaredMcpServer } from "../mcp-client/config.js";
+import { TOOL_CALL_TOOL_NAME } from "../tools/tool-call-name.js";
 import { assembleMountedCatalogHead, MOUNTED_CATALOG_HEADING } from "./mounted-catalog-head.js";
 import { assembleOutputStyleHead, OUTPUT_STYLE_HEADING, resolveOutputStyle } from "../config/output-styles.js";
 import type { SkillsConfig } from "../config/types.js";
@@ -167,6 +170,8 @@ export interface BuildHeadViewOpts {
   outputStyleText?: string;
   /** T215: neutral head for human-driven sessions. */
   neutralHead?: boolean;
+  /** The external MCP servers of the resolved config. */
+  mcpServers?: Record<string, DeclaredMcpServer>;
   /** T215: specialist name for stream message in head view. */
   specialistName?: string;
   /** T215: mode label for stream message in head view. */
@@ -259,6 +264,7 @@ export function buildHeadView(opts: BuildHeadViewOpts): HeadView {
   // loaded roster.
   const planText = formatPlanAgainstSkillBlock(loadedSkills);
   const mountedCatalogHead = assembleMountedCatalogHead();
+  const mcpServersHead = toolNames.includes(TOOL_CALL_TOOL_NAME) ? assembleMcpServersHead(opts.mcpServers ?? {}) : "";
   const projectRoot = resolve(opts.stateRoot ?? hostCwd);
   const outputStyleName = opts.outputStyleName ?? "default";
   const outputStyleText =
@@ -295,6 +301,14 @@ export function buildHeadView(opts: BuildHeadViewOpts): HeadView {
       mountedCatalogHead.length > 0,
       null,
       mountedCatalogHead,
+    ),
+    block(
+      MCP_SERVERS_HEADING,
+      "ADR-0070",
+      mcpServersHead.length > 0 ? "enabled `mcp_servers` of the config" : "no MCP server, or no tool_call to reach one",
+      mcpServersHead.length > 0,
+      null,
+      mcpServersHead,
     ),
     block(
       MEMORY_HEADING,

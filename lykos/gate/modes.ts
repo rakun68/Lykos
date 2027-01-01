@@ -115,6 +115,9 @@ export type GatedAction =
   // how an extension-declared tier stays a declaration a human can read rather
   // than a promise the policy acts on.
   | { kind: "extension" }
+  // A tool of an external MCP server, by its full name (`mcp__docs__search`). No registry row either, so `hard-write`:
+  // the server's own read-only hint is its word about itself.
+  | { kind: "mcp"; tool: string }
   | { kind: "bash"; command: string };
 
 export type ModeVerdict = "allow" | "deny" | "ask";
@@ -242,7 +245,7 @@ const ACCEPT_EDITS_COMMANDS: ReadonlySet<string> = new Set(["mkdir", "touch", "m
 /**
  * The whole policy, in one pure function.
  *
- * `allowed` is the project's persisted bash allowlist (see `permissions.ts`): Auto consults all of it.
+ * `allowed` is the project's persisted allowlist of bash patterns and MCP tool names (see `permissions.ts`): Auto consults all of it.
  * `opts.approved` is the part approved under a dialog that named the pattern and the project. That
  * is the user's answer, not the mode's, so Manual and Accept Edits consult it too; an older answer
  * given under "this session" is not. `isAllowlisted` still refuses destructive commands and opaque
@@ -275,6 +278,8 @@ export function decideForMode(
       always = { scope: "project", patterns: rawPatterns };
     } else if (action.kind === "write" || action.kind === "edit") {
       always = { scope: "session", kind: "edits" };
+    } else if (action.kind === "mcp") {
+      always = { scope: "project", patterns: [action.tool] };
     } else if (site !== undefined) {
       always = { scope: "project", patterns: [sitePattern(site)], site };
     }
@@ -296,6 +301,9 @@ export function decideForMode(
     site !== undefined &&
     opts?.sites?.has(sitePattern(site)) !== true &&
     opts?.approved?.has(sitePattern(site)) !== true;
+
+  /** An MCP tool is remembered by its exact name, whatever its arguments. */
+  const mcpIn = (remembered: ReadonlySet<string> | undefined): boolean => action.kind === "mcp" && remembered?.has(action.tool) === true;
 
   // T214 (ADR-0043): read_only is a ceiling no mode lifts. Non-read actions are
   // denied outright with a reason naming read-only; reads and read-only bash run, and a new site still asks.
@@ -322,6 +330,7 @@ export function decideForMode(
       if (action.kind === "bash" && opts?.approved !== undefined && isAllowlisted(action.command, opts.approved)) {
         return { verdict: "allow", tier, ...risk };
       }
+      if (mcpIn(opts?.approved)) return { verdict: "allow", tier, ...risk };
       return ask;
 
     case "accept-edits":
@@ -345,6 +354,7 @@ export function decideForMode(
           return { verdict: "allow", tier, ...risk };
         }
       }
+      if (mcpIn(opts?.approved)) return { verdict: "allow", tier, ...risk };
       return ask;
 
     case "auto":
@@ -368,6 +378,7 @@ export function decideForMode(
       if (action.kind === "bash" && isAllowlisted(action.command, allowed)) {
         return { verdict: "allow", tier, ...risk };
       }
+      if (mcpIn(allowed)) return { verdict: "allow", tier, ...risk };
       return ask;
 
     case "full-access":

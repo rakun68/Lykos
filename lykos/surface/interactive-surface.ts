@@ -57,6 +57,7 @@ import { registerEngineCommands } from "./engine-commands.js";
 import { setExtensionCommands, setOutputStyleNames, setSpecialistNames, setSkillCommands } from "./commands.js";
 import { createOutputStyleSwitcher, outputStyleNamesFor } from "../config/output-styles.js";
 import { resolveCodemode, runCodemodeCommand } from "../codemode/settings.js";
+import { NO_SERVERS } from "../mcp-client/hub.js";
 import { createCredentialCommands, showRotationNotices } from "./credential-commands.js";
 import type { LykosEventSink } from "../extensions/api.js";
 import { loadPermissions, rememberAllow, rememberMode, startingMode } from "../gate/permissions.js";
@@ -334,6 +335,16 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
   // P10.9 (ticket 21, D5): and the same seam again, for the slash commands
   // this session's Lykos extensions registered. Names and descriptions only —
   // the handler stays on the host, which `runExtensionCommand` below reaches.
+  booted.extensionHost.install({
+    name: "lykos-mcp-client",
+    register: (api) =>
+      api.registerCommand({
+        name: "mcp",
+        description: "MCP servers: their state, and login, logout or reconnect <server>",
+        run: (args) => booted.mcp?.hub.command(args) ?? NO_SERVERS,
+      }),
+  });
+  if (booted.mcp !== undefined) booted.mcp.hub.notify = (text) => (ui ? ui.writeSystem(text) : stderrWrite(`lykos: ${text}\n`));
   setExtensionCommands(booted.extensionHost.commands());
   // T163: and the commands Engine extensions registered, so every slash command
   // that runs when typed is also offered by Tab. A shadowed one is named.
@@ -642,6 +653,10 @@ export async function runAppendOnlyInteractive(shared: StandaloneBootInputs, fin
       rewind: booted.rewind,
       ...(input.resume?.inputText !== undefined ? { inputText: input.resume.inputText } : {}),
     });
+  } catch (err) {
+    // `finish` closes it otherwise, and a server's process outlives this one on Windows.
+    await booted.mcp?.close();
+    throw err;
   } finally {
     stopRotationNotices();
     unsubUi?.();

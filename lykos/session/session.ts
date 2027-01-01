@@ -65,6 +65,7 @@ import {
 import { createSealOrder } from "../seal/order.js";
 import { sessionChangedPaths, sessionDiffSummary } from "../loop/diff-summary.js";
 import { renderTaskList } from "../tools/task-list.js";
+import type { McpHub } from "../mcp-client/hub.js";
 import type { GitState } from "../git/host-git.js";
 import type { ProjectExecutor } from "../tools/executor.js";
 import { startContainment, type Containment, type ContainmentRecord } from "../containment/containment.js";
@@ -80,6 +81,7 @@ import {
   withoutUntrustedProjectExtensions,
   withoutUntrustedProjectGateDiscovery,
   withoutUntrustedProjectHostCommands,
+  withoutUntrustedProjectMcpServers,
 } from "../config/project-extensions.js";
 import { isStoreTrusted, isWorkspaceTrusted } from "../gate/trust.js";
 import { collectPathRules } from "../gate/path-rules.js";
@@ -237,6 +239,8 @@ export interface RunStandaloneTaskInput {
    * spawned, which mints a family of one instead.
    */
   mailbox?: PeerMailbox;
+  /** ADR-0070: the parent's MCP connections, which a subagent uses through its own gate. */
+  mcpHub?: McpHub;
   taskId?: string;
   projectId?: string;
   agentRole?: string;
@@ -1211,6 +1215,7 @@ export function bindExtensionChildSessions(
     autoApprove?: boolean;
     interactionMode?: InteractionMode;
     config?: ResolvedConfig;
+    mcpHub?: McpHub;
   },
 ): void {
   booted.extensionHost.bindSession({
@@ -1297,6 +1302,7 @@ export function bindExtensionChildSessions(
         ...(ctx.childBootDeps !== undefined ? { bootDeps: ctx.childBootDeps } : {}),
         ...(ctx.delegated === true ? { delegated: true } : {}),
         ...(ctx.trustSource !== undefined ? { trustSource: ctx.trustSource } : {}),
+        ...(ctx.mcpHub !== undefined ? { mcpHub: ctx.mcpHub } : {}),
       });
       if (res.status === "ok") return { status: "ok", sessionId: res.sessionId, model: childModel ?? "", text: res.text ?? "" };
       if (res.status === "blocked") return { status: "blocked", model: childModel ?? "", message: res.reason };
@@ -1537,6 +1543,11 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
       skippedItems.push(...projectEnginePackages(cwd));
     }
     skippedExtensions = skippedItems.map(skippedLabel);
+  } else {
+    const mcp = withoutUntrustedProjectMcpServers({ config, layers, cwd, trusted: projectTrusted });
+    config = mcp.config;
+    // A child's servers are its parent's, which said this already.
+    if (input.mcpHub === undefined) for (const item of mcp.skipped) stderrWrite(`lykos: ${skippedLabel(item)}: this project is not trusted\n`);
   }
   skippedSink.push(...skippedExtensions);
   if (input.verifyCommand !== undefined) config = { ...config, gate: { ...config.gate, enabled: true, command: input.verifyCommand } };
@@ -1802,6 +1813,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
     ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
     ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
     ...(input.mailbox !== undefined ? { mailbox: input.mailbox } : {}),
+    ...(input.mcpHub !== undefined ? { mcpHub: input.mcpHub } : {}),
     ...(input.continuation !== undefined
       ? {
           continuationIndex: input.continuation.index,
@@ -1880,6 +1892,7 @@ async function runStandaloneTaskInner(input: RunStandaloneTaskInput, skippedSink
       model: modelSpec,
       config,
       ...(effectiveGate !== undefined ? { gate: effectiveGate } : {}),
+      ...(booted.mcp !== undefined ? { mcpHub: booted.mcp.hub } : {}),
       ...(autoApprove !== undefined ? { autoApprove } : {}),
       ...(input.interactionMode !== undefined ? { interactionMode: input.interactionMode } : {}),
       ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
@@ -2162,6 +2175,8 @@ ${decision.note}
   const activeTools = session.getActiveToolNames();
   const sessionId = session.sessionId;
   session.dispose();
+  // ADR-0070: first, with nothing awaited between: a tool that arrives now must not reach a disposed session.
+  await booted.mcp?.close();
   // P10.4 (ticket 15, D5): the session's language servers die with the
   // session, beside `dispose()` rather than in a lifecycle of their own. A
   // server that outlives its session is a process the user has to find and

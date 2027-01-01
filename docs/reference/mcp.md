@@ -1,5 +1,8 @@
 # The MCP contract
 
+This page is about Lykos as an MCP **server**. For the external servers a session uses as a client, see
+[cli-and-config.md](cli-and-config.md) §3.1.
+
 `lykos mcp` serves Lykos as an MCP worker over standard IO. This file is the contract: what a caller may
 send, what it gets back, and how the server and the process behind each call talk. Decisions:
 [ADR-0038](../adr/0038-each-mcp-call-runs-a-session-in-its-own-process.md); `ok` needs a passing verification. Source:
@@ -248,7 +251,7 @@ never installed), and the result lists them in `skipped_extensions`. Default ext
 extensions load either way. A project `!command` credential or header in the provider config is dropped the same way, since Engine runs
 it on the host. The project config's own command fields go the same way (#49): `hooks[].command`,
 `feedback.command` (and the post-edit check Lykos would find in `package.json`), `gate.command`,
-`gate.rerun_command`, the gate's `npm test` found in `package.json` (only when the session runs on the host; in a container it stays), every `lsp.servers.*` entry the project declared, and `eval.python` are ignored
+`gate.rerun_command`, the gate's `npm test` found in `package.json` (only when the session runs on the host; in a container it stays), every `lsp.servers.*` entry the project declared, every `mcp_servers.*` entry of the project, and `eval.python` are ignored
 in favour of what the user's and shipped layers give, and a project `containment.level` below what the
 user's layers resolve to (`off` when none names one) is ignored. The caller's `containment` argument
 and the user's own config are not the project's and still apply. A child spawned by an untrusted delegated session is held to the same rules. An untrusted delegated session also loses what Engine gates on project trust: the project's
